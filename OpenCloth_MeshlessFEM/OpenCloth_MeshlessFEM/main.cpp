@@ -422,8 +422,8 @@ void UpdateForces()
 {
 	//Calculate external force
 	for(int i=0;i<total_points;i++) {
-		if(!isFixed[i])
-			F[i] = glm::vec3(0,gravity.y,0);
+		if (!isFixed[i])
+			F[i] = gravity * M[i];
 		else
 			F[i] = glm::vec3(0);
 

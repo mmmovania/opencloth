@@ -130,7 +130,7 @@ void main() {
 	float dist2 = dot(delta0, delta0);
 	if(dist2<1) {  
 		float dist = sqrt(dist2);
-		delta0 = (ellipsoid.w - dist) * delta0 / dist2;
+		delta0 = (ellipsoid.w - dist) * delta0 / dist;
 		// Transform the delta back to original space
 		vec3 delta = (ellipsoid_xform * vec4(delta0, 0.0)).xyz;
 		x_i +=  delta ; 
