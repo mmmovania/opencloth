@@ -122,8 +122,8 @@ int whichIndex = 0;
 char info[MAX_PATH]={0};
 
 float nu =	0.4f;				//Poisson ratio
-float Y = 300000.0f;			//Young modulus
-float density = 10000.f;		//material density
+float Y = 1500000.0f;			//Young modulus
+float density = 1000.f;			//material density
 float kv=100, damping=500.0f;	//constant used in Eq. 22 page 5
 float d15 = Y / (1.0f + nu) / (1.0f - 2 * nu);
 float d16 = (1.0f - nu) * d15;
@@ -346,15 +346,16 @@ void ComputeInvMomentMatrix(int index)
 		A += A_sum;
 	}
 
-	if(glm::determinant(A) != 0.0)
+	float trA = A[0][0] + A[1][1] + A[2][2];
+	if (fabs(glm::determinant(A)) > 1e-6f * trA * trA * trA)
 		Minv[index] = glm::inverse(A);		// Eq. 14, inverted moment matrix
 	else
 	{
-		// if MomentMatrix is not invertible it means that there are less than 4 neighbors
-		// or the neighbor phyxels are coplanar or colinear
-		// We should use SVD to extract the inverse but I have left this as is.
-		//Read section 3.3 last paragraph
-		puts("Warning: Singular matrix!!!");
+		// Moment matrix is (nearly) singular: fewer than 4 neighbors, or the
+		// neighbors are coplanar/colinear (section 3.3). Regularize instead of
+		// leaving Minv[index] uninitialized.
+		puts("Warning: Singular moment matrix, regularizing");
+		Minv[index] = glm::inverse(A + (1e-3f * trA + 1e-12f) * glm::mat3(1.0f));
 	}
 
 	di[index]=glm::vec3(0);
@@ -702,6 +703,7 @@ void OnShutdown() {
 void IntegrateLeapFrog(float dt) {
 	int i=0;
 	float dt2 = dt*dt;
+	float half_dt = dt * 0.5f;
 	float half_dt2 = dt2*0.5f;
 
 	for(i=0;i<total_points;i++) {
@@ -723,7 +725,7 @@ void IntegrateLeapFrog(float dt) {
 	//V_(i+1) = V_i + ((a_i+a_(i+1))/2)*dt^2
 	for(i=0;i<total_points;i++) {
 		if(!isFixed[i])
-			V[i] += ((F[i]/M[i] + acc0[i])*half_dt2);
+			V[i] += ((F[i]/M[i] + acc0[i])*half_dt);
 	}
 
 }
@@ -751,8 +753,12 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	UpdateForces();
-	IntegrateLeapFrog(dt);
+	const int SUBSTEPS = 10;
+	float h = dt / SUBSTEPS;
+	for (int s = 0; s < SUBSTEPS; ++s) {
+		UpdateForces();
+		IntegrateLeapFrog(h);
+	}
 }
 
 void OnKey(unsigned char k,int , int) {
@@ -764,8 +770,8 @@ void OnKey(unsigned char k,int , int) {
 		case 'e':what=2;break;
 		case 's':what=1;break;
 		case 'x':what=0;break;
-		case ',':Y-=500;break;
-		case '.':Y+=500;break;
+		case ',':Y *= 0.9f; break;
+		case '.':Y *= 1.1f; break;
 		case '[':nu-=0.01f;break;
 		case ']':nu+=0.01f;break;
 	}
