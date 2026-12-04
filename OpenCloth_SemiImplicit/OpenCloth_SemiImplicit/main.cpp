@@ -484,17 +484,7 @@ void EllipsoidCollision() {
 			delta0 = (radius - distance) * delta0 / distance;
 
 			// Transform the delta back to original space
-			glm::vec3 delta;
-			glm::vec3 transformInv;
-			transformInv = glm::vec3(ellipsoid[0].x, ellipsoid[1].x, ellipsoid[2].x);
-			transformInv /= glm::dot(transformInv, transformInv);
-			delta.x = glm::dot(delta0, transformInv);
-			transformInv = glm::vec3(ellipsoid[0].y, ellipsoid[1].y, ellipsoid[2].y);
-			transformInv /= glm::dot(transformInv, transformInv);
-			delta.y = glm::dot(delta0, transformInv);
-			transformInv = glm::vec3(ellipsoid[0].z, ellipsoid[1].z, ellipsoid[2].z);
-			transformInv /= glm::dot(transformInv, transformInv);
-			delta.z = glm::dot(delta0, transformInv);
+			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
 			X[i] +=  delta ;
 			V[i] = glm::vec3(0);
 		} 
