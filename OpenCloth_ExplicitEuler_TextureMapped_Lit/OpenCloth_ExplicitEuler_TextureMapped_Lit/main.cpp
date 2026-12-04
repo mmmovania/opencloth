@@ -80,9 +80,6 @@ vector<Spring> springs;
 vector<glm::vec3> X;
 vector<glm::vec3> V;
 vector<glm::vec3> F;
-
-vector<glm::vec3> sumF; //for RK4
-vector<glm::vec3> sumV;
  
 
 //for texture mapped lit cloth
@@ -294,10 +291,7 @@ void InitGL() {
 	 
 	V.resize(total_points);
 	F.resize(total_points);
-
-	//for RK4
-	sumF.resize(total_points);
-	sumV.resize(total_points);
+	 
 
 	//fill in X
 	for( j=0;j<v;j++) {
@@ -481,9 +475,7 @@ void OnShutdown() {
 	V.clear();
 	F.clear();
 	vertices.clear(); 
-
-	sumF.clear();
-	sumV.clear();
+	 
 	indices.clear();
 	springs.clear();
 	glDeleteTextures(1, &textureID);
@@ -538,72 +530,65 @@ void IntegrateEuler(float deltaTime) {
 		}
 	}
 }
+// Midpoint (RK2): evaluate forces at the half-step state, then take the
+// full step from the ORIGINAL state using the midpoint derivatives.
 void IntegrateMidpointEuler(float deltaTime) {
-	float halfDeltaT = deltaTime/2.0f;
-	float deltaTimeMass = halfDeltaT/ mass;
-	size_t i=0;
-	for( i=0;i<total_points;i++) {
-		glm::vec3 oldV = V[i];
-		V[i] += (F[i]*deltaTimeMass);
-		X[i] += deltaTime*oldV;
 
+	float halfDeltaT = deltaTime / 2.0f;
+	float deltaTimeMass = halfDeltaT / mass;
+
+	size_t i = 0;
+	vector<glm::vec3> X0 = X, V0 = V;
+
+	for (i = 0; i < total_points; i++) {
+		X[i] = X0[i] + halfDeltaT * V0[i];
+		V[i] = V0[i] + F[i] * deltaTimeMass;
 	}
 
 	ComputeForces();
 
-	deltaTimeMass = deltaTime/ mass;
-	for(i=0;i<total_points;i++) {
-		glm::vec3 oldV = V[i];
-		V[i] += (F[i]*deltaTimeMass);
-		X[i]  += deltaTime*oldV;
+	deltaTimeMass = deltaTime / mass;
+	for (i = 0; i < total_points; i++) {
+		glm::vec3 vMid = V[i];
+		V[i] = V0[i] + F[i] * (deltaTime / mass);
+		X[i] = X0[i] + deltaTime * vMid;
 
-		if(X[i].y <0) {
+		if (X[i].y < 0) {
 			X[i].y = 0;
 		}
 	}
 }
 
+// Classic 4th-order Runge-Kutta. Each stage moves the state to its
+// evaluation point, recomputes forces there, and the stages are combined
+// with weights 1/6, 1/3, 1/3, 1/6.
 void IntegrateRK4(float deltaTime) {
-	float halfDeltaT  = deltaTime/2.0f;
-	float thirdDeltaT = 1/3.0f;
-	float sixthDeltaT = 1/6.0f;
-	float halfDeltaTimeMass = halfDeltaT/ mass;
-	float deltaTimeMass = deltaTime/ mass;
-	size_t i=0;
 
-	memset(&sumF[0],0,sumF.size()*sizeof(glm::vec3));
-	memset(&sumV[0],0,sumV.size()*sizeof(glm::vec3));
+	size_t i = 0;
 
-	for(i=0;i<total_points;i++) {
-		sumF[i] = (F[i]*halfDeltaTimeMass) * sixthDeltaT;
-		sumV[i] = halfDeltaT*V[i]  * sixthDeltaT;
+	vector<glm::vec3> X0 = X, V0 = V;
+	vector<glm::vec3> kx[4], kv[4];
+	const float c[3] = { 0.5f, 0.5f, 1.0f };
+
+
+	for (int s = 0; s < 4; s++) {
+		if (s > 0) {
+			for (i = 0; i < total_points; i++) {
+				X[i] = X0[i] + (c[s - 1] * deltaTime) * kx[s - 1][i];
+				V[i] = V0[i] + (c[s - 1] * deltaTime) * kv[s - 1][i];
+			}
+			ComputeForces();
+		}
+		kx[s] = V;
+		kv[s].resize(total_points);
+		for (i = 0; i < total_points; i++)
+			kv[s][i] = F[i] / mass;
 	}
 
-	ComputeForces();
-
-	for(i=0;i<total_points;i++) {
-		sumF[i] = (F[i]*halfDeltaTimeMass) * thirdDeltaT;
-		sumV[i] = halfDeltaT*V[i]  * thirdDeltaT;
-	}
-
-	ComputeForces();
-
-	for(i=0;i<total_points;i++) {
-		sumF[i] = (F[i]*deltaTimeMass)   * thirdDeltaT;
-		sumV[i] = deltaTime*V[i] * thirdDeltaT;
-	}
-
-	ComputeForces();
-
-	for(i=0;i<total_points;i++) {
-		sumF[i] = (F[i]*deltaTimeMass) * sixthDeltaT;
-		sumV[i] = deltaTime*V[i] * sixthDeltaT;
-	}
-
-	for(i=0;i<total_points;i++) {
-		V[i] += sumF[i];
-		X[i]  += sumV[i];
-		if(X[i].y <0) {
+	for (i = 0; i < total_points; i++) {
+		X[i] = X0[i] + (deltaTime / 6.0f) * (kx[0][i] + 2.0f * kx[1][i] + 2.0f * kx[2][i] + kx[3][i]);
+		V[i] = V0[i] + (deltaTime / 6.0f) * (kv[0][i] + 2.0f * kv[1][i] + 2.0f * kv[2][i] + kv[3][i]);
+		if (X[i].y < 0) {
 			X[i].y = 0;
 		}
 	}
