@@ -597,6 +597,7 @@ void RenderGPU() {
 			glDrawArrays(GL_POINTS,0, total_points);
 			glUniform1i(renderShader("selected_index"), -1);
 		glDisableClientState(GL_VERTEX_ARRAY);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
 	renderShader.UnUse();
  
 }

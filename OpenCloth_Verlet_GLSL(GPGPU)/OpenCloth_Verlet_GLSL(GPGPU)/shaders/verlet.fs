@@ -117,9 +117,7 @@ void main() {
 	   acc = vec3(0);	//prevent the explosion due to divide by zero
 	else
 	   acc = force/mymass;
-
-	if(x_i.y<0)
-	   x_i.y=0;
+	
 	   
 	// verlet integration
 	vec3 tmp = x_i;
@@ -131,26 +129,17 @@ void main() {
 	vec3 delta0 = x0.xyz-ellipsoid.xyz;
 	float dist2 = dot(delta0, delta0);
 	if(dist2<1) {  
-		delta0 = (ellipsoid.w - dist2) * delta0 / dist2;
+		float dist = sqrt(dist2);
+		delta0 = (ellipsoid.w - dist) * delta0 / dist2;
 		// Transform the delta back to original space
-		vec3 delta;
-		vec3 transformInv = vec3(ellipsoid_xform[0].x, ellipsoid_xform[1].x, ellipsoid_xform[2].x);
-		transformInv /= dot(transformInv, transformInv);
-
-		delta.x = dot(delta0, transformInv);
-		transformInv = vec3(ellipsoid_xform[0].y, ellipsoid_xform[1].y, ellipsoid_xform[2].y);
-		transformInv /= dot(transformInv, transformInv);
-
-		delta.y = dot(delta0, transformInv);
-		transformInv = vec3(ellipsoid_xform[0].z, ellipsoid_xform[1].z, ellipsoid_xform[2].z);
-		transformInv /= dot(transformInv, transformInv);
-
-		delta.z = dot(delta0, transformInv); 
+		vec3 delta = (ellipsoid_xform * vec4(delta0, 0.0)).xyz;
 		x_i +=  delta ; 
 		x_last = x_i; //this is added so that the net velocity is zero in the next iteration
 					  //removing this will cause points to continuously popup at the collision
 	}
 
+	if(x_i.y<0)
+	   x_i.y=0;
 		
 	// fragment outputs
 	gl_FragData[0] = vec4(x_i,1.0);
