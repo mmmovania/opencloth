@@ -797,26 +797,37 @@ void IntegrateImplicit(float deltaTime) {
 	}
 }
 
-void ApplyProvotDynamicInverse() {
+// Provot's strain limiting: if a spring is stretched beyond the allowed
+// length, move its end points back together (a position correction) and
+// change their velocities by the same amount per unit time so that the
+// velocity stays consistent with the corrected positions.
+void ApplyProvotDynamicInverse(float dt) {
 
-	for(size_t i=0;i<springs.size();i++) {
+	for (size_t i = 0; i < springs.size(); i++) {
 		//check the current lengths of all springs
 		glm::vec3 p1 = X[springs[i].p1];
 		glm::vec3 p2 = X[springs[i].p2];
-		glm::vec3 deltaP = p1-p2;
+		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
-		if(dist>(springs[i].rest_length*1.01f)) {
-			dist -= (springs[i].rest_length*1.01f);
+		float maxLength = springs[i].rest_length;
+		if (dist > maxLength) {
+			dist -= maxLength;
 			dist /= 2.0f;
 			deltaP = glm::normalize(deltaP);
 			deltaP *= dist;
-			if(springs[i].p1==0 || springs[i].p1 ==numX) {
-				V[springs[i].p2] += deltaP;
-			} else if(springs[i].p2==0 || springs[i].p2 ==numX) {
-			 	V[springs[i].p1] -= deltaP;
-			} else {
-				V[springs[i].p1] -= deltaP;
-				V[springs[i].p2] += deltaP;
+			if (springs[i].p1 == 0 || springs[i].p1 == numX) {
+				X[springs[i].p2] += 2.0f * deltaP;
+				V[springs[i].p2] += 2.0f * deltaP / dt;
+			}
+			else if (springs[i].p2 == 0 || springs[i].p2 == numX) {
+				X[springs[i].p1] -= 2.0f * deltaP;
+				V[springs[i].p1] -= 2.0f * deltaP / dt;
+			}
+			else {
+				X[springs[i].p1] -= deltaP;
+				V[springs[i].p1] -= deltaP / dt;
+				X[springs[i].p2] += deltaP;
+				V[springs[i].p2] += deltaP / dt;
 			}
 		}
 	}
@@ -865,7 +876,7 @@ void StepPhysics(float dt ) {
 
 		IntegrateImplicit(dt);
 		EllipsoidCollision();
-	ApplyProvotDynamicInverse();
+	ApplyProvotDynamicInverse(dt);
 
 }
 
