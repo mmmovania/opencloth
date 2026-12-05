@@ -88,32 +88,6 @@ float radius = 1;					 //object space radius of ellipsoid
 
 void StepPhysics(float dt);
 
-void SolveConjugateGradient2(glm::mat2 A, glm::vec2& x, glm::vec2 b) {
-	float i =0;
-	glm::vec2 r = b - A*x;
-	glm::vec2 d = r;
-	glm::vec2 q = glm::vec2(0);
-	float alpha_new = 0;
-	float alpha = 0;
-	float beta  = 0;
-	float delta_old = 0;
-	float delta_new = glm::dot(r,r);
-	float delta0    = delta_new;
-	while(i<i_max && delta_new> EPS2) {
-		q = A*d;
-		alpha = delta_new/glm::dot(d,q);
-		x = x + alpha*d;
-		r = r - alpha*q;
-		delta_old = delta_new;
-		delta_new = glm::dot(r,r);
-		beta = delta_new/delta_old;
-		d = r + beta*d;
-		i++;
-	}
-}
-
-
-
 template<class T>
 class LargeVector {
 private:
@@ -222,56 +196,7 @@ float dot(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb ) {
 		sum += glm::dot(Va.v[i],Vb.v[i]);
 	}
 	return sum;
-}
-
-void SolveConjugateGradient(LargeVector<glm::mat3> A, LargeVector<glm::vec3>& x, LargeVector<glm::vec3> b) {
-	float i =0;
-	LargeVector<glm::vec3> r = b - A*x;
-	LargeVector<glm::vec3> d = r;
-	LargeVector<glm::vec3> q;
-	float alpha_new = 0;
-	float alpha = 0;
-	float beta  = 0;
-	float delta_old = 0;
-	float delta_new = dot(r,r);
-	float delta0    = delta_new;
-	while(i<i_max && delta_new> EPS2) {
-		q = A*d;
-		alpha = delta_new/dot(d,q);
-		x = x + alpha*d;
-		r = r - alpha*q;
-		delta_old = delta_new;
-		delta_new = dot(r,r);
-		beta = delta_new/delta_old;
-		d = r + beta*d;
-		i++;
-	}
-}
-
-
-void SolveConjugateGradient(glm::mat3 A, glm::vec3& x, glm::vec3 b) {
-	float i =0;
-	glm::vec3 r = b - A*x;
-	glm::vec3 d = r;
-	glm::vec3 q = glm::vec3(0);
-	float alpha_new = 0;
-	float alpha = 0;
-	float beta  = 0;
-	float delta_old = 0;
-	float delta_new = glm::dot(r,r);
-	float delta0    = delta_new;
-	while(i<i_max && delta_new> EPS2) {
-		q = A*d;
-		alpha = delta_new/glm::dot(d,q);
-		x = x + alpha*d;
-		r = r - alpha*q;
-		delta_old = delta_new;
-		delta_new = glm::dot(r,r);
-		beta = delta_new/delta_old;
-		d = r + beta*d;
-		i++;
-	}
-}
+} 
 
 vector<GLushort> indices;
 vector<Spring> springs;
@@ -283,12 +208,10 @@ LargeVector<glm::vec3> F;
 LargeVector<glm::mat3> df_dx; //  df/dp
 LargeVector<glm::vec3> dc_dp; //  df/dp
 
-vector<glm::vec3> deltaP2;
-LargeVector<glm::vec3> V_new;
-LargeVector<glm::mat3> M; //the mass matrix
+vector<glm::vec3> deltaP2; 
+
 glm::mat3 I=glm::mat3(1);//identity matrix
 
-LargeVector<glm::mat3> K; //stiffness matrix
 
 vector<float> C; //for implicit integration
 vector<float> C_Dot; //for implicit integration
@@ -307,9 +230,9 @@ int spring_count=0;
 
 
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 0.75f,KdStruct = -0.25f;
-float	KsShear = 0.75f,KdShear = -0.25f;
-float	KsBend = 0.95f,KdBend = -0.25f;
+float	KsStruct = 500.75f,KdStruct = -0.25f;
+float	KsShear = 500.75f,KdShear = -0.25f;
+float	KsBend = 600.95f,KdBend = -0.25f;
 glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);
 float mass = 0.5f;
 
@@ -454,10 +377,7 @@ void InitGL() {
 	X.resize(total_points);
 	V.resize(total_points);
 	F.resize(total_points);
-
-	V_new.resize(total_points);
-
-
+	 
 	//fill in positions
 	for( j=0;j<=numY;j++) {
 		for( i=0;i<=numX;i++) {
@@ -527,15 +447,7 @@ void InitGL() {
 			AddSpring((l2 * u) + l1,((l2 + 2) * u) + l1,KsBend,KdBend,BEND_SPRING);
 		}
 		AddSpring(((v - 3) * u) + l1,((v - 1) * u) + l1,KsBend,KdBend,BEND_SPRING);
-	}
-
-	int total_springs = springs.size();
-
-	M.resize(total_springs);
-
-	M = mass*M;
-
-	K.resize(total_springs);
+	} 
 
 	//create a basic ellipsoid object
 	ellipsoid = glm::translate(glm::mat4(1),glm::vec3(0,2,0));
@@ -634,9 +546,7 @@ void OnRender() {
 
 void OnShutdown() {
 	X.clear();
-	V.clear();
-	V_new.clear();
-	M.clear();	 
+	V.clear();  
 	F.clear();
 	springs.clear();
 	indices.clear();
@@ -650,9 +560,7 @@ void ComputeForces() {
 
 		//add gravity force
 		if(i!=0 && i!=( numX)	)
-			F[i] += gravity ;
-
-		//F[i] += DEFAULT_DAMPING*V[i];
+			F[i] += gravity ; 
 	}
 
 	for(i=0;i<springs.size();i++) {
@@ -662,13 +570,7 @@ void ComputeForces() {
 		glm::vec3 v2 = V[springs[i].p2];
 		glm::vec3 deltaP = p1-p2;
 		glm::vec3 deltaV = v1-v2;
-		float dist = glm::length(deltaP);
-
-
-		//fill in the Jacobian matrix
-		float dist2 = dist*dist;
-		float lo_l  = springs[i].rest_length/dist;
-		K[i] = springs[i].Ks* (-I + (lo_l * (I - glm::outerProduct(deltaP, deltaP)/dist2) ) );
+		float dist = glm::length(deltaP); 
 	
 		float leftTerm = -springs[i].Ks * (dist-springs[i].rest_length);
 		float rightTerm = springs[i].Kd * (glm::dot(deltaV, deltaP)/dist);
@@ -680,24 +582,108 @@ void ComputeForces() {
 			F[springs[i].p2] -= springForce;
 	}
 }
- 
+
+// Implicit (backward) Euler, velocity form, linearised once per step:
+//   (M - h*D - h^2*K) v_new = M*v + h*f - h*D*v
+// K = df/dx and D = df/dv. Every spring (a,b) contributes a 3x3 block J that is
+// added to the diagonal blocks (a,a) and (b,b) and subtracted from the
+// off-diagonal blocks (a,b) and (b,a), so A is a sparse block matrix with one
+// row per PARTICLE (not per spring). A is applied matrix-free in MultiplyA.
+vector<glm::mat3> Kx_s, Kv_s;	//per spring: df_a/dx_a and df_a/dv_a
+vector<glm::mat3> A_diag;		//per particle: diagonal 3x3 blocks of A
+vector<glm::vec3> cg_b, cg_r, cg_d, cg_q, cg_x;
+const int cg_max_iterations = 50;
+
+inline bool IsFixedPoint(size_t i) { return i == 0 || i == (size_t)numX; }
+
+inline float Dot(const vector<glm::vec3>& a, const vector<glm::vec3>& b) {
+	float sum = 0;
+	for (size_t i = 0; i < a.size(); i++) sum += glm::dot(a[i], b[i]);
+	return sum;
+}
+
+// y = A*x, with the rows (and so the motion) of the fixed points filtered out
+void MultiplyA(float h, const vector<glm::vec3>& x, vector<glm::vec3>& y) {
+	for (size_t i = 0; i < total_points; i++)
+		y[i] = A_diag[i] * x[i];
+	for (size_t s = 0; s < springs.size(); s++) {
+		int a = springs[s].p1, b = springs[s].p2;
+		glm::mat3 off = h * Kv_s[s] + h * h * Kx_s[s];	//block (a,b) = block (b,a) of A
+		y[a] += off * x[b];
+		y[b] += off * x[a];
+	}
+	for (size_t i = 0; i < total_points; i++)
+		if (IsFixedPoint(i)) y[i] = glm::vec3(0);
+}
+
 void IntegrateImplicit(float deltaTime) {
-	float deltaT2 = deltaTime*deltaTime;
-	 
+	const float h = deltaTime;
+	const size_t n = total_points;
+	const size_t ns = springs.size();
+	Kx_s.resize(ns); Kv_s.resize(ns);
+	A_diag.assign(n, glm::mat3(1.0f) * mass);
+	cg_b.resize(n); cg_r.resize(n); cg_d.resize(n); cg_q.resize(n); cg_x.resize(n);
 
-	LargeVector<glm::mat3> A = M - deltaT2* K;
-	LargeVector<glm::vec3> b = M*V + deltaTime*F;
+	//per-spring Jacobians
+	for (size_t s = 0; s < ns; s++) {
+		glm::vec3 d = X[springs[s].p1] - X[springs[s].p2];
+		float l = glm::length(d);
+		if (l < 1e-6f) { Kx_s[s] = glm::mat3(0.0f); Kv_s[s] = glm::mat3(0.0f); continue; }
+		glm::vec3 nrm = d / l;
+		glm::mat3 nnT = glm::outerProduct(nrm, nrm);
+		float t = 1.0f - springs[s].rest_length / l;
+		if (t < 0.0f) t = 0.0f;	//drop this term under compression so A stays positive definite
+		Kx_s[s] = -springs[s].Ks * (nnT + t * (I - nnT));
+		Kv_s[s] = springs[s].Kd * nnT;	//Kd is negative in this code, so this damps
+	}
 
-	SolveConjugateGradient(A, V_new, b);
+	//assemble the diagonal of A and the right hand side b = M*v + h*f - h*D*v
+	for (size_t i = 0; i < n; i++)
+		cg_b[i] = mass * V[i] + h * F[i];
+	for (size_t s = 0; s < ns; s++) {
+		int a = springs[s].p1, b = springs[s].p2;
+		glm::mat3 blk = h * Kv_s[s] + h * h * Kx_s[s];
+		A_diag[a] -= blk;
+		A_diag[b] -= blk;
+		glm::vec3 Dv = Kv_s[s] * (V[a] - V[b]);
+		cg_b[a] -= h * Dv;
+		cg_b[b] += h * Dv;
+	}
+	for (size_t i = 0; i < n; i++)
+		if (IsFixedPoint(i)) cg_b[i] = glm::vec3(0);
 
-	for(size_t i=0;i<total_points;i++) {
-		X[i] +=  deltaTime*V_new[i];
-		if(X[i].y <0) {
+	//conjugate gradient, starting from the current velocity
+	for (size_t i = 0; i < n; i++)
+		cg_x[i] = IsFixedPoint(i) ? glm::vec3(0) : V[i];
+	MultiplyA(h, cg_x, cg_q);
+	for (size_t i = 0; i < n; i++) {
+		cg_r[i] = cg_b[i] - cg_q[i];
+		cg_d[i] = cg_r[i]; 
+	}
+	float delta_new = Dot(cg_r, cg_r);
+	const float delta0 = Dot(cg_b, cg_b);
+	for (int it = 0; it < cg_max_iterations && delta_new > EPS2 * delta0; it++) {
+		MultiplyA(h, cg_d, cg_q);
+		float alpha = delta_new / Dot(cg_d, cg_q);
+		for (size_t i = 0; i < n; i++) { 
+			cg_x[i] += alpha * cg_d[i]; cg_r[i] -= alpha * cg_q[i]; }
+		float delta_old = delta_new;
+		delta_new = Dot(cg_r, cg_r);
+		float beta = delta_new / delta_old;
+		for (size_t i = 0; i < n; i++) 
+			cg_d[i] = cg_r[i] + beta * cg_d[i];
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		V[i] = cg_x[i];
+		X[i] += h * V[i];
+		if (X[i].y < 0) {
 			X[i].y = 0;
 		}
-		V[i] = V_new[i];
 	}
 }
+
+ 
 
 // Provot's strain limiting: if a spring is stretched beyond the allowed
 // length, move its end points back together (a position correction) and
