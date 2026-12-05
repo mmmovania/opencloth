@@ -29,9 +29,8 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Explicit Euler integration
   * Explicit Euler integration with texture mapping and lighting
   * Explicit Euler integration with wind
-  * Implicit Explicit (IMEX) method
-  * Implicit integration (Baraff & Witkin's model)
-  * Implicit Euler integration
+  * Implicit Explicit (IMEX) method 
+  * Implicit Euler integration (Baraff & Witkin's model)
   * Meshless FEM
   * Position based dynamics
   * Semi-Implicit integration (Symplectic Euler)

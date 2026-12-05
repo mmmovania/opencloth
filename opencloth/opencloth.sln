@@ -1,6 +1,8 @@
 ﻿
-Microsoft Visual Studio Solution File, Format Version 11.00
-# Visual C++ Express 2010
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.37903.5
+MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_CoRotated_Linear_FEM", "..\OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM.vcxproj", "{EF8F5CED-A836-4F48-9D3A-DCA351F6B04A}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler", "..\OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler.vcxproj", "{98451911-9FB5-477E-ABE5-686EAACF06AA}"
@@ -10,8 +12,6 @@ EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_Wind", "..\OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind.vcxproj", "{1FCFCCE4-35B0-42C0-B08B-EB1338CDFD00}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_IMEX", "..\OpenCloth_IMEX\OpenCloth_IMEX\OpenCloth_IMEX.vcxproj", "{D7F42E70-A420-4922-83EF-73B79B65A734}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Implicit", "..\OpenCloth_Implicit\OpenCloth_Implicit\OpenCloth_Implicit.vcxproj", "{5C35332F-647B-4A8B-943F-938FA2E0A478}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler", "..\OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler.vcxproj", "{F20A34F9-DB67-465D-A156-81890F02A07C}"
 EndProject
@@ -51,10 +51,6 @@ Global
 		{D7F42E70-A420-4922-83EF-73B79B65A734}.Debug|Win32.Build.0 = Debug|Win32
 		{D7F42E70-A420-4922-83EF-73B79B65A734}.Release|Win32.ActiveCfg = Release|Win32
 		{D7F42E70-A420-4922-83EF-73B79B65A734}.Release|Win32.Build.0 = Release|Win32
-		{5C35332F-647B-4A8B-943F-938FA2E0A478}.Debug|Win32.ActiveCfg = Debug|Win32
-		{5C35332F-647B-4A8B-943F-938FA2E0A478}.Debug|Win32.Build.0 = Debug|Win32
-		{5C35332F-647B-4A8B-943F-938FA2E0A478}.Release|Win32.ActiveCfg = Release|Win32
-		{5C35332F-647B-4A8B-943F-938FA2E0A478}.Release|Win32.Build.0 = Release|Win32
 		{F20A34F9-DB67-465D-A156-81890F02A07C}.Debug|Win32.ActiveCfg = Debug|Win32
 		{F20A34F9-DB67-465D-A156-81890F02A07C}.Debug|Win32.Build.0 = Debug|Win32
 		{F20A34F9-DB67-465D-A156-81890F02A07C}.Release|Win32.ActiveCfg = Release|Win32
@@ -82,5 +78,8 @@ Global
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {53E76F66-52BA-4FA1-B2D5-2BD82360FB16}
 	EndGlobalSection
 EndGlobal
