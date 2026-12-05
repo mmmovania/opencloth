@@ -706,7 +706,7 @@ void UpdateBendingConstraint(int index) {
 
 #ifdef USE_TRIANGLE_BENDING_CONSTRAINT
 	//Using the paper suggested by DevO
-	//http://image.diku.dk/kenny/download/kelager.niebe.ea10.pdf
+	//https://www.researchgate.net/publication/221622667_A_Triangle_Bending_Constraint_Model_for_Position-Based_Dynamics
  
 	//global_k is a percentage of the global dampening constant 
 	float global_k = 0;// global_dampening * 0.01f;
