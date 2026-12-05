@@ -104,12 +104,12 @@ int state =1 ;
 float dist=-23;
 const int GRID_SIZE=10;
 
-const size_t solver_iterations = 2; //number of solver iterations per step. PBD  
+const size_t solver_iterations = 10; //number of solver iterations per step. PBD  
 
 float kBend = 0.5f; 
-float kStretch = 0.25f; 
+float kStretch = 1.0f; 
 float kDamp = 0.00125f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);  
+glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);  
 
 float mass = 1.f/( total_points);
  
@@ -168,7 +168,7 @@ void AddBendingConstraint(int pa, int pb, int pc, float k) {
 	c.p3=pc; 
 	
 	c.w = W[pa] + W[pb] + 2*W[pc]; 
-	glm::vec3 center = 0.3333f * (X[pa] + X[pb] + X[pc]);
+	glm::vec3 center = (X[pa] + X[pb] + X[pc]) / 3.0f;
  	c.rest_length = glm::length(X[pc]-center);
 	c.k = k;
 	c.k_prime = 1.0f-pow((1.0f-c.k), 1.0f/solver_iterations);  //1.0f-pow((1.0f-c.k), 1.0f/ns);
@@ -185,8 +185,8 @@ void AddBendingConstraint(int pa, int pb, int pc,int pd, float k) {
 	c.p4=pd; 
 	c.w1 = W[pa] + W[pb] + 2*W[pc];
 	c.w2 = W[pa] + W[pb] + 2*W[pd]; 
-	glm::vec3 center1 = 0.3333f * (X[pa] + X[pb] + X[pc]);
-	glm::vec3 center2 = 0.3333f * (X[pa] + X[pb] + X[pd]);
+	glm::vec3 center1 = (X[pa] + X[pb] + X[pc]) / 3.0f;
+	glm::vec3 center2 = (X[pa] + X[pb] + X[pd]) / 3.0f;
  	c.rest_length1 = glm::length(X[pc]-center1);
 	c.rest_length2 = glm::length(X[pd]-center2);
 	c.k = k;
@@ -422,13 +422,13 @@ void InitGL() {
 	//add vertical constraints
 	for(int i=0;i<=numX;i++) {
 		for(int j=0;j<numY-1 ;j++) {
-			AddBendingConstraint(getIndex(i,j), getIndex(i,(j+1)), getIndex(i,j+2), kBend);
+			AddBendingConstraint(getIndex(i,j), getIndex(i,(j+2)), getIndex(i,j+1), kBend);
 		}
 	}
 	//add horizontal constraints
 	for(int i=0;i<numX-1;i++) {
 		for(int j=0;j<=numY;j++) {	   
-			AddBendingConstraint(getIndex(i,j), getIndex(i+1,j), getIndex(i+2,j), kBend);
+			AddBendingConstraint(getIndex(i,j), getIndex(i+2,j), getIndex(i+1,j), kBend);
 		}
 	}
 
@@ -619,7 +619,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 	for(i=0;i<total_points;i++) {
 
 		V[i] *= global_dampening; //global velocity dampening !!!		
-		V[i] = V[i] + (F[i]*deltaTime)*W[i]; 	 					
+		V[i] = V[i] + F[i]*deltaTime; 	 					
 		
 		//calculate the center of mass's position 
 		//and velocity for damping calc
@@ -630,7 +630,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 	Xcm /= sumM; 
 	Vcm /= sumM; 
 
-	glm::mat3 I = glm::mat3(1);
+	glm::mat3 I = glm::mat3(0);
 	glm::vec3 L = glm::vec3(0);
 	glm::vec3 w = glm::vec3(0);//angular velocity
 	
@@ -709,10 +709,11 @@ void UpdateBendingConstraint(int index) {
 	//http://image.diku.dk/kenny/download/kelager.niebe.ea10.pdf
  
 	//global_k is a percentage of the global dampening constant 
-	float global_k = global_dampening*0.01f; 
-	glm::vec3 center = 0.3333f * (tmp_X[c.p1] + tmp_X[c.p2] + tmp_X[c.p3]);
+	float global_k = 0;// global_dampening * 0.01f;
+	glm::vec3 center = (tmp_X[c.p1] + tmp_X[c.p2] + tmp_X[c.p3]) / 3.0f;
 	glm::vec3 dir_center = tmp_X[c.p3]-center;
 	float dist_center = glm::length(dir_center);
+	if (dist_center < EPSILON) return;
 
 	float diff = 1.0f - ((global_k + c.rest_length) / dist_center);
 	glm::vec3 dir_force = dir_center * diff;
@@ -755,7 +756,7 @@ void UpdateBendingConstraint(int index) {
 	n2 = glm::normalize(p2p4); 
 
  	d	= glm::dot(n1,n2);
-	phi = acos(d);
+	
 
 	//try to catch invalid values that will return NaN.
 	// sqrt(1 - (1.0001*1.0001)) = NaN 
@@ -765,23 +766,25 @@ void UpdateBendingConstraint(int index) {
 	else if(d>1.0) 
 		d=1.0; //d = clamp(d,-1.0,1.0);
 	
+	phi = acos(d);
+
 	//in both case sqrt(1-d*d) will be zero and nothing will be done.
 	//0?case, the triangles are facing in the opposite direction, folded together.
 	if(d == -1.0){ 
-	   phi = PI;  //acos(-1.0) == PI
-       if(phi == phi0[index]) 
-		   return; //nothing to do 
+		phi = PI;  //acos(-1.0) == PI
+		if(phi == phi0[index]) 
+			return; //nothing to do 
 
-      //in this case one just need to push 
-	  //vertices 1 and 2 in n1 and n2 directions, 
-	  //so the constrain will do the work in second iterations.
-	  if(c.p1!=0 && c.p1!=numX)
-		tmp_X[c.p3] += n1/100.0f;
+		//in this case one just need to push 
+		//vertices 1 and 2 in n1 and n2 directions, 
+		//so the constrain will do the work in second iterations.
+		if (W[c.p3] > 0.0)
+			tmp_X[c.p3] += n1/100.0f;
 
-	  if(c.p2!=0 && c.p2!=numX)
-		tmp_X[c.p4] += n2/100.0f;
+		if (W[c.p4] > 0.0)
+			tmp_X[c.p4] += n2/100.0f;
 
-	  return;
+		return;
 	}
 	if(d == 1.0){ //180?case, the triangles are planar
 		phi = 0.0;  //acos(1.0) == 0.0
@@ -822,16 +825,16 @@ void UpdateBendingConstraint(int index) {
 	glm::vec3 dP4 = -( (W[c.p4] * i_d) /sum)*q4;
 	
 	if(W[c.p1] > 0.0) {
-		tmp_X[c.p1] += dP1*c.k;
+		tmp_X[c.p1] += dP1*c.k_prime;
 	}
 	if(W[c.p2] > 0.0) {
-		tmp_X[c.p2] += dP2*c.k;
+		tmp_X[c.p2] += dP2*c.k_prime;
 	}
 	if(W[c.p3] > 0.0) {
-		tmp_X[c.p3] += dP3*c.k;
+		tmp_X[c.p3] += dP3*c.k_prime;
 	}	
 	if(W[c.p4] > 0.0) {
-		tmp_X[c.p4] += dP4*c.k;
+		tmp_X[c.p4] += dP4*c.k_prime;
 	}  
 #endif
 }
