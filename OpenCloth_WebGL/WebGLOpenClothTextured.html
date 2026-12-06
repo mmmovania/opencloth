@@ -184,7 +184,12 @@
 	        geometry.computeVertexNormals();
 			//geometry.computeCentroids();
 
-			mesh = new THREE.Mesh( geometry,new THREE.MeshPhongMaterial( { map: new THREE.TextureLoader().load( "opencloth.png" ) } )); //new THREE.MeshNormalMaterial() );
+            //request the image with CORS: raw.githack.com redirects images to raw.githubusercontent.com,
+            //and WebGL refuses images from another site unless they were loaded this way
+            var textureLoader = new THREE.TextureLoader();
+            textureLoader.setCrossOrigin("anonymous");
+			mesh = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial({ map: textureLoader.load("opencloth.png") }));
+
 			mesh.doubleSided = true;
 			mesh.geometry.dynamic = true; //for WebGL renderer
 
