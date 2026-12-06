@@ -27,6 +27,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_GLSL(GPGPU
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU", "..\OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU\OpenCloth_Verlet_CUDA\OpenCloth_Verlet_CUDA.vcxproj", "{B34329AC-86CE-4648-9138-AD1A1C56ACB9}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision", "..\OpenCloth_PBD_SelfCollision\OpenCloth_PBD_SelfCollision\OpenCloth_PBD_SelfCollision.vcxproj", "{8CF3D2DD-8338-4A39-A150-32B0BE25B564}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -131,6 +133,14 @@ Global
 		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Debug|x64.Build.0 = Debug|x64
 		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Release|x64.ActiveCfg = Release|x64
 		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Release|x64.Build.0 = Release|x64
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Debug|Win32.ActiveCfg = Debug|Win32
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Debug|Win32.Build.0 = Debug|Win32
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|Win32.ActiveCfg = Release|Win32
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|Win32.Build.0 = Release|Win32
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Debug|x64.ActiveCfg = Debug|x64
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Debug|x64.Build.0 = Debug|x64
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|x64.ActiveCfg = Release|x64
+		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
