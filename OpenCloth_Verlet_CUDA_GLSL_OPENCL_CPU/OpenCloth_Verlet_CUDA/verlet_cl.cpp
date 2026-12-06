@@ -1,5 +1,5 @@
 //OpenCL variables
-#include <oclUtils.h>
+#include "ocl_compat.h"	//replaces the legacy oclUtils.h
 cl_platform_id cpPlatform;
 cl_context cxGPUContext;
 cl_command_queue cqCommandQueue;

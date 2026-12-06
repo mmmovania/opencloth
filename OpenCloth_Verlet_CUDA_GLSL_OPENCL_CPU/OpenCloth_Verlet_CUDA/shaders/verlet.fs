@@ -114,13 +114,14 @@ void main() {
 	else
 	   acc = force/mymass;
 
-	if(x_i.y<0)
-	   x_i.y=0;
-	   
 	// verlet integration
 	vec3 tmp = x_i;
 	x_i = x_i * 2.0 - x_last + acc * dt * dt;
 	x_last = tmp;
+
+	//ground plane, after integration
+	if(x_i.y<0)
+	   x_i.y=0;
 		
 	// fragment outputs
 	gl_FragData[0] = vec4(x_i,1.0);

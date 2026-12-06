@@ -1,4 +1,4 @@
-#include <cutil_math.h>
+#include "cuda_compat.h"	//replaces the legacy cutil_math.h
 #include <math_constants.h>
 
 //#define USE_SMEM
@@ -61,6 +61,7 @@ __device__ int2 getNextNeighbor(int n, float& ks, float& kd) {
 	if (n == 9) return make_int2( 0, -2);
 	if (n ==10) return make_int2(-2, 0);
 	if (n ==11) return make_int2( 0, 2);
+	return make_int2(0, 0);	//not reached (n < 12)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -72,7 +73,9 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 {
     uint index = blockIdx.x * blockDim.x + threadIdx.x;
 	
-	if (index >= texsize.x * texsize.y)	// CUDA  (OpenCL: texsizeX * texsizeY)
+	//the grid is rounded up to whole blocks, so the extra threads
+	//must not read or write past the end of the buffers
+	if (index >= (uint)(texsize.x * texsize.y))
 		return;
 
 	int ix = index % texsize.x; 
@@ -127,7 +130,7 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	const float3 gravity=make_float3(0.0f,-0.00981f,0.0f); 
 	float3 force = gravity*mass + vel*damp;
 	  
-	if (index==0 || index== (texsize.x - 1.0))
+	if (index==0 || index== (uint)(texsize.x - 1))
 		 mass = 0.0;
 	
 
@@ -185,13 +188,13 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 		acc = force / mass;
 
 	
-	if(pos.y<0)
-	   pos.y=0;
-
 	// verlet
 	float3 tmp = pos; 
 	pos = pos * 2 - pos_old + acc * dt * dt;
 	pos_old = tmp;
+	//ground plane, after integration
+	if(pos.y<0)
+	   pos.y=0;
 
 #ifdef USE_SMEM
 	syncthreads();

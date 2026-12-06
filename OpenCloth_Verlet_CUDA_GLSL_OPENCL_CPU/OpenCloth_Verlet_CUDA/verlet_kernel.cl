@@ -58,6 +58,7 @@ int2 getNextNeighbor(int n, float* ks, float* kd) {
 	if (n == 9) return (int2)( 0, -2);
 	if (n ==10) return (int2)(-2, 0);
 	if (n ==11) return (int2)( 0, 2);
+	return (int2)(0, 0);	//not reached (n < 12)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -81,6 +82,10 @@ __kernel void verlet(__global float4 * pos_vbo,
 {
 	int2   texsize = (int2)(texsizeX, texsizeY);
 	int index = get_global_id(0);
+	//the global size is rounded up to a multiple of the work-group size,
+	//so the extra work-items must not read or write past the end of the buffers
+	if (index >= texsizeX * texsizeY)
+		return;
 	int ix = index % texsize.x; 
 	int iy = index / texsize.x; 
 
@@ -95,7 +100,7 @@ __kernel void verlet(__global float4 * pos_vbo,
 	
 	float3 force = gravity*mass + vel*damp;
 	  
-	if (index==0 || index== (texsize.x - 1.0))
+	if (index==0 || index== (texsize.x - 1))
 		 mass = 0.0;
 	
 	for (int k = 0; k < 12; k++)
@@ -138,13 +143,13 @@ __kernel void verlet(__global float4 * pos_vbo,
 		acc = force / mass;
 
 	
+	// verlet (xyz only: acc is a float3, and w is carried through unchanged)
+	float4 tmp = pos; 
+	pos.xyz = pos.xyz * 2.0f - pos_old.xyz + acc * dt * dt;
+	pos_old = tmp;
+	//ground plane, after integration
 	if(pos.y<0)
 	   pos.y=0;
-
-	// verlet
-	float4 tmp = pos; 
-	pos = pos * 2.0 - pos_old + acc * dt * dt;
-	pos_old = tmp;
  
 
 	pos_vbo[index] = pos;

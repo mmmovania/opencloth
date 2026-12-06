@@ -39,7 +39,7 @@
 #include <cassert>
 #include <omp.h>
 #include <cuda_runtime.h>
-#include <cutil_inline.h>
+#include "cuda_compat.h"	//replaces the legacy cutil_inline.h
 #include <cuda_gl_interop.h>
 
 using namespace std;
@@ -47,7 +47,6 @@ using namespace std;
 #pragma comment(lib, "glew32.lib")
 #pragma comment(lib, "cudart.lib")
 #pragma comment(lib, "opencl.lib")
-#pragma comment(lib, "oclUtils32D.lib")
 
 #define CHECK_GL_ERRORS assert(glGetError()==GL_NO_ERROR);
 
@@ -508,7 +507,7 @@ void InitGL() {
 	InitVBO();
 	InitClothVAO();
 
-	cutilSafeCall(cudaGLSetGLDevice( cutGetMaxGflopsDeviceId() ));	// use device with highest Gflops/s
+	cutilSafeCall(cudaSetDevice(0));	// cudaGLSetGLDevice/cutGetMaxGflopsDeviceId are gone; the first GPU is used
 
 	InitCUDA(total_points);
 	//register vbo

@@ -1,5 +1,4 @@
-#include <cutil_inline.h>
-#include <cutil_math.h>
+#include "cuda_compat.h"	//replaces the legacy cutil_inline.h and cutil_math.h
 
 #include <cassert>
 
@@ -93,7 +92,7 @@ void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const float & damp,
 	verlet<<< numBlocks, numThreads >>>(pos_vbo, X_in, X_last_in, X_out, X_last_out, texsize, step, damp, mass, dt, inv_cloth_size);
 
 	// stop the CPU until the kernel has been executed
-	cudaThreadSynchronize();
+	cudaDeviceSynchronize();
 
 	// check if kernel execution generated and error
 	cutilCheckMsg("Cuda kernel execution failed.");
