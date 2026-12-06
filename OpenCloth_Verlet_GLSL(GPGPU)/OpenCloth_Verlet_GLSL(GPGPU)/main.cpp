@@ -123,10 +123,17 @@ glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
 
 
-GLSLShader verletShader, renderShader;
+GLSLShader verletShader, renderShader, strainShader;
 GLuint fboID[2];
 GLuint attachID[4];
 int readID=0, writeID = 1;
+
+//GPU strain limiting: Jacobi passes after every Verlet pass. The summed
+//corrections are halved, because adding them at full strength overshoots
+//and the cloth explodes.
+const int   STRAIN_ITERATIONS = 2;
+const float STRAIN_RELAX = 0.5f;
+
 GLuint vboID;
 GLenum mrt[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
 
@@ -382,6 +389,20 @@ void InitGL() {
 		verletShader.AddUniform("ellipsoid");		glUniform4f(verletShader("ellipsoid"),center.x, center.y, center.z, radius);
 	verletShader.UnUse();
 
+	strainShader.LoadFromFile(GL_VERTEX_SHADER, "shaders/verlet.vs");	//same full screen pass vertex shader
+	strainShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/strain.fs");
+	strainShader.CreateAndLinkProgram();
+	strainShader.Use();
+		strainShader.AddUniform("X");				glUniform1i(strainShader("X"), 0);
+		strainShader.AddUniform("X_last");			glUniform1i(strainShader("X_last"), 1);
+		strainShader.AddUniform("texsize_x");		glUniform1f(strainShader("texsize_x"), float(texture_size_x));
+		strainShader.AddUniform("texsize_y");		glUniform1f(strainShader("texsize_y"), float(texture_size_y));
+		strainShader.AddUniform("inv_cloth_size");	glUniform2f(strainShader("inv_cloth_size"), float(sizeX) / numX, float(sizeY) / numY);
+		strainShader.AddUniform("step");			glUniform2f(strainShader("step"), 1.0f / (texture_size_x - 1.0f), 1.0f / (texture_size_y - 1.0f));
+		strainShader.AddUniform("relax");			glUniform1f(strainShader("relax"), STRAIN_RELAX);
+	strainShader.UnUse();
+	CHECK_GL_ERRORS
+
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	// get ticks per second
     QueryPerformanceFrequency(&frequency);
@@ -520,6 +541,27 @@ void DrawFullScreenQuad() {
 	glEnd();
 }
 
+//one full screen GPGPU pass: reads the textures of fboID[readID],
+//writes the textures of fboID[writeID], then swaps the two
+void GPGPUPass(GLSLShader& shader) {
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboID[writeID]);
+	glDrawBuffers(2, mrt);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
+	glClear(GL_COLOR_BUFFER_BIT);
+	
+	shader.Use();
+		DrawFullScreenQuad();
+	shader.UnUse();
+	
+	glActiveTexture(GL_TEXTURE0);
+
+	int tmp = readID;
+	readID = writeID;
+	writeID = tmp;
+}
 
 void RenderGPU(int numSteps) {
 	SetOrthographicProjection();
@@ -527,34 +569,20 @@ void RenderGPU(int numSteps) {
 	CHECK_GL_ERRORS
 	
 	glBeginQuery(GL_TIME_ELAPSED,t_query);
-	//one full screen pass per substep, SUBSTEPS passes per fixed time step
-	for(int i=0;i<numSteps*SUBSTEPS;i++) {
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboID[writeID]);	
-		glDrawBuffers(2, mrt);	
-		
-		CHECK_GL_ERRORS
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
-		
-		CHECK_GL_ERRORS
-		glActiveTexture(GL_TEXTURE1);
-		glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
-		
-		glClear(GL_COLOR_BUFFER_BIT);
-		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-		verletShader.Use();			
-			verletShader.AddUniform("ellipsoid_xform");	glUniformMatrix4fv(verletShader("ellipsoid_xform"), 1, GL_FALSE, glm::value_ptr(ellipsoid));			
-			verletShader.AddUniform("inv_ellipsoid");	glUniformMatrix4fv(verletShader("inv_ellipsoid"), 1, GL_FALSE, glm::value_ptr(inverse_ellipsoid));			
-		//verletShader.AddUniform("ellipsoid");		glUniform4f(verletShader("ellipsoid"),center.x, center.y, center.z, radius);
-			DrawFullScreenQuad();
-		verletShader.UnUse();
-		
-		
-		//swap read/write pathways
-		int tmp = readID;
-		readID  = writeID;
-		writeID = tmp;
+	//the ellipsoid matrices are computed at the end of InitGL, after the other
+	//uniforms were set, so upload them here
+	verletShader.Use();
+		glUniformMatrix4fv(verletShader("ellipsoid_xform"), 1, GL_FALSE, glm::value_ptr(ellipsoid));
+		glUniformMatrix4fv(verletShader("inv_ellipsoid"), 1, GL_FALSE, glm::value_ptr(inverse_ellipsoid));
+	verletShader.UnUse();
+
+	//per substep: one Verlet pass, then the strain limiting passes
+	for (int i = 0; i < numSteps * SUBSTEPS; i++) {
+		GPGPUPass(verletShader);
+		for (int k = 0; k < STRAIN_ITERATIONS; k++)
+			GPGPUPass(strainShader);
 	}
 	
 	//glFlush();
@@ -736,6 +764,7 @@ void OnShutdown() {
 
 	renderShader.DeleteProgram();
 	verletShader.DeleteProgram();
+	strainShader.DeleteProgram();
 }
 
 
