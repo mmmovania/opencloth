@@ -300,35 +300,39 @@ void OnMouseMove(int x, int y)
 				X[selected_index].y = newValue;
 			X[selected_index].z += Right[2]*valX + Up[2]*valY;
 			X_last[selected_index] = X[selected_index];
-		} else {
-
+		}
+		else {
+			//the VBO holds the latest GPU positions; RenderGPU leaves no buffer
+			//bound, so bind it here (mapping with nothing bound returns NULL)
+			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glm::vec4* ptr = (glm::vec4*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
-			glm::vec4 oldVal = ptr[selected_index];
-			glUnmapBuffer(GL_ARRAY_BUFFER); // unmap it after use
-
 			glm::vec4 newVal;
-			newVal.w =1;
-			// if the pointer is valid(mapped), update VBO
-			if(ptr) {
-				// modify buffer data
-				oldVal.x += Right[0]*valX ;
-
-				float newValue = oldVal.y+Up[1]*valY;
-				if(newValue>0)
-					oldVal.y = newValue;
-				oldVal.z += Right[2]*valX + Up[2]*valY;
-				newVal=oldVal;
+			bool mapped = (ptr != NULL);
+			if (mapped) {
+				newVal = ptr[selected_index];	//copy before unmapping, ptr is invalid afterwards
+				glUnmapBuffer(GL_ARRAY_BUFFER);
 			}
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-			if(current_mode == GPU_GLSL) {
-				int xoff = selected_index%texture_size_x;
-				int yoff = selected_index/texture_size_x;
+			if (mapped) {
+				newVal.x += Right[0] * valX;
+				float newValue = newVal.y + Up[1] * valY;
+				if (newValue > 0)
+					newVal.y = newValue;
+				newVal.z += Right[2] * valX + Up[2] * valY;
+				newVal.w = 1;
 
-				glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
-				glTexSubImage2D(GL_TEXTURE_2D,0,xoff,yoff,1,1, GL_RGBA, GL_FLOAT, &newVal[0]);
+				//write the new position into both the current and the previous
+				//position textures, so the dragged point has zero velocity
+				int xoff = selected_index % texture_size_x;
+				int yoff = selected_index / texture_size_x;
 
-				glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
-				glTexSubImage2D(GL_TEXTURE_2D,0,xoff,yoff,1,1, GL_RGBA, GL_FLOAT, &newVal[0]);
+				glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
+				glTexSubImage2D(GL_TEXTURE_2D, 0, xoff, yoff, 1, 1, GL_RGBA, GL_FLOAT, &newVal[0]);
+
+				glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
+				glTexSubImage2D(GL_TEXTURE_2D, 0, xoff, yoff, 1, 1, GL_RGBA, GL_FLOAT, &newVal[0]);
+				glBindTexture(GL_TEXTURE_2D, 0);
 			}
 		}
 	}
