@@ -34,6 +34,7 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Meshless FEM
   * Position based dynamics
   * Position based dynamics with self-collision (spatial hashing)
+  * Position based dynamics with self-collision using continuous collision detection (hanging cloth and falling ribbon scenes)
   * Semi-Implicit integration (Symplectic Euler)
   * Verlet integration
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
@@ -96,4 +97,5 @@ Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite
 * **W** (Wind): toggle wind
 * **M** (Texture mapped): toggle drawing the points
 * **PBD self-collision:** R releases the pinned corners so the cloth falls onto the ellipsoid and folds, C toggles self-collision, W toggles wireframe, Space resets the cloth
+* **PBD self-collision with CCD:** 1 hanging cloth scene (R releases it), 2 falling ribbon scene, C toggles self-collision, W toggles wireframe, Space resets the scene
 * **Meshless FEM:** A / D select a particle, F show forces, J show Jacobians, X / S / E choose what is visualised, `,` / `.` decrease or increase Young's modulus, `[` / `]` decrease or increase Poisson's ratio

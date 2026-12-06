@@ -29,6 +29,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_CUDA_GLSL_
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision", "..\OpenCloth_PBD_SelfCollision\OpenCloth_PBD_SelfCollision.vcxproj", "{8CF3D2DD-8338-4A39-A150-32B0BE25B564}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision_CCD", "..\OpenCloth_PBD_SelfCollision_CCD\OpenCloth_PBD_SelfCollision_CCD.vcxproj", "{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -141,6 +143,14 @@ Global
 		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|Win32.Build.0 = Release|Win32
 		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|x64.ActiveCfg = Release|x64
 		{8CF3D2DD-8338-4A39-A150-32B0BE25B564}.Release|x64.Build.0 = Release|x64
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Debug|Win32.ActiveCfg = Debug|Win32
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Debug|Win32.Build.0 = Debug|Win32
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Debug|x64.ActiveCfg = Debug|x64
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Debug|x64.Build.0 = Debug|x64
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Release|Win32.ActiveCfg = Release|Win32
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Release|Win32.Build.0 = Release|Win32
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Release|x64.ActiveCfg = Release|x64
+		{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
