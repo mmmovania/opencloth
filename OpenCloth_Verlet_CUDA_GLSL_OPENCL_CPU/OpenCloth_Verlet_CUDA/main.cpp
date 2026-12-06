@@ -247,7 +247,7 @@ void OnMouseDown(int button, int s, int x, int y)
 				}
 			}
 		} else {
-			//glBindBuffer(GL_ARRAY_BUFFER, vboID);
+			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glm::vec4* ptr = (glm::vec4*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
 			// if the pointer is valid(mapped), update VBO
 			if(ptr) {
@@ -260,6 +260,7 @@ void OnMouseDown(int button, int s, int x, int y)
 				}
 				glUnmapBuffer(GL_ARRAY_BUFFER); // unmap it after use
 			}
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
 		}
 	}
 

@@ -231,6 +231,7 @@ void OnMouseDown(int button, int s, int x, int y)
 				}
 				glUnmapBuffer(GL_ARRAY_BUFFER); // unmap it after use
 			}	
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
 		}
 	}	
 
