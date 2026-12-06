@@ -36,6 +36,9 @@
 #include "GLSLShader.h"
 #include <vector>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp> //for matrices
+#include <glm/gtc/type_ptr.hpp>
+
 #include <cassert>
 #include <omp.h>
 #include <cuda_runtime.h>
@@ -104,6 +107,21 @@ float timeStep =  1.0f/60.0f;
 //move at the same (real time) speed.
 const int SUBSTEPS = 16;
 
+//the ellipsoid the cloth falls on, same as in the GLSL GPGPU demo. In its own
+//object space it is the unit sphere, so a point collides when the inverse
+//transform puts it inside radius 1.
+float fRadius = 1;
+int iStacks = 30;
+int iSlices = 30;
+glm::mat4 MakeEllipsoid() {
+	glm::mat4 e = glm::translate(glm::mat4(1), glm::vec3(0, 2, 0));
+	e = glm::rotate(e, 45.0f, glm::vec3(1, 0, 0));
+	return glm::scale(e, glm::vec3(fRadius, fRadius, fRadius / 2));
+}
+glm::mat4 ellipsoid = MakeEllipsoid();
+glm::mat4 inverse_ellipsoid = glm::inverse(ellipsoid);
+
+
 //the constants above in one struct, passed to the CUDA and OpenCL kernels
 ClothParams MakeClothParams() {
 	ClothParams p;
@@ -114,6 +132,10 @@ ClothParams MakeClothParams() {
 	p.damp = DEFAULT_DAMPING;
 	p.mass = mass;
 	p.dt   = timeStep / SUBSTEPS;
+	for (int k = 0; k < 16; k++) {
+		p.ellipsoid[k] = glm::value_ptr(ellipsoid)[k];
+		p.invEllipsoid[k] = glm::value_ptr(inverse_ellipsoid)[k];
+	}
 	return p;
 }
 float currentTime = 0;
@@ -382,7 +404,7 @@ void InitVBO(){
 	glGenBuffers(1, &vboID);
 	glBindBuffer(GL_ARRAY_BUFFER, vboID);
 	glBufferData(GL_ARRAY_BUFFER, size, &X[0].x, GL_DYNAMIC_DRAW);	//start with the initial positions
-	//glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 void InitClothVAO() {
 	glGenVertexArrays(1, &clothVAOID);
@@ -434,7 +456,7 @@ void InitGL() {
 	CHECK_GL_ERRORS
 
 	verletShader.LoadFromFile(GL_VERTEX_SHADER, "shaders/verlet.vs");
-	verletShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/verlet_cuda.fs");
+	verletShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/verlet.fs");
 	verletShader.CreateAndLinkProgram();
 	verletShader.Use();
 		verletShader.AddUniform("X");				glUniform1i(verletShader("X"),0);		//current position sampler
@@ -453,6 +475,9 @@ void InitGL() {
 		verletShader.AddUniform("KdBend");			glUniform1f(verletShader("KdBend"),KdBend);
 		verletShader.AddUniform("inv_cloth_size");	glUniform2f(verletShader("inv_cloth_size"),float(sizeX)/numX,float(sizeY)/numY);
 		verletShader.AddUniform("step");			glUniform2f(verletShader("step"),1.0f/(texture_size_x-1.0f),1.0f/(texture_size_y-1.0f));
+		verletShader.AddUniform("ellipsoid_xform");	glUniformMatrix4fv(verletShader("ellipsoid_xform"), 1, GL_FALSE, glm::value_ptr(ellipsoid));
+		verletShader.AddUniform("inv_ellipsoid");	glUniformMatrix4fv(verletShader("inv_ellipsoid"), 1, GL_FALSE, glm::value_ptr(inverse_ellipsoid));
+		verletShader.AddUniform("ellipsoid");		glUniform4f(verletShader("ellipsoid"), 0, 0, 0, 1);	//unit sphere in object space
 	verletShader.UnUse();
 
 	strainShader.LoadFromFile(GL_VERTEX_SHADER, "shaders/verlet.vs");	//same full screen pass vertex shader
@@ -631,6 +656,7 @@ void RenderBuffer() {
 			glDrawArrays(GL_POINTS,0, total_points);
 			glUniform1i(renderShader("selected_index"), -1);
 		glDisableClientState(GL_VERTEX_ARRAY);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);	//freeglut's wire sphere needs no buffer bound
 	renderShader.UnUse();
 }
 void RenderGPU_OpenCL(int numSteps){
@@ -763,6 +789,7 @@ void RenderCPU(int numSteps) {
 	GLfloat* pData = (GLfloat*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_WRITE);
 	memcpy(pData, &X[0].x, X.size()*sizeof(glm::vec4));
 	glUnmapBuffer(GL_ARRAY_BUFFER);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);	//unbinding the VAO does not unbind GL_ARRAY_BUFFER
 
 
  	//draw polygons
@@ -842,6 +869,13 @@ void OnRender() {
 
 	//draw grid
 	DrawGrid();
+
+	//draw ellipsoid
+	glColor3f(0, 1, 0);
+	glPushMatrix();
+		glMultMatrixf(glm::value_ptr(ellipsoid));
+		glutWireSphere(fRadius, iSlices, iStacks);
+	glPopMatrix();
 
 	switch(current_mode) {
 		case CPU:
@@ -1035,6 +1069,21 @@ void OnIdle() {
 	glutPostRedisplay();
 }
 
+void EllipsoidCollision() {
+	for (size_t i = 0; i < total_points; i++) {
+		glm::vec4 X_0 = (inverse_ellipsoid * X[i]);
+		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z);
+		float distance = glm::length(delta0);
+		if (distance < 1.0f) {
+			delta0 = (1.0f - distance) * delta0 / distance;
+			// Transform the delta back to original space
+			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
+			X[i] += glm::vec4(delta, 0);
+			X_last[i] = X[i];	//zero velocity, otherwise the point keeps popping out
+		}
+	}
+}
+
 void StepPhysics(float dt ) {
 	float h = dt / SUBSTEPS;
 	for (int s = 0; s < SUBSTEPS; s++) {
@@ -1046,6 +1095,7 @@ void StepPhysics(float dt ) {
 			ComputeForces(h);
 			IntegrateVerlet(h);
 		}
+		EllipsoidCollision();
 		ApplyProvotDynamicInverse();
 	}
 }

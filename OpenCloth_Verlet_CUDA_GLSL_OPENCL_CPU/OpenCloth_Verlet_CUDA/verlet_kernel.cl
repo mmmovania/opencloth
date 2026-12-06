@@ -1,7 +1,13 @@
 //#define USE_SMEM
 #define BLOCKSIZE (128 + 2) * (128 + 2)
 
- 
+//transforms p (w = 1 for a point, 0 for a direction) by a column major 4x4 matrix
+float3 xform(float16 m, float3 p, float w) {
+	return (float3)(m.s0*p.x + m.s4*p.y + m.s8*p.z + m.sc*w,
+					m.s1*p.x + m.s5*p.y + m.s9*p.z + m.sd*w,
+					m.s2*p.x + m.s6*p.y + m.sa*p.z + m.se*w);
+}
+
 //the spring constants and gravity are kernel arguments set from main.cpp,
 //so the OpenCL path uses exactly the same values as the other modes
 typedef struct { float ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend; } Springs;
@@ -80,7 +86,9 @@ __kernel void verlet(__global float4 * pos_vbo,
 					 float ksStruct, float kdStruct,
 					 float ksShear,  float kdShear,
 					 float ksBend,   float kdBend,
-					 float gx, float gy, float gz)
+					 float gx, float gy, float gz,
+					 float16 ellipsoid,
+					 float16 inv_ellipsoid)
 {
 	Springs springs = { ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend };
 	float3 gravity = (float3)(gx, gy, gz);
@@ -151,6 +159,16 @@ __kernel void verlet(__global float4 * pos_vbo,
 	float4 tmp = pos; 
 	pos.xyz = pos.xyz * 2.0f - pos_old.xyz + acc * dt * dt;
 	pos_old = tmp;
+	
+	//collision with the ellipsoid: in its object space it is the unit sphere,
+	//so push the point out to the surface there and transform the push back
+	float3 x0 = xform(inv_ellipsoid, pos.xyz, 1.0f);
+	float dist = length(x0);
+	if (dist < 1.0f) {
+		pos.xyz += xform(ellipsoid, (1.0f - dist) * x0 / dist, 0.0f);
+		pos_old.xyz = pos.xyz;	//zero velocity, otherwise the point keeps popping out
+	}
+
 	//ground plane, after integration
 	if(pos.y<0)
 	   pos.y=0;

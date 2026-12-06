@@ -62,6 +62,13 @@ __device__ int2 getNextNeighbor(int n, const ClothParams& p, float& ks, float& k
 	return make_int2(0, 0);	//not reached (n < 12)
 }
 
+//transforms p (w = 1 for a point, 0 for a direction) by a column major 4x4 matrix
+__device__ float3 xform(const float* m, float3 p, float w) {
+	return make_float3(m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12] * w,
+		m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13] * w,
+		m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14] * w);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 //! kernel for cloth simulating via verlet integration
 //! @param g_odata  memory to process (in and out)
@@ -194,6 +201,17 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	float3 tmp = pos; 
 	pos = pos * 2 - pos_old + acc * dt * dt;
 	pos_old = tmp;
+
+	//collision with the ellipsoid: in its object space it is the unit sphere,
+	//so push the point out to the surface there and transform the push back
+	float3 x0 = xform(params.invEllipsoid, pos, 1.0f);
+	float dist = length(x0);
+	if (dist < 1.0f) {
+		float3 delta0 = (1.0f - dist) * x0 / dist;
+		pos += xform(params.ellipsoid, delta0, 0.0f);
+		pos_old = pos;	//zero velocity, otherwise the point keeps popping out
+	}
+
 	//ground plane, after integration
 	if(pos.y<0)
 	   pos.y=0;

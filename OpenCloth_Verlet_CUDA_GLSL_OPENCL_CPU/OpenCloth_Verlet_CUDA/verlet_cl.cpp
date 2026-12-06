@@ -100,22 +100,30 @@ void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,
 	
 	ciErrNum |= clSetKernelArg(hKernel, 5, sizeof(int), (void *)&(texture_size_x));
 	ciErrNum |= clSetKernelArg(hKernel, 6, sizeof(int), (void *)&(texture_size_y));
+	
 	ciErrNum |= clSetKernelArg(hKernel, 7, sizeof(float), (void *)&(stepX));
 	ciErrNum |= clSetKernelArg(hKernel, 8, sizeof(float), (void *)&(stepY));
+	
 	ciErrNum |= clSetKernelArg(hKernel, 9, sizeof(float), (void *)&(params.damp));
 	ciErrNum |= clSetKernelArg(hKernel, 10, sizeof(float), (void *)&(params.mass));
 	ciErrNum |= clSetKernelArg(hKernel, 11, sizeof(float), (void *)&(params.dt));
+	
 	ciErrNum |= clSetKernelArg(hKernel, 12, sizeof(float), (void *)&(inv_cloth_sizeX));
 	ciErrNum |= clSetKernelArg(hKernel, 13, sizeof(float), (void *)&(inv_cloth_sizeY));
+	
 	ciErrNum |= clSetKernelArg(hKernel, 14, sizeof(float), (void *)&(params.ksStruct));
 	ciErrNum |= clSetKernelArg(hKernel, 15, sizeof(float), (void *)&(params.kdStruct));
 	ciErrNum |= clSetKernelArg(hKernel, 16, sizeof(float), (void *)&(params.ksShear));
 	ciErrNum |= clSetKernelArg(hKernel, 17, sizeof(float), (void *)&(params.kdShear));
 	ciErrNum |= clSetKernelArg(hKernel, 18, sizeof(float), (void *)&(params.ksBend));
 	ciErrNum |= clSetKernelArg(hKernel, 19, sizeof(float), (void *)&(params.kdBend));
+	
 	ciErrNum |= clSetKernelArg(hKernel, 20, sizeof(float), (void *)&(params.gx));
 	ciErrNum |= clSetKernelArg(hKernel, 21, sizeof(float), (void *)&(params.gy));
 	ciErrNum |= clSetKernelArg(hKernel, 22, sizeof(float), (void *)&(params.gz));
+
+	ciErrNum |= clSetKernelArg(hKernel, 23, sizeof(cl_float16), (void*)params.ellipsoid);
+	ciErrNum |= clSetKernelArg(hKernel, 24, sizeof(cl_float16), (void*)params.invEllipsoid);
 
 	oclCheckError(ciErrNum, CL_SUCCESS);
 

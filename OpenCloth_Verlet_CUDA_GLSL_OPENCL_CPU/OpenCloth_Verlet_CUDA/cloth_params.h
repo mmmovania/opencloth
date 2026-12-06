@@ -12,4 +12,6 @@ struct ClothParams {
 	float damp;					// velocity damping of every particle
 	float mass;					// mass of every particle (kg)
 	float dt;					// one substep (s)
+	float ellipsoid[16];		// ellipsoid transform (column major, as glm stores it)
+	float invEllipsoid[16];		// its inverse
 };
