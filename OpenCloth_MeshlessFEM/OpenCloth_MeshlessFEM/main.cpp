@@ -724,7 +724,7 @@ void IntegrateLeapFrog(float dt) {
 	//Calculate the new acceleration
 	UpdateForces();
 
-	//V_(i+1) = V_i + ((a_i+a_(i+1))/2)*dt^2
+	//V_(i+1) = V_i + ((a_i+a_(i+1))/2)*dt
 	for(i=0;i<total_points;i++) {
 		if(!isFixed[i])
 			V[i] += ((F[i]/M[i] + acc0[i])*half_dt);
