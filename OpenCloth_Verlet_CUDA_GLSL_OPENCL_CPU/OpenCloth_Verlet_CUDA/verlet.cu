@@ -56,34 +56,40 @@ void SetPointCUDA(int index, const float* pos)
 	cutilSafeCall(cudaMemcpy(X_last[readID] + index, pos, sizeof(float4), cudaMemcpyHostToDevice));
 }
 
+//Copy the whole cloth state between the host and the CUDA buffers the next
+//launch reads from (X[readID] / X_last[readID]). Used when switching modes,
+//so the new mode continues from where the previous one stopped.
+void GetStateCUDA(float* positions, float* positions_old, const int size)
+{
+	const size_t mem_size = sizeof(float4) * size;
+	cutilSafeCall(cudaMemcpy(positions, X[readID], mem_size, cudaMemcpyDeviceToHost));
+	cutilSafeCall(cudaMemcpy(positions_old, X_last[readID], mem_size, cudaMemcpyDeviceToHost));
+}
+
+void SetStateCUDA(const float* positions, const float* positions_old, const int size)
+{
+	const size_t mem_size = sizeof(float4) * size;
+	cutilSafeCall(cudaMemcpy(X[readID], positions, mem_size, cudaMemcpyHostToDevice));
+	cutilSafeCall(cudaMemcpy(X_last[readID], positions_old, mem_size, cudaMemcpyHostToDevice));
+}
+
 void computeGridSize(uint n, uint blockSize, uint &numBlocks, uint &numThreads)
 {
     numThreads = min(blockSize, n); 
     numBlocks = (n % numThreads != 0) ? (n / numThreads + 1) : (n / numThreads);
 }  
 
+//Selects the buffers of the next Verlet launch and swaps readID/writeID.
+//(The cloth state itself is uploaded by SetStateCUDA when CUDA mode is entered.)
 void UploadCUDA(float * positions, float * positions_old, const int size)
 {
-	static bool start = true;
-
 	assert(X[0] != NULL); 
 	assert(X_last[0] != NULL); 
-
-	const unsigned int num_threads = size;
-	const unsigned int mem_size = sizeof(float4) * num_threads;
 
 	X_in  = X[readID];	
 	X_out = X[writeID];
 	X_last_in  = X_last[readID];	
 	X_last_out = X_last[writeID];
-	
-	if (start)
-	{
-		cutilSafeCall(cudaMemcpy(X_in, positions,  mem_size, cudaMemcpyHostToDevice));
-		cutilSafeCall(cudaMemcpy(X_last_in, positions_old, mem_size, cudaMemcpyHostToDevice));
-		cutilCheckMsg("Cuda memory copy host to device failed.");
-		start=false;
-	} 
 
 	int tmp=readID;
 	readID = writeID;

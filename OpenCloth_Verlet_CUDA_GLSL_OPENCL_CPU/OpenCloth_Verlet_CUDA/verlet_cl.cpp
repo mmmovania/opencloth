@@ -184,25 +184,34 @@ void ShutdownOpenCL()
 
   
 
+//Copy the whole cloth state between the host and the OpenCL buffers the next
+//launch reads from (X[readID] / X_last[readID]). Used when switching modes,
+//so the new mode continues from where the previous one stopped.
+void GetStateOpenCL(float* positions, float* positions_old, const int size)
+{
+	const size_t mem_size = 4 * sizeof(float) * size;
+	cl_int ciErrNum = clEnqueueReadBuffer(cqCommandQueue, X[readID], CL_TRUE, 0, mem_size, positions, 0, NULL, NULL);
+	ciErrNum |= clEnqueueReadBuffer(cqCommandQueue, X_last[readID], CL_TRUE, 0, mem_size, positions_old, 0, NULL, NULL);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+}
+
+void SetStateOpenCL(const float* positions, const float* positions_old, const int size)
+{
+	const size_t mem_size = 4 * sizeof(float) * size;
+	cl_int ciErrNum = clEnqueueWriteBuffer(cqCommandQueue, X[readID], CL_TRUE, 0, mem_size, positions, 0, NULL, NULL);
+	ciErrNum |= clEnqueueWriteBuffer(cqCommandQueue, X_last[readID], CL_TRUE, 0, mem_size, positions_old, 0, NULL, NULL);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+}
+
+//Sets the buffers of the next Verlet launch and swaps readID/writeID.
+//(The cloth state itself is uploaded by SetStateOpenCL when OpenCL mode is entered.)
 void UploadOpenCL(float * positions, float * positions_old, const int size)
 {
-	static bool start = true;
-	const unsigned int mem_size = 4*sizeof(float) * size;
-	
 	cl_int ciErrNum=CL_SUCCESS;
 	
 	assert(X[readID] != NULL); 
 	assert(X_last[readID] != NULL); 
 
-	if (start)
-	{
-		//Copy the current positions
-		ciErrNum |= clEnqueueWriteBuffer(cqCommandQueue, X[readID], CL_TRUE, 0, mem_size, positions, 0, NULL, NULL);
-		oclCheckError(ciErrNum, CL_SUCCESS);
-		ciErrNum |= clEnqueueWriteBuffer(cqCommandQueue, X_last[readID], CL_TRUE, 0, mem_size, positions_old, 0, NULL, NULL);
-		oclCheckError(ciErrNum, CL_SUCCESS); 
-		start=false;
-	}
 
 	ciErrNum |= clSetKernelArg(hKernel, 1, sizeof(cl_mem), (void *)&X[readID]);
 	ciErrNum |= clSetKernelArg(hKernel, 2, sizeof(cl_mem), (void *)&X_last[readID]);

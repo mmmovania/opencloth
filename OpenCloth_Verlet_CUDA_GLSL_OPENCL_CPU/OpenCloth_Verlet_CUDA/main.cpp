@@ -192,6 +192,8 @@ void UploadCUDA(float * positions, float * positions_old, const int size);
 void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const ClothParams & params, float2 inv_cloth_size);
 void ShutdownCUDA();
 void SetPointCUDA(int index, const float* pos);
+void GetStateCUDA(float* positions, float* positions_old, const int size);
+void SetStateCUDA(const float* positions, const float* positions_old, const int size);
 void StrainCUDA(float4* pos_vbo, int2 texsize, float2 inv_cloth_size, float relax);
 
 void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,float stepX, float stepY, const ClothParams & params, float inv_cloth_sizeX, float inv_cloth_sizeY);
@@ -200,6 +202,8 @@ void UploadOpenCL(float * positions, float * positions_old, const int size);
 void VerletOpenCL(int texsizeX, int texsizeY);
 void ReadBuffer(float* pData, int size);
 void SetPointOpenCL(int index, const float* pos);
+void GetStateOpenCL(float* positions, float* positions_old, const int size);
+void SetStateOpenCL(const float* positions, const float* positions_old, const int size);
 void StrainOpenCL(int texsizeX, int texsizeY, float relax);
 
 void InitFBO() {
@@ -1101,10 +1105,83 @@ void StepPhysics(float dt ) {
 	}
 }
 
+//Each mode keeps the cloth in its own buffers: X / X_last on the CPU, two pairs
+//of textures for GLSL, and device buffers for CUDA and OpenCL. In every GPU
+//mode the newest state is in the buffers with index readID.
+
+//copy the current cloth state of mode m into X / X_last
+void GetModeState(Mode m) {
+	switch(m) {
+		case CPU:
+		case CPU_OPT:
+			break;	//already in X / X_last
+
+		case GPU_GLSL:
+			glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
+			glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, &X[0].x);
+			glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
+			glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, &X_last[0].x);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			break;
+
+		case GPU_CUDA:
+			GetStateCUDA(&X[0].x, &X_last[0].x, total_points);
+			break;
+
+		case GPU_OPENCL:
+			GetStateOpenCL(&X[0].x, &X_last[0].x, total_points);
+			break;
+	}
+
+	//the backends do not agree on w (the GLSL shader writes 0 into X_last.w), and the
+	//CPU path integrates all four components, so reset w to 1 for every point
+	for(int i=0;i<total_points;i++) {
+		X[i].w = 1.0f;
+		X_last[i].w = 1.0f;
+	}
+}
+
+//upload X / X_last into the buffers mode m reads next
+void SetModeState(Mode m) {
+	switch(m) {
+		case CPU:
+		case CPU_OPT:
+			break;	//RenderCPU uses X / X_last directly
+
+		case GPU_GLSL:
+			glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture_size_x, texture_size_y, GL_RGBA, GL_FLOAT, &X[0].x);
+			glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture_size_x, texture_size_y, GL_RGBA, GL_FLOAT, &X_last[0].x);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			break;
+
+		case GPU_CUDA:
+			SetStateCUDA(&X[0].x, &X_last[0].x, total_points);
+			break;
+
+		case GPU_OPENCL:
+			SetStateOpenCL(&X[0].x, &X_last[0].x, total_points);
+			break;
+	}
+
+	//the GPU modes draw from vboID; fill it now in case the next frame takes no step
+	if(m != CPU && m != CPU_OPT) {
+		glBindBuffer(GL_ARRAY_BUFFER, vboID);
+		glBufferSubData(GL_ARRAY_BUFFER, 0, total_points * sizeof(glm::vec4), &X[0].x);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
+}
+
 void OnKey(unsigned char key, int , int) {
 	switch(key) {
-		case ' ':
-			current_mode = (Mode)((current_mode+1)% TOTAL_MODES);
+		case ' ': {
+			//carry the cloth over, so the next mode continues from where this one stopped
+			Mode next = (Mode)((current_mode+1)% TOTAL_MODES);
+			GetModeState(current_mode);
+			SetModeState(next);
+			current_mode = next;
+		}
 		break;
 	}
 	printf("Current mode: %s\n", modes[current_mode].c_str());
