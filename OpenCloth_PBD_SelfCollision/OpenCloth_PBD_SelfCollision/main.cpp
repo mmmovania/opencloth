@@ -37,6 +37,14 @@ DAMAGE.
 //found with a spatial hash once per substep and projected like any other
 //PBD constraint inside the solver loop.
 //
+//Limitation: this keeps particles apart but does not know which side of the
+//cloth a particle belongs on. If the cloth is pulled through itself (for
+//example by dragging a corner violently through it), the constraint holds the
+//layers apart in the crossed state and the cloth stays tangled; press space to
+//reset. Preventing this needs continuous collision detection (Bridson et al.
+//2002); undoing it needs an untangling method (Baraff et al. 2003). See the
+//"PBD Self-Collision" page of the wiki.
+//
 //Controls:
 //left click on any empty region to rotate, middle click to zoom 
 //left click and drag any point to drag it.
@@ -465,7 +473,9 @@ void FindCollisionPairs() {
 	}
 }
 
-//pushes every close pair apart to 'thickness', weighted by the inverse masses
+//pushes every close pair apart to 'thickness', weighted by the inverse masses.
+//Note: the push is along the line between the two particles, whichever side of
+//the cloth they are on, so layers that have already crossed are held crossed.
 void SolveSelfCollisions() {
 	const float t2 = thickness*thickness;
 	for(size_t k=0;k<collision_pairs.size();k++) {
