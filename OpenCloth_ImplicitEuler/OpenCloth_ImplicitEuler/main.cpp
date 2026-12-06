@@ -230,11 +230,11 @@ int spring_count=0;
 
 
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 500.75f,KdStruct = -0.25f;
-float	KsShear = 500.75f,KdShear = -0.25f;
-float	KsBend = 600.95f,KdBend = -0.25f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);
-float mass = 0.5f;
+float	KsStruct = 500.f,KdStruct = -2.f;
+float	KsShear = 500.f,KdShear = -2.f;
+float	KsBend = 600.f,KdBend = -2.f;
+glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);
+float mass = 0.01f;
 
 float timeStep =  1/60.0f;
 float currentTime = 0;
@@ -562,7 +562,7 @@ void ComputeForces() {
 
 		//add gravity force
 		if(i!=0 && i!=( numX)	)
-			F[i] += gravity ; 
+			F[i] += gravity*mass; 
 	}
 
 	for(i=0;i<springs.size();i++) {
@@ -699,7 +699,7 @@ void ApplyProvotDynamicInverse(float dt) {
 		glm::vec3 p2 = X[springs[i].p2];
 		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
-		float maxLength = springs[i].rest_length;
+		float maxLength = springs[i].rest_length * 1.1f;
 		if (dist > maxLength) {
 			dist -= maxLength;
 			dist /= 2.0f;

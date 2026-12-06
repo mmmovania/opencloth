@@ -50,7 +50,7 @@ float halfsize = fullsize/2.0f;
 float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
-const int SUBSTEPS = 4;	//IMEX is an approximation: smaller steps give a smoother drape
+const int SUBSTEPS = 8;	//IMEX is an approximation: smaller steps give a smoother drape
 
 int selected_index = -1;
 char info[MAX_PATH]={0};
@@ -616,12 +616,12 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	float sdt = dt / SUBSTEPS;
+	float h = dt / SUBSTEPS;
 	for (int s = 0; s < SUBSTEPS; s++) {
 		ComputeForces();
-		IntegrateIMEX(sdt);
+		IntegrateIMEX(h);
 		EllipsoidCollision();
-		ApplyProvotDynamicInverse(sdt);
+		ApplyProvotDynamicInverse(h);
 	}
 }
 void main(int argc, char** argv) {

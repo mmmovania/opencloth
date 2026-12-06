@@ -43,6 +43,7 @@ float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
 int selected_index = -1;
+const int SUBSTEPS = 16;	//16 for ExplicitEuler variants, 8 for SemiImplicit and Verlet
 
 struct Spring {
 	int p1, p2;
@@ -70,11 +71,12 @@ const int BEND_SPRING = 2;
 int spring_count=0;
 
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 0.75f,KdStruct = -0.25f; 
-float	KsShear = 0.75f,KdShear = -0.25f;
-float	KsBend = 0.95f,KdBend = -0.25f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);  
-glm::vec3 wind=glm::vec3(0,0,0);
+float	KsStruct = 500.0f, KdStruct = -1.0f;	//Kd: -1 ExplicitEuler, -0.25 SemiImplicit/Verlet, -2 ImplicitEuler
+float	KsShear = 500.0f, KdShear = -1.0f;
+float	KsBend = 600.0f, KdBend = -1.0f;
+glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
+float mass = 0.01f;
+glm::vec3 wind = glm::vec3(0, 0, 0);
 
 float mass = 0.5f;
 
@@ -420,7 +422,7 @@ void ComputeForces() {
 		 
 		//add gravity force only for non-fixed points
 		if(i!=0 && i!=numX	)		 
-			F[i] += gravity + (wind*bWind);
+			F[i] += (gravity + (wind*bWind)* mass);
 
 		//add force due to damping of velocity
 		F[i] += DEFAULT_DAMPING*V[i];
@@ -538,7 +540,7 @@ void ApplyProvotDynamicInverse(float dt) {
 		glm::vec3 p2 = X[springs[i].p2];
 		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
-		float maxLength = springs[i].rest_length;
+		float maxLength = springs[i].rest_length * 1.1f;
 		if (dist > maxLength) {
 			dist -= maxLength;
 			dist /= 2.0f;
@@ -604,20 +606,23 @@ void StepPhysics(float dt ) {
 	float rx = (float(rand())/RAND_MAX)*2-1.0f;
 	float ry = (float(rand())/RAND_MAX)*2-1.0f;
 	float rz = (float(rand())/RAND_MAX)*2-1.0f;
-	wind+=glm::vec3(rx,ry,rz)*0.00001f;
+	wind+=glm::vec3(rx,ry,rz)*(3.0f*dt);
 	 
-	ComputeForces();
+	float h = dt / SUBSTEPS;
+	for (int s = 0; s < SUBSTEPS; s++) {
+		ComputeForces();
 
 		//for Explicit/Midpoint Euler 
-		IntegrateEuler(dt);
+		IntegrateEuler(h);
 
 		//for mid-point Euler
-		//IntegrateMidpointEuler(dt);
-		
+		//IntegrateMidpointEuler(h);
+
 		//for RK4
-		//IntegrateRK4(dt);
+		//IntegrateRK4(h);
 		EllipsoidCollision();
-	ApplyProvotDynamicInverse(dt);	
+		ApplyProvotDynamicInverse(h);
+	}
 }
 
 void OnKey(unsigned char key, int x, int y) {

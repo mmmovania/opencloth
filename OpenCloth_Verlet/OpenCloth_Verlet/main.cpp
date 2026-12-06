@@ -95,15 +95,16 @@ int spring_count=0;
 char info[MAX_PATH]={0};
 
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 50.75f,KdStruct = -0.25f;
-float	KsShear = 50.75f,KdShear = -0.25f;
-float	KsBend = 50.95f,KdBend = -0.25f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);
-float mass = 1.0f;
+float	KsStruct = 500.0f, KdStruct = -0.25f;	//Kd: -1 ExplicitEuler, -0.25 SemiImplicit/Verlet, -2 ImplicitEuler
+float	KsShear = 500.0f, KdShear = -0.25f;
+float	KsBend = 600.0f, KdBend = -0.25f;
+glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
+float mass = 0.01f;
 
 float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
+const int SUBSTEPS = 8;	//16 for ExplicitEuler variants, 8 for SemiImplicit and Verlet
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -497,7 +498,7 @@ void ApplyProvotDynamicInverse(float dt) {
 		glm::vec3 p2 = X[springs[i].p2];
 		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
-		float maxLength = springs[i].rest_length;
+		float maxLength = springs[i].rest_length * 1.1f;
 		if (dist > maxLength) {
 			dist -= maxLength;
 			dist /= 2.0f;
@@ -555,10 +556,13 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	ComputeForces(dt);
-		IntegrateVerlet(dt);
+	float h = dt / SUBSTEPS;
+	for (int s = 0; s < SUBSTEPS; s++) {
+		ComputeForces(h);
+		IntegrateVerlet(h);
 		EllipsoidCollision();
-	ApplyProvotDynamicInverse(dt);
+		ApplyProvotDynamicInverse(h);
+	}
 }
 
 void main(int argc, char** argv) {
