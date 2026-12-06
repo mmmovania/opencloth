@@ -27,3 +27,4 @@ bin/*.lib
 bin/*.iobj
 bin/*.ipdb
 bin/*_d.exe
+UpgradeLog*.htm
