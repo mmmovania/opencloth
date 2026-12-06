@@ -137,7 +137,14 @@ int totalFrames=0;
 
 GLuint clothVAOID, clothVBOVerticesID, clothVBOIndicesID;
 
-GLSLShader verletShader, renderShader;
+GLSLShader verletShader, renderShader, strainShader;
+
+//GPU strain limiting: Jacobi passes after every Verlet pass/launch. The summed
+//corrections are halved, because adding them at full strength overshoots
+//and the cloth explodes.
+const int   STRAIN_ITERATIONS = 2;
+const float STRAIN_RELAX = 0.5f;
+
 GLuint fboID[2];
 GLuint attachID[4];
 int readID=0, writeID = 1;
@@ -163,6 +170,7 @@ void UploadCUDA(float * positions, float * positions_old, const int size);
 void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const ClothParams & params, float2 inv_cloth_size);
 void ShutdownCUDA();
 void SetPointCUDA(int index, const float* pos);
+void StrainCUDA(float4* pos_vbo, int2 texsize, float2 inv_cloth_size, float relax);
 
 void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,float stepX, float stepY, const ClothParams & params, float inv_cloth_sizeX, float inv_cloth_sizeY);
 void ShutdownOpenCL();
@@ -170,6 +178,7 @@ void UploadOpenCL(float * positions, float * positions_old, const int size);
 void VerletOpenCL(int texsizeX, int texsizeY);
 void ReadBuffer(float* pData, int size);
 void SetPointOpenCL(int index, const float* pos);
+void StrainOpenCL(int texsizeX, int texsizeY, float relax);
 
 void InitFBO() {
 	dataX[0] = &X[0].x;
@@ -446,6 +455,21 @@ void InitGL() {
 		verletShader.AddUniform("step");			glUniform2f(verletShader("step"),1.0f/(texture_size_x-1.0f),1.0f/(texture_size_y-1.0f));
 	verletShader.UnUse();
 
+	strainShader.LoadFromFile(GL_VERTEX_SHADER, "shaders/verlet.vs");	//same full screen pass vertex shader
+	strainShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/strain.fs");
+	strainShader.CreateAndLinkProgram();
+	strainShader.Use();
+		strainShader.AddUniform("X");				glUniform1i(strainShader("X"), 0);
+		strainShader.AddUniform("X_last");			glUniform1i(strainShader("X_last"), 1);
+		strainShader.AddUniform("texsize_x");		glUniform1f(strainShader("texsize_x"), float(texture_size_x));
+		strainShader.AddUniform("texsize_y");		glUniform1f(strainShader("texsize_y"), float(texture_size_y));
+		strainShader.AddUniform("inv_cloth_size");	glUniform2f(strainShader("inv_cloth_size"), float(sizeX) / numX, float(sizeY) / numY);
+		strainShader.AddUniform("step");			glUniform2f(strainShader("step"), 1.0f / (texture_size_x - 1.0f), 1.0f / (texture_size_y - 1.0f));
+		strainShader.AddUniform("relax");			glUniform1f(strainShader("relax"), STRAIN_RELAX);
+	strainShader.UnUse();
+
+	CHECK_GL_ERRORS
+
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	// get ticks per second
     QueryPerformanceFrequency(&frequency);
@@ -611,9 +635,11 @@ void RenderBuffer() {
 }
 void RenderGPU_OpenCL(int numSteps){
 	//one kernel launch per substep, SUBSTEPS launches per fixed time step
-	for (int s = 0; s < numSteps*SUBSTEPS; s++) {
+	for (int s = 0; s < numSteps * SUBSTEPS; s++) {
 		UploadOpenCL(&(X[0].x), &(X_last[0].x), total_points);
 		VerletOpenCL(texture_size_x, texture_size_y);
+		for (int k = 0; k < STRAIN_ITERATIONS; k++)
+			StrainOpenCL(texture_size_x, texture_size_y, STRAIN_RELAX);
 	}
 
 	static unsigned int size = texture_size_x  * texture_size_y * 4 * sizeof(float);
@@ -639,40 +665,50 @@ void RenderGPU_CUDA(int numSteps) {
 		cutilSafeCall(cudaGraphicsMapResources(1, &cuda_vbo_resource, 0));
 		cutilSafeCall(cudaGraphicsResourceGetMappedPointer((void **)&pos, &num_bytes, cuda_vbo_resource));
 			//one kernel launch per substep, SUBSTEPS launches per fixed time step
-			for (int s = 0; s < numSteps*SUBSTEPS; s++) {
+			for (int s = 0; s < numSteps * SUBSTEPS; s++) {
 				UploadCUDA(&(X[0].x), &(X_last[0].x), total_points);
 				VerletCUDA(pos, make_int2(texture_size_x, texture_size_y), step, params, inv_cloth_size);
+				for (int k = 0; k < STRAIN_ITERATIONS; k++)
+					StrainCUDA(pos, make_int2(texture_size_x, texture_size_y), inv_cloth_size, STRAIN_RELAX);
 			}
 		cutilSafeCall(cudaGraphicsUnmapResources(1, &cuda_vbo_resource, 0));
 	}
 	RenderBuffer();
 }
+
+//one full screen GPGPU pass: reads the textures of fboID[readID],
+//writes the textures of fboID[writeID], then swaps the two
+void GPGPUPass(GLSLShader& shader) {
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboID[writeID]);
+	glDrawBuffers(2, mrt);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	shader.Use();
+	DrawFullScreenQuad();
+	shader.UnUse();
+
+	glActiveTexture(GL_TEXTURE0);
+
+	int tmp = readID;
+	readID = writeID;
+	writeID = tmp;
+}
+
+
 void RenderGPU_GLSL(int numSteps) {
 	SetOrthographicProjection();
 	glViewport(0,0,texture_size_x, texture_size_y);
 	CHECK_GL_ERRORS
-	//one full screen pass per substep, SUBSTEPS passes per fixed time step
-	for(int i=0;i<numSteps*SUBSTEPS;i++) {
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboID[writeID]);
-		glDrawBuffers(2, mrt);
-
-		CHECK_GL_ERRORS
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
-
-		CHECK_GL_ERRORS
-		glActiveTexture(GL_TEXTURE1);
-		glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
-
-		glClear(GL_COLOR_BUFFER_BIT);
-		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-		verletShader.Use();
-			DrawFullScreenQuad();
-		verletShader.UnUse();
-		//swap read/write pathways
-		int tmp = readID;
-		readID  = writeID;
-		writeID = tmp;
+	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+	//per substep: one Verlet pass, then the strain limiting passes
+	for (int i = 0; i < numSteps * SUBSTEPS; i++) {
+		GPGPUPass(verletShader);
+		for (int k = 0; k < STRAIN_ITERATIONS; k++)
+			GPGPUPass(strainShader);
 	}
 	CHECK_GL_ERRORS
 	glFlush();
@@ -848,6 +884,7 @@ void OnShutdown() {
 
 	renderShader.DeleteProgram();
 	verletShader.DeleteProgram();
+	strainShader.DeleteProgram();
 }
 
 
@@ -980,11 +1017,13 @@ void ApplyProvotDynamicInverse() {
 			dist /= 2.0f;
 			deltaP = glm::normalize(deltaP);
 			deltaP *= dist;
-			if(springs[i].p1==0 || springs[i].p1 ==numX) {
-				X[springs[i].p2] += glm::vec4(deltaP,0);
-			} else if(springs[i].p2==0 || springs[i].p2 ==numX) {
-				X[springs[i].p1] -= glm::vec4(deltaP,0);
-			} else {
+			if (springs[i].p1 == 0 || springs[i].p1 == numX) {
+				X[springs[i].p2] += glm::vec4(2.0f * deltaP, 0);
+			}
+			else if (springs[i].p2 == 0 || springs[i].p2 == numX) {
+				X[springs[i].p1] -= glm::vec4(2.0f * deltaP, 0);
+			}
+			else {		
 				X[springs[i].p1] -= glm::vec4(deltaP,0);
 				X[springs[i].p2] += glm::vec4(deltaP,0);
 			}
@@ -999,13 +1038,15 @@ void OnIdle() {
 void StepPhysics(float dt ) {
 	float h = dt / SUBSTEPS;
 	for (int s = 0; s < SUBSTEPS; s++) {
-		if(current_mode == CPU_OPT) {
+		if (current_mode == CPU_OPT) {
 			ComputeForcesOptimized(h);
 			IntegrateVerletOptimized(h);
-		} else {
+		}
+		else {
 			ComputeForces(h);
 			IntegrateVerlet(h);
 		}
+		ApplyProvotDynamicInverse();
 	}
 }
 

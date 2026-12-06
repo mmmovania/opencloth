@@ -6,6 +6,7 @@ cl_context cxGPUContext;
 cl_command_queue cqCommandQueue;
 cl_program	hProgram;
 cl_kernel	hKernel;
+cl_kernel	hStrainKernel;	//strain limiting kernel
  
 cl_mem		hVbo;
 
@@ -118,6 +119,16 @@ void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,
 
 	oclCheckError(ciErrNum, CL_SUCCESS);
 
+	hStrainKernel = clCreateKernel(hProgram, "strainLimit", &ciErrNum);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+
+	// strain limiting kernel : the arguments that never change
+	ciErrNum |= clSetKernelArg(hStrainKernel, 0, sizeof(cl_mem), (void*)&(hVbo));
+	ciErrNum |= clSetKernelArg(hStrainKernel, 5, sizeof(int), (void*)&(texture_size_x));
+	ciErrNum |= clSetKernelArg(hStrainKernel, 6, sizeof(int), (void*)&(texture_size_y));
+	ciErrNum |= clSetKernelArg(hStrainKernel, 7, sizeof(float), (void*)&(inv_cloth_sizeX));
+	ciErrNum |= clSetKernelArg(hStrainKernel, 8, sizeof(float), (void*)&(inv_cloth_sizeY));
+	oclCheckError(ciErrNum, CL_SUCCESS);
 
 }
 
@@ -151,6 +162,9 @@ void ShutdownOpenCL()
 	oclCheckError(ciErrNum, CL_SUCCESS);
 
 	ciErrNum |= clReleaseKernel(hKernel);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+
+	ciErrNum |= clReleaseKernel(hStrainKernel);
 	oclCheckError(ciErrNum, CL_SUCCESS);
 
 	ciErrNum |= clReleaseCommandQueue(cqCommandQueue);
@@ -235,6 +249,30 @@ void VerletOpenCL(int texsizeX, int texsizeY)
 
 	// check if kernel execution generated and error
 	oclCheckError(ciErrNum, CL_SUCCESS);
+}
+
+//One strain limiting pass: reads X[readID], writes X[writeID], then swaps,
+//the same way UploadOpenCL + VerletOpenCL do.
+void StrainOpenCL(int texsizeX, int texsizeY, float relax)
+{
+	cl_int ciErrNum = CL_SUCCESS;
+	ciErrNum |= clSetKernelArg(hStrainKernel, 1, sizeof(cl_mem), (void*)&X[readID]);
+	ciErrNum |= clSetKernelArg(hStrainKernel, 2, sizeof(cl_mem), (void*)&X_last[readID]);
+	ciErrNum |= clSetKernelArg(hStrainKernel, 3, sizeof(cl_mem), (void*)&X[writeID]);
+	ciErrNum |= clSetKernelArg(hStrainKernel, 4, sizeof(cl_mem), (void*)&X_last[writeID]);
+	ciErrNum |= clSetKernelArg(hStrainKernel, 9, sizeof(float), (void*)&relax);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+
+	size_t localSize = 256;
+	size_t globalSize = uSnap(texsizeX * texsizeY, localSize);
+	ciErrNum = clEnqueueNDRangeKernel(cqCommandQueue, hStrainKernel, 1, NULL, &globalSize, &localSize, 0, 0, 0);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+	ciErrNum = clFinish(cqCommandQueue);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+
+	int tmp = readID;
+	readID = writeID;
+	writeID = tmp;
 }
 
 void ReadBuffer(float* ptr, int size) {

@@ -207,3 +207,61 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 
 }
 
+///////////////////////////////////////////////////////////////////////////////
+//! Provot strain limiting, one Jacobi pass (same as shaders/strain.fs).
+//! Every particle moves towards each structural/shear neighbour whose spring
+//! is longer than its rest length, by half the excess (the whole excess if
+//! the neighbour is pinned). The summed correction is scaled by relax.
+//! Only the position changes; the previous position is passed through.
+///////////////////////////////////////////////////////////////////////////////
+__device__ int2 strainNeighbor(int n) {
+	const int2 offsets[8] = { {1,0}, {0,-1}, {-1,0}, {0,1},		//structural
+							  {1,-1}, {-1,-1}, {-1,1}, {1,1} };	//shear
+	return offsets[n];
+}
+
+__device__ bool isPinned(int ix, int iy, int2 texsize) {
+	return iy == 0 && (ix == 0 || ix == texsize.x - 1);
+}
+
+__global__ void strainLimit(float4* pos_vbo, float4* g_pos_in, float4* g_pos_old_in, float4* g_pos_out, float4* g_pos_old_out,
+	int2 texsize, float2 inv_cloth_size, float relax)
+{
+	uint index = blockIdx.x * blockDim.x + threadIdx.x;
+	if (index >= (uint)(texsize.x * texsize.y))
+		return;
+
+	int ix = index % texsize.x;
+	int iy = index / texsize.x;
+
+	float4 posData = g_pos_in[index];
+	float3 pos = make_float3(posData.x, posData.y, posData.z);
+
+	if (!isPinned(ix, iy, texsize)) {
+		float3 correction = make_float3(0, 0, 0);
+		for (int k = 0; k < 8; k++) {	//structural (0-3) and shear (4-7) neighbours
+			int2 coord = strainNeighbor(k);
+			int nx = ix + coord.x;
+			int ny = iy + coord.y;
+			if (ny < 0 || ny > texsize.y - 1 || nx < 0 || nx > texsize.x - 1)
+				continue;
+
+			float4 p2Data = g_pos_in[ny * texsize.x + nx];
+			float3 d = make_float3(p2Data.x, p2Data.y, p2Data.z) - pos;
+			float len = length(d);
+			float rest_length = length(make_float2(coord.x * inv_cloth_size.x, coord.y * inv_cloth_size.y));
+			if (len > rest_length) {
+				float share = isPinned(nx, ny, texsize) ? 1.0f : 0.5f;
+				correction += share * (len - rest_length) * d / len;
+			}
+		}
+		pos += relax * correction;
+		if (pos.y < 0)
+			pos.y = 0;
+	}
+
+	float4 out = make_float4(pos.x, pos.y, pos.z, posData.w);
+	pos_vbo[index] = out;
+	g_pos_out[index] = out;
+	g_pos_old_out[index] = g_pos_old_in[index];
+}

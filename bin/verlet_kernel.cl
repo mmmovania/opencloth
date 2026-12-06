@@ -161,3 +161,71 @@ __kernel void verlet(__global float4 * pos_vbo,
 	g_pos_old_out[index] = pos_old;
 }
 
+
+///////////////////////////////////////////////////////////////////////////////
+//! Provot strain limiting, one Jacobi pass (same as shaders/strain.fs).
+//! Every particle moves towards each structural/shear neighbour whose spring
+//! is longer than its rest length, by half the excess (the whole excess if
+//! the neighbour is pinned). The summed correction is scaled by relax.
+//! Only the position changes; the previous position is passed through.
+///////////////////////////////////////////////////////////////////////////////
+int2 strainNeighbor(int n) {
+	if (n == 0) return (int2)( 1,  0);	//structural
+	if (n == 1) return (int2)( 0, -1);
+	if (n == 2) return (int2)(-1,  0);
+	if (n == 3) return (int2)( 0,  1);
+	if (n == 4) return (int2)( 1, -1);	//shear
+	if (n == 5) return (int2)(-1, -1);
+	if (n == 6) return (int2)(-1,  1);
+	return (int2)( 1,  1);
+}
+
+bool isPinned(int ix, int iy, int texsizeX) {
+	return iy == 0 && (ix == 0 || ix == texsizeX - 1);
+}
+
+__kernel void strainLimit(__global float4 * pos_vbo,
+						  __global float4 * g_pos_in,
+						  __global float4 * g_pos_old_in,
+						  __global float4 * g_pos_out,
+						  __global float4 * g_pos_old_out,
+						  int texsizeX,
+						  int texsizeY,
+						  float inv_cloth_sizeX,
+						  float inv_cloth_sizeY,
+						  float relax)
+{
+	int index = get_global_id(0);
+	if (index >= texsizeX * texsizeY)
+		return;
+	int ix = index % texsizeX;
+	int iy = index / texsizeX;
+
+	float4 pos = g_pos_in[index];
+
+	if (!isPinned(ix, iy, texsizeX)) {
+		float3 correction = (float3)(0.0f, 0.0f, 0.0f);
+		for (int k = 0; k < 8; k++) {
+			int2 coord = strainNeighbor(k);
+			int nx = ix + coord.x;
+			int ny = iy + coord.y;
+			if (ny < 0 || ny > texsizeY - 1 || nx < 0 || nx > texsizeX - 1)
+				continue;
+
+			float3 d = g_pos_in[ny * texsizeX + nx].xyz - pos.xyz;
+			float len = length(d);
+			float rest_length = length((float2)(coord.x * inv_cloth_sizeX, coord.y * inv_cloth_sizeY));
+			if (len > rest_length) {
+				float share = isPinned(nx, ny, texsizeX) ? 1.0f : 0.5f;
+				correction += share * (len - rest_length) * d / len;
+			}
+		}
+		pos.xyz += relax * correction;
+		if (pos.y < 0.0f)
+			pos.y = 0.0f;
+	}
+
+	pos_vbo[index] = pos;
+	g_pos_out[index] = pos;
+	g_pos_old_out[index] = g_pos_old_in[index];
+}

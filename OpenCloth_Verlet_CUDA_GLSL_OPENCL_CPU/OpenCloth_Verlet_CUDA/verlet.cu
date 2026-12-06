@@ -13,6 +13,9 @@ extern int readID, writeID;
 __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_in, float4 * g_pos_out, float4 * g_pos_old_out, 
 							int2 texsize, float2 step, ClothParams params, float2 inv_cloth_size);
 
+__global__ void strainLimit(float4* pos_vbo, float4* g_pos_in, float4* g_pos_old_in, float4* g_pos_out, float4* g_pos_old_out,
+	int2 texsize, float2 inv_cloth_size, float relax);
+
 void InitCUDA(const unsigned int size) {
 	const unsigned int num_threads = size;
 	const unsigned int mem_size = sizeof(float4) * num_threads;
@@ -106,4 +109,20 @@ void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const ClothParams &
 
 	// check if kernel execution generated and error
 	cutilCheckMsg("Cuda kernel execution failed.");
+}
+
+//One strain limiting pass. UploadCUDA + VerletCUDA leave the newest positions
+//in X[readID]; this reads them, writes X[writeID] and swaps, so the next
+//pass (or the next substep) reads the corrected positions.
+void StrainCUDA(float4* pos_vbo, int2 texsize, float2 inv_cloth_size, float relax)
+{
+	uint numThreads, numBlocks;
+	computeGridSize(texsize.x * texsize.y, 256, numBlocks, numThreads);
+	strainLimit << < numBlocks, numThreads >> > (pos_vbo, X[readID], X_last[readID], X[writeID], X_last[writeID], texsize, inv_cloth_size, relax);
+	cudaDeviceSynchronize();
+	cutilCheckMsg("Cuda strain limiting kernel failed.");
+
+	int tmp = readID;
+	readID = writeID;
+	writeID = tmp;
 }
