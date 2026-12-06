@@ -406,6 +406,7 @@ void InitVBO(){
 	glBufferData(GL_ARRAY_BUFFER, size, &X[0].x, GL_DYNAMIC_DRAW);	//start with the initial positions
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
+
 void InitClothVAO() {
 	glGenVertexArrays(1, &clothVAOID);
 	glGenBuffers (1, &clothVBOVerticesID);
