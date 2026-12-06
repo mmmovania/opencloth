@@ -44,6 +44,15 @@ void ShutdownCUDA()
 	}
 }
 
+//Overwrite one particle (current and previous position) in the buffers the next
+//kernel launch reads from. UploadCUDA swaps readID after every launch, so the
+//latest positions are always in X[readID] / X_last[readID]. Used for mouse dragging.
+void SetPointCUDA(int index, const float* pos)
+{
+	cutilSafeCall(cudaMemcpy(X[readID] + index, pos, sizeof(float4), cudaMemcpyHostToDevice));
+	cutilSafeCall(cudaMemcpy(X_last[readID] + index, pos, sizeof(float4), cudaMemcpyHostToDevice));
+}
+
 void computeGridSize(uint n, uint blockSize, uint &numBlocks, uint &numThreads)
 {
     numThreads = min(blockSize, n); 

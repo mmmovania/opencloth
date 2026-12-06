@@ -162,12 +162,14 @@ void InitCUDA(const unsigned int );
 void UploadCUDA(float * positions, float * positions_old, const int size);
 void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const ClothParams & params, float2 inv_cloth_size);
 void ShutdownCUDA();
+void SetPointCUDA(int index, const float* pos);
 
 void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,float stepX, float stepY, const ClothParams & params, float inv_cloth_sizeX, float inv_cloth_sizeY);
 void ShutdownOpenCL();
 void UploadOpenCL(float * positions, float * positions_old, const int size);
 void VerletOpenCL(int texsizeX, int texsizeY);
 void ReadBuffer(float* pData, int size);
+void SetPointOpenCL(int index, const float* pos);
 
 void InitFBO() {
 	dataX[0] = &X[0].x;
@@ -238,7 +240,7 @@ void OnMouseDown(int button, int s, int x, int y)
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ);
 		int i=0;
-		if(current_mode == CPU) {
+		if(current_mode == CPU || current_mode == CPU_OPT) {
 			for(i=0;i<total_points;i++) {
 				if( glm::distance(vec3(X[i]),pt)<0.1) {
 					selected_index = i;
@@ -247,6 +249,8 @@ void OnMouseDown(int button, int s, int x, int y)
 				}
 			}
 		} else {
+			//the GPU modes leave their latest positions in vboID, but no buffer
+			//stays bound, so bind it here (mapping with nothing bound returns NULL)
 			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glm::vec4* ptr = (glm::vec4*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
 			// if the pointer is valid(mapped), update VBO
@@ -294,46 +298,51 @@ void OnMouseMove(int x, int y)
 		else
 			glutSetCursor(GLUT_CURSOR_UP_DOWN);
 
-		if(current_mode==CPU) {
+		if(current_mode==CPU || current_mode==CPU_OPT) {
 			X[selected_index].x += Right[0]*valX ;
 			float newValue = X[selected_index].y+Up[1]*valY;
 			if(newValue>0)
 				X[selected_index].y = newValue;
 			X[selected_index].z += Right[2]*valX + Up[2]*valY;
 			X_last[selected_index] = X[selected_index];
-		}
-		else {
-			//the VBO holds the latest GPU positions; RenderGPU leaves no buffer
-			//bound, so bind it here (mapping with nothing bound returns NULL)
+		} else {
+			//the VBO holds the latest GPU positions; bind it before mapping
+			//(mapping with nothing bound returns NULL)
 			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glm::vec4* ptr = (glm::vec4*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
 			glm::vec4 newVal;
 			bool mapped = (ptr != NULL);
-			if (mapped) {
+			if(mapped) {
 				newVal = ptr[selected_index];	//copy before unmapping, ptr is invalid afterwards
 				glUnmapBuffer(GL_ARRAY_BUFFER);
 			}
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-			if (mapped) {
-				newVal.x += Right[0] * valX;
-				float newValue = newVal.y + Up[1] * valY;
-				if (newValue > 0)
+			if(mapped) {
+				newVal.x += Right[0]*valX ;
+				float newValue = newVal.y+Up[1]*valY;
+				if(newValue>0)
 					newVal.y = newValue;
-				newVal.z += Right[2] * valX + Up[2] * valY;
+				newVal.z += Right[2]*valX + Up[2]*valY;
 				newVal.w = 1;
 
 				//write the new position into both the current and the previous
-				//position textures, so the dragged point has zero velocity
-				int xoff = selected_index % texture_size_x;
-				int yoff = selected_index / texture_size_x;
+				//positions of the active mode, so the dragged point has zero velocity
+				if(current_mode == GPU_GLSL) {
+					int xoff = selected_index%texture_size_x;
+					int yoff = selected_index/texture_size_x;
 
-				glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
-				glTexSubImage2D(GL_TEXTURE_2D, 0, xoff, yoff, 1, 1, GL_RGBA, GL_FLOAT, &newVal[0]);
+					glBindTexture(GL_TEXTURE_2D, attachID[2*readID]);
+					glTexSubImage2D(GL_TEXTURE_2D,0,xoff,yoff,1,1, GL_RGBA, GL_FLOAT, &newVal[0]);
 
-				glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
-				glTexSubImage2D(GL_TEXTURE_2D, 0, xoff, yoff, 1, 1, GL_RGBA, GL_FLOAT, &newVal[0]);
-				glBindTexture(GL_TEXTURE_2D, 0);
+					glBindTexture(GL_TEXTURE_2D, attachID[2*readID+1]);
+					glTexSubImage2D(GL_TEXTURE_2D,0,xoff,yoff,1,1, GL_RGBA, GL_FLOAT, &newVal[0]);
+					glBindTexture(GL_TEXTURE_2D, 0);
+				} else if(current_mode == GPU_CUDA) {
+					SetPointCUDA(selected_index, &newVal[0]);
+				} else if(current_mode == GPU_OPENCL) {
+					SetPointOpenCL(selected_index, &newVal[0]);
+				}
 			}
 		}
 	}

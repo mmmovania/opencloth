@@ -194,6 +194,17 @@ void UploadOpenCL(float * positions, float * positions_old, const int size)
 	writeID=tmp;
 }
 
+//Overwrite one particle (current and previous position) in the buffers the next
+//kernel launch reads from. UploadOpenCL swaps readID after every launch, so the
+//latest positions are always in X[readID] / X_last[readID]. Used for mouse dragging.
+void SetPointOpenCL(int index, const float* pos)
+{
+	const size_t offset = 4 * sizeof(float) * index;
+	cl_int ciErrNum = clEnqueueWriteBuffer(cqCommandQueue, X[readID], CL_TRUE, offset, 4 * sizeof(float), pos, 0, NULL, NULL);
+	ciErrNum |= clEnqueueWriteBuffer(cqCommandQueue, X_last[readID], CL_TRUE, offset, 4 * sizeof(float), pos, 0, NULL, NULL);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+}
+
 size_t uSnap(size_t a, size_t b)
 {
 	return ((a % b) == 0) ? a : (a - (a % b) + b);
