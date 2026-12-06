@@ -77,9 +77,7 @@ float	KsBend = 600.0f, KdBend = -1.0f;
 glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
 float mass = 0.01f;
 glm::vec3 wind = glm::vec3(0, 0, 0);
-
-float mass = 0.5f;
-
+ 
 GLint viewport[4];
 GLdouble MV[16];
 GLdouble P[16];
@@ -213,6 +211,7 @@ void DrawGrid()
 void InitGL() { 
 	
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
+	srand((unsigned int)time(NULL));
 	currentTime = startTime;
 
 	// get ticks per second
@@ -422,7 +421,7 @@ void ComputeForces() {
 		 
 		//add gravity force only for non-fixed points
 		if(i!=0 && i!=numX	)		 
-			F[i] += (gravity + (wind*bWind)* mass);
+			F[i] += (gravity + wind*bWind)* mass;
 
 		//add force due to damping of velocity
 		F[i] += DEFAULT_DAMPING*V[i];
@@ -602,7 +601,7 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	srand((unsigned int)time(NULL));
+	
 	float rx = (float(rand())/RAND_MAX)*2-1.0f;
 	float ry = (float(rand())/RAND_MAX)*2-1.0f;
 	float rz = (float(rand())/RAND_MAX)*2-1.0f;
