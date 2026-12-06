@@ -4,6 +4,10 @@
 //using GLUT,GLEW and GLM libraries. This code is intended for beginners 
 //so that they may understand what is required to semi-implicit Euler integration
 //based cloth simulation.
+// 
+// This code is the implementation of implicit explicit (IMEX) method as detailed in the
+// paper "Interactive animation of structured deformable objects" 
+// URL: https://www.researchgate.net/publication/221474935_Interactive_Animation_of_Structured_Deformable_Objects
 //
 //This code is under BSD license. If you make some improvements,
 //or are using this in your research, do let me know and I would appreciate
@@ -79,11 +83,12 @@ const int BEND_SPRING = 2;
 int spring_count=0;
  
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 0.75f,KdStruct = -0.25f; 
-float	KsShear = 0.75f,KdShear = -0.25f;
-float	KsBend = 0.95f,KdBend = -0.25f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);  
-float mass = 0.5f;
+float	KsStruct = 500.0f, KdStruct = -2.f;
+float	KsShear = 500.0f, KdShear = -2.f;
+float	KsBend = 600.0f, KdBend = -2.f;
+
+glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);  
+float mass = 0.01f;
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -96,7 +101,9 @@ int totalTime =0;
 float totalFPS=0;
  
 glm::mat3 I = glm::mat3(1);//identity matrix
-glm::mat3 W = glm::mat3(1);
+//IMEX force filter W = (I - h^2/m * H)^-1, where H is the n x n stiffness-weighted
+//Laplacian of the spring network (one row per particle). Stored row-major.
+vector<float> W;
 
 glm::mat4 ellipsoid, inverse_ellipsoid;
 int iStacks = 30;
@@ -108,6 +115,7 @@ glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
 
 void StepPhysics(float dt);
+void BuildIMEXFilter(float h);
 
 void AddSpring(int a, int b, float ks, float kd, int type) {
 	Spring spring;
@@ -207,14 +215,7 @@ void DrawGrid()
 	glEnd();
 }
 
-void InitGL() { 
-	 
-	//calculate the W matrix
-	glm::mat3 H = glm::mat3(-1,1,0,
-		                     1,-2,1,
-							 0,1,-1);
-	W = glm::inverse(I - H*(timeStep*timeStep)/mass);
-
+void InitGL() {  
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	// get ticks per second        
 	QueryPerformanceFrequency(&frequency);        
@@ -311,6 +312,9 @@ void InitGL() {
 	ellipsoid = glm::rotate(ellipsoid, 45.0f ,glm::vec3(1,0,0));
 	ellipsoid = glm::scale(ellipsoid, glm::vec3(fRadius,fRadius,fRadius/2));
 	inverse_ellipsoid = glm::inverse(ellipsoid);
+
+	//the filter depends on the springs, the mass and the time step, so build it last
+	BuildIMEXFilter(timeStep);
 }
 
 void OnReshape(int nw, int nh) {
@@ -418,7 +422,7 @@ void ComputeForces( ) {
 		 
 		//add gravity force
 		if(i!=0 && i!=( numX)	)		 
-			F[i] += gravity ;
+			F[i] += gravity*mass ;
 
 		//add force due to damping of velocity
 		F[i] += DEFAULT_DAMPING*V[i];
@@ -456,7 +460,7 @@ void ApplyProvotDynamicInverse(float dt) {
 		glm::vec3 p2 = X[springs[i].p2];
 		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
-		float maxLength = springs[i].rest_length;
+		float maxLength = springs[i].rest_length * 1.1f;
 		if (dist > maxLength) {
 			dist -= maxLength;
 			dist /= 2.0f;
@@ -480,41 +484,85 @@ void ApplyProvotDynamicInverse(float dt) {
 	}
 }
 
-void IntegrateSemiImplicit(float deltaTime) {
-	float deltaT2Mass = (deltaTime*deltaTime)/ mass;
-	float deltaTimeMass = deltaTime/ mass;
-	size_t i=0; 
+// IMEX integration after Desbrun, Schroeder & Barr, "Interactive Animation of
+// Structured Deformable Objects" (1999).
+// Predictor: the stiff part of the forces is treated implicitly by filtering the
+// forces through W = (I - h^2/m * H)^-1, which spreads each force over the
+// neighbouring particles (H couples PARTICLES, not the x/y/z of one force).
+// Corrector: the filter can introduce a spurious rotation, so the angular
+// momentum it adds about the centre of mass is removed again.
+void BuildIMEXFilter(float h) {
+	const int n = (int)total_points;
+	vector<float> A(n * n, 0.0f);
+	W.assign(n * n, 0.0f);
+	for (int i = 0; i < n; i++) { A[i * n + i] = 1.0f; W[i * n + i] = 1.0f; }
 
-	//Predictor
-	memset(&F_predicted[0].x,0, total_points * sizeof(glm::vec3));	
-	 
-	glm::vec3 Xg = glm::vec3(0);
-	for(i=0;i<total_points;i++) {		
-		F_predicted[i] += F[i]*W;
-		Xg += X[i];	
-	}
-	Xg /= total_points;
-
-	glm::vec3 delTau = glm::vec3(0);
-	for(i=0;i<total_points;i++) {
-		delTau += glm::cross(F_predicted[i], X[i]);
-	}
-
-	for(i=0;i<total_points;i++) {		
-		V[i] += ((F[i]+ F_predicted[i])*deltaTimeMass);				
-		X[i] += deltaTime*V[i];			
+	//A = I - h^2/m * H, with H[a][a] = -k, H[a][b] = +k for every spring (a,b)
+	const float c = h * h / mass;
+	for (size_t s = 0; s < springs.size(); s++) {
+		int a = springs[s].p1, b = springs[s].p2;
+		float k = c * springs[s].Ks;
+		A[a * n + a] += k;  A[b * n + b] += k;
+		A[a * n + b] -= k;  A[b * n + a] -= k;
 	}
 
-	//Corrector
-	glm::vec3 F_corrected = glm::vec3(0);
-
-	for(i=0;i<total_points;i++) {
-		if(i!=0 && i!=( numX) ) {
-			F_corrected = glm::cross( (Xg - X[i]), delTau) * deltaTime;
-			X[i] += F_corrected*deltaT2Mass; 
-			if(X[i].y <0) {
-				X[i].y = 0; 
+	//invert A with Gauss-Jordan elimination (A is symmetric positive definite,
+	//so no pivoting is needed). Done once at start-up.
+	for (int col = 0; col < n; col++) {
+		float inv = 1.0f / A[col * n + col];
+		for (int j = 0; j < n; j++) { A[col * n + j] *= inv; W[col * n + j] *= inv; }
+		for (int row = 0; row < n; row++) {
+			if (row == col) continue;
+			float f = A[row * n + col];
+			if (f == 0.0f) continue;
+			for (int j = 0; j < n; j++) {
+				A[row * n + j] -= f * A[col * n + j];
+				W[row * n + j] -= f * W[col * n + j];
 			}
+		}
+	}
+}
+
+inline bool IsFixedPoint(size_t i) { return i == 0 || i == (size_t)numX; }
+
+void IntegrateIMEX(float deltaTime) {
+	const float h = deltaTime;
+	const size_t n = total_points;
+
+	//Predictor: filter the forces across the whole mesh
+	for (size_t i = 0; i < n; i++) {
+		glm::vec3 f(0);
+		const float* row = &W[i * n];
+		for (size_t j = 0; j < n; j++)
+			f += row[j] * F[j];
+		F_predicted[i] = IsFixedPoint(i) ? glm::vec3(0) : f;
+	}
+	for (size_t i = 0; i < n; i++)
+		if (!IsFixedPoint(i))
+			V[i] += F_predicted[i] * (h / mass);	//the filtered force only (not F + F_predicted)
+
+	//Corrector: remove the angular momentum the filter added, about the centre of mass
+	glm::vec3 Xg(0);
+	for (size_t i = 0; i < n; i++)
+		Xg += X[i];
+	Xg /= (float)n;
+
+	glm::vec3 dL(0);				//angular momentum added by the filter
+	glm::mat3 Inertia(0.0f);
+	for (size_t i = 0; i < n; i++) {
+		if (IsFixedPoint(i)) continue;
+		glm::vec3 r = X[i] - Xg;
+		dL += glm::cross(r, (F_predicted[i] - F[i]) * h);
+		Inertia += mass * (glm::dot(r, r) * I - glm::outerProduct(r, r));
+	}
+	glm::vec3 w = glm::inverse(Inertia) * dL;	//spurious angular velocity
+
+	for (size_t i = 0; i < n; i++) {
+		if (IsFixedPoint(i)) continue;
+		V[i] -= glm::cross(w, X[i] - Xg);
+		X[i] += h * V[i];
+		if (X[i].y < 0) {
+			X[i].y = 0;
 		}
 	}
 }
@@ -560,7 +608,7 @@ void OnIdle() {
 
 void StepPhysics(float dt ) {
 	ComputeForces();		
-		IntegrateSemiImplicit(dt);
+		IntegrateIMEX(dt);
 		EllipsoidCollision();
 	ApplyProvotDynamicInverse(dt);	
 }
