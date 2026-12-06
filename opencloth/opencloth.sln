@@ -25,6 +25,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet", "..\Open
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_GLSL(GPGPU)", "..\OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU).vcxproj", "{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU", "..\OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU\OpenCloth_Verlet_CUDA\OpenCloth_Verlet_CUDA.vcxproj", "{B34329AC-86CE-4648-9138-AD1A1C56ACB9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -75,6 +77,10 @@ Global
 		{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}.Debug|Win32.Build.0 = Debug|Win32
 		{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}.Release|Win32.ActiveCfg = Release|Win32
 		{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}.Release|Win32.Build.0 = Release|Win32
+		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Debug|Win32.ActiveCfg = Debug|Win32
+		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Debug|Win32.Build.0 = Debug|Win32
+		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Release|Win32.ActiveCfg = Release|Win32
+		{B34329AC-86CE-4648-9138-AD1A1C56ACB9}.Release|Win32.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -71,6 +71,10 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 							int2 texsize, float2 step,  float damp, float mass, float dt, float2 inv_cloth_size)
 {
     uint index = blockIdx.x * blockDim.x + threadIdx.x;
+	
+	if (index >= texsize.x * texsize.y)	// CUDA  (OpenCL: texsizeX * texsizeY)
+		return;
+
 	int ix = index % texsize.x; 
 	int iy = index / texsize.x; 
 
@@ -125,6 +129,7 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	  
 	if (index==0 || index== (texsize.x - 1.0))
 		 mass = 0.0;
+	
 
 	
 	for (int k = 0; k < 12; k++)
@@ -188,8 +193,9 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	pos = pos * 2 - pos_old + acc * dt * dt;
 	pos_old = tmp;
 
+#ifdef USE_SMEM
 	syncthreads();
-
+#endif
 	pos_vbo[index] = make_float4(pos.x, pos.y, pos.z, posData.w);
 	g_pos_out[index] = make_float4(pos.x, pos.y, pos.z, posData.w);
 	g_pos_old_out[index] = make_float4(pos_old.x, pos_old.y, pos_old.z, posOldData.w);
