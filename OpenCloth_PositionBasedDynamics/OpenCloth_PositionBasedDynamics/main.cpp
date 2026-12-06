@@ -487,7 +487,9 @@ void OnRender() {
 	 // compute and print the elapsed time in millisec
     frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP;
+	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
+	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
+		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -895,7 +897,7 @@ void OnIdle() {
 	
 	//printf(" ### OnIdle %f ### \n",accumulator);
 	//Fixed time stepping + rendering at different fps	
-	if ( accumulator >= timeStep )
+	while ( accumulator >= timeStep )
     {	 
         StepPhysics(timeStep );		
         accumulator -= timeStep;
