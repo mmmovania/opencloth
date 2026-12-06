@@ -1,4 +1,4 @@
- OpenCloth
+# OpenCloth
 
 This project was previously hosted on google code. Now that google code will phase out, we have moved the repository to github.
 
@@ -42,11 +42,11 @@ Currently. this project contains complete implementations of (in alphabetical or
 
 All demos were reviewed and corrected, and they now share one consistent setup:
 
-* **Real units.** Gravity is -9.81 m/s², masses are in kilograms (0.01 kg per particle), and spring stiffness is in N/m, so the parameters can be compared between demos and with the literature.
+* **Real units.** Gravity is -9.81 m/sÂ², masses are in kilograms (0.01 kg per particle), and spring stiffness is in N/m, so the parameters can be compared between demos and with the literature.
 * **Fixed time stepping.** Every demo advances in fixed 1/60 s steps, independent of the frame rate, and catches up by at most 5 steps after a slow frame. Explicit integrators split each step into substeps so they stay stable at real stiffness values.
 * **Strain limiting.** Provot's dynamic inverse limits how far the springs can stretch. The velocity-based integrators correct positions and velocities; Verlet corrects positions only. The GPU Verlet demos run it as extra GLSL, CUDA and OpenCL passes.
 * **Per-method fixes**
-  * Explicit Euler, midpoint, RK4, semi-implicit (symplectic) Euler, Verlet: correct force and damping terms, and gravity applied as a force (m·g).
+  * Explicit Euler, midpoint, RK4, semi-implicit (symplectic) Euler, Verlet: correct force and damping terms, and gravity applied as a force (mÂ·g).
   * Implicit Euler (Baraff & Witkin): sparse system solved matrix-free with conjugate gradients.
   * IMEX (Desbrun et al.): filtered implicit step with the angular momentum correction.
   * Position based dynamics: corrected triangle bending constraint, including the folded case.
