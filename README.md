@@ -1,4 +1,4 @@
-# OpenCloth
+ OpenCloth
 
 This project was previously hosted on google code. Now that google code will phase out, we have moved the repository to github.
 
@@ -20,7 +20,7 @@ Stephen Spinks, <a href="http://www.stephenspinks.com/project.html">Mass Spring 
  
 # Tell us if OpenCloth has helped you in your research
 
-If this project has helped you with your research or project, please let me know. I would like to know more about how the project helped. There are some issues related to the units of simulation used by OpenCloth. Currently, I am trying to consolidate these and hopefully the next release will take care of this.
+If this project has helped you with your research or project, please let me know. I would like to know more about how the project helped.
 
 # Details
 
@@ -38,6 +38,24 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
   * WebGL port of Explicit Euler Integration
 
+# What's new in this release
+
+All demos were reviewed and corrected, and they now share one consistent setup:
+
+* **Real units.** Gravity is -9.81 m/s², masses are in kilograms (0.01 kg per particle), and spring stiffness is in N/m, so the parameters can be compared between demos and with the literature.
+* **Fixed time stepping.** Every demo advances in fixed 1/60 s steps, independent of the frame rate, and catches up by at most 5 steps after a slow frame. Explicit integrators split each step into substeps so they stay stable at real stiffness values.
+* **Strain limiting.** Provot's dynamic inverse limits how far the springs can stretch. The velocity-based integrators correct positions and velocities; Verlet corrects positions only. The GPU Verlet demos run it as extra GLSL, CUDA and OpenCL passes.
+* **Per-method fixes**
+  * Explicit Euler, midpoint, RK4, semi-implicit (symplectic) Euler, Verlet: correct force and damping terms, and gravity applied as a force (m·g).
+  * Implicit Euler (Baraff & Witkin): sparse system solved matrix-free with conjugate gradients.
+  * IMEX (Desbrun et al.): filtered implicit step with the angular momentum correction.
+  * Position based dynamics: corrected triangle bending constraint, including the folded case.
+  * Co-rotated linear FEM: corrected stiffness warping and plasticity.
+  * Meshless FEM: corrected integration and retuned material parameters.
+  * Wind and WebGL demos: gravity and wind scaled correctly by mass.
+* **GPU Verlet demos (GLSL, and CUDA/OpenCL/GLSL/CPU)** share one set of constants between all backends, collide with the same ellipsoid, and support dragging points in every mode.
+* **64-bit build.** All projects build as x64 with Visual Studio 2019 or later, and the executables are written straight to `bin`.
+* 
 # Live WebGL Demos
 
 * <a target="_blank" href="http://rawgit.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL Demo 1</a>
@@ -57,8 +75,23 @@ This section will add more recent videos that reflect the recent contents of Ope
 
 # Quick start
 
-Download or clone the open cloth github repository.  The Windows executables are included in the 'bin' folder, as well as the required dlls.  Double click on any of the exe files.
+Download or clone the repository. The 64-bit Windows executables are in the `bin` folder, together with the required DLLs (freeglut.dll, glew32.dll), the GLSL shaders and the OpenCL kernel. Double click any exe.
 
-# Slower start
+# Building from source
 
-Download or clone the open cloth github repository.  Open the Visual Studio solution in the 'opencloth' folder, rebuilding the solution will create the executables in a sub-folder.  You will need to provide a path to the dlls, freeglut.dll and glew32.dll.  You can just copy the dlls from the 'bin' folder into the newly created sub-folders, or add the 'bin' folder to your system path.
+1. Open `opencloth\opencloth.sln` in Visual Studio 2019 or later.
+2. Select **Release | x64** and build the solution.
+3. Every demo is written to `bin`. The build also copies the 64-bit DLLs, the `shaders` folder and `verlet_kernel.cl` there, so each exe runs straight away, from Visual Studio (F5) or by double clicking.
+
+Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs the CUDA 11.8 toolkit and an NVIDIA GPU. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
+
+# Controls
+
+* **Left mouse drag:** rotate the camera
+* **Middle mouse drag:** zoom
+* **Left click on a point and drag:** move that cloth point
+* **Space** (GPU Verlet demos): switch mode. The GLSL GPGPU demo switches between CPU and GPU; the CUDA demo cycles CPU, CPU optimized, GLSL, CUDA and OpenCL.
+* **Space** (Co-rotated FEM): toggle stiffness warping
+* **W** (Wind): toggle wind
+* **M** (Texture mapped): toggle drawing the points
+* **Meshless FEM:** A / D select a particle, F show forces, J show Jacobians, X / S / E choose what is visualised, `,` / `.` decrease or increase Young's modulus, `[` / `]` decrease or increase Poisson's ratio
