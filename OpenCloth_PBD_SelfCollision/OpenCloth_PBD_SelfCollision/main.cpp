@@ -32,7 +32,7 @@ DAMAGE.
 //or are using this in your research, do let me know and I would appreciate
 //if you acknowledge this in your code or in your publication.
 //
-//Self-collision: every particle keeps at least 'thickness' away from every
+//Self-collision: every particle keeps at least 'thickness' (one grid spacing) away from every
 //particle that is not its near neighbour on the grid. Candidate pairs are
 //found with a spatial hash once per substep and projected like any other
 //PBD constraint inside the solver loop.
@@ -119,6 +119,13 @@ vector<int> last_pair;		//avoids reporting the same pair twice
 struct CollisionPair { int p1, p2; };
 vector<CollisionPair> collision_pairs;
 
+//dragging: the mouse moves drag_target, and the dragged particle follows it by
+//at most half the thickness per substep. Jumping straight to the mouse position
+//would let it pass through other layers, and self-collision would then hold the
+//cloth in that tangled state.
+int selected_index = -1;
+glm::vec3 drag_target;
+
 //ellipsoid
 glm::mat4 ellipsoid, inverse_ellipsoid;
 float fRadius = 1;
@@ -136,7 +143,6 @@ float dist=-23;
 const int GRID_SIZE=10;
 bool bWireframe = false;
 
-int selected_index = -1;
 float currentTime = 0;
 double accumulator = timeStep;
 
@@ -252,9 +258,11 @@ void InitCloth() {
 			AddBendingConstraint(getIndex(i,j), getIndex(i+2,j), getIndex(i+1,j), kBend);
 
 	//self-collision: a particle crossing a quad passes its centre at 0.707 grid
-	//spacings from the corners, so a thickness of 0.75 spacings stops it there
+	//spacings from the corners. A thickness of one spacing leaves a clear margin
+	//above that, so a particle cannot be squeezed through the gap even when the
+	//cloth is pulled hard (with 0.75 spacings, fast dragging tangled the cloth)
 	float spacing = fullsize / numX;
-	thickness = 0.75f * spacing;
+	thickness = spacing;
 	cell_start.assign(2*total_points + 1, 0);
 	cell_entries.assign(total_points, 0);
 	last_pair.assign(total_points, -1);
@@ -516,9 +524,24 @@ void UpdateInternalConstraints(float deltaTime) {
 	}
 }
 
+//moves the dragged particle towards drag_target, limited so that it cannot
+//jump through the cloth in one substep
+void MoveDraggedParticle() {
+	if(selected_index == -1)
+		return;
+	glm::vec3 d = drag_target - X[selected_index];
+	float len = glm::length(d);
+	float max_move = 0.25f * thickness;	//about 8 m/s
+	if(len > max_move)
+		d *= max_move / len;
+	X[selected_index] += d;
+	V[selected_index] = glm::vec3(0);
+}
+
 void StepPhysics(float dt ) {
 	float h = dt / SUBSTEPS;
 	for(int s=0;s<SUBSTEPS;s++) {
+		MoveDraggedParticle();
 		ComputeForces();
 		IntegrateExplicitWithDamping(h);
 
@@ -563,6 +586,7 @@ void OnMouseDown(int button, int s, int x, int y)
 				//solver moves its neighbours instead of pulling it back
 				selected_W = W[i];
 				W[i] = 0;
+				drag_target = X[i];
 				UpdateBendingWeights();
 				printf("Intersected at %d\n",(int)i);
 				break;
@@ -604,10 +628,8 @@ void OnMouseMove(int x, int y)
 		else
 			glutSetCursor(GLUT_CURSOR_UP_DOWN);
 
-		V[selected_index] = glm::vec3(0);
-		X[selected_index].x += Right[0] * valX + Up[0] * valY;
-		X[selected_index].y += Right[1] * valX + Up[1] * valY;
-		X[selected_index].z += Right[2] * valX + Up[2] * valY;
+		//move the target; StepPhysics moves the particle towards it
+		drag_target += Right * valX + Up * valY;
 	}
 	oldX = x;
 	oldY = y;
