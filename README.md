@@ -59,7 +59,7 @@ All demos were reviewed and corrected, and they now share one consistent setup:
 # Live WebGL Demos
 
 * <a target="_blank" href="https://raw.githack.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL Demo 1</a>
-* <a target="_blank" href="[http://raw.githack.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenClothTextured.html">Live WebGL Demo 2</a>
+* <a target="_blank" href="http://raw.githack.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenClothTextured.html">Live WebGL Demo 2</a>
 
 # Demo Videos
 
