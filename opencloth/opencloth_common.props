@@ -1,15 +1,42 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
-  <PropertyGroup Label="UserMacros" />
-  <PropertyGroup />
+  <PropertyGroup Label="UserMacros">
+    <!-- repository root (this file lives in <root>\opencloth\) -->
+    <OpenClothRoot>$(MSBuildThisFileDirectory)..\</OpenClothRoot>
+  </PropertyGroup>
+  <!-- 64-bit builds: executables go to <root>\bin, next to the 64-bit DLLs -->
+  <PropertyGroup Condition="'$(Platform)'=='x64'">
+    <OutDir>$(OpenClothRoot)bin\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\</IntDir>
+    <!-- run inside bin\ from Visual Studio too, so it behaves the same as double-clicking the exe -->
+    <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
+  <!-- Debug and Release share bin\, so give Debug executables a _d suffix -->
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <TargetName>$(ProjectName)_d</TargetName>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\..\dep\freeglut\include;..\..\dep\glew\include;..\..\dep\glm;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">
     <Link>
-      <AdditionalLibraryDirectories>..\..\dep\freeglut\lib;..\..\dep\glew\lib\Release\Win32;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(OpenClothRoot)dep\freeglut\lib;$(OpenClothRoot)dep\glew\lib\Release\Win32;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
+    <Link>
+      <AdditionalLibraryDirectories>$(OpenClothRoot)dep\freeglut\lib\x64;$(OpenClothRoot)dep\glew\lib\Release\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+    </Link>
+    <PostBuildEvent>
+      <Message>Copying the 64-bit DLLs, shaders and OpenCL kernels next to the executable</Message>
+      <Command>xcopy /y /d "$(OpenClothRoot)dep\glew\bin\Release\x64\glew32.dll" "$(OutDir)."
+xcopy /y /d "$(OpenClothRoot)dep\freeglut\bin\x64\freeglut.dll" "$(OutDir)."
+if exist "$(ProjectDir)shaders\" xcopy /y /i "$(ProjectDir)shaders\*" "$(OutDir)shaders\"
+if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup />
 </Project>

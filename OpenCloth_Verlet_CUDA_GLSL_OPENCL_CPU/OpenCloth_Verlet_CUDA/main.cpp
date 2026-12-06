@@ -45,7 +45,7 @@
 using namespace std;
 
 #pragma comment(lib, "glew32.lib")
-#pragma comment(lib, "cudart.lib")
+#pragma comment(lib, "cudart_static.lib")
 #pragma comment(lib, "opencl.lib")
 
 #define CHECK_GL_ERRORS assert(glGetError()==GL_NO_ERROR);
@@ -394,7 +394,7 @@ void InitGL() {
 	CHECK_GL_ERRORS
 
 	verletShader.LoadFromFile(GL_VERTEX_SHADER, "shaders/verlet.vs");
-	verletShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/verlet.fs");
+	verletShader.LoadFromFile(GL_FRAGMENT_SHADER, "shaders/verlet_cuda.fs");
 	verletShader.CreateAndLinkProgram();
 	verletShader.Use();
 		verletShader.AddUniform("X");				glUniform1i(verletShader("X"),0);		//current position sampler

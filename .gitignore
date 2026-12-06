@@ -21,3 +21,9 @@ x86/
 *.opensdf
 *.VC.db
 *.VC.opendb
+# linker side files and Debug executables written to bin/
+bin/*.exp
+bin/*.lib
+bin/*.iobj
+bin/*.ipdb
+bin/*_d.exe

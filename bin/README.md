@@ -1,4 +1,11 @@
 Open Cloth executables
 
-The C++ projects (except for the CUDA project) have been compiled as 'release' and 'Win32' using Visual Studio VC++ 2010 Express Edition and the executables have been manually copied into this folder.  A copy of the freeglut and glew dlls has also been copied into this folder.
+Build opencloth\opencloth.sln in Visual Studio 2019 or later as Release | x64 and every demo is written straight into this folder. The build also copies the 64-bit glew32.dll and freeglut.dll, the GLSL shaders (shaders\) and the OpenCL kernel (verlet_kernel.cl) here, so each exe can be started by double-clicking it.
 
+Debug | x64 builds also go here, with a _d suffix (for example OpenCloth_Verlet_d.exe), so they do not overwrite the Release builds.
+
+The CUDA demo (OpenCloth_Verlet_CUDA) needs the CUDA 11.8 toolkit to build. The CUDA runtime is linked statically, so no CUDA DLL is needed to run it, only an NVIDIA driver.
+
+The GLSL GPGPU demo uses shaders\verlet.fs and the CUDA demo uses shaders\verlet_cuda.fs.
+
+Win32 builds still go to opencloth\Release and opencloth\Debug; they need the 32-bit DLLs from dep\.
