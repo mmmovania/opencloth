@@ -48,10 +48,11 @@
 		var numX = 20;
 		var numY = 20;
 		var pickedPoint = -1;
-		DEFAULT_DAMPING= 60   ;
+		DEFAULT_DAMPING = 0.0125;	//air damping: force = -DEFAULT_DAMPING * velocity
 		GRAVITY=new THREE.Vector3(0,-9.8,0);
-		mass = 1;
+		mass = 0.01;	//kg per particle (about 0.28 kg/m^2 over the 4 m x 4 m cloth)
 		dt =  1.0/60;
+		SUBSTEPS = 8;	//explicit springs this stiff need smaller steps than 1/60 s
 
 		init();
 		animate();
@@ -97,12 +98,12 @@
 		u     = numX +1;
 		v     = numY +1;
 
-		KsStruct = 1000;
-		KdStruct = 0.5;
-		KsShear = 1000;
-		KdShear = 0.5;
-		KsBend = 1000;
-		KdBend = 0.5;
+		KsStruct = 500;
+		KdStruct = 0.25;
+		KsShear = 500;
+		KdShear = 0.25;
+		KsBend = 600;
+		KdBend = 0.25;
 
        	camera = new THREE.PerspectiveCamera( 60, window.innerWidth / window.innerHeight, 0.1, 100 );
 		scene = new THREE.Scene();
@@ -283,9 +284,9 @@
 	      F[i].y=0;
 	      F[i].z=0;
 	      if(i!=0 && i!= numX)
-	         F[i].add(GRAVITY);
+	         F[i].addScaledVector(GRAVITY, mass);	//gravity is an acceleration: weight = m*g
 
-	      F[i].sub( V[i].multiplyScalar(DEFAULT_DAMPING));
+	      F[i].addScaledVector(V[i], -DEFAULT_DAMPING);	//addScaledVector does not modify V[i]
 	   }
 
 	   //add spring forces
@@ -318,33 +319,34 @@
 	function integrateEuler() {
 		var deltaTimeMass = dt/ mass;
         var N = mesh.geometry.vertices.length;
-        var oldP = mesh.geometry.vertices[N-1].clone(); 
         mesh.geometry.verticesNeedUpdate = true;
 	 	for(var i=0;i<N;i++) {
-			var oldV = V[i];
-
-			V[i].add(F[i].multiplyScalar(deltaTimeMass));
-			mesh.geometry.vertices[i].add(oldV.multiplyScalar(dt));
+			//semi-implicit (symplectic) Euler: update the velocity, then move with the new velocity.
+			//addScaledVector leaves F[i] and V[i] intact (multiplyScalar would change them in place).
+			V[i].addScaledVector(F[i], deltaTimeMass);
+			mesh.geometry.vertices[i].addScaledVector(V[i], dt);
 
 			if(mesh.geometry.vertices[i].y <0) {
 				mesh.geometry.vertices[i].y = 0;
 			}
 		}
 
-		var diff = new THREE.Vector3(0,0,0);
-		diff.subVectors(oldP, mesh.geometry.vertices[N - 1]);
-
-		simulate = (diff.lengthSq()> EPSILON2);
         //
 		//console.log("Diff: " + diff.length());
 	}
 
 	function doPhysics() {
-
-  	   computeForces();
-  	   //console.log("Force: "+F[1].z+" Vel: "+V[1].z);
-  	   integrateEuler();
-
+		var frameDt = dt;
+		var N = mesh.geometry.vertices.length;
+		var oldP = mesh.geometry.vertices[N-1].clone();
+		dt = frameDt / SUBSTEPS;
+		for (var s = 0; s < SUBSTEPS; s++) {
+			computeForces();
+			integrateEuler();
+		}
+		dt = frameDt;
+		//stop simulating once the cloth has come to rest (checked over the whole frame)
+		simulate = (oldP.distanceToSquared(mesh.geometry.vertices[N-1]) > EPSILON2);
 	}
 
     function animate() {
