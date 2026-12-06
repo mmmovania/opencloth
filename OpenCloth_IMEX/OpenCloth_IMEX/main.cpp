@@ -50,6 +50,7 @@ float halfsize = fullsize/2.0f;
 float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
+const int SUBSTEPS = 4;	//IMEX is an approximation: smaller steps give a smoother drape
 
 int selected_index = -1;
 char info[MAX_PATH]={0};
@@ -314,7 +315,7 @@ void InitGL() {
 	inverse_ellipsoid = glm::inverse(ellipsoid);
 
 	//the filter depends on the springs, the mass and the time step, so build it last
-	BuildIMEXFilter(timeStep);
+	BuildIMEXFilter(timeStep / SUBSTEPS);
 }
 
 void OnReshape(int nw, int nh) {
@@ -341,7 +342,9 @@ void OnRender() {
 	 // compute and print the elapsed time in millisec
     frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP;
+	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
+	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
+		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -530,13 +533,19 @@ void IntegrateIMEX(float deltaTime) {
 	const size_t n = total_points;
 
 	//Predictor: filter the forces across the whole mesh
+	const float* Fp = &F[0].x;	//x,y,z of all forces as one flat float array
 	for (size_t i = 0; i < n; i++) {
-		glm::vec3 f(0);
 		const float* row = &W[i * n];
-		for (size_t j = 0; j < n; j++)
-			f += row[j] * F[j];
-		F_predicted[i] = IsFixedPoint(i) ? glm::vec3(0) : f;
+		float fx = 0, fy = 0, fz = 0;
+		for (size_t j = 0; j < n; j++) {
+			float w = row[j];
+			fx += w * Fp[3 * j];
+			fy += w * Fp[3 * j + 1];
+			fz += w * Fp[3 * j + 2];
+		}
+		F_predicted[i] = IsFixedPoint(i) ? glm::vec3(0) : glm::vec3(fx, fy, fz);
 	}
+
 	for (size_t i = 0; i < n; i++)
 		if (!IsFixedPoint(i))
 			V[i] += F_predicted[i] * (h / mass);	//the filtered force only (not F + F_predicted)
@@ -597,7 +606,7 @@ void OnIdle() {
 	*/
 	
 	//Fixed time stepping + rendering at different fps	
-	if ( accumulator >= timeStep )
+	while ( accumulator >= timeStep )
     {	 
         StepPhysics(timeStep );		
         accumulator -= timeStep;
@@ -607,10 +616,13 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	ComputeForces();		
-		IntegrateIMEX(dt);
+	float sdt = dt / SUBSTEPS;
+	for (int s = 0; s < SUBSTEPS; s++) {
+		ComputeForces();
+		IntegrateIMEX(sdt);
 		EllipsoidCollision();
-	ApplyProvotDynamicInverse(dt);	
+		ApplyProvotDynamicInverse(sdt);
+	}
 }
 void main(int argc, char** argv) {
 	
