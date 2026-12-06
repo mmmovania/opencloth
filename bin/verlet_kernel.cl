@@ -2,13 +2,11 @@
 #define BLOCKSIZE (128 + 2) * (128 + 2)
 
  
-__constant float	KsStruct = 50.75f,KdStruct = -0.25f, 
-	KsShear = 50.75f,KdShear = -0.25f,
-	KsBend = 50.95f,KdBend = -0.25f;
+//the spring constants and gravity are kernel arguments set from main.cpp,
+//so the OpenCL path uses exactly the same values as the other modes
+typedef struct { float ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend; } Springs;
 
-__constant float3 gravity= (float3)(0.0f,-0.00981f,0.0f); 
-
-int2 getNextNeighbor(int n, float* ks, float* kd) { 
+int2 getNextNeighbor(int n, const Springs* p, float* ks, float* kd) { 
     //structural springs (adjacent neighbors)
     //        o
     //        |
@@ -16,8 +14,8 @@ int2 getNextNeighbor(int n, float* ks, float* kd) {
     //        |
     //        o
     if(n<4) {
-       *ks = KsStruct;
-       *kd = KdStruct;
+       *ks = p->ksStruct;
+       *kd = p->kdStruct;
     }
 	if (n == 0)	return (int2)( 1,  0);
 	if (n == 1)	return (int2)( 0, -1);
@@ -31,8 +29,8 @@ int2 getNextNeighbor(int n, float* ks, float* kd) {
 	//      /   \
 	//     o  o  o
 	if(n<8) {
-       *ks = KsShear;
-       *kd = KdShear;
+       *ks = p->ksShear;
+       *kd = p->kdShear;
     }
 	if (n == 4) return (int2)( 1,  -1);
 	if (n == 5) return (int2)( -1, -1);	
@@ -51,8 +49,8 @@ int2 getNextNeighbor(int n, float* ks, float* kd) {
 	//        |
 	//o   o   o   o   o 
 	if(n<12) {
-      *ks = KsBend;
-      *kd = KdBend;
+      *ks = p->ksBend;
+      *kd = p->kdBend;
     }
 	if (n == 8)	return (int2)( 2, 0);
 	if (n == 9) return (int2)( 0, -2);
@@ -78,8 +76,14 @@ __kernel void verlet(__global float4 * pos_vbo,
 					 float mass, 
 					 float dt, 
 					 float inv_cloth_sizeX,
-					 float inv_cloth_sizeY)
+					 float inv_cloth_sizeY,
+					 float ksStruct, float kdStruct,
+					 float ksShear,  float kdShear,
+					 float ksBend,   float kdBend,
+					 float gx, float gy, float gz)
 {
+	Springs springs = { ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend };
+	float3 gravity = (float3)(gx, gy, gz);
 	int2   texsize = (int2)(texsizeX, texsizeY);
 	int index = get_global_id(0);
 	//the global size is rounded up to a multiple of the work-group size,
@@ -105,7 +109,7 @@ __kernel void verlet(__global float4 * pos_vbo,
 	
 	for (int k = 0; k < 12; k++)
 	{
-		int2 coord = getNextNeighbor(k, &ks, &kd);//nextNeigh(k);
+		int2 coord = getNextNeighbor(k, &springs, &ks, &kd);//nextNeigh(k);
 		int j = coord.x;
 		int i = coord.y;
 

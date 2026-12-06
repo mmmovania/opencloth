@@ -1,4 +1,5 @@
 #include "cuda_compat.h"	//replaces the legacy cutil_inline.h and cutil_math.h
+#include "cloth_params.h"
 
 #include <cassert>
 
@@ -10,7 +11,7 @@ float4 * X_last_in, *X_last_out;
 
 extern int readID, writeID;
 __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_in, float4 * g_pos_out, float4 * g_pos_old_out, 
-							int2 texsize, float2 step,  float damp, float mass, float dt, float2 inv_cloth_size);
+							int2 texsize, float2 step, ClothParams params, float2 inv_cloth_size);
 
 void InitCUDA(const unsigned int size) {
 	const unsigned int num_threads = size;
@@ -77,7 +78,7 @@ void UploadCUDA(float * positions, float * positions_old, const int size)
 	writeID=tmp;
 }
 
-void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const float & damp, const float & mass, float dt, float2 inv_cloth_size)
+void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const ClothParams & params, float2 inv_cloth_size)
 {   
 	// setup execution parameters 
 	uint numThreads, numBlocks;
@@ -89,7 +90,7 @@ void VerletCUDA(float4 * pos_vbo, int2 texsize, float2 step, const float & damp,
 
 	// execute the kernel
 	//	printf("numParticles: %d,   numThreads: %d   numBlocks: %d\n", numParticles, numThreads, numBlocks);
-	verlet<<< numBlocks, numThreads >>>(pos_vbo, X_in, X_last_in, X_out, X_last_out, texsize, step, damp, mass, dt, inv_cloth_size);
+	verlet<<< numBlocks, numThreads >>>(pos_vbo, X_in, X_last_in, X_out, X_last_out, texsize, step, params, inv_cloth_size);
 
 	// stop the CPU until the kernel has been executed
 	cudaDeviceSynchronize();

@@ -1,17 +1,15 @@
 #include "cuda_compat.h"	//replaces the legacy cutil_math.h
 #include <math_constants.h>
+#include "cloth_params.h"	//spring constants, gravity, mass etc. come from main.cpp
 
 //#define USE_SMEM
 #define BLOCKSIZE (128 + 2) * (128 + 2)
 
  
-const __device__ float	KsStruct = 50.75f,KdStruct = -0.25f, 
-	KsShear = 50.75f,KdShear = -0.25f,
-	KsBend = 50.95f,KdBend = -0.25f;
 
 
 
-__device__ int2 getNextNeighbor(int n, float& ks, float& kd) { 
+__device__ int2 getNextNeighbor(int n, const ClothParams& p, float& ks, float& kd) { 
     //structural springs (adjacent neighbors)
     //        o
     //        |
@@ -19,8 +17,8 @@ __device__ int2 getNextNeighbor(int n, float& ks, float& kd) {
     //        |
     //        o
     if(n<4) {
-       ks = KsStruct;
-       kd = KdStruct;
+       ks = p.ksStruct;
+       kd = p.kdStruct;
     }
 	if (n == 0)	return make_int2( 1,  0);
 	if (n == 1)	return make_int2( 0, -1);
@@ -34,8 +32,8 @@ __device__ int2 getNextNeighbor(int n, float& ks, float& kd) {
 	//      /   \
 	//     o  o  o
 	if(n<8) {
-       ks = KsShear;
-       kd = KdShear;
+       ks = p.ksShear;
+       kd = p.kdShear;
     }
 	if (n == 4) return make_int2( 1,  -1);
 	if (n == 5) return make_int2( -1, -1);	
@@ -54,8 +52,8 @@ __device__ int2 getNextNeighbor(int n, float& ks, float& kd) {
 	//        |
 	//o   o   o   o   o 
 	if(n<12) {
-       ks = KsBend;
-       kd = KdBend;
+       ks = p.ksBend;
+       kd = p.kdBend;
     }
 	if (n == 8)	return make_int2( 2, 0);
 	if (n == 9) return make_int2( 0, -2);
@@ -69,8 +67,12 @@ __device__ int2 getNextNeighbor(int n, float& ks, float& kd) {
 //! @param g_odata  memory to process (in and out)
 ///////////////////////////////////////////////////////////////////////////////
 __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_in, float4 * g_pos_out, float4 * g_pos_old_out, 
-							int2 texsize, float2 step,  float damp, float mass, float dt, float2 inv_cloth_size)
+							int2 texsize, float2 step, ClothParams params, float2 inv_cloth_size)
 {
+	const float dt = params.dt;
+	const float damp = params.damp;
+	float mass = params.mass;
+
     uint index = blockIdx.x * blockDim.x + threadIdx.x;
 	
 	//the grid is rounded up to whole blocks, so the extra threads
@@ -96,7 +98,7 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 
 	for (int k = 0; k < 12; k++)
 	{
-		int2 coord = getNextNeighbor(k, ks, kd);
+		int2 coord = getNextNeighbor(k, params, ks, kd);
 		int j = coord.x;
 		int i = coord.y;
 
@@ -127,7 +129,7 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
     float3 pos_old = make_float3(posOldData.x, posOldData.y, posOldData.z);
 	float3 vel = (pos - pos_old) / dt;
 	 
-	const float3 gravity=make_float3(0.0f,-0.00981f,0.0f); 
+	const float3 gravity=make_float3(params.gx, params.gy, params.gz);
 	float3 force = gravity*mass + vel*damp;
 	  
 	if (index==0 || index== (uint)(texsize.x - 1))
@@ -137,7 +139,7 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	
 	for (int k = 0; k < 12; k++)
 	{
-		int2 coord = getNextNeighbor(k, ks, kd);//nextNeigh(k);
+		int2 coord = getNextNeighbor(k, params, ks, kd);//nextNeigh(k);
 		int j = coord.x;
 		int i = coord.y;
 

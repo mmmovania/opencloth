@@ -1,0 +1,15 @@
+// cloth_params.h
+// The simulation constants, set once in main.cpp and handed to every backend
+// (the CPU code, the GLSL shader as uniforms, the CUDA kernel as an argument
+// and the OpenCL kernel as arguments), so they can no longer drift apart.
+#pragma once
+
+struct ClothParams {
+	float ksStruct, kdStruct;	// structural springs: stiffness (N/m), damping
+	float ksShear,  kdShear;	// shear springs
+	float ksBend,   kdBend;		// bend springs
+	float gx, gy, gz;			// gravity, an acceleration (m/s^2)
+	float damp;					// velocity damping of every particle
+	float mass;					// mass of every particle (kg)
+	float dt;					// one substep (s)
+};

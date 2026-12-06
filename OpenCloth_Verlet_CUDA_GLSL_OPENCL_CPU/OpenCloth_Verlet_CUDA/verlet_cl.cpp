@@ -1,5 +1,6 @@
 //OpenCL variables
 #include "ocl_compat.h"	//replaces the legacy oclUtils.h
+#include "cloth_params.h"
 cl_platform_id cpPlatform;
 cl_context cxGPUContext;
 cl_command_queue cqCommandQueue;
@@ -54,7 +55,7 @@ void CreateCL_VBO(const int size) {
     oclCheckError(ciErrNum, CL_SUCCESS);
 }
 
-void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,float stepX, float stepY, float damp, float mass, float dt, float inv_cloth_sizeX, float inv_cloth_sizeY) {
+void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,float stepX, float stepY, const ClothParams & params, float inv_cloth_sizeX, float inv_cloth_sizeY) {
 	//Setup OpenCL context
 	//get device ID
 	cl_device_id cdDevice;
@@ -100,11 +101,20 @@ void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,
 	ciErrNum |= clSetKernelArg(hKernel, 6, sizeof(int), (void *)&(texture_size_y));
 	ciErrNum |= clSetKernelArg(hKernel, 7, sizeof(float), (void *)&(stepX));
 	ciErrNum |= clSetKernelArg(hKernel, 8, sizeof(float), (void *)&(stepY));
-	ciErrNum |= clSetKernelArg(hKernel, 9, sizeof(float), (void *)&(damp));
-	ciErrNum |= clSetKernelArg(hKernel, 10, sizeof(float), (void *)&(mass));
-	ciErrNum |= clSetKernelArg(hKernel, 11, sizeof(float), (void *)&(dt));
+	ciErrNum |= clSetKernelArg(hKernel, 9, sizeof(float), (void *)&(params.damp));
+	ciErrNum |= clSetKernelArg(hKernel, 10, sizeof(float), (void *)&(params.mass));
+	ciErrNum |= clSetKernelArg(hKernel, 11, sizeof(float), (void *)&(params.dt));
 	ciErrNum |= clSetKernelArg(hKernel, 12, sizeof(float), (void *)&(inv_cloth_sizeX));
 	ciErrNum |= clSetKernelArg(hKernel, 13, sizeof(float), (void *)&(inv_cloth_sizeY));
+	ciErrNum |= clSetKernelArg(hKernel, 14, sizeof(float), (void *)&(params.ksStruct));
+	ciErrNum |= clSetKernelArg(hKernel, 15, sizeof(float), (void *)&(params.kdStruct));
+	ciErrNum |= clSetKernelArg(hKernel, 16, sizeof(float), (void *)&(params.ksShear));
+	ciErrNum |= clSetKernelArg(hKernel, 17, sizeof(float), (void *)&(params.kdShear));
+	ciErrNum |= clSetKernelArg(hKernel, 18, sizeof(float), (void *)&(params.ksBend));
+	ciErrNum |= clSetKernelArg(hKernel, 19, sizeof(float), (void *)&(params.kdBend));
+	ciErrNum |= clSetKernelArg(hKernel, 20, sizeof(float), (void *)&(params.gx));
+	ciErrNum |= clSetKernelArg(hKernel, 21, sizeof(float), (void *)&(params.gy));
+	ciErrNum |= clSetKernelArg(hKernel, 22, sizeof(float), (void *)&(params.gz));
 
 	oclCheckError(ciErrNum, CL_SUCCESS);
 

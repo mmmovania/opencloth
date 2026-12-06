@@ -50,7 +50,6 @@ int sizeX = 4,
 	sizeY = 4;
 float hsize = sizeX/2.0f;
 
-const int NUM_ITER = 1;
 int selected_index = -1;
 
 enum Mode {CPU, GPU};
@@ -84,13 +83,17 @@ int spring_count=0;
 char info[MAX_PATH]={0};
 
 const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 50.75f,KdStruct = -0.25f; 
-float	KsShear = 50.75f,KdShear = -0.25f;
-float	KsBend = 50.95f,KdBend = -0.25f;
-glm::vec3 gravity=glm::vec3(0.0f,-0.00981f,0.0f);  
-float mass = 1.0f;
+float	KsStruct = 500.0f, KdStruct = -0.25f;	//same real units as the CPU demos
+float	KsShear = 500.0f, KdShear = -0.25f;
+float	KsBend = 600.0f, KdBend = -0.25f;
+glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
+float mass = 0.01f;									//kg per particle
 
 float timeStep =  1.0f/60.0f;
+//Verlet is only conditionally stable, so every 1/60 s step is split into
+//SUBSTEPS smaller steps. The CPU path and the GLSL path use the same substep,
+//so both modes move at the same (real time) speed.
+const int SUBSTEPS = 16;
 float currentTime = 0;
 double accumulator = timeStep;
 
@@ -325,7 +328,7 @@ void InitVBO(){
 	const int size = texture_size_x*texture_size_y*4*sizeof(float);
 	glGenBuffers(1, &vboID);
 	glBindBuffer(GL_ARRAY_BUFFER, vboID);
-	glBufferData(GL_ARRAY_BUFFER, size, 0, GL_DYNAMIC_DRAW); 
+	glBufferData(GL_ARRAY_BUFFER, size, &X[0].x, GL_DYNAMIC_DRAW);	//start with the initial positions
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
@@ -358,7 +361,7 @@ void InitGL() {
 		verletShader.AddUniform("DEFAULT_DAMPING");	glUniform1f(verletShader("DEFAULT_DAMPING"),DEFAULT_DAMPING);
 		verletShader.AddUniform("mass");			glUniform1f(verletShader("mass"),mass);
 		verletShader.AddUniform("gravity");			glUniform3fv(verletShader("gravity"),1,&gravity.x);
-		verletShader.AddUniform("dt");				glUniform1f(verletShader("dt"),timeStep);
+		verletShader.AddUniform("dt");				glUniform1f(verletShader("dt"),timeStep/SUBSTEPS);
 		verletShader.AddUniform("texsize_x");		glUniform1f(verletShader("texsize_x"),float(texture_size_x));
 		verletShader.AddUniform("texsize_y");		glUniform1f(verletShader("texsize_y"),float(texture_size_y));
 		verletShader.AddUniform("KsStruct");		glUniform1f(verletShader("KsStruct"),KsStruct);
@@ -513,13 +516,14 @@ void DrawFullScreenQuad() {
 }
 
 
-void RenderGPU() {
+void RenderGPU(int numSteps) {
 	SetOrthographicProjection();
 	glViewport(0,0,texture_size_x, texture_size_y);
 	CHECK_GL_ERRORS
 	
 	glBeginQuery(GL_TIME_ELAPSED,t_query);
-	for(int i=0;i<NUM_ITER;i++) {
+	//one full screen pass per substep, SUBSTEPS passes per fixed time step
+	for(int i=0;i<numSteps*SUBSTEPS;i++) {
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboID[writeID]);	
 		glDrawBuffers(2, mrt);	
 		
@@ -601,7 +605,7 @@ void RenderGPU() {
 	renderShader.UnUse();
  
 }
-void RenderCPU() {
+void RenderCPU(int numSteps) {
 	 
 	/*	
 	//Semi-fixed time stepping
@@ -614,11 +618,9 @@ void RenderCPU() {
 	*/
 
 
-	//Fixed time stepping + rendering at different fps	
-	while ( accumulator >= timeStep ) {	 
-        StepPhysics(timeStep );		
-        accumulator -= timeStep;
-    }
+	//Fixed time stepping + rendering at different fps
+	for (int s = 0; s < numSteps; s++)
+		StepPhysics(timeStep);
 
  	//draw polygons
 	glColor3f(1,1,1);
@@ -660,6 +662,13 @@ void OnRender() {
 	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
 		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
 
+	//how many fixed time steps this frame has to take (used by both modes)
+	int numSteps = 0;
+	while (accumulator >= timeStep) {
+		numSteps++;
+		accumulator -= timeStep;
+	}
+
 	++totalFrames;
 	if((newTime-startTime)>1000)
 	{		
@@ -697,11 +706,11 @@ void OnRender() {
 	
 	switch(current_mode) {
 		case CPU:
-			RenderCPU();
+			RenderCPU(numSteps);
 		break;
 
 		case GPU:
-			RenderGPU();
+			RenderGPU(numSteps);
 		break;
 	} 	
 	glutSwapBuffers();
@@ -837,10 +846,13 @@ void OnIdle() {
 }
 
 void StepPhysics(float dt ) {
-	ComputeForces(dt);		
-	IntegrateVerlet(dt);  
-	EllipsoidCollision();
-	ApplyProvotDynamicInverse(dt);
+	float h = dt / SUBSTEPS;
+	for (int s = 0; s < SUBSTEPS; s++) {
+		ComputeForces(h);
+		IntegrateVerlet(h);
+		EllipsoidCollision();
+		ApplyProvotDynamicInverse(h);
+	}
 }
 
 void OnKey(unsigned char key, int , int) {
