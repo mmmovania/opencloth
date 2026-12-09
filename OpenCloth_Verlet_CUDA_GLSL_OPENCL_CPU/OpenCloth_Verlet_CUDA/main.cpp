@@ -24,11 +24,7 @@
 //   left click and drag any point to drag it.
 //
 //Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
-//Email : mova0002@e.ntu.edu.sg
-//Last Modified: 1st September 2011.
+//Email : mova0002@e.ntu.edu.sg 
 
 #include <GL/glew.h>
 #include <GL/wglew.h>

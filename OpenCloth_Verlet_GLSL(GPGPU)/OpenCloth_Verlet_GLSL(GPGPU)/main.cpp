@@ -19,12 +19,8 @@
 //   left click on any empty region to rotate, middle click to zoom 
 //   left click and drag any point to drag it.
 //
-//Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
-//Email : mova0002@e.ntu.edu.sg
-//Last Modified: 24th August 2011.
+//Author: Movania Muhammad Mobeen 
+//Email : mova0002@e.ntu.edu.sg 
 
 #include <GL/glew.h>
 #include <GL/wglew.h>

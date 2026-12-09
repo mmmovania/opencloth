@@ -20,9 +20,6 @@
 //      's' for stresses
 //
 //Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
 //Email : mova0002@e.ntu.edu.sg
 //
 //Special thanks to Marco Fratarcangeli (http://www.fratarcangeli.net/) for sharing his

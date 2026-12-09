@@ -12,9 +12,6 @@
 //left click and drag any point to drag it.
 //
 //Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
 //Email : mova0002@e.ntu.edu.sg
 //
 //Changes: Added wind external force. Press 'w' to toggle wind on/off

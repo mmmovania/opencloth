@@ -54,9 +54,6 @@ DAMAGE.
 //space: reset the cloth
 //
 //Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
 //Email : mova0002@e.ntu.edu.sg 
 //
 //Special thanks to DevO from physics simulation forum for rectification of code and help.

@@ -12,9 +12,6 @@
 //left click and drag any point to move it.
 //
 //Author: Movania Muhammad Mobeen
-//        School of Computer Engineering,
-//        Nanyang Technological University,
-//        Singapore.
 //Email : mova0002@e.ntu.edu.sg
 //
 //Special thanks to:

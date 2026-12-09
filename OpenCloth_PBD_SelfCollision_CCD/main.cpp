@@ -54,6 +54,9 @@ DAMAGE.
 //c: toggle self-collision (compare how the cloth passes through itself)
 //w: toggle wireframe
 //space: reset the current scene
+//
+//Author: Movania Muhammad Mobeen
+//Email : mova0002@e.ntu.edu.sg
 
 #include <GL/glew.h>
 #include <GL/wglew.h>
