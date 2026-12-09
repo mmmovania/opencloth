@@ -48,7 +48,8 @@ DAMAGE.
 //
 //Controls:
 //left click on any empty region to rotate, middle click to zoom
-//left click and drag any point to drag it.
+//left click and drag any point to drag it (the cyan line shows where the mouse
+//is pulling it), right click and drag on an empty region to pan.
 //1: hanging cloth scene (r releases the two pinned corners)
 //2: falling ribbon scene
 //c: toggle self-collision (compare how the cloth passes through itself)
@@ -125,6 +126,9 @@ int num_frozen = 0;			//particles frozen by the fail-safe in the last substep
 //dragging: the mouse moves drag_target, the dragged particle follows it
 int selected_index = -1;
 glm::vec3 drag_target;
+DistanceConstraint mouse_constraint;	//only p1 is used: the particle the mouse line is drawn from
+glm::vec3 mouse_position;				//drag_target follows this
+float winZ = 0;							//depth of the picked point
 
 //ellipsoid
 glm::mat4 ellipsoid, inverse_ellipsoid;
@@ -138,7 +142,7 @@ vector<glm::vec3> N;		//vertex normals for shading
 int oldX=0, oldY=0;
 float rX=15, rY=0;
 int state =1 ;
-float dist=-23;
+float tx = 0, ty = 0, tz = -23;
 const int GRID_SIZE=10;
 bool bWireframe = false;
 
@@ -230,6 +234,7 @@ void InitScene(int s) {
 	d_constraints.clear();
 	b_constraints.clear();
 	selected_index = -1;
+	mouse_constraint.p1 = -1;
 
 	//fill in flat positions: both scenes start as a vertical strip
 	size_t count = 0;
@@ -1065,7 +1070,6 @@ void OnMouseDown(int button, int s, int x, int y)
 		int window_y = (height - y);
 		int window_x = x ;
 
-		float winZ=0;
 		glReadPixels( x, height-y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &winZ );
 		if(winZ==1)
 			winZ=0;
@@ -1080,6 +1084,8 @@ void OnMouseDown(int button, int s, int x, int y)
 				selected_W = W[i];
 				W[i] = 0;
 				drag_target = X[i];
+				mouse_constraint.p1 = (int)i;
+				mouse_position = X[i];
 				UpdateBendingWeights();
 				printf("Intersected at %d\n",(int)i);
 				break;
@@ -1089,10 +1095,13 @@ void OnMouseDown(int button, int s, int x, int y)
 
 	if(button == GLUT_MIDDLE_BUTTON)
 		state = 0;
+	else if (button == GLUT_RIGHT_BUTTON)
+		state = 2;
 	else
 		state = 1;
 
 	if(s==GLUT_UP) {
+		mouse_constraint.p1 = -1;
 		if(selected_index != -1) {
 			W[selected_index] = selected_W;
 			UpdateBendingWeights();
@@ -1106,23 +1115,27 @@ void OnMouseMove(int x, int y)
 {
 	if(selected_index == -1) {
 		if (state == 0)
-			dist *= (1 + (y - oldY)/60.0f);
+			tz *= (1 + (y - oldY)/60.0f);
+		else if (state == 2) {
+			tx -= (x - oldX) / 50.0f;
+			ty += (y - oldY) / 50.0f;
+		}
 		else
 		{
 			rY += (x - oldX)/5.0f;
 			rX += (y - oldY)/5.0f;
 		}
 	} else {
-		float delta = 1500/abs(dist);
-		float valX = (x - oldX)/delta;
-		float valY = (oldY - y)/delta;
-		if(abs(valX)>abs(valY))
-			glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
-		else
-			glutSetCursor(GLUT_CURSOR_UP_DOWN);
+		//the mouse moves in the plane at the depth of the picked point
+		double objX = 0, objY = 0, objZ = 0;
+		int window_y = (viewport[3] - y);
+		gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
+		mouse_position = glm::vec3((float)objX, (float)objY, (float)objZ);
+		if (mouse_position.y < 0)
+			mouse_position.y = 0;	//do not pull the cloth into the floor
 
-		//move the target; StepPhysics moves the particle towards it
-		drag_target += Right * valX + Up * valY;
+		//StepPhysics moves the particle towards the target, at a limited speed
+		drag_target = mouse_position;
 	}
 	oldX = x;
 	oldY = y;
@@ -1272,7 +1285,7 @@ void OnRender() {
 	glLightfv(GL_LIGHT0, GL_POSITION, light_dir);
 
 	//set viewing transformation
-	glTranslatef(0,0,dist);
+	glTranslatef(tx,ty,tz);
 	glRotatef(rX,1,0,0);
 	glRotatef(rY,0,1,0);
 
@@ -1325,6 +1338,15 @@ void OnRender() {
 		glColor3f(1,0,0);
 		glBegin(GL_POINTS);
 			glVertex3f(p.x,p.y,p.z);
+		glEnd();
+	}
+
+	//draw the mouse line: from the dragged particle to the mouse position
+	if (mouse_constraint.p1 != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+			glVertex3fv(&X[mouse_constraint.p1].x);
+			glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
 		glEnd();
 	}
 

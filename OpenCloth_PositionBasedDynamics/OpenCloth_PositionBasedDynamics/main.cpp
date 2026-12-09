@@ -34,7 +34,8 @@ DAMAGE.
 //
 //Controls:
 //left click on any empty region to rotate, middle click to zoom 
-//left click and drag any point to drag it.
+//left click and drag any point to drag it (the cyan line shows where the mouse
+//is pulling it), right click and drag on an empty region to pan.
 //
 //Author: Movania Muhammad Mobeen
 //Email : mova0002@e.ntu.edu.sg 
@@ -84,6 +85,13 @@ struct BendingConstraint {	int p1, p2, p3, p4;	float rest_length1, rest_length2,
 vector<GLushort> indices;
 vector<DistanceConstraint> d_constraints;
 
+//mouse constraint: a zero-length distance constraint between the dragged particle
+//and the mouse position. The mouse end cannot move, so the solver only moves the
+//particle, and the rest of the cloth follows through the other constraints.
+DistanceConstraint mouse_constraint;
+glm::vec3 mouse_position;
+float winZ = 0;		//depth of the picked point
+
 vector<BendingConstraint> b_constraints;
 vector<float> phi0; //initial dihedral angle between adjacent triangles
 
@@ -98,7 +106,7 @@ vector<glm::vec3> Ri; //Ri = Xi-Xcm
 int oldX=0, oldY=0;
 float rX=15, rY=0;
 int state =1 ;
-float dist=-23;
+float tx = 0, ty = 0, tz = -23;
 const int GRID_SIZE=10;
 
 const size_t solver_iterations = 10; //number of solver iterations per step. PBD  
@@ -205,7 +213,6 @@ void OnMouseDown(int button, int s, int x, int y)
 		int window_x = x ;
 		float norm_x = float(window_x)/float(width/2.0);
 		
-		float winZ=0;
 		glReadPixels( x, height-y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &winZ );
 		if(winZ==1)
 			winZ=0; 
@@ -216,6 +223,12 @@ void OnMouseDown(int button, int s, int x, int y)
 		for(i=0;i<total_points;i++) {			 
 			if( glm::distance(X[i],pt)<0.1) {
 				selected_index = i;
+				//the two pinned corners have no mass for the constraint to move, so
+				//they are moved directly in OnMouseMove instead
+				if (i != 0 && i != numX) {
+					mouse_constraint.p1 = (int)i;
+					mouse_position = X[i];
+				}
 				printf("Intersected at %d\n",i);
 				break;
 			}
@@ -224,10 +237,13 @@ void OnMouseDown(int button, int s, int x, int y)
 
 	if(button == GLUT_MIDDLE_BUTTON)
 		state = 0;
+	else if (button == GLUT_RIGHT_BUTTON)
+		state = 2;
 	else
 		state = 1;
 
 	if(s==GLUT_UP) {
+		mouse_constraint.p1 = -1;
 		selected_index= -1;
 		glutSetCursor(GLUT_CURSOR_INHERIT);
 	}
@@ -237,14 +253,26 @@ void OnMouseMove(int x, int y)
 {
 	if(selected_index == -1) {
 		if (state == 0)
-			dist *= (1 + (y - oldY)/60.0f); 
+			tz *= (1 + (y - oldY)/60.0f);
+		else if (state == 2) {
+			tx -= (x - oldX) / 50.0f;
+			ty += (y - oldY) / 50.0f;
+		}
 		else
 		{
 			rY += (x - oldX)/5.0f; 
 			rX += (y - oldY)/5.0f; 
 		} 
+	} else if (mouse_constraint.p1 != -1) {
+		//the mouse moves in the plane at the depth of the picked point
+		double objX = 0, objY = 0, objZ = 0;
+		int window_y = (viewport[3] - y);
+		gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
+		mouse_position = glm::vec3((float)objX, (float)objY, (float)objZ);
+		if (mouse_position.y < 0)
+			mouse_position.y = 0;	//do not pull the cloth into the floor
 	} else {
-		float delta = 1500/abs(dist);
+		float delta = 1500/abs(tz);
 		float valX = (x - oldX)/delta; 
 		float valY = (oldY - y)/delta; 
 		if(abs(valX)>abs(valY))
@@ -306,6 +334,12 @@ inline int getIndex(int i, int j) {
 #endif
 void InitGL() { 
  
+	mouse_constraint.p1 = -1;
+	mouse_constraint.p2 = -1;
+	mouse_constraint.rest_length = 0;
+	mouse_constraint.k = 0.5f;	//fraction of the distance to the mouse closed per step
+	mouse_constraint.k_prime = 1.0f-pow((1.0f-mouse_constraint.k), 1.0f/solver_iterations);
+
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	currentTime = startTime;
 
@@ -504,7 +538,7 @@ void OnRender() {
 	glLoadIdentity();
 
 	//set viewing transformation
-	glTranslatef(0,0,dist);
+	glTranslatef(tx,ty,tz);
 	glRotatef(rX,1,0,0);
 	glRotatef(rY,0,1,0);
 	
@@ -581,6 +615,15 @@ void OnRender() {
 	glEnd();
 #endif
 #endif
+	//draw the mouse line: from the dragged particle to the mouse position
+	if (mouse_constraint.p1 != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+			glVertex3fv(&X[mouse_constraint.p1].x);
+			glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
+		glEnd();
+	}
+
 	glutSwapBuffers();
 }
 
@@ -861,6 +904,20 @@ void EllipsoidCollision() {
 	}
 }
 
+void UpdateMouseConstraint() {
+	if (mouse_constraint.p1 == -1)
+		return;
+	int p = mouse_constraint.p1;
+	if (W[p] <= 0.0)
+		return;
+	glm::vec3 dir = tmp_X[p] - mouse_position;
+	float len = glm::length(dir);
+	if (len <= EPSILON)
+		return;
+	//the mouse end has zero inverse mass, so the whole correction goes to the particle
+	tmp_X[p] -= (len - mouse_constraint.rest_length) * (dir / len) * mouse_constraint.k_prime;
+}
+
 void UpdateExternalConstraints() {
 	EllipsoidCollision();
 }
@@ -876,6 +933,7 @@ void UpdateInternalConstraints(float deltaTime) {
 		for(i=0;i<b_constraints.size();i++) {
 			UpdateBendingConstraint(i);
 		}
+		UpdateMouseConstraint();
 		GroundCollision();
 	}
 }

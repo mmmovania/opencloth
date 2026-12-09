@@ -47,7 +47,8 @@ DAMAGE.
 //
 //Controls:
 //left click on any empty region to rotate, middle click to zoom 
-//left click and drag any point to drag it.
+//left click and drag any point to drag it (the cyan line shows where the mouse
+//is pulling it), right click and drag on an empty region to pan.
 //r: release the two pinned corners so the cloth falls and folds
 //c: toggle self-collision (compare how the cloth passes through itself)
 //w: toggle wireframe
@@ -595,14 +596,10 @@ void OnMouseDown(int button, int s, int x, int y)
 			if( glm::distance(X[i],pt)<0.1) {
 				selected_index = (int)i;
 
-				if (i != 0 && i != numX) {
-					mouse_constraint.p1 = i;
-					mouse_constraint.p2 = -1;
-
-					mouse_position.x = (float)objX;
-					mouse_position.y = (float)objY;
-					mouse_position.z = (float)objZ;
-				} 
+				//every particle, the pinned corners too, follows drag_target
+				mouse_constraint.p1 = (int)i;
+				mouse_constraint.p2 = -1;
+				mouse_position = X[i];
 
 				//hold the particle while it is dragged: with zero inverse mass the
 				//solver moves its neighbours instead of pulling it back
@@ -650,41 +647,16 @@ void OnMouseMove(int x, int y)
 		}
 	}
 	else {
-		if (mouse_constraint.p1 == -1) {
-			float delta = 1500 / abs(tz);
-			float valX = (x - oldX) / delta;
-			float valY = (oldY - y) / delta;
-			if (abs(valX) > abs(valY))
-				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
-			else
-				glutSetCursor(GLUT_CURSOR_UP_DOWN); 
+		//the mouse moves in the plane at the depth of the picked point
+		double objX = 0, objY = 0, objZ = 0;
+		int window_y = (viewport[3] - y);
+		gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
+		mouse_position = glm::vec3((float)objX, (float)objY, (float)objZ);
+		if (mouse_position.y < 0)
+			mouse_position.y = 0;	//do not pull the cloth into the floor
 
-			V[selected_index] = glm::vec3(0);
-			X[selected_index].x += Right[0] * valX;
-			float newValue = X[selected_index].y + Up[1] * valY;
-			if (newValue > 0)
-				X[selected_index].y = newValue;
-			X[selected_index].z += Right[2] * valX + Up[2] * valY;
-		}
-		else {
-			float delta = 1500 / abs(tz);
-			float valX = (x - oldX) / delta;
-			float valY = (oldY - y) / delta;
-			if (abs(valX) > abs(valY))
-				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
-			else
-				glutSetCursor(GLUT_CURSOR_UP_DOWN);
-
-			//move the target; StepPhysics moves the particle towards it
-			drag_target += Right * valX + Up * valY;
-
-			double objX = 0, objY = 0, objZ = 0;
-			int window_y = (viewport[3] - y);
-			gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
-			mouse_position.x = (float)objX;
-			mouse_position.y = (float)objY;
-			mouse_position.z = (float)objZ;
-		}	
+		//StepPhysics moves the particle towards the target, at a limited speed
+		drag_target = mouse_position;
 	}
 	oldX = x;
 	oldY = y;
@@ -707,6 +679,7 @@ void OnKey(unsigned char key, int, int) {
 			break;
 		case ' ':
 			selected_index = -1;
+			mouse_constraint.p1 = -1;
 			InitCloth();
 			printf("Cloth reset\n");
 			break;
