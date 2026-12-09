@@ -1,6 +1,6 @@
 # OpenCloth
 
-This project was previously hosted on google code. Now that google code will phase out, we have moved the repository to github.
+I made this project during my PhD study from Nanyang Technological University in 2011. After more than a decade, I am doing a revisit to it. I have already started addressing the issues with the existing code and trying to add in more recent and current state-of-the-art methods. So methods like XPBD, VBD are also on my roadmap. The other plan is to package it more as an opensource cloth simulation library which could be used as a middleware. 
 
 # Introduction
 
