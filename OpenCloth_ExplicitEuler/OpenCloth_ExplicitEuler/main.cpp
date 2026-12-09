@@ -73,8 +73,28 @@ struct Spring {
 	int type;
 };
 
-Spring mouse_constraint;
-glm::vec3 mouse_position;
+//Mouse spring: dragging a free particle pulls it towards the mouse with a damped
+//spring, so the cloth reacts to the pull instead of the particle being moved
+//directly. The two pinned corners are still moved directly.
+const float MOUSE_KS = 200.0f;			//stiffness (N/m)
+const float MOUSE_KD = -1.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
+const float MAX_MOUSE_FORCE = 10.0f;	//limit (N): a huge pull on one particle makes the integration blow up;
+										//explicit Euler jitters at larger forces (about twice the cloth's weight here)
+Spring mouse_constraint;				//p1: particle pulled by the mouse spring, -1: none
+glm::vec3 mouse_position;				//mouse end of the spring
+
+//force of the mouse spring on a particle at x with velocity v
+glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
+	glm::vec3 d = x - mouse_position;
+	float len = glm::length(d);
+	if (len < 1e-6f)
+		return glm::vec3(0);
+	glm::vec3 dir = d / len;
+	float stretch = len;
+	if (stretch > MAX_MOUSE_FORCE / MOUSE_KS)
+		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
+	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
+}
 
 vector<GLushort> indices;
 vector<Spring> springs;
@@ -264,8 +284,8 @@ void InitGL() {
 	mouse_constraint.p1 = -1;
 	mouse_constraint.p2 = -1;
 	mouse_constraint.type = STRUCTURAL_SPRING;  
-	mouse_constraint.Ks = 200;
-	mouse_constraint.Kd = -1;
+	mouse_constraint.Ks = MOUSE_KS;
+	mouse_constraint.Kd = MOUSE_KD;
 	mouse_constraint.rest_length = 0.0f;
 
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
@@ -502,21 +522,8 @@ void ComputeForces() {
 	}
 
 	//mouse spring: pulls the selected vertex towards the mouse position
-	if (mouse_constraint.p1 != -1) {
-		int p = mouse_constraint.p1;
-		glm::vec3 deltaP = X[p] - mouse_position;
-		float dist = glm::length(deltaP);
-		if (dist > 1e-6f) {
-			glm::vec3 dir = deltaP / dist;
-			//limit the pull: dragging the mouse far away must not create a huge force
-			//on one light particle, or explicit Euler blows up (max 100 N here)
-			const float MAX_MOUSE_FORCE = 300.0f;
-			float stretch = std::min(dist - mouse_constraint.rest_length, MAX_MOUSE_FORCE / mouse_constraint.Ks);
-			float leftTerm = -mouse_constraint.Ks * stretch;
-			float rightTerm = mouse_constraint.Kd * glm::dot(V[p], dir);	//the mouse end does not move with the cloth
-			F[p] += (leftTerm + rightTerm) * dir;
-		}
-	}
+	if (mouse_constraint.p1 != -1)
+		F[mouse_constraint.p1] += MouseSpringForce(X[mouse_constraint.p1], V[mouse_constraint.p1]);
 }
 
 
