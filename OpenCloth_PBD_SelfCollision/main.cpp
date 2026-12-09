@@ -138,13 +138,17 @@ glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
 //==== SIMULATION STATE END ====
 
+DistanceConstraint mouse_constraint;
+glm::vec3 mouse_position;
+
+
 vector<GLushort> indices;
 vector<glm::vec3> N;		//vertex normals for shading
 
 int oldX=0, oldY=0;
 float rX=15, rY=0;
-int state =1 ;
-float dist=-23;
+float tx = 0, ty = 0, tz = -23;
+int state =1 ; 
 const int GRID_SIZE=10;
 bool bWireframe = false;
 
@@ -231,7 +235,8 @@ void InitCloth() {
 	for(int j=0;j<=numY;j++) {
 		for(int i=0;i<=numX;i++) {
 			float fx = float(i)/(u-1), fy = float(j)/(v-1);
-			X[count++] = glm::vec3( (fx*2-1)* halfsize, 3.0f + fullsize - fy*fullsize, 0.03f*sin(7.0f*fx + 5.0f*fy));
+			//X[count++] = glm::vec3( (fx*2-1)* halfsize, 3.0f + fullsize - fy*fullsize, 0.03f*sin(7.0f*fx + 5.0f*fy));
+			X[count++] = glm::vec3(((float(i) / (u - 1)) * 2 - 1) * halfsize, fullsize + 1, ((float(j) / (v - 1)) * fullsize));
 		}
 	}
 	tmp_X = X;
@@ -569,6 +574,7 @@ void StepPhysics(float dt ) {
 // Interaction and rendering
 //---------------------------------------------------------------------------
 float selected_W = 0;	//inverse mass of the dragged particle, restored on release
+float winZ = 0;
 
 void OnMouseDown(int button, int s, int x, int y)
 {
@@ -578,8 +584,7 @@ void OnMouseDown(int button, int s, int x, int y)
 		oldY = y;
 		int window_y = (height - y);
 		int window_x = x ;
-
-		float winZ=0;
+		 
 		glReadPixels( x, height-y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &winZ );
 		if(winZ==1)
 			winZ=0;
@@ -589,6 +594,16 @@ void OnMouseDown(int button, int s, int x, int y)
 		for(size_t i=0;i<total_points;i++) {
 			if( glm::distance(X[i],pt)<0.1) {
 				selected_index = (int)i;
+
+				if (i != 0 && i != numX) {
+					mouse_constraint.p1 = i;
+					mouse_constraint.p2 = -1;
+
+					mouse_position.x = (float)objX;
+					mouse_position.y = (float)objY;
+					mouse_position.z = (float)objZ;
+				} 
+
 				//hold the particle while it is dragged: with zero inverse mass the
 				//solver moves its neighbours instead of pulling it back
 				selected_W = W[i];
@@ -601,12 +616,15 @@ void OnMouseDown(int button, int s, int x, int y)
 		}
 	}
 
-	if(button == GLUT_MIDDLE_BUTTON)
+	if (button == GLUT_MIDDLE_BUTTON)
 		state = 0;
+	else if (button == GLUT_RIGHT_BUTTON)
+		state = 2;
 	else
 		state = 1;
 
 	if(s==GLUT_UP) {
+		mouse_constraint.p1 = -1;
 		if(selected_index != -1) {
 			W[selected_index] = selected_W;
 			UpdateBendingWeights();
@@ -620,23 +638,53 @@ void OnMouseMove(int x, int y)
 {
 	if(selected_index == -1) {
 		if (state == 0)
-			dist *= (1 + (y - oldY)/60.0f);
+			tz *= (1 + (y - oldY) / 60.0f);
+		else if (state == 2) {
+			tx -= (x - oldX) / 50.0f;
+			ty += (y - oldY) / 50.0f;
+		}
 		else
 		{
-			rY += (x - oldX)/5.0f;
-			rX += (y - oldY)/5.0f;
+			rY += (x - oldX) / 5.0f;
+			rX += (y - oldY) / 5.0f;
 		}
-	} else {
-		float delta = 1500/abs(dist);
-		float valX = (x - oldX)/delta;
-		float valY = (oldY - y)/delta;
-		if(abs(valX)>abs(valY))
-			glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
-		else
-			glutSetCursor(GLUT_CURSOR_UP_DOWN);
+	}
+	else {
+		if (mouse_constraint.p1 == -1) {
+			float delta = 1500 / abs(tz);
+			float valX = (x - oldX) / delta;
+			float valY = (oldY - y) / delta;
+			if (abs(valX) > abs(valY))
+				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
+			else
+				glutSetCursor(GLUT_CURSOR_UP_DOWN); 
 
-		//move the target; StepPhysics moves the particle towards it
-		drag_target += Right * valX + Up * valY;
+			V[selected_index] = glm::vec3(0);
+			X[selected_index].x += Right[0] * valX;
+			float newValue = X[selected_index].y + Up[1] * valY;
+			if (newValue > 0)
+				X[selected_index].y = newValue;
+			X[selected_index].z += Right[2] * valX + Up[2] * valY;
+		}
+		else {
+			float delta = 1500 / abs(tz);
+			float valX = (x - oldX) / delta;
+			float valY = (oldY - y) / delta;
+			if (abs(valX) > abs(valY))
+				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
+			else
+				glutSetCursor(GLUT_CURSOR_UP_DOWN);
+
+			//move the target; StepPhysics moves the particle towards it
+			drag_target += Right * valX + Up * valY;
+
+			double objX = 0, objY = 0, objZ = 0;
+			int window_y = (viewport[3] - y);
+			gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
+			mouse_position.x = (float)objX;
+			mouse_position.y = (float)objY;
+			mouse_position.z = (float)objZ;
+		}	
 	}
 	oldX = x;
 	oldY = y;
@@ -702,6 +750,15 @@ void ComputeNormals() {
 
 void InitGL() {
 
+	mouse_constraint.p1 = -1;
+	mouse_constraint.k = 0.5f;
+	mouse_constraint.k_prime = 1.0f - pow((1.0f - mouse_constraint.k), 1.0f / solver_iterations);  //1.0f-pow((1.0f-c.k), 1.0f/ns);
+
+	if (mouse_constraint.k_prime > 1.0)
+		mouse_constraint.k_prime = 1.0;
+
+	mouse_constraint.rest_length = 0.001f;
+
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	currentTime = startTime;
 
@@ -745,7 +802,7 @@ void InitGL() {
 	glMaterialfv(GL_BACK, GL_AMBIENT_AND_DIFFUSE, back);
 	glEnable(GL_LIGHT0);
 
-	glPointSize(8);
+	glPointSize(5);
 
 	wglSwapIntervalEXT(0);
 }
@@ -798,7 +855,7 @@ void OnRender() {
 	glLightfv(GL_LIGHT0, GL_POSITION, light_dir);
 
 	//set viewing transformation
-	glTranslatef(0,0,dist);
+	glTranslatef(tx, ty, tz);
 	glRotatef(rX,1,0,0);
 	glRotatef(rY,0,1,0);
 
@@ -848,9 +905,19 @@ void OnRender() {
 	//draw the dragged point
 	if(selected_index != -1) {
 		glm::vec3 p = X[selected_index];
-		glColor3f(1,0,0);
+		
 		glBegin(GL_POINTS);
+			glColor3f(1, 0, 0);
 			glVertex3f(p.x,p.y,p.z);
+		glEnd();
+	}
+
+	//draw mouse line
+	if (mouse_constraint.p1 != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+			glVertex3fv(&X[mouse_constraint.p1].x);
+			glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
 		glEnd();
 	}
 

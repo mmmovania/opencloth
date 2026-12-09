@@ -58,6 +58,8 @@ const size_t total_points = (numX+1)*(numY+1);
 float fullsize = 4.0f;
 float halfsize = fullsize/2.0f;
 
+float winZ = 0;
+
 float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
@@ -71,6 +73,9 @@ struct Spring {
 	int type;
 };
 
+Spring mouse_constraint;
+glm::vec3 mouse_position;
+
 vector<GLushort> indices;
 vector<Spring> springs;
 
@@ -80,8 +85,8 @@ vector<glm::vec3> F;
 
 int oldX=0, oldY=0;
 float rX=15, rY=0;
-int state =1 ;
-float dist=-23;
+float tx = 0, ty = 0, tz = -23;
+int state =1 ; 
 const int GRID_SIZE=10;
 
 const int STRUCTURAL_SPRING = 0;
@@ -141,12 +146,10 @@ void OnMouseDown(int button, int s, int x, int y)
 	{
 		oldX = x;
 		oldY = y;
-		int window_y = (height - y);
-		float norm_y = float(window_y)/float(height/2.0);
-		int window_x = x ;
-		float norm_x = float(window_x)/float(width/2.0);
 
-		float winZ=0;
+		int window_y = (height - y);		
+		int window_x = x ;
+		 
 		glReadPixels( x, height-y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &winZ );
 		if(winZ==1)
 			winZ=0;
@@ -158,17 +161,28 @@ void OnMouseDown(int button, int s, int x, int y)
 			if( glm::distance(X[i],pt)<0.1) {
 				selected_index = i;
 				printf("Intersected at %d\n",i);
+				if (i != 0 && i != numX) {
+					mouse_constraint.p1 = i;
+					mouse_constraint.p2 = -1;
+
+					mouse_position.x = (float)objX;
+					mouse_position.y = (float)objY;
+					mouse_position.z = (float)objZ;
+				}
 				break;
 			}
 		}
 	}
 
-	if(button == GLUT_MIDDLE_BUTTON)
+	if (button == GLUT_MIDDLE_BUTTON)
 		state = 0;
+	else if (button == GLUT_RIGHT_BUTTON)
+		state = 2;
 	else
 		state = 1;
 
 	if(s==GLUT_UP) {
+		mouse_constraint.p1 = -1;
 		selected_index= -1;
 		glutSetCursor(GLUT_CURSOR_INHERIT);
 	}
@@ -178,31 +192,51 @@ void OnMouseMove(int x, int y)
 {
 	if(selected_index == -1) {
 		if (state == 0)
-			dist *= (1 + (y - oldY)/60.0f);
+			tz *= (1 + (y - oldY) / 60.0f);
+		else if (state == 2) {
+			tx -= (x - oldX) / 50.0f;
+			ty += (y - oldY) / 50.0f;
+		}
 		else
 		{
-			rY += (x - oldX)/5.0f;
-			rX += (y - oldY)/5.0f;
+			rY += (x - oldX) / 5.0f;
+			rX += (y - oldY) / 5.0f;
 		}
 	} else {
-		float delta = 1500/abs(dist);
-		float valX = (x - oldX)/delta;
-		float valY = (oldY - y)/delta;
-		if(abs(valX)>abs(valY))
-			glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
-		else
-			glutSetCursor(GLUT_CURSOR_UP_DOWN);
+		if (mouse_constraint.p1 == -1) {
+			float delta = 1500 / abs(tz);
+			float valX = (x - oldX) / delta;
+			float valY = (oldY - y) / delta;
+			if (abs(valX) > abs(valY))
+				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
+			else
+				glutSetCursor(GLUT_CURSOR_UP_DOWN); 
 
-		V[selected_index] = glm::vec3(0);
-		X[selected_index].x += Right[0]*valX ;
-		float newValue = X[selected_index].y+Up[1]*valY;
-		if(newValue>0)
-			X[selected_index].y = newValue;
-		X[selected_index].z += Right[2]*valX + Up[2]*valY;
-
-		V[selected_index].x = 0;
-		V[selected_index].y = 0;
-		V[selected_index].z = 0;
+			V[selected_index] = glm::vec3(0);
+			X[selected_index].x += Right[0] * valX;
+			float newValue = X[selected_index].y + Up[1] * valY;
+			if (newValue > 0)
+				X[selected_index].y = newValue;
+			X[selected_index].z += Right[2] * valX + Up[2] * valY;
+		}	
+		else {
+			float delta = 1500 / abs(tz);
+			float valX = (x - oldX) / delta;
+			float valY = (oldY - y) / delta;
+			if (abs(valX) > abs(valY))
+				glutSetCursor(GLUT_CURSOR_LEFT_RIGHT);
+			else
+				glutSetCursor(GLUT_CURSOR_UP_DOWN);
+		
+			double objX = 0, objY = 0, objZ = 0;
+			int window_y = (viewport[3] - y);
+			gluUnProject(x, window_y, winZ, MV, P, viewport, &objX, &objY, &objZ);
+			mouse_position.x = (float)objX;
+			mouse_position.y = (float)objY;
+			mouse_position.z = (float)objZ;
+			if (mouse_position.y < 0)
+				mouse_position.y = 0;	//do not pull the cloth into the floor
+		}
 	}
 	oldX = x;
 	oldY = y;
@@ -227,6 +261,13 @@ void DrawGrid()
 }
 
 void InitGL() {
+	mouse_constraint.p1 = -1;
+	mouse_constraint.p2 = -1;
+	mouse_constraint.type = STRUCTURAL_SPRING;  
+	mouse_constraint.Ks = 200;
+	mouse_constraint.Kd = -1;
+	mouse_constraint.rest_length = 0.0f;
+
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	currentTime = startTime;
 
@@ -235,8 +276,6 @@ void InitGL() {
 
     // start timer
     QueryPerformanceCounter(&t1);
-
-
 
 	glEnable(GL_DEPTH_TEST);
 	int i=0, j=0, count=0;
@@ -278,10 +317,8 @@ void InitGL() {
 		}
 	}
 
-	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-	//glPolygonMode(GL_BACK, GL_LINE);
-	glPointSize(5);
-
+	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE); 
+	glPointSize(5); 
 	wglSwapIntervalEXT(0);
 
 	//setup springs
@@ -319,6 +356,7 @@ void InitGL() {
 		}
 		AddSpring(((v - 3) * u) + l1,((v - 1) * u) + l1,KsBend,KdBend,BEND_SPRING);
 	}
+	springs.push_back(mouse_constraint);
 
 	//create a basic ellipsoid object
 	ellipsoid = glm::translate(glm::mat4(1),glm::vec3(0,2,0));
@@ -343,8 +381,7 @@ void OnRender() {
 	size_t i=0;
 	float newTime = (float) glutGet(GLUT_ELAPSED_TIME);
 	frameTime = newTime-currentTime;
-	currentTime = newTime;
-	//accumulator += frameTime;
+	currentTime = newTime; 
 
 	//Using high res. counter
     QueryPerformanceCounter(&t2);
@@ -366,9 +403,12 @@ void OnRender() {
 
 	sprintf_s(info, "FPS: %3.2f, Frame time (GLUT): %3.4f msecs, Frame time (QP): %3.3f", fps, frameTime, frameTimeQP);
 	glutSetWindowTitle(info);
+
 	glClear(GL_COLOR_BUFFER_BIT| GL_DEPTH_BUFFER_BIT);
 	glLoadIdentity();
-	glTranslatef(0,0,dist);
+
+	//set viewing transformation
+	glTranslatef(tx, ty, tz);
 	glRotatef(rX,1,0,0);
 	glRotatef(rY,0,1,0);
 
@@ -411,6 +451,15 @@ void OnRender() {
 	}
 	glEnd();
 
+	//draw mouse line
+	if (mouse_constraint.p1 != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+		glVertex3fv(&X[mouse_constraint.p1].x);
+		glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
+		glEnd();
+	}
+
 	glutSwapBuffers();
 }
 
@@ -437,22 +486,37 @@ void ComputeForces() {
 
 	//add spring forces
 	for(i=0;i<springs.size();i++) {
-		glm::vec3 p1 = X[springs[i].p1];
-		glm::vec3 p2 = X[springs[i].p2];
-		glm::vec3 v1 = V[springs[i].p1];
-		glm::vec3 v2 = V[springs[i].p2];
-		glm::vec3 deltaP = p1-p2;
-		glm::vec3 deltaV = v1-v2;
+		int i1 = springs[i].p1;
+		int i2 = springs[i].p2;
+		glm::vec3 deltaP = X[i1] - X[i2];
+		glm::vec3 deltaV = V[i1] - V[i2];
 		float dist = glm::length(deltaP);
 
-		float leftTerm = -springs[i].Ks * (dist-springs[i].rest_length);
-		float rightTerm = springs[i].Kd * (glm::dot(deltaV, deltaP)/dist);
-		glm::vec3 springForce = (leftTerm + rightTerm)*glm::normalize(deltaP);
+		float leftTerm = -springs[i].Ks * (dist - springs[i].rest_length);
+		float rightTerm = springs[i].Kd * (glm::dot(deltaV, deltaP) / dist);
+		glm::vec3 springForce = (leftTerm + rightTerm) * glm::normalize(deltaP);
 
-		if(springs[i].p1 != 0 && springs[i].p1 != numX)
-			F[springs[i].p1] += springForce;
-		if(springs[i].p2 != 0 && springs[i].p2 != numX )
-			F[springs[i].p2] -= springForce;
+		if (i1 != 0 && i1 != numX)
+			F[i1] += springForce;
+		if (i2 != 0 && i2 != numX)
+			F[i2] -= springForce;
+	}
+
+	//mouse spring: pulls the selected vertex towards the mouse position
+	if (mouse_constraint.p1 != -1) {
+		int p = mouse_constraint.p1;
+		glm::vec3 deltaP = X[p] - mouse_position;
+		float dist = glm::length(deltaP);
+		if (dist > 1e-6f) {
+			glm::vec3 dir = deltaP / dist;
+			//limit the pull: dragging the mouse far away must not create a huge force
+			//on one light particle, or explicit Euler blows up (max 100 N here)
+			const float MAX_MOUSE_FORCE = 300.0f;
+			float stretch = std::min(dist - mouse_constraint.rest_length, MAX_MOUSE_FORCE / mouse_constraint.Ks);
+			float leftTerm = -mouse_constraint.Ks * stretch;
+			float rightTerm = mouse_constraint.Kd * glm::dot(V[p], dir);	//the mouse end does not move with the cloth
+			F[p] += (leftTerm + rightTerm) * dir;
+		}
 	}
 }
 
