@@ -44,6 +44,29 @@ float currentTime = 0;
 float accumulator = timeStep;
 int selected_index = -1;
 
+//Mouse spring: dragging a free particle pulls it towards the mouse with a damped
+//spring, so the beam reacts to the pull instead of the particle being moved
+//directly. Nodes of the fixed end are not moved.
+const float MOUSE_KS = 50000.0f;			//stiffness (N/m); the beam weighs about 90 kg
+const float MOUSE_KD = -1000.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
+const float MAX_MOUSE_FORCE = 20000.0f;	//limit (N): a huge pull on one particle makes the integration blow up
+int mouse_index = -1;					//particle pulled by the mouse spring, -1: none
+glm::vec3 mouse_position;				//mouse end of the spring
+float mouse_depth = 0;					//window depth of the picked point; the mouse end moves in that plane
+
+//force of the mouse spring on a particle at x with velocity v
+glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
+	glm::vec3 d = x - mouse_position;
+	float len = glm::length(d);
+	if (len < 1e-6f)
+		return glm::vec3(0);
+	glm::vec3 dir = d / len;
+	float stretch = len;
+	if (stretch > MAX_MOUSE_FORCE / MOUSE_KS)
+		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
+	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
+}
+
 
 struct Tetrahedron {
 	int indices[4];			//indices
@@ -154,6 +177,11 @@ void OnMouseDown(int button, int s, int x, int y)
 		for (i = 0; i < total_points; i++) {
 			if (glm::distance(X[i], pt) < 0.01) {
 				selected_index = i;
+				if (!IsFixed[i]) {	//free particle: pull it with the mouse spring
+					mouse_index = (int)i;
+					mouse_position = X[i];
+					mouse_depth = winZ;
+				}
 
 				printf("Intersected at %d\n", i);
 				printf("Pt [ %3.3f,%3.3f,%3.3f ]\n", X[i].x, X[i].y, X[i].z);
@@ -169,6 +197,7 @@ void OnMouseDown(int button, int s, int x, int y)
 
 	if (s == GLUT_UP) {
 		selected_index = -1;
+		mouse_index = -1;
 		UpdateOrientation();
 		glutSetCursor(GLUT_CURSOR_INHERIT);
 	}
@@ -196,8 +225,15 @@ void OnMouseMove(int x, int y)
 			rY += (x - oldX) / 5.0f;
 			rX += (y - oldY) / 5.0f;
 		}
-	}
-	else {
+	} else if (mouse_index != -1) {
+		//move only the mouse end of the spring, in the plane of the picked point;
+		//the spring force then moves the particle
+		double objX = 0, objY = 0, objZ = 0;
+		gluUnProject(x, viewport[3] - y, mouse_depth, MV, P, viewport, &objX, &objY, &objZ);
+		mouse_position = glm::vec3((float)objX, (float)objY, (float)objZ);
+		if (mouse_position.y < 0)
+			mouse_position.y = 0;	//do not pull the beam into the ground
+	} else {
 
 		float delta = 1000 / abs(dist);
 		float valX = (x - oldX) / delta;
@@ -547,6 +583,15 @@ void OnRender() {
 	}
 	glEnd();
 
+	//draw the mouse spring
+	if (mouse_index != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+		glVertex3f(X[mouse_index].x, X[mouse_index].y, X[mouse_index].z);
+		glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
+		glEnd();
+	}
+
 	glutSwapBuffers();
 }
 
@@ -576,6 +621,11 @@ void ComputeForces() {
 		if (!IsFixed[i])
 			F[i] += gravity * mass[i];
 	}
+
+	//mouse spring: only its elastic part here; its stiffness and damping are
+	//added to the system matrix in DynamicsAssembly, like the mass damping
+	if (mouse_index != -1)
+		F[mouse_index] += MouseSpringForce(X[mouse_index], glm::vec3(0));
 }
 
 
@@ -787,6 +837,24 @@ void AddPlasticityForce(float dt) {
 		}
 	}
 }
+//Jacobians of MouseSpringForce: Kx = df/dx, Kv = df/dv
+void MouseSpringJacobians(const glm::vec3& x, glm::mat3& Kx, glm::mat3& Kv) {
+	glm::vec3 d = x - mouse_position;
+	float len = glm::length(d);
+	if (len < 1e-6f) {
+		Kx = glm::mat3(-MOUSE_KS);	//-Ks * identity
+		Kv = glm::mat3(0.0f);
+		return;
+	}
+	glm::vec3 dir = d / len;
+	glm::mat3 nnT = glm::outerProduct(dir, dir);
+	if (len * MOUSE_KS <= MAX_MOUSE_FORCE)
+		Kx = glm::mat3(-MOUSE_KS);	//zero rest length: -Ks * identity
+	else	//limited force: constant magnitude, only its direction changes
+		Kx = -(MAX_MOUSE_FORCE / len) * (glm::mat3(1.0f) - nnT);
+	Kv = MOUSE_KD * nnT;
+}
+
 void DynamicsAssembly(float dt) {
 	float dt2 = dt * dt;
 
@@ -827,6 +895,14 @@ void DynamicsAssembly(float dt) {
 		b[k] += F[k];
 		b[k] *= dt;
 		b[k] += V[k] * m_i;
+	}
+
+	//mouse spring, treated implicitly: A += dt^2 * stiffness + dt * damping on the
+	//diagonal block of its node (the mouse end is not a node)
+	if (mouse_index != -1) {
+		glm::mat3 Kx, Kv;
+		MouseSpringJacobians(X[mouse_index], Kx, Kv);
+		A_row[mouse_index][mouse_index] -= dt2 * Kx + dt * Kv;
 	}
 }
 

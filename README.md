@@ -91,7 +91,7 @@ Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite
 
 * **Left mouse drag:** rotate the camera
 * **Middle mouse drag:** zoom
-* **Left click on a point and drag:** move that cloth point
+* **Left click on a point and drag:** pulls that point towards the mouse with a damped spring, shown as a cyan line (all demos except the position based dynamics ones, which move the point directly; pinned points are always moved directly)
 * **Space** (GPU Verlet demos): switch mode. The GLSL GPGPU demo switches between CPU and GPU; the CUDA demo cycles CPU, CPU optimized, GLSL, CUDA and OpenCL.
 * **Space** (Co-rotated FEM): toggle stiffness warping
 * **W** (Wind): toggle wind

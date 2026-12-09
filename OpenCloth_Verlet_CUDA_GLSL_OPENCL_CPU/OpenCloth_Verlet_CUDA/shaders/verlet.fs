@@ -15,6 +15,9 @@ uniform mat4  ellipsoid_xform;		//ellipsoid's transform
 uniform mat4  inv_ellipsoid;		//inverse of the ellipsoid's transform
 uniform vec4  ellipsoid;			//(center in xyz, radius in w) of ellipsoid
 
+uniform vec4  mouse;				//mouse spring: mouse position, index of the dragged particle (-1: none)
+uniform vec3  mouse_spring;			//mouse spring: stiffness, damping, force limit
+
 vec2 getNextNeighbor(int n, out float ks, out float kd) { 
    //structural springs (adjacent neighbors)
    //        o
@@ -111,6 +114,18 @@ void main() {
 		vec3 springForce = (leftTerm + rightTerm)*normalize(deltaP);
 		force += springForce;			 			
 	} 
+
+	//mouse spring: mouse = (mouse position, index of the dragged particle or -1),
+	//mouse_spring = (stiffness, damping, force limit)
+	if (index == mouse.w && mymass != 0.0) {
+		vec3 d = x_i - mouse.xyz;
+		float len = length(d);
+		if (len > 1e-6) {
+			vec3 dir = d / len;
+			float stretch = min(len, mouse_spring.z / mouse_spring.x);
+			force += (-mouse_spring.x * stretch + mouse_spring.y * dot(vel, dir)) * dir;
+		}
+	}
 		
 	vec3 acc;
 	if(mymass == 0) 		

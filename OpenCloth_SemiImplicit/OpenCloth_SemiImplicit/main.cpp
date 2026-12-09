@@ -44,6 +44,29 @@ float currentTime = 0;
 double accumulator = timeStep;
 
 int selected_index = -1;
+
+//Mouse spring: dragging a free particle pulls it towards the mouse with a damped
+//spring, so the cloth reacts to the pull instead of the particle being moved
+//directly. The two pinned corners are still moved directly.
+const float MOUSE_KS = 200.0f;			//stiffness (N/m)
+const float MOUSE_KD = -1.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
+const float MAX_MOUSE_FORCE = 100.0f;	//limit (N): a huge pull on one particle makes the integration blow up
+int mouse_index = -1;					//particle pulled by the mouse spring, -1: none
+glm::vec3 mouse_position;				//mouse end of the spring
+float mouse_depth = 0;					//window depth of the picked point; the mouse end moves in that plane
+
+//force of the mouse spring on a particle at x with velocity v
+glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
+	glm::vec3 d = x - mouse_position;
+	float len = glm::length(d);
+	if (len < 1e-6f)
+		return glm::vec3(0);
+	glm::vec3 dir = d / len;
+	float stretch = len;
+	if (stretch > MAX_MOUSE_FORCE / MOUSE_KS)
+		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
+	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
+}
 char info[MAX_PATH]={0};
 
 struct Spring {
@@ -136,6 +159,11 @@ void OnMouseDown(int button, int s, int x, int y)
 		for(i=0;i<total_points;i++) {			 
 			if( glm::distance(X[i],pt)<0.1) {
 				selected_index = i;
+				if (i != 0 && i != numX) {	//free particle: pull it with the mouse spring
+					mouse_index = (int)i;
+					mouse_position = X[i];
+					mouse_depth = winZ;
+				}
 				printf("Intersected at %d\n",i);
 				break;
 			}
@@ -149,6 +177,7 @@ void OnMouseDown(int button, int s, int x, int y)
 
 	if(s==GLUT_UP) {
 		selected_index= -1;
+		mouse_index = -1;
 		glutSetCursor(GLUT_CURSOR_INHERIT);
 	}
 }
@@ -163,6 +192,14 @@ void OnMouseMove(int x, int y)
 			rY += (x - oldX)/5.0f; 
 			rX += (y - oldY)/5.0f; 
 		} 
+	} else if (mouse_index != -1) {
+		//move only the mouse end of the spring, in the plane of the picked point;
+		//the spring force then moves the particle
+		double objX = 0, objY = 0, objZ = 0;
+		gluUnProject(x, viewport[3] - y, mouse_depth, MV, P, viewport, &objX, &objY, &objZ);
+		mouse_position = glm::vec3((float)objX, (float)objY, (float)objZ);
+		if (mouse_position.y < 0)
+			mouse_position.y = 0;	//do not pull the cloth into the ground
 	} else {
 		float delta = 1500/abs(dist);
 		float valX = (x - oldX)/delta; 
@@ -387,6 +424,15 @@ void OnRender() {
 	}
 	glEnd();
 
+	//draw the mouse spring
+	if (mouse_index != -1) {
+		glBegin(GL_LINES);
+		glColor3f(0, 1, 1);
+		glVertex3f(X[mouse_index].x, X[mouse_index].y, X[mouse_index].z);
+		glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
+		glEnd();
+	}
+
 	glutSwapBuffers();
 }
 
@@ -433,6 +479,10 @@ void ComputeForces( ) {
 		if(springs[i].p2 != 0 && springs[i].p2 != numX )
 			F[springs[i].p2] -= springForce;
 	}
+
+	//mouse spring
+	if (mouse_index != -1)
+		F[mouse_index] += MouseSpringForce(X[mouse_index], V[mouse_index]);
 } 
 // Provot's strain limiting: if a spring is stretched beyond the allowed
 // length, move its end points back together (a position correction) and

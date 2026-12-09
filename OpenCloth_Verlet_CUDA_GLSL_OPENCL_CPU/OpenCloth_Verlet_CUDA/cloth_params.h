@@ -14,4 +14,6 @@ struct ClothParams {
 	float dt;					// one substep (s)
 	float ellipsoid[16];		// ellipsoid transform (column major, as glm stores it)
 	float invEllipsoid[16];		// its inverse
+	float mouse[4];				// mouse spring: mouse position, index of the dragged particle (-1: none)
+	float mouseSpring[4];		// mouse spring: stiffness, damping, force limit, unused
 };

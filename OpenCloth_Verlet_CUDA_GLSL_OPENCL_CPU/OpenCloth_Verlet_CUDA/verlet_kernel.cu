@@ -192,6 +192,18 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 		force += springForce;	
 	}
 
+	//mouse spring: params.mouse = (mouse position, index of the dragged particle or -1),
+	//params.mouseSpring = (stiffness, damping, force limit)
+	if ((float)index == params.mouse[3] && mass != 0) {
+		float3 d = pos - make_float3(params.mouse[0], params.mouse[1], params.mouse[2]);
+		float len = length(d);
+		if (len > 1e-6f) {
+			float3 dir = d / len;
+			float stretch = fminf(len, params.mouseSpring[2] / params.mouseSpring[0]);
+			force += (-params.mouseSpring[0] * stretch + params.mouseSpring[1] * dot(vel, dir)) * dir;
+		}
+	}
+
 	float3 acc = make_float3(0, 0, 0);
 	if(mass!=0)
 		acc = force / mass;

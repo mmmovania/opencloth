@@ -88,7 +88,9 @@ __kernel void verlet(__global float4 * pos_vbo,
 					 float ksBend,   float kdBend,
 					 float gx, float gy, float gz,
 					 float16 ellipsoid,
-					 float16 inv_ellipsoid)
+					 float16 inv_ellipsoid,
+					 float4 mouse,
+					 float4 mouse_spring)
 {
 	Springs springs = { ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend };
 	float3 gravity = (float3)(gx, gy, gz);
@@ -148,6 +150,18 @@ __kernel void verlet(__global float4 * pos_vbo,
 		float  rightTerm = kd * (dot(deltaV, deltaP)/dist);		
 		float3 springForce = (leftTerm + rightTerm)*normalize(deltaP);
 		force += springForce;	
+	}
+
+	//mouse spring: mouse = (mouse position, index of the dragged particle or -1),
+	//mouse_spring = (stiffness, damping, force limit)
+	if ((float)index == mouse.w && mass != 0) {
+		float3 d = pos.xyz - mouse.xyz;
+		float len = length(d);
+		if (len > 1e-6f) {
+			float3 dir = d / len;
+			float stretch = fmin(len, mouse_spring.z / mouse_spring.x);
+			force += (-mouse_spring.x * stretch + mouse_spring.y * dot(vel, dir)) * dir;
+		}
 	}
 
 	float3 acc = (float3)(0, 0, 0);

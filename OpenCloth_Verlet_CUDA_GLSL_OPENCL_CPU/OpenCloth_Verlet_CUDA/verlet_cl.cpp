@@ -124,6 +124,8 @@ void InitOpenCL(const unsigned int size, int texture_size_x, int texture_size_y,
 
 	ciErrNum |= clSetKernelArg(hKernel, 23, sizeof(cl_float16), (void*)params.ellipsoid);
 	ciErrNum |= clSetKernelArg(hKernel, 24, sizeof(cl_float16), (void*)params.invEllipsoid);
+	ciErrNum |= clSetKernelArg(hKernel, 25, sizeof(cl_float4), (void*)params.mouse);
+	ciErrNum |= clSetKernelArg(hKernel, 26, sizeof(cl_float4), (void*)params.mouseSpring);
 
 	oclCheckError(ciErrNum, CL_SUCCESS);
 
@@ -187,6 +189,14 @@ void ShutdownOpenCL()
 //Copy the whole cloth state between the host and the OpenCL buffers the next
 //launch reads from (X[readID] / X_last[readID]). Used when switching modes,
 //so the new mode continues from where the previous one stopped.
+//mouse spring: mouse position and index of the dragged particle (-1: none),
+//set before the launches of each frame
+void SetMouseOpenCL(const float* mouse)
+{
+	cl_int ciErrNum = clSetKernelArg(hKernel, 25, sizeof(cl_float4), (void*)mouse);
+	oclCheckError(ciErrNum, CL_SUCCESS);
+}
+
 void GetStateOpenCL(float* positions, float* positions_old, const int size)
 {
 	const size_t mem_size = 4 * sizeof(float) * size;

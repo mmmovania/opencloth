@@ -356,7 +356,6 @@ void InitGL() {
 		}
 		AddSpring(((v - 3) * u) + l1,((v - 1) * u) + l1,KsBend,KdBend,BEND_SPRING);
 	}
-	springs.push_back(mouse_constraint);
 
 	//create a basic ellipsoid object
 	ellipsoid = glm::translate(glm::mat4(1),glm::vec3(0,2,0));
