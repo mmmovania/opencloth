@@ -67,13 +67,7 @@ All demos were reviewed and corrected, and they now share one consistent setup:
 
 This section will add more recent videos that reflect the recent contents of OpenCloth.
 
-## Explicit Euler integration
-
-[OpenCloth Demo 1](http://www.youtube.com/watch?v=5MuzlGmLngY)
-
-## Manipulation
-
-[OpenCloth Demo 2](http://www.youtube.com/watch?v=2E7h38U5-as) 
+TODO
 
 # Quick start
 
