@@ -78,7 +78,7 @@ struct Spring {
 //directly. The two pinned corners are still moved directly.
 const float MOUSE_KS = 200.0f;			//stiffness (N/m)
 const float MOUSE_KD = -1.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
-const float MAX_MOUSE_FORCE = 10.0f;	//limit (N): a huge pull on one particle makes the integration blow up;
+const float MAX_MOUSE_FORCE = 100.0f;	//limit (N): a huge pull on one particle makes the integration blow up;
 										//explicit Euler jitters at larger forces (about twice the cloth's weight here)
 Spring mouse_constraint;				//p1: particle pulled by the mouse spring, -1: none
 glm::vec3 mouse_position;				//mouse end of the spring

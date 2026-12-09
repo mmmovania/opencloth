@@ -242,7 +242,8 @@ void InitScene(int s) {
 		for(int i=0;i<=numX;i++) {
 			float fx = float(i)/(u-1), fy = float(j)/(v-1);
 			if(scene == 1)		//above the ellipsoid
-				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 3.0f + sizeY - fy*sizeY, 0.0f);
+				//X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 3.0f + sizeY - fy*sizeY, 0.0f);
+				X[count++] = glm::vec3(((float(i) / (u - 1)) * 2 - 1) * sizeX / 2, sizeY + 1, ((float(j) / (v - 1)) * sizeY));
 			else				//in front of the ellipsoid, just above the ground
 				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 0.5f + sizeY - fy*sizeY, 1.8f);
 		}
