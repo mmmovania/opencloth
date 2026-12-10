@@ -51,7 +51,8 @@
 							//150 for a T-shirt, 200 for medium cotton, 300 or more for canvas or denim
 		M = new Array();	//mass of each particle (kg), see computeMasses()
 		dt =  1.0/60;
-		SUBSTEPS = 8;	//explicit springs this stiff need smaller steps than 1/60 s
+		SUBSTEPS = 24;	//explicit springs this stiff need smaller steps than 1/60 s; with masses from the
+					//fabric weight the light edge and corner particles need 24 (8 blows up)
 
 		init();
 		animate();
