@@ -47,7 +47,7 @@ int selected_index = -1;
 const float MOUSE_KS = 200.0f;			//stiffness (N/m)
 const float MOUSE_KD = -1.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
 const float MAX_MOUSE_FORCE = 100.0f;	//limit (N): a huge pull on one particle makes the integration blow up;
-										//explicit Euler jitters at larger forces (about twice the cloth's weight here)
+										//explicit Euler jitters at larger forces (the whole cloth weighs about 31 N)
 int mouse_index = -1;					//particle pulled by the mouse spring, -1: none
 glm::vec3 mouse_position;				//mouse end of the spring
 float mouse_depth = 0;					//window depth of the picked point; the mouse end moves in that plane
@@ -64,7 +64,9 @@ glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
 		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
 	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
 }
-const int SUBSTEPS = 16;	//16 for ExplicitEuler variants, 8 for SemiImplicit and Verlet
+const int SUBSTEPS = 48;	//48 for ExplicitEuler variants, 24 for SemiImplicit and Verlet. With masses from
+							//the fabric weight, edge particles carry half and corners a quarter of the mass
+							//of an interior particle, so they vibrate faster and need these small steps.
 
 struct Spring {
 	int p1, p2;
@@ -91,12 +93,39 @@ const int SHEAR_SPRING = 1;
 const int BEND_SPRING = 2;
 int spring_count=0;
 
-const float DEFAULT_DAMPING =  -0.0125f;
+const float DEFAULT_DAMPING = -1.25f;	//air drag per kg of cloth (1/s): like the mass, it grows with the
+									//area a particle covers, so every particle slows down at the same rate
 float	KsStruct = 500.0f, KdStruct = -1.0f;	//Kd: -1 ExplicitEuler, -0.25 SemiImplicit/Verlet, -2 ImplicitEuler
 float	KsShear = 500.0f, KdShear = -1.0f;
 float	KsBend = 600.0f, KdBend = -1.0f;
 glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
-float mass = 0.01f;
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+void ComputeMasses() {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
 glm::vec3 wind = glm::vec3(0, 0, 0);
  
 GLint viewport[4];
@@ -268,6 +297,7 @@ void InitGL() {
 	X.resize(total_points);
 	V.resize(total_points);
 	F.resize(total_points);  
+	ComputeMasses();
 
 	//fill in X
 	for( j=0;j<v;j++) {		 
@@ -465,10 +495,10 @@ void ComputeForces() {
 		 
 		//add gravity force only for non-fixed points
 		if(i!=0 && i!=numX	)		 
-			F[i] += (gravity + wind*bWind)* mass;
+			F[i] += (gravity + wind*bWind) * M[i];
 
 		//add force due to damping of velocity
-		F[i] += DEFAULT_DAMPING*V[i];
+		F[i] += DEFAULT_DAMPING*M[i]*V[i];
 	}
  
 	//add spring forces
@@ -498,12 +528,11 @@ void ComputeForces() {
 
 
 void IntegrateEuler(float deltaTime) {
-	float deltaTimeMass = deltaTime/ mass;
 	size_t i=0;
  
 	for(i=0;i<total_points;i++) {
 		glm::vec3 oldV = V[i];
-		V[i] += (F[i]*deltaTimeMass);		
+		V[i] += (F[i]*(deltaTime/M[i]));		
 		X[i]  += deltaTime*oldV;
 		
 		if(X[i].y <0) {
@@ -516,22 +545,20 @@ void IntegrateEuler(float deltaTime) {
 void IntegrateMidpointEuler(float deltaTime) {
 
 	float halfDeltaT = deltaTime / 2.0f;
-	float deltaTimeMass = halfDeltaT / mass;
 
 	size_t i = 0;
 	vector<glm::vec3> X0 = X, V0 = V;
 
 	for (i = 0; i < total_points; i++) {
 		X[i] = X0[i] + halfDeltaT * V0[i];
-		V[i] = V0[i] + F[i] * deltaTimeMass;
+		V[i] = V0[i] + F[i]*(halfDeltaT/M[i]);
 	}
 
 	ComputeForces();
 
-	deltaTimeMass = deltaTime / mass;
 	for (i = 0; i < total_points; i++) {
 		glm::vec3 vMid = V[i];
-		V[i] = V0[i] + F[i] * (deltaTime / mass);
+		V[i] = V0[i] + F[i] * (deltaTime / M[i]);
 		X[i] = X0[i] + deltaTime * vMid;
 
 		if (X[i].y < 0) {
@@ -563,7 +590,7 @@ void IntegrateRK4(float deltaTime) {
 		kx[s] = V;
 		kv[s].resize(total_points);
 		for (i = 0; i < total_points; i++)
-			kv[s][i] = F[i] / mass;
+			kv[s][i] = F[i] / M[i];
 	}
 
 	for (i = 0; i < total_points; i++) {

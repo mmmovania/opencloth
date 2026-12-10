@@ -137,7 +137,13 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 	float3 vel = (pos - pos_old) / dt;
 	 
 	const float3 gravity=make_float3(params.gx, params.gy, params.gz);
-	float3 force = gravity*mass + vel*damp;
+	//lumped mass: 'mass' is that of an interior particle; particles on an edge
+	//carry half of it and the corners a quarter
+	if (ix == 0 || ix == texsize.x - 1)
+		mass *= 0.5f;
+	if (iy == 0 || iy == texsize.y - 1)
+		mass *= 0.5f;
+	float3 force = (gravity + vel*damp)*mass;	//damp: air drag per kg
 	  
 	if (index==0 || index== (uint)(texsize.x - 1))
 		 mass = 0.0;

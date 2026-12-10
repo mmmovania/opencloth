@@ -254,7 +254,33 @@ float	KsStruct = 500.f,KdStruct = -2.f;
 float	KsShear = 500.f,KdShear = -2.f;
 float	KsBend = 600.f,KdBend = -2.f;
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);
-float mass = 0.01f;
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+void ComputeMasses() {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
 
 float timeStep =  1/60.0f;
 float currentTime = 0;
@@ -411,6 +437,7 @@ void InitGL() {
 	X.resize(total_points);
 	V.resize(total_points);
 	F.resize(total_points);
+	ComputeMasses();
 	 
 	//fill in positions
 	for( j=0;j<=numY;j++) {
@@ -605,7 +632,7 @@ void ComputeForces() {
 
 		//add gravity force
 		if(i!=0 && i!=( numX)	)
-			F[i] += gravity*mass; 
+			F[i] += gravity*M[i]; 
 	}
 
 	for(i=0;i<springs.size();i++) {
@@ -688,7 +715,7 @@ void IntegrateImplicit(float deltaTime) {
 	const size_t n = total_points;
 	const size_t ns = springs.size();
 	Kx_s.resize(ns); Kv_s.resize(ns);
-	A_diag.assign(n, glm::mat3(1.0f) * mass);
+	A_diag.resize(n);
 	cg_b.resize(n); cg_r.resize(n); cg_d.resize(n); cg_q.resize(n); cg_x.resize(n);
 
 	//per-spring Jacobians
@@ -706,7 +733,10 @@ void IntegrateImplicit(float deltaTime) {
 
 	//assemble the diagonal of A and the right hand side b = M*v + h*f - h*D*v
 	for (size_t i = 0; i < n; i++)
-		cg_b[i] = mass * V[i] + h * F[i];
+	{
+		A_diag[i] = glm::mat3(1.0f) * M[i];
+		cg_b[i] = M[i] * V[i] + h * F[i];
+	}
 	for (size_t s = 0; s < ns; s++) {
 		int a = springs[s].p1, b = springs[s].p2;
 		glm::mat3 blk = h * Kv_s[s] + h * h * Kx_s[s];

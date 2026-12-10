@@ -114,17 +114,46 @@ int spring_count=0;
 
 char info[MAX_PATH]={0};
 
-const float DEFAULT_DAMPING =  -0.0125f;
+const float DEFAULT_DAMPING = -1.25f;	//air drag per kg of cloth (1/s): like the mass, it grows with the
+									//area a particle covers, so every particle slows down at the same rate
 float	KsStruct = 500.0f, KdStruct = -0.25f;	//Kd: -1 ExplicitEuler, -0.25 SemiImplicit/Verlet, -2 ImplicitEuler
 float	KsShear = 500.0f, KdShear = -0.25f;
 float	KsBend = 600.0f, KdBend = -0.25f;
 glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
-float mass = 0.01f;
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+void ComputeMasses() {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
 
 float timeStep =  1/60.0f;
 float currentTime = 0;
 double accumulator = timeStep;
-const int SUBSTEPS = 8;	//16 for ExplicitEuler variants, 8 for SemiImplicit and Verlet
+const int SUBSTEPS = 24;	//48 for ExplicitEuler variants, 24 for SemiImplicit and Verlet. With masses from
+							//the fabric weight, edge particles carry half and corners a quarter of the mass
+							//of an interior particle, so they vibrate faster and need these small steps.
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -284,6 +313,7 @@ void InitGL() {
 	X.resize(total_points);
 	X_last.resize(total_points);
  	F.resize(total_points);
+	ComputeMasses();
 
 	//fill in positions
 	for( j=0;j<=numY;j++) {
@@ -472,14 +502,13 @@ void OnShutdown() {
 
 
 void IntegrateVerlet(float deltaTime) {
-	float deltaTime2Mass = (deltaTime*deltaTime)/ mass;
 	size_t i=0;
 
 
 	for(i=0;i<total_points;i++) {
 		glm::vec3 buffer = X[i];
 
-		X[i] = X[i] + (X[i] - X_last[i]) + deltaTime2Mass*F[i];
+		X[i] = X[i] + (X[i] - X_last[i]) + (deltaTime*deltaTime/M[i])*F[i];
  
 		X_last[i] = buffer;
 
@@ -499,9 +528,9 @@ void ComputeForces(float dt) {
 		glm::vec3 V = GetVerletVelocity(X[i], X_last[i], dt);
 		//add gravity force
 		if(i!=0 && i!=( numX)	)		 
-			F[i] += gravity*mass;
+			F[i] += gravity*M[i];
 		//add force due to damping of velocity
-		F[i] += DEFAULT_DAMPING*V;
+		F[i] += DEFAULT_DAMPING*M[i]*V;
 	}
 
 

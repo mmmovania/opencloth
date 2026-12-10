@@ -116,7 +116,33 @@ float kStretch = 1.0f;
 float kDamp = 0.00125f;
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);  
 
-float mass = 1.f/( total_points);
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+void ComputeMasses() {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
  
 
 GLint viewport[4];
@@ -363,6 +389,7 @@ void InitGL() {
 	tmp_X.resize(total_points);
 	V.resize(total_points);
 	F.resize(total_points); 
+	ComputeMasses();
 	Ri.resize(total_points); 
 	 
 	//fill in positions
@@ -375,7 +402,7 @@ void InitGL() {
 	///DevO: 24.07.2011
 	W.resize(total_points); 
 	for(i=0;i<total_points;i++) {	
-		W[i] = 1.0f/mass;
+		W[i] = 1.0f/M[i];
 	}
 	/// 2 Fixed Points 
 	W[0] = 0.0;
@@ -665,9 +692,9 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 		
 		//calculate the center of mass's position 
 		//and velocity for damping calc
-		Xcm += (X[i]*mass);
-		Vcm += (V[i]*mass);
-		sumM += mass;
+		Xcm += (X[i]*M[i]);
+		Vcm += (V[i]*M[i]);
+		sumM += M[i];
 	}
 	Xcm /= sumM; 
 	Vcm /= sumM; 
@@ -680,7 +707,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 	for(i=0;i<total_points;i++) { 
 		Ri[i] = (X[i] - Xcm);	
 		
-		L += glm::cross(Ri[i],mass*V[i]); 
+		L += glm::cross(Ri[i],M[i]*V[i]); 
 
 		//thanks to DevO for pointing this and these notes really helped.
 		//http://www.sccg.sk/~onderik/phd/ca2010/ca10_lesson11.pdf
@@ -688,7 +715,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 		glm::mat3 tmp = glm::mat3(0,-Ri[i].z,  Ri[i].y, 
 							 Ri[i].z,       0,-Ri[i].x,
 							 -Ri[i].y,Ri[i].x,        0);
-		I +=(tmp*glm::transpose(tmp))*mass;
+		I +=(tmp*glm::transpose(tmp))*M[i];
 	} 
 	
 	w = glm::inverse(I)*L;

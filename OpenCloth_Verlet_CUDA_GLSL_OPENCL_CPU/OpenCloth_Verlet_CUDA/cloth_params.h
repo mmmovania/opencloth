@@ -9,8 +9,8 @@ struct ClothParams {
 	float ksShear,  kdShear;	// shear springs
 	float ksBend,   kdBend;		// bend springs
 	float gx, gy, gz;			// gravity, an acceleration (m/s^2)
-	float damp;					// velocity damping of every particle
-	float mass;					// mass of every particle (kg)
+	float damp;					// air drag per kg (1/s)
+	float mass;					// mass of an interior particle (kg); edges half, corners a quarter
 	float dt;					// one substep (s)
 	float ellipsoid[16];		// ellipsoid transform (column major, as glm stores it)
 	float invEllipsoid[16];		// its inverse

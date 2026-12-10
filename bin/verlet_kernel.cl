@@ -112,7 +112,13 @@ __kernel void verlet(__global float4 * pos_vbo,
 	float2 step = (float2)(stepX, stepY);
 	float2 inv_cloth_size = (float2)(inv_cloth_sizeX, inv_cloth_sizeY);
 	
-	float3 force = gravity*mass + vel*damp;
+	//lumped mass: 'mass' is that of an interior particle; particles on an edge
+	//carry half of it and the corners a quarter
+	if (ix == 0 || ix == texsize.x - 1)
+		mass *= 0.5f;
+	if (iy == 0 || iy == texsize.y - 1)
+		mass *= 0.5f;
+	float3 force = (gravity + vel*damp)*mass;	//damp: air drag per kg
 	  
 	if (index==0 || index== (texsize.x - 1))
 		 mass = 0.0;

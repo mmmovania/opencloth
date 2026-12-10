@@ -44,7 +44,7 @@ Currently. this project contains complete implementations of (in alphabetical or
 
 All demos were reviewed and corrected, and they now share one consistent setup:
 
-* **Real units.** Gravity is -9.81 m/s², masses are in kilograms (0.01 kg per particle), and spring stiffness is in N/m, so the parameters can be compared between demos and with the literature.
+* **Real units.** Gravity is -9.81 m/s², the cloth's mass comes from its fabric weight in gsm (`FABRIC_GSM`, 200 g/m² by default: medium cotton), spread over the particles by the area each one covers, and spring stiffness is in N/m, so the parameters can be compared between demos and with the literature.
 * **Fixed time stepping.** Every demo advances in fixed 1/60 s steps, independent of the frame rate, and catches up by at most 5 steps after a slow frame. Explicit integrators split each step into substeps so they stay stable at real stiffness values.
 * **Strain limiting.** Provot's dynamic inverse limits how far the springs can stretch. The velocity-based integrators correct positions and velocities; Verlet corrects positions only. The GPU Verlet demos run it as extra GLSL, CUDA and OpenCL passes.
 * **Per-method fixes**

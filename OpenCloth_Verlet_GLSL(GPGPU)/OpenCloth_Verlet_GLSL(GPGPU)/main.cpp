@@ -53,7 +53,8 @@ int selected_index = -1;
 //directly. The two pinned corners are still moved directly. In the GPU modes the
 //spring force is added by the shader / kernel, which get the mouse position each frame.
 const float MOUSE_KS = 200.0f;			//stiffness (N/m)
-const float MOUSE_KD = -1.0f;			//damping along the spring (negative = damping, as Kd elsewhere)
+const float MOUSE_KD = -0.1f;			//damping along the spring (negative = damping); low, since a
+										//corner particle of this fine grid weighs only 0.2 g
 const float MAX_MOUSE_FORCE = 300.0f;	//limit (N): a huge pull on one particle makes the integration blow up
 int mouse_index = -1;					//particle pulled by the mouse spring, -1: none
 glm::vec3 mouse_position;				//mouse end of the spring
@@ -102,18 +103,37 @@ int spring_count=0;
 
 char info[MAX_PATH]={0};
 
-const float DEFAULT_DAMPING =  -0.0125f;
-float	KsStruct = 500.0f, KdStruct = -0.25f;	//same real units as the CPU demos
-float	KsShear = 500.0f, KdShear = -0.25f;
-float	KsBend = 600.0f, KdBend = -0.25f;
+const float DEFAULT_DAMPING = -1.25f;	//air drag per kg of cloth (1/s): like the mass, it grows with the
+									//area a particle covers, so every particle slows down at the same rate
+float	KsStruct = 500.0f, KdStruct = -0.05f;	//same stiffness (N/m) as the CPU demos; the damping is
+float	KsShear = 500.0f, KdShear = -0.05f;		//lower because the particles of this finer grid are
+float	KsBend = 600.0f, KdBend = -0.05f;		//much lighter (0.8 g), and explicit damping this strong
+													//on so little mass would need even smaller steps
 glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
-float mass = 0.01f;									//kg per particle
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+//mass of an interior particle (kg): the fabric weight times the area of one quad.
+//With lumped masses, particles on an edge carry half of it and the corners a
+//quarter (see ParticleMass); the shader and the kernels work it out the same way.
+const float mass = FABRIC_GSM / 1000.0f * ((float)sizeX / numX) * ((float)sizeY / numY);
+
+//lumped mass of particle i (kg)
+float ParticleMass(int i) {
+	int ix = i % (numX + 1), iy = i / (numX + 1);
+	float m = mass;
+	if (ix == 0 || ix == numX) m *= 0.5f;
+	if (iy == 0 || iy == numY) m *= 0.5f;
+	return m;
+}
 
 float timeStep =  1.0f/60.0f;
 //Verlet is only conditionally stable, so every 1/60 s step is split into
 //SUBSTEPS smaller steps. The CPU path and the GLSL path use the same substep,
 //so both modes move at the same (real time) speed.
-const int SUBSTEPS = 16;
+const int SUBSTEPS = 48;	//the particles of this 64x64 grid are light (0.8 g, corners 0.2 g),
+							//so Verlet needs these small steps to stay stable
 float currentTime = 0;
 double accumulator = timeStep;
 
@@ -833,11 +853,10 @@ void IntegrateVerlet(float deltaTime) {
 	float deltaTime2 = (deltaTime*deltaTime);
 	size_t i=0; 
 	
-	float inv_mass = 1.0f/mass;
 	for(i=0;i<total_points;i++) {		
 		glm::vec4 buffer = X[i];
 		 
-		X[i] = X[i] + (X[i] - X_last[i]) + deltaTime2*glm::vec4(F[i],0)*inv_mass;
+		X[i] = X[i] + (X[i] - X_last[i]) + deltaTime2*glm::vec4(F[i],0)/ParticleMass(i);
 		  
 		X_last[i] = buffer;
 
@@ -856,11 +875,12 @@ void ComputeForces(float dt) {
 	for(i=0;i<total_points;i++) {
 		F[i] = glm::vec3(0);
 		glm::vec3 V = GetVerletVelocity(vec3(X[i]), vec3(X_last[i]), dt);
+		float m = ParticleMass(i);
 		//add gravity force
 		if(i!=0 && i!=( numX)	)		 
-			F[i] += gravity*mass;
+			F[i] += gravity*m;
 		//add force due to damping of velocity
-		F[i] += DEFAULT_DAMPING*V;
+		F[i] += DEFAULT_DAMPING*m*V;
 	}	 
 
 	 

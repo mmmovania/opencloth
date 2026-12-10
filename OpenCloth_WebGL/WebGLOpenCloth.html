@@ -48,9 +48,11 @@
 		var numX = 20;
 		var numY = 20;
 		var pickedPoint = -1;
-		DEFAULT_DAMPING = 0.0125;	//air damping: force = -DEFAULT_DAMPING * velocity
+		DEFAULT_DAMPING = 1.25;	//air drag per kg (1/s): force = -DEFAULT_DAMPING * mass * velocity, so every particle slows down at the same rate
 		GRAVITY=new THREE.Vector3(0,-9.8,0);
-		mass = 0.01;	//kg per particle (about 0.28 kg/m^2 over the 4 m x 4 m cloth)
+		FABRIC_GSM = 200;	//fabric weight in gsm (grams per square metre): about 100 for silk or shirting,
+							//150 for a T-shirt, 200 for medium cotton, 300 or more for canvas or denim
+		M = new Array();	//mass of each particle (kg), see computeMasses()
 		dt =  1.0/60;
 		SUBSTEPS = 8;	//explicit springs this stiff need smaller steps than 1/60 s
 
@@ -141,6 +143,8 @@
 		scene.add( plane );
 
        	geometry = new THREE.Geometry();
+
+       	computeMasses();
 
        	//Fill in vertices of cloth mesh
         for(var j=0;j<v;j++) {
@@ -284,9 +288,9 @@
 	      F[i].y=0;
 	      F[i].z=0;
 	      if(i!=0 && i!= numX)
-	         F[i].addScaledVector(GRAVITY, mass);	//gravity is an acceleration: weight = m*g
+	         F[i].addScaledVector(GRAVITY, M[i]);	//gravity is an acceleration: weight = m*g
 
-	      F[i].addScaledVector(V[i], -DEFAULT_DAMPING);	//addScaledVector does not modify V[i]
+	      F[i].addScaledVector(V[i], -DEFAULT_DAMPING * M[i]);	//addScaledVector does not modify V[i]
 	   }
 
 	   //add spring forces
@@ -316,14 +320,31 @@
 		}
 	}
 
+	function computeMasses() {
+		//Lumped masses: every quad of the grid gives a quarter of its mass to each of
+		//its four corners. An interior particle so carries the mass of one quad, an
+		//edge particle half of that and a corner particle a quarter, and together they
+		//weigh exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+		var quadMass = FABRIC_GSM / 1000 * (fullsize / numX) * (fullsize / numY);	//kg
+		M = new Array((numX+1)*(numY+1)).fill(0);
+		for (var j = 0; j < numY; j++) {
+			for (var i = 0; i < numX; i++) {
+				var i0 = j * (numX+1) + i;		//the quad's four corners
+				M[i0] += 0.25*quadMass;
+				M[i0+1] += 0.25*quadMass;
+				M[i0+numX+1] += 0.25*quadMass;
+				M[i0+numX+2] += 0.25*quadMass;
+			}
+		}
+	}
+
 	function integrateEuler() {
-		var deltaTimeMass = dt/ mass;
         var N = mesh.geometry.vertices.length;
         mesh.geometry.verticesNeedUpdate = true;
 	 	for(var i=0;i<N;i++) {
 			//semi-implicit (symplectic) Euler: update the velocity, then move with the new velocity.
 			//addScaledVector leaves F[i] and V[i] intact (multiplyScalar would change them in place).
-			V[i].addScaledVector(F[i], deltaTimeMass);
+			V[i].addScaledVector(F[i], dt / M[i]);
 			mesh.geometry.vertices[i].addScaledVector(V[i], dt);
 
 			if(mesh.geometry.vertices[i].y <0) {

@@ -2,8 +2,8 @@
 uniform sampler2D X;					//current position
 uniform sampler2D X_last;			//previous position
 uniform float dt;						//timeStep
-uniform float DEFAULT_DAMPING;	//default velocity damping
-uniform float mass;					//point's mass
+uniform float DEFAULT_DAMPING;	//air drag per kg (1/s)
+uniform float mass;					//mass of an interior particle (kg)
 uniform float texsize_x;			//size of position texture
 uniform float texsize_y;
 uniform float KsStruct,KdStruct,KsShear,KdShear,KsBend,KdBend;	//spring stiffness constants
@@ -80,12 +80,18 @@ void main() {
 	float ix = floor(gl_TexCoord[0].s * texsize_x);
 	float iy = floor(gl_TexCoord[0].t * texsize_y);
 	float index = iy * texsize_x + ix;
+	//lumped mass: 'mass' is that of an interior particle; particles on an edge
+	//carry half of it and the corners a quarter
+	if (ix == 0.0 || ix == texsize_x - 1.0)
+		mymass *= 0.5;
+	if (iy == 0.0 || iy == texsize_y - 1.0)
+		mymass *= 0.5;
 	float ks=  0.0, kd= 0.0;
 	 
 	if (index==0 || index== (texsize_x - 1.0))
 		 mymass = 0.0;
  
-	vec3 force = gravity*mymass + vel*DEFAULT_DAMPING;
+	vec3 force = (gravity + vel*DEFAULT_DAMPING)*mymass;
  
 	for (int k = 0; k < 12; k++)
 	{ 	    

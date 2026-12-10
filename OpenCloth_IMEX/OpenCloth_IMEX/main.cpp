@@ -103,13 +103,40 @@ const int BEND_SPRING = 2;
 
 int spring_count=0;
  
-const float DEFAULT_DAMPING =  -0.0125f;
+const float DEFAULT_DAMPING = -1.25f;	//air drag per kg of cloth (1/s): like the mass, it grows with the
+									//area a particle covers, so every particle slows down at the same rate
 float	KsStruct = 500.0f, KdStruct = -2.f;
 float	KsShear = 500.0f, KdShear = -2.f;
 float	KsBend = 600.0f, KdBend = -2.f;
 
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);  
-float mass = 0.01f;
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+void ComputeMasses() {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -269,6 +296,7 @@ void InitGL() {
 	X.resize(total_points);
 	V.resize(total_points);
 	F.resize(total_points);
+	ComputeMasses();
 	F_predicted.resize(total_points);
 
 	//fill in positions
@@ -468,10 +496,10 @@ void ComputeForces( ) {
 		 
 		//add gravity force
 		if(i!=0 && i!=( numX)	)		 
-			F[i] += gravity*mass ;
+			F[i] += gravity*M[i];
 
 		//add force due to damping of velocity
-		F[i] += DEFAULT_DAMPING*V[i];
+		F[i] += DEFAULT_DAMPING*M[i]*V[i];
 	}	 
 
 	 
@@ -537,18 +565,20 @@ void ApplyProvotDynamicInverse(float dt) {
 // IMEX integration after Desbrun, Schroeder & Barr, "Interactive Animation of
 // Structured Deformable Objects" (1999).
 // Predictor: the stiff part of the forces is treated implicitly by filtering the
-// forces through W = (I - h^2/m * H)^-1, which spreads each force over the
+// forces through W = (M - h^2 H)^-1 M, which spreads each force over the
 // neighbouring particles (H couples PARTICLES, not the x/y/z of one force).
+// With equal masses this is the paper's (I - h^2/m H)^-1; with the lumped
+// masses, W stores (M - h^2 H)^-1 and IntegrateIMEX multiplies by M.
 // Corrector: the filter can introduce a spurious rotation, so the angular
 // momentum it adds about the centre of mass is removed again.
 void BuildIMEXFilter(float h) {
 	const int n = (int)total_points;
 	vector<float> A(n * n, 0.0f);
 	W.assign(n * n, 0.0f);
-	for (int i = 0; i < n; i++) { A[i * n + i] = 1.0f; W[i * n + i] = 1.0f; }
+	for (int i = 0; i < n; i++) { A[i * n + i] = M[i]; W[i * n + i] = 1.0f; }
 
-	//A = I - h^2/m * H, with H[a][a] = -k, H[a][b] = +k for every spring (a,b)
-	const float c = h * h / mass;
+	//A = M - h^2 * H, with H[a][a] = -k, H[a][b] = +k for every spring (a,b)
+	const float c = h * h;
 	for (size_t s = 0; s < springs.size(); s++) {
 		int a = springs[s].p1, b = springs[s].p2;
 		float k = c * springs[s].Ks;
@@ -590,18 +620,21 @@ void IntegrateIMEX(float deltaTime) {
 			fy += w * Fp[3 * j + 1];
 			fz += w * Fp[3 * j + 2];
 		}
-		F_predicted[i] = IsFixedPoint(i) ? glm::vec3(0) : glm::vec3(fx, fy, fz);
+		F_predicted[i] = IsFixedPoint(i) ? glm::vec3(0) : M[i] * glm::vec3(fx, fy, fz);
 	}
 
 	for (size_t i = 0; i < n; i++)
 		if (!IsFixedPoint(i))
-			V[i] += F_predicted[i] * (h / mass);	//the filtered force only (not F + F_predicted)
+			V[i] += F_predicted[i] * (h / M[i]);	//the filtered force only (not F + F_predicted)
 
 	//Corrector: remove the angular momentum the filter added, about the centre of mass
 	glm::vec3 Xg(0);
-	for (size_t i = 0; i < n; i++)
-		Xg += X[i];
-	Xg /= (float)n;
+	float total_mass = 0;
+	for (size_t i = 0; i < n; i++) {
+		Xg += M[i] * X[i];
+		total_mass += M[i];
+	}
+	Xg /= total_mass;
 
 	glm::vec3 dL(0);				//angular momentum added by the filter
 	glm::mat3 Inertia(0.0f);
@@ -609,7 +642,7 @@ void IntegrateIMEX(float deltaTime) {
 		if (IsFixedPoint(i)) continue;
 		glm::vec3 r = X[i] - Xg;
 		dL += glm::cross(r, (F_predicted[i] - F[i]) * h);
-		Inertia += mass * (glm::dot(r, r) * I - glm::outerProduct(r, r));
+		Inertia += M[i] * (glm::dot(r, r) * I - glm::outerProduct(r, r));
 	}
 	glm::vec3 w = glm::inverse(Inertia) * dL;	//spurious angular velocity
 

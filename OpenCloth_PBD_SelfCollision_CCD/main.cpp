@@ -96,7 +96,34 @@ float kDamp = 0.00125f;
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);
 float ground_friction = 0.5f;	//fraction of the sideways motion removed on ground contact
 
-float mass = 0;				//per particle; the cloth weighs 1 kg
+//Fabric weight. Real fabric is specified in gsm (grams per square metre): about
+//100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
+//more for canvas or denim.
+const float FABRIC_GSM = 200.0f;
+vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses(), set per scene
+
+//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
+//four corners. An interior particle so carries the mass of one quad, an edge
+//particle half of that and a corner particle a quarter, and together they weigh
+//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
+//sizeX, sizeY: size of the cloth (m)
+void ComputeMasses(float sizeX, float sizeY) {
+	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
+	const float quad_mass = density * (sizeX / numX) * (sizeY / numY);	//kg
+	M.assign(total_points, 0.0f);
+	for (int j = 0; j < numY; j++) {
+		for (int i = 0; i < numX; i++) {
+			int i0 = j * (numX + 1) + i;		//the quad's four corners
+			int i1 = i0 + 1;
+			int i2 = i0 + (numX + 1);
+			int i3 = i2 + 1;
+			M[i0] += 0.25f * quad_mass;
+			M[i1] += 0.25f * quad_mass;
+			M[i2] += 0.25f * quad_mass;
+			M[i3] += 0.25f * quad_mass;
+		}
+	}
+}
 
 struct DistanceConstraint {	int p1, p2;	float rest_length, k; float k_prime; };
 struct BendingConstraint {	int p1, p2, p3;	float rest_length,  w,  k; float k_prime;};	//Kelager's triangle bending
@@ -225,7 +252,7 @@ void InitScene(int s) {
 	int v = numY+1;
 	total_points = u*v;
 	spacing = sizeY / numY;
-	mass = 1.0f / total_points;
+	ComputeMasses(sizeX, sizeY);
 
 	X.resize(total_points);
 	V.assign(total_points, glm::vec3(0));
@@ -251,7 +278,9 @@ void InitScene(int s) {
 	tmp_X = X;
 
 	//inverse masses; the hanging cloth is held at its two top corners
-	W.assign(total_points, 1.0f/mass);
+	W.resize(total_points);
+	for(size_t i=0;i<total_points;i++)
+		W[i] = 1.0f/M[i];
 	if(scene == 1) {
 		W[0] = 0.0;
 		W[numX] = 0.0;
@@ -334,8 +363,8 @@ void InitScene(int s) {
 void ReleaseCorners() {
 	if(scene != 1)
 		return;
-	if(selected_index != 0) W[0] = 1.0f/mass;
-	if(selected_index != numX) W[numX] = 1.0f/mass;
+	if(selected_index != 0) W[0] = 1.0f/M[0];
+	if(selected_index != numX) W[numX] = 1.0f/M[numX];
 	UpdateBendingWeights();
 }
 
@@ -360,9 +389,9 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 		V[i] = V[i] + F[i]*deltaTime;
 
 		//centre of mass position and velocity for the damping below
-		Xcm += (X[i]*mass);
-		Vcm += (V[i]*mass);
-		sumM += mass;
+		Xcm += (X[i]*M[i]);
+		Vcm += (V[i]*M[i]);
+		sumM += M[i];
 	}
 	Xcm /= sumM;
 	Vcm /= sumM;
@@ -373,11 +402,11 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 
 	for(i=0;i<total_points;i++) {
 		Ri[i] = (X[i] - Xcm);
-		L += glm::cross(Ri[i],mass*V[i]);
+		L += glm::cross(Ri[i],M[i]*V[i]);
 		glm::mat3 tmp = glm::mat3(0,-Ri[i].z,  Ri[i].y,
 							 Ri[i].z,       0,-Ri[i].x,
 							 -Ri[i].y,Ri[i].x,        0);
-		I +=(tmp*glm::transpose(tmp))*mass;
+		I +=(tmp*glm::transpose(tmp))*M[i];
 	}
 	w = glm::inverse(I)*L;
 
