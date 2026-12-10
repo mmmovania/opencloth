@@ -44,7 +44,10 @@ DAMAGE.
 //Details: http://www.bulletphysics.org/Bullet/phpBB3/viewtopic.php?f=6&t=7013&p=24420#p24420
 
 #include <GL/glew.h>
+#ifdef _WIN32
 #include <GL/wglew.h>
+#endif
+#include "portable.h"	//timer and the few other Windows functions on Linux and macOS
 #include <GL/freeglut.h>
 #include <vector>
 #include <glm/glm.hpp>
@@ -435,7 +438,7 @@ void InitGL() {
 	//glPolygonMode(GL_BACK, GL_LINE);
 	glPointSize(5);
 
-	wglSwapIntervalEXT(0);
+	DisableVSync();
 
 	//check the damping values
 	if(kStretch>1)
@@ -1001,7 +1004,7 @@ void StepPhysics(float dt ) {
 	Integrate(dt);
 }
 
-void main(int argc, char** argv) {
+int main(int argc, char** argv) {
 	
 	glutInit(&argc, argv);
 	glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH);

@@ -28,7 +28,10 @@
 
 
 #include <GL/glew.h>
+#ifdef _WIN32
 #include <GL/wglew.h>
+#endif
+#include "portable.h"	//timer and the few other Windows functions on Linux and macOS
 #include <GL/glut.h>
 #include <vector>
 #define _USE_MATH_DEFINES
@@ -580,7 +583,7 @@ void InitGL() {
 	//glPolygonMode(GL_BACK, GL_LINE);
 	glPointSize(pointSize );
 
-	wglSwapIntervalEXT(0);
+	DisableVSync();
 }
 
 void OnReshape(int nw, int nh) {
@@ -841,7 +844,7 @@ void OnKey(unsigned char k,int , int) {
 	glutPostRedisplay();
 
 }
-void main(int argc, char** argv) {
+int main(int argc, char** argv) {
 	atexit(OnShutdown);
 	glutInit(&argc, argv);
 	glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH);

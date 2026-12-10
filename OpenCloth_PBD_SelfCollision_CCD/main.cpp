@@ -69,7 +69,10 @@ DAMAGE.
 //Email : mova0002@e.ntu.edu.sg
 
 #include <GL/glew.h>
+#ifdef _WIN32
 #include <GL/wglew.h>
+#endif
+#include "portable.h"	//timer and the few other Windows functions on Linux and macOS
 #include <GL/freeglut.h>
 #include <vector>
 #include <cmath>
@@ -1682,7 +1685,7 @@ void InitGL() {
 
 	glPointSize(8);
 
-	wglSwapIntervalEXT(0);
+	DisableVSync();
 }
 
 void OnReshape(int nw, int nh) {
@@ -1849,7 +1852,7 @@ void OnIdle() {
 	glutPostRedisplay();
 }
 
-void main(int argc, char** argv) {
+int main(int argc, char** argv) {
 
 	glutInit(&argc, argv);
 	glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH);

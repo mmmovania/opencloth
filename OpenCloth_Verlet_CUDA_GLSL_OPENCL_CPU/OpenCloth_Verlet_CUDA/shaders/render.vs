@@ -1,3 +1,4 @@
+#version 130		//GLSL 1.30: gl_VertexID (1.10, the default without #version, does not have it)
  
 uniform int selected_index;
 varying vec4 out_color;

@@ -88,7 +88,7 @@ void main() {
 		mymass *= 0.5;
 	float ks=  0.0, kd= 0.0;
 	 
-	if (index==0 || index== (texsize_x - 1.0))
+	if (index==0.0 || index== (texsize_x - 1.0))
 		 mymass = 0.0;
  
 	vec3 force = (gravity + vel*DEFAULT_DAMPING)*mymass;
@@ -134,7 +134,7 @@ void main() {
 	}
 		
 	vec3 acc;
-	if(mymass == 0) 		
+	if(mymass == 0.0) 		
 	   acc = vec3(0);	//prevent the explosion due to divide by zero
 	else
 	   acc = force/mymass;
@@ -149,7 +149,7 @@ void main() {
 	vec4 x0 = inv_ellipsoid*vec4(x_i,1); 
 	vec3 delta0 = x0.xyz-ellipsoid.xyz;
 	float dist2 = dot(delta0, delta0);
-	if(dist2<1) {  
+	if(dist2<1.0) {  
 		float dist = sqrt(dist2);
 		delta0 = (ellipsoid.w - dist) * delta0 / dist;
 		// Transform the delta back to original space
@@ -159,8 +159,8 @@ void main() {
 					  //removing this will cause points to continuously popup at the collision
 	}
 
-	if(x_i.y<0)
-	   x_i.y=0;
+	if(x_i.y<0.0)
+	   x_i.y=0.0;
 		
 	// fragment outputs
 	gl_FragData[0] = vec4(x_i,1.0);

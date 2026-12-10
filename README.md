@@ -75,11 +75,22 @@ Download or clone the repository. The 64-bit Windows executables are in the `bin
 
 # Building from source
 
+## Visual Studio (Windows)
+
 1. Open `opencloth\opencloth.sln` in Visual Studio 2019 or later.
 2. Select **Release | x64** and build the solution.
 3. Every demo is written to `bin`. The build also copies the 64-bit DLLs, the `shaders` folder and `verlet_kernel.cl` there, so each exe runs straight away, from Visual Studio (F5) or by double clicking.
 
 Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs the CUDA 11.8 toolkit and an NVIDIA GPU. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
+
+## CMake (Windows, Linux, macOS)
+
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`build/bin/Release` with Visual Studio). Run them from that folder. CMake uses local copies of the libraries when it finds them: the prebuilt freeglut and GLEW in `dep` on Windows, the system packages on Linux (`sudo apt install build-essential cmake freeglut3-dev libglew-dev`) or Homebrew on macOS (`brew install cmake freeglut glew`, untested), and the GLM in `dep/glm`. Any library it does not find is downloaded from GitHub with git (git must be installed) and built as a static library: freeglut 3.6.0, GLEW 2.2.0 and GLM 0.9.5.4. Building freeglut on Linux needs the X11 development headers (`libx11-dev libxext-dev`). `-DOPENCLOTH_DOWNLOAD_DEPS=OFF` turns the downloads off, `-DOPENCLOTH_FORCE_DOWNLOAD=ON` downloads all three even when local copies exist. The CUDA demo is built only when the CUDA toolkit and OpenCL are found. See the [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running) wiki page for details.
 
 # Controls
 

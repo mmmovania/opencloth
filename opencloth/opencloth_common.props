@@ -18,7 +18,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;$(OpenClothRoot)common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">

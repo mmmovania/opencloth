@@ -28,3 +28,6 @@ bin/*.iobj
 bin/*.ipdb
 bin/*_d.exe
 UpgradeLog*.htm
+
+# CMake build folders
+/build*/

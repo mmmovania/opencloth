@@ -24,7 +24,10 @@
 //Muller Fischer: Whose contributions (in the form of courses and papers) have been priceless for soft body simulations.
 
 #include <GL/glew.h>
+#ifdef _WIN32
 #include <GL/wglew.h>
+#endif
+#include "portable.h"	//timer and the few other Windows functions on Linux and macOS
 #include <GL/freeglut.h>
 #include <vector>
 #include <map>
@@ -486,7 +489,7 @@ void InitGL() {
 	glEnable(GL_DEPTH_TEST);
 	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 	glPointSize(5);
-	wglSwapIntervalEXT(0);
+	DisableVSync();
 
 	CalculateK();
 	ClearStiffnessAssembly();
@@ -1066,7 +1069,7 @@ void OnKey(unsigned char key, int, int) {
 	glutPostRedisplay();
 }
 
-void main(int argc, char** argv) {
+int main(int argc, char** argv) {
 
 	glutInit(&argc, argv);
 	glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH);
