@@ -38,7 +38,7 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Semi-Implicit integration (Symplectic Euler)
   * Verlet integration
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
-  * WebGL port of Explicit Euler Integration
+  * WebGL port of the mass-spring cloth (semi-implicit Euler) using three.js r187 ES modules: OpenCloth_WebGL/cloth.js is the simulation, app.js the scene and mouse dragging
 
 # What's new in this release
 
