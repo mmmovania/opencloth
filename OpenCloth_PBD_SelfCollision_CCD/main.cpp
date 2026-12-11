@@ -53,6 +53,7 @@ DAMAGE.
 //1: hanging cloth scene (r releases the two pinned corners)
 //2: falling ribbon scene
 //c: toggle self-collision (compare how the cloth passes through itself)
+//d: debug view of the broad phase: hash grid cells, particle boxes, candidate pairs
 //w: toggle wireframe
 //space: reset the current scene
 //
@@ -67,6 +68,7 @@ DAMAGE.
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <unordered_map>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp> //for matrices
 #include <glm/gtc/type_ptr.hpp>
@@ -188,7 +190,7 @@ float frameTime =0 ;
 glm::vec3 Up=glm::vec3(0,1,0), Right, viewDir;
 float startTime =0, fps=0;
 int totalFrames=0;
-char info[MAX_PATH]={0};
+char info[512]={0};
 
 int iStacks = 30;
 int iSlices = 30;
@@ -571,6 +573,26 @@ bool candidates_valid = false;
 vector<char> moved;		//particles moved by the last resolve pass; only their pairs need retesting
 vector<char> frozen;				//particles reset to their start position by the fail-safe
 
+//Substep boxes: where each particle moves in the current substep, enlarged by the
+//thickness. The candidates above are found with boxes that cover the whole frame,
+//so most of them are far apart in any one substep; a pair whose substep boxes do
+//not overlap cannot collide in this substep, and the narrow phase skips it.
+vector<glm::vec3> sub_lo, sub_hi;
+
+//statistics (window title) and the debug view (d)
+int debug_view = 0;				//0 off, 1 hash grid cells, 2 particle boxes, 3 candidate pairs
+const char* debug_view_names[4] = { "off", "hash grid cells", "particle boxes", "candidate pairs" };
+int num_rebuilds = 0;			//candidate rebuilds in the last frame
+int num_tested = 0;				//candidates that passed the substep box test (first pass of the last substep)
+double broad_ms = 0, narrow_ms = 0;	//time spent in the broad and the narrow phase in the last frame
+vector<char> tested_vt, tested_ee;	//which candidates passed the substep box test (debug view)
+
+inline double NowMs() {
+	LARGE_INTEGER t;
+	QueryPerformanceCounter(&t);
+	return t.QuadPart * 1000.0 / frequency.QuadPart;
+}
+
 inline dvec3 D(const glm::vec3& v) { return dvec3(v.x, v.y, v.z); }
 
 inline int HashCell(int xi, int yi, int zi, size_t tableSize) {
@@ -645,6 +667,8 @@ bool InsideBoxes() {
 //may get to in 'time' seconds at 1.5 times its current speed. The boxes are enlarged
 //by the thickness plus a margin, because resolving collisions also moves particles.
 void FindCandidates(float time) {
+	double start_ms = NowMs();
+	num_rebuilds++;
 	const float cell = 2.0f * spacing;
 	const float margin = thickness + 0.25f * spacing;
 	const size_t numTris = indices.size()/3, numEdges = edges.size()/2;
@@ -711,6 +735,7 @@ void FindCandidates(float time) {
 		}
 	}
 	candidates_valid = true;
+	broad_ms += NowMs() - start_ms;
 }
 
 //roots in [0,1] of c3 t^3 + c2 t^2 + c1 t + c0, in increasing order
@@ -953,15 +978,50 @@ bool TestEdgeEdge(int e, int f, bool proximity, Collision& c) {
 	return false;
 }
 
+//the substep boxes, from the current start and end positions
+void UpdateSubstepBoxes() {
+	sub_lo.resize(total_points);
+	sub_hi.resize(total_points);
+	const glm::vec3 pad(thickness);
+	for(size_t i=0;i<total_points;i++) {
+		sub_lo[i] = glm::min(X[i], tmp_X[i]) - pad;
+		sub_hi[i] = glm::max(X[i], tmp_X[i]) + pad;
+	}
+}
+
+//true if the substep boxes of particles a[0..na-1] and b[0..nb-1] overlap. Every
+//test of the narrow phase needs the two primitives to come within the thickness
+//of each other at some time in the substep, which is impossible if these boxes
+//(each enlarged by the thickness) are apart.
+bool SubstepBoxesOverlap(const int* a, int na, const int* b, int nb) {
+	glm::vec3 alo = sub_lo[a[0]], ahi = sub_hi[a[0]], blo = sub_lo[b[0]], bhi = sub_hi[b[0]];
+	for(int k=1;k<na;k++) { alo = glm::min(alo, sub_lo[a[k]]); ahi = glm::max(ahi, sub_hi[a[k]]); }
+	for(int k=1;k<nb;k++) { blo = glm::min(blo, sub_lo[b[k]]); bhi = glm::max(bhi, sub_hi[b[k]]); }
+	return BoxesOverlap(alo, ahi, blo, bhi);
+}
+
 //runs the narrow phase on the candidates; with only_moved, just on the pairs
 //that include a particle marked in 'moved' (the others have not changed)
 void DetectCollisions(bool proximity, bool only_moved, vector<Collision>& out) {
+	double start_ms = NowMs();
 	out.clear();
+	UpdateSubstepBoxes();
+	bool record = debug_view == 3 && !only_moved;
+	if(record) {
+		tested_vt.assign(cand_vt.size()/2, 0);
+		tested_ee.assign(cand_ee.size()/2, 0);
+	}
+	int tested = 0;
 	Collision c;
 	for(size_t k=0;k<cand_vt.size();k+=2) {
 		int p = cand_vt[k], t = cand_vt[k+1];
-		if(only_moved && !moved[p] && !moved[indices[3*t]] && !moved[indices[3*t+1]] && !moved[indices[3*t+2]])
+		const int tri[3] = { indices[3*t], indices[3*t+1], indices[3*t+2] };
+		if(only_moved && !moved[p] && !moved[tri[0]] && !moved[tri[1]] && !moved[tri[2]])
 			continue;
+		if(!SubstepBoxesOverlap(&p, 1, tri, 3))
+			continue;
+		tested++;
+		if(record) tested_vt[k/2] = 1;
 		if(TestVertexTriangle(p, t, proximity, c))
 			out.push_back(c);
 	}
@@ -969,9 +1029,16 @@ void DetectCollisions(bool proximity, bool only_moved, vector<Collision>& out) {
 		int e = cand_ee[k], f = cand_ee[k+1];
 		if(only_moved && !moved[edges[2*e]] && !moved[edges[2*e+1]] && !moved[edges[2*f]] && !moved[edges[2*f+1]])
 			continue;
+		if(!SubstepBoxesOverlap(&edges[2*e], 2, &edges[2*f], 2))
+			continue;
+		tested++;
+		if(record) tested_ee[k/2] = 1;
 		if(TestEdgeEdge(e, f, proximity, c))
 			out.push_back(c);
 	}
+	if(!only_moved)
+		num_tested = tested;
+	narrow_ms += NowMs() - start_ms;
 }
 
 //moves the end positions so that the pair ends 'thickness' apart along n, on
@@ -1071,6 +1138,8 @@ void HandleSelfCollisions(float remaining_time) {
 void StepPhysics(float dt ) {
 	float h = dt / SUBSTEPS;
 	candidates_valid = false;	//find new candidates once per frame
+	num_rebuilds = 0;
+	broad_ms = narrow_ms = 0;
 	for(int s=0;s<SUBSTEPS;s++) {
 		ComputeForces();
 		IntegrateExplicitWithDamping(h);
@@ -1194,6 +1263,10 @@ void OnKey(unsigned char key, int, int) {
 		case 'w': case 'W':
 			bWireframe = !bWireframe;
 			break;
+		case 'd': case 'D':
+			debug_view = (debug_view + 1) % 4;
+			printf("Debug view: %s\n", debug_view_names[debug_view]);
+			break;
 		case ' ':
 			InitScene(scene);
 			printf("Scene reset\n");
@@ -1215,6 +1288,77 @@ void DrawGrid()
 		glVertex3f((float)GRID_SIZE,0,(float)i);
 	}
 	glEnd();
+}
+
+//---------------------------------------------------------------------------
+// Debug view of the broad phase (d)
+//---------------------------------------------------------------------------
+//the twelve edges of a box, inside glBegin(GL_LINES)
+void BoxLines(const glm::vec3& lo, const glm::vec3& hi) {
+	const glm::vec3 c[8] = {
+		glm::vec3(lo.x,lo.y,lo.z), glm::vec3(hi.x,lo.y,lo.z), glm::vec3(hi.x,hi.y,lo.z), glm::vec3(lo.x,hi.y,lo.z),
+		glm::vec3(lo.x,lo.y,hi.z), glm::vec3(hi.x,lo.y,hi.z), glm::vec3(hi.x,hi.y,hi.z), glm::vec3(lo.x,hi.y,hi.z) };
+	const int e[24] = { 0,1, 1,2, 2,3, 3,0, 4,5, 5,6, 6,7, 7,4, 0,4, 1,5, 2,6, 3,7 };
+	for(int k=0;k<24;k++)
+		glVertex3fv(&c[e[k]].x);
+}
+
+//1: the grid cells of the triangle hash that hold at least one triangle box,
+//   blue (one triangle) to red (the most crowded cell). The hash maps these cells
+//   to a table of 2*triangles+1 slots; this shows the cells, not the slots.
+//2: every particle's box for the frame (yellow): start, predicted end and the
+//   reach for the rest of the frame. Their overlaps decide the candidates.
+//3: the candidate pairs: vertex to triangle centre, and edge centre to edge
+//   centre. Bright (orange, magenta): passed the substep box test and went to the
+//   narrow phase; dark: skipped by it.
+void DrawBroadPhaseDebug() {
+	if(debug_view == 0 || !bSelfCollision || part_lo.size() != total_points || tri_lo.empty())
+		return;
+	glDisable(GL_DEPTH_TEST);	//see the structure through the cloth
+	glBegin(GL_LINES);
+	if(debug_view == 1) {
+		const float cell = 2.0f * spacing;
+		unordered_map<long long, int> cells;	//cell -> number of triangle boxes in it
+		int r[6];
+		for(size_t t=0;t<tri_lo.size();t++) {
+			CellRange(tri_lo[t], tri_hi[t], cell, r);
+			for(int z=r[4];z<=r[5];z++) for(int y=r[2];y<=r[3];y++) for(int x=r[0];x<=r[1];x++)
+				cells[((long long)(x + 1048576) << 42) | ((long long)(y + 1048576) << 21) | (long long)(z + 1048576)]++;
+		}
+		int most = 1;
+		for(const auto& c : cells) most = max(most, c.second);
+		for(const auto& c : cells) {
+			int x = (int)((c.first >> 42) & 2097151) - 1048576;
+			int y = (int)((c.first >> 21) & 2097151) - 1048576;
+			int z = (int)(c.first & 2097151) - 1048576;
+			float f = (float)(c.second - 1) / max(1, most - 1);
+			glColor3f(f, 0.2f, 1.0f - f);
+			glm::vec3 lo(x*cell, y*cell, z*cell);
+			BoxLines(lo, lo + glm::vec3(cell));
+		}
+	} else if(debug_view == 2) {
+		glColor3f(0.8f, 0.8f, 0.0f);
+		for(size_t i=0;i<total_points;i++)
+			BoxLines(part_lo[i], part_hi[i]);
+	} else if(debug_view == 3) {
+		bool have = tested_vt.size() == cand_vt.size()/2 && tested_ee.size() == cand_ee.size()/2;
+		for(size_t k=0;k<cand_vt.size();k+=2) {
+			int p = cand_vt[k], t = cand_vt[k+1];
+			glm::vec3 centre = (X[indices[3*t]] + X[indices[3*t+1]] + X[indices[3*t+2]]) / 3.0f;
+			if(have && tested_vt[k/2]) glColor3f(1.0f, 0.5f, 0.0f); else glColor3f(0.3f, 0.2f, 0.1f);
+			glVertex3fv(&X[p].x);
+			glVertex3fv(&centre.x);
+		}
+		for(size_t k=0;k<cand_ee.size();k+=2) {
+			int e = cand_ee[k], f = cand_ee[k+1];
+			glm::vec3 a = 0.5f*(X[edges[2*e]] + X[edges[2*e+1]]), b = 0.5f*(X[edges[2*f]] + X[edges[2*f+1]]);
+			if(have && tested_ee[k/2]) glColor3f(1.0f, 0.0f, 1.0f); else glColor3f(0.25f, 0.1f, 0.25f);
+			glVertex3fv(&a.x);
+			glVertex3fv(&b.x);
+		}
+	}
+	glEnd();
+	glEnable(GL_DEPTH_TEST);
 }
 
 //averaged vertex normals, for shading the cloth
@@ -1303,8 +1447,9 @@ void OnRender() {
 		totalFrames=0;
 	}
 
-	sprintf_s(info, "FPS: %3.2f, Frame time (QP): %3.3f msecs, Self-collision (CCD): %s (c), contacts: %d, frozen: %d",
-			  fps, frameTimeQP, bSelfCollision ? "on" : "off", num_contacts, num_frozen);
+	sprintf_s(info, "FPS: %3.2f, Frame time: %3.1f ms | CCD: %s (c), contacts: %d, frozen: %d | broad: %d rebuild(s) %.1f ms, candidates %d, tested %d | narrow: %.1f ms | debug (d): %s",
+			  fps, frameTimeQP, bSelfCollision ? "on" : "off", num_contacts, num_frozen,
+			  num_rebuilds, broad_ms, (int)(cand_vt.size() + cand_ee.size())/2, num_tested, narrow_ms, debug_view_names[debug_view]);
 	glutSetWindowTitle(info);
 
 	glClear(GL_COLOR_BUFFER_BIT| GL_DEPTH_BUFFER_BIT);
@@ -1370,6 +1515,8 @@ void OnRender() {
 			glVertex3f(p.x,p.y,p.z);
 		glEnd();
 	}
+
+	DrawBroadPhaseDebug();
 
 	//draw the mouse line: from the dragged particle to the mouse position
 	if (mouse_constraint.p1 != -1) {
