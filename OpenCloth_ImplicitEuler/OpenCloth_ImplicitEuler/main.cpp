@@ -111,125 +111,16 @@ float radius = 1;					 //object space radius of ellipsoid
 
 void StepPhysics(float dt);
 
-template<class T>
-class LargeVector {
-private:
-	vector<T> v;
-
-public:
-
-	LargeVector() {
-
-	}
-	LargeVector(const LargeVector& other) {
-		v.resize(other.v.size());
-		memcpy(&v[0], &(other.v[0]), sizeof(other.v[0])*other.v.size());
-	}
-	void resize(const int size) {
-		v.resize(size);
-	}
-	void clear(bool isIdentity=false) {
-		memset(&v[0], 0, sizeof(T)*v.size());
-		if(isIdentity) {
-			for(size_t i=0;i<v.size();i++) {
-				v[i] = T(1);
-			}
-		}
-	}
-	size_t size() {
-		return v.size();
-	}
-
-
-	T& operator[](int index) {
-		return v[index];
-	}
-	friend LargeVector<glm::vec3> operator*(const LargeVector<glm::mat3> other, const LargeVector<glm::vec3> f );
-	friend LargeVector<glm::vec3> operator*(const float f, const LargeVector<glm::vec3> other);
-	friend LargeVector<glm::vec3> operator-(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb );
-	//friend LargeVector<T> operator+(const LargeVector<T> Va, const LargeVector<T> Vb );
-	friend LargeVector<glm::vec3> operator+(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb );
-
-	friend LargeVector<glm::mat3> operator*(const float f, const LargeVector<glm::mat3> other);
-	friend LargeVector<glm::mat3> operator-(const LargeVector<glm::mat3> Va, const LargeVector<glm::mat3> Vb );
-	//friend LargeVector<glm::mat3> operator+(const LargeVector<glm::mat3> Va, const LargeVector<glm::mat3> Vb );
-
-
-	friend LargeVector<glm::vec3> operator/(const float f, const LargeVector<glm::vec3> v );
-	friend float dot(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb );
-};
-
-LargeVector<glm::vec3> operator*(const LargeVector<glm::mat3> other, const LargeVector<glm::vec3> v ) {
-	LargeVector<glm::vec3> tmp(v);
-	for(size_t i=0;i<v.v.size();i++) {
-		tmp.v[i] = other.v[i] * v.v[i];
-	}
-	return tmp;
-}
-
-LargeVector<glm::vec3> operator*(const float f, const LargeVector<glm::vec3> other) {
-	LargeVector<glm::vec3> tmp(other);
-	for(size_t i=0;i<other.v.size();i++) {
-		tmp.v[i] = other.v[i]*f;
-	}
-	return tmp;
-}
-LargeVector<glm::mat3> operator*(const float f, const LargeVector<glm::mat3> other) {
-	LargeVector<glm::mat3> tmp(other);
-	for(size_t i=0;i<other.v.size();i++) {
-		tmp.v[i] = other.v[i]*f;
-	}
-	return tmp;
-}
-LargeVector<glm::vec3> operator-(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb ) {
-	LargeVector<glm::vec3> tmp(Va);
-	for(size_t i=0;i<Va.v.size();i++) {
-		tmp.v[i] = Va.v[i] - Vb.v[i];
-	}
-	return tmp;
-}
-LargeVector<glm::mat3> operator-(const LargeVector<glm::mat3> Va, const LargeVector<glm::mat3> Vb ) {
-	LargeVector<glm::mat3> tmp(Va);
-	for(size_t i=0;i<Va.v.size();i++) {
-		tmp.v[i] = Va.v[i] - Vb.v[i];
-	}
-	return tmp;
-}
-
-LargeVector<glm::vec3> operator+(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb ) {
-	LargeVector<glm::vec3> tmp(Va);
-	for(size_t i=0;i<Va.v.size();i++) {
-		tmp.v[i] = Va.v[i] + Vb.v[i];
-	}
-	return tmp;
-}
-
-LargeVector<glm::vec3> operator/(const float f, const LargeVector<glm::vec3> v ) {
-	LargeVector<glm::vec3> tmp(v);
-	for(size_t i=0;i<v.v.size();i++) {
-		tmp.v[i] = v.v[i] / f;
-	}
-	return tmp;
-}
-
-
-float dot(const LargeVector<glm::vec3> Va, const LargeVector<glm::vec3> Vb ) {
-	float sum = 0;
-	for(size_t i=0;i<Va.v.size();i++) {
-		sum += glm::dot(Va.v[i],Vb.v[i]);
-	}
-	return sum;
-} 
-
+ 
 vector<GLushort> indices;
 vector<Spring> springs;
 
-LargeVector<glm::vec3> X;
-LargeVector<glm::vec3> V;
-LargeVector<glm::vec3> F;
+std::vector<glm::vec3> X;
+std::vector<glm::vec3> V;
+std::vector<glm::vec3> F;
 
-LargeVector<glm::mat3> df_dx; //  df/dp
-LargeVector<glm::vec3> dc_dp; //  df/dp
+std::vector<glm::mat3> df_dx; //  df/dp
+std::vector<glm::vec3> dc_dp; //  df/dp
 
 vector<glm::vec3> deltaP2; 
 
