@@ -142,6 +142,8 @@ const glm::vec3 SPHERE_CENTER(0.0f, 0.5f, 0.0f);
 const float SPHERE_RADIUS = 0.5f;
 const float SPHERE_SPIN = 2.0f;				//angular speed (rad/s): 1 m/s at the equator
 const float SPHERE_SPIN_START = 2.0f;		//seconds of draping before it starts to spin
+const float SPHERE_BEND = 0.02f;			//bending stiffness of this cloth (kBend = 0.5 elsewhere): a soft,
+											//drapey fabric that wrinkles into many small folds as it twists
 const float SPHERE_MU = 5.0f;				//friction coefficient between cloth and sphere: it grips (rubbery)
 const float SPHERE_GROUND_MU = 0.8f;		//and between cloth and ground in this scene, so the cloth
 											//on the ground holds on and the cloth on the sphere twists into folds
@@ -403,12 +405,13 @@ void InitScene(int s) {
 		}
 
 	//bending constraints along both grid directions
+	const float bend = (scene == 3) ? SPHERE_BEND : kBend;
 	for(int i=0;i<=numX;i++)
 		for(int j=0;j<numY-1 ;j++)
-			AddBendingConstraint(getIndex(i,j), getIndex(i,(j+2)), getIndex(i,j+1), kBend);
+			AddBendingConstraint(getIndex(i,j), getIndex(i,(j+2)), getIndex(i,j+1), bend);
 	for(int i=0;i<numX-1;i++)
 		for(int j=0;j<=numY;j++)
-			AddBendingConstraint(getIndex(i,j), getIndex(i+2,j), getIndex(i+1,j), kBend);
+			AddBendingConstraint(getIndex(i,j), getIndex(i+2,j), getIndex(i+1,j), bend);
 
 	//now that the rest lengths are taken, bend the strip a little: it then buckles
 	//into folds when it lands instead of staying perfectly flat. The ribbon gets a
