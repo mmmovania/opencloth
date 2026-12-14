@@ -51,7 +51,15 @@ DAMAGE.
 //left click and drag any point to drag it (the cyan line shows where the mouse
 //is pulling it), right click and drag on an empty region to pan.
 //1: hanging cloth scene (r releases the two pinned corners)
-//2: falling ribbon scene
+//2: ribbon around a cylinder: a cylinder hangs in a loop of ribbon whose two
+//   upper ends are held still. The cylinder turns about the vertical axis, so the
+//   two strands twist into a rope, which tightens and lifts the cylinder (as in
+//   Bridson et al. 2002)
+//3: cloth on a rotating sphere: a square cloth drapes over a sphere, which then
+//   starts to spin and drags the cloth into spiral folds by friction
+//4: falling ribbon: a long ribbon drops from high up and piles up in coils
+//5: twisting ribbon: a floating ribbon whose ends turn in opposite directions and
+//   move together, so it coils up like an over-twisted rubber band
 //c: toggle self-collision (compare how the cloth passes through itself)
 //d: debug view of the broad phase: hash grid cells, particle boxes, candidate pairs
 //w: toggle wireframe
@@ -81,7 +89,8 @@ const int width = 1024, height = 1024;
 #define EPSILON  0.0000001f
 
 //==== SIMULATION STATE BEGIN ====
-int scene = 1;				//1: hanging cloth, 2: falling ribbon
+int scene = 1;				//1: hanging cloth, 2: ribbon around a cylinder, 3: rotating sphere,
+							//4: falling ribbon, 5: twisting ribbon
 int numX = 30, numY = 30;	//number of quads in each direction (set per scene)
 size_t total_points = 0;
 float spacing = 0;			//rest distance between neighbouring particles
@@ -97,6 +106,57 @@ float kStretch = 1.0f;
 float kDamp = 0.00125f;
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);
 float ground_friction = 0.5f;	//fraction of the sideways motion removed on ground contact
+
+//colliders of scenes 2 and 3: the cloth keeps this distance from their surface,
+//and they have Coulomb friction (see FrictionCorrection)
+const float COLLIDER_OFFSET = 0.01f;
+const float CYLINDER_MU = 0.5f;				//friction coefficient between ribbon and cylinder
+
+//scene 2: a horizontal cylinder hanging in a loop of ribbon. The ribbon's two
+//upper end rows are held still while the cylinder turns about the vertical axis
+//through its centre, carrying the loop around, so the two strands twist into a
+//rope. Winding the strands around each other takes up ribbon length, so the
+//rope tightens and lifts the cylinder, whose weight keeps the ribbon taut. The
+//cylinder can only move up and down; its turning is prescribed.
+const float CYLINDER_START_HEIGHT = 1.0f;
+const float CYLINDER_MASS = 0.05f;			//kg: a light, hollow cylinder (the ribbon weighs about 0.16 kg).
+											//Heavier ones stretch the ribbon: position based constraints give way
+											//under a load hundreds of times the mass of the particles.
+const float CYLINDER_RADIUS = 0.2f;
+const float CYLINDER_LENGTH = 0.8f;
+const float CYLINDER_TURNS_PER_SECOND = 0.25f;
+const float CYLINDER_SPIN_DURATION = 10.0f;	//seconds of turning (2.5 turns), then it stops
+const float WRAP_END_GAP = 0.05f;			//the two held end rows are this far from the middle (m)
+float wrap_radius = 0;						//radius of the loop under the cylinder (set in InitScene)
+float cylinder_angle = 0;					//how far the cylinder has turned (rad)
+glm::vec3 cylinder_center;					//moves up and down
+float cylinder_velocity = 0;				//vertical velocity (m/s)
+float cylinder_start_y = 0;					//height at the start of the substep
+
+//scene 3: a sphere resting on the ground; it starts to spin about the vertical
+//axis once the cloth has draped over it
+const glm::vec3 SPHERE_CENTER(0.0f, 0.5f, 0.0f);
+const float SPHERE_RADIUS = 0.5f;
+const float SPHERE_SPIN = 2.0f;				//angular speed (rad/s): 1 m/s at the equator
+const float SPHERE_SPIN_START = 2.0f;		//seconds of draping before it starts to spin
+const float SPHERE_MU = 5.0f;				//friction coefficient between cloth and sphere: it grips (rubbery)
+const float SPHERE_GROUND_MU = 0.8f;		//and between cloth and ground in this scene, so the cloth
+											//on the ground holds on and the cloth on the sphere twists into folds
+float sphere_angle = 0;						//how far it has turned (rad), for drawing
+
+//scene 5: the two end rows turn about the ribbon's long axis in opposite
+//directions while they move towards each other. With a slow twist and the ends
+//coming close, the ribbon has time to pass the twist along its length and slack
+//to form a loop, which winds around itself into a tight coil (a plectoneme, as
+//in an over-twisted rubber band). A wider ribbon, more turns or a faster twist
+//stretch it instead.
+const float TWIST_TURNS_PER_SECOND = 0.25f;	//per end: the ribbon twists by half a turn per second
+const float TWIST_DURATION = 20.0f;			//seconds of twisting (10 turns), then the ends stop
+const float TWIST_END_APPROACH = 0.8f;		//fraction of the length the ends move together over that time
+const float TWIST_HEIGHT = 1.5f;			//height of the ribbon's axis (m)
+
+float scene_time = 0;						//simulated time since the scene started (s)
+float ribbon_length = 0, ribbon_width = 0;
 
 //Fabric weight. Real fabric is specified in gsm (grams per square metre): about
 //100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
@@ -172,6 +232,16 @@ int oldX=0, oldY=0;
 float rX=15, rY=0;
 int state =1 ;
 float tx = 0, ty = 0, tz = -23;
+
+//camera for a scene
+void SetCamera(int s) {
+	rY = 0; tx = 0;	//(scene 2 turns the camera)
+	if(s == 2)      { rX = 10; rY = 50; ty = -1.6f; tz = -4.5f; }	//ribbon around the cylinder, from the side
+	else if(s == 3) { rX = 25; ty = -0.6f; tz = -5.5f; }	//cloth on the sphere
+	else if(s == 4) { rX = 10; ty = -5.0f; tz = -25.0f; }	//the long ribbon starts 12 m up
+	else if(s == 5) { rX = 20; ty = -1.4f; tz = -5.0f; }	//twisting ribbon
+	else            { rX = 15; ty = 0.0f; tz = -23.0f; }
+}
 const int GRID_SIZE=10;
 bool bWireframe = false;
 
@@ -246,9 +316,18 @@ void InitScene(int s) {
 	if(scene == 1) {	//hanging cloth: a 4x4 m sheet above the ellipsoid, held at two corners
 		numX = 30; numY = 30;
 		sizeX = 4.0f; sizeY = 4.0f;
-	} else {			//falling ribbon: a long narrow strip
-		numX = 4; numY = 80;
-		sizeX = 0.3f; sizeY = 6.0f;
+	} else if(scene == 2) {	//ribbon around the cylinder: 0.2 m wide, 3.9 m long
+		numX = 4; numY = 78;
+		sizeX = 0.2f; sizeY = 3.9f;
+	} else if(scene == 3) {	//cloth on the sphere: 3.2 x 3.2 m, so a wide border lies on the ground
+		numX = 40; numY = 40;
+		sizeX = 3.2f; sizeY = 3.2f;
+	} else if(scene == 5) {	//twisting ribbon: 0.2 m wide, 3 m long
+		numX = 4; numY = 60;
+		sizeX = 0.2f; sizeY = 3.0f;
+	} else {			//falling ribbon: a long narrow strip, 0.3 m wide and 10 m long
+		numX = 4; numY = 134;
+		sizeX = 0.3f; sizeY = 10.05f;
 	}
 	int u = numX+1;
 	int v = numY+1;
@@ -264,8 +343,16 @@ void InitScene(int s) {
 	b_constraints.clear();
 	selected_index = -1;
 	mouse_constraint.p1 = -1;
+	scene_time = 0;
+	sphere_angle = 0;
+	cylinder_angle = 0;
+	cylinder_center = glm::vec3(0.0f, CYLINDER_START_HEIGHT, 0.0f);
+	cylinder_velocity = 0;
+	ribbon_width = sizeX;
+	ribbon_length = sizeY;
 
-	//fill in flat positions: both scenes start as a vertical strip
+	//fill in flat positions; the rest lengths of the constraints are taken from
+	//these, and some scenes are bent into their starting shape afterwards
 	size_t count = 0;
 	for(int j=0;j<=numY;j++) {
 		for(int i=0;i<=numX;i++) {
@@ -273,8 +360,14 @@ void InitScene(int s) {
 			if(scene == 1)		//above the ellipsoid
 				//X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 3.0f + sizeY - fy*sizeY, 0.0f);
 				X[count++] = glm::vec3(((float(i) / (u - 1)) * 2 - 1) * sizeX / 2, sizeY + 1, ((float(j) / (v - 1)) * sizeY));
-			else				//in front of the ellipsoid, just above the ground
-				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 0.5f + sizeY - fy*sizeY, 1.8f);
+			else if(scene == 2)	//a vertical strip, wrapped around the cylinder below
+				X[count++] = glm::vec3(0.0f, 3.0f - fy*sizeY, (fx*2-1)*sizeX/2);
+			else if(scene == 3)	//horizontal, just above the sphere
+				X[count++] = glm::vec3((fx*2-1)*sizeX/2, 1.25f, (fy*2-1)*sizeY/2);
+			else if(scene == 5)	//horizontal, along the x axis, floating
+				X[count++] = glm::vec3((fy - 0.5f)*sizeY, TWIST_HEIGHT, (fx*2-1)*sizeX/2);
+			else				//in front of the ellipsoid, hanging from 12 m down to 2 m
+				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 2.0f + sizeY - fy*sizeY, 1.8f);
 		}
 	}
 	tmp_X = X;
@@ -286,6 +379,11 @@ void InitScene(int s) {
 	if(scene == 1) {
 		W[0] = 0.0;
 		W[numX] = 0.0;
+	} else if(scene == 2 || scene == 5) {	//the two end rows: held still (2) or driven by DrivenEndPosition() (5)
+		for(int i=0;i<=numX;i++) {
+			W[getIndex(i,0)] = 0.0;
+			W[getIndex(i,numY)] = 0.0;
+		}
 	}
 
 	//distance constraints: horizontal, vertical and shear
@@ -318,7 +416,33 @@ void InitScene(int s) {
 			glm::vec3& x = X[getIndex(i,j)];
 			if(scene == 1)
 				x.z += 0.03f*sin(7.0f*fx + 5.0f*fy);
-			else {
+			else if(scene == 2) {
+				//a U around the cylinder: down the left side, a half circle under the
+				//cylinder, up the right side (s: distance along the ribbon)
+				wrap_radius = CYLINDER_RADIUS + COLLIDER_OFFSET + 0.02f;
+				float strand = 0.5f*(sizeY - 3.14159265f*wrap_radius);	//length of each straight part
+				float s = fy*sizeY;
+				//the straight parts slant inwards to the held ends, close together at
+				//the top, keeping their length
+				float inward = wrap_radius - WRAP_END_GAP;
+				float rise = sqrt(strand*strand - inward*inward);
+				if(s < strand) {
+					float f = (strand - s) / strand;	//1 at the held end, 0 at the cylinder
+					x = glm::vec3(-wrap_radius + inward*f, CYLINDER_START_HEIGHT + rise*f, x.z);
+				}
+				else if(s < strand + 3.14159265f*wrap_radius) {
+					float a = 3.14159265f + (s - strand)/wrap_radius;	//pi..2pi: under the cylinder
+					x = glm::vec3(wrap_radius*cos(a), CYLINDER_START_HEIGHT + wrap_radius*sin(a), x.z);
+				} else {
+					float f = (s - strand - 3.14159265f*wrap_radius) / strand;
+					x = glm::vec3(wrap_radius - inward*f, CYLINDER_START_HEIGHT + rise*f, x.z);
+				}
+			} else if(scene == 3) {	//a slight unevenness, so the folds do not form symmetrically
+				x.y += 0.005f*sin(11.0f*fx + 7.0f*fy);
+			} else if(scene == 5) {	//a tiny unevenness, so it does not stay perfectly symmetric
+				if(j > 0 && j < numY)
+					x.y += 0.002f*sin(13.0f*fy + 3.0f*fx);
+			} else {
 				x.x += 0.2f*sin(9.0f*fy);
 				x.z += 0.2f*cos(9.0f*fy);
 			}
@@ -373,9 +497,22 @@ void ReleaseCorners() {
 void ComputeForces( ) {
 	for(size_t i=0;i<total_points;i++) {
 		F[i] = glm::vec3(0);
-		if(W[i]>0)
+		if(W[i]>0 && scene != 5)	//the twisting ribbon floats
 			F[i] += gravity;	//F is used as an acceleration here
 	}
+}
+
+//position at time t of particle i of a driven end row (j = 0 or j = numY) of the
+//twisting ribbon (scene 5)
+glm::vec3 DrivenEndPosition(int i, int j, float t) {
+	float across = (float(i) / numX * 2.0f - 1.0f) * 0.5f * ribbon_width;	//offset across the ribbon
+	float side = (j == 0) ? -1.0f : 1.0f;
+	//scene 5: each end row turns about the ribbon's long axis (opposite ways),
+	//and both move towards the middle
+	float s = min(t, TWIST_DURATION);
+	float angle = side * 2.0f * 3.14159265f * TWIST_TURNS_PER_SECOND * s;
+	float half = side * 0.5f * ribbon_length * (1.0f - TWIST_END_APPROACH * s / TWIST_DURATION);
+	return glm::vec3(half, TWIST_HEIGHT - across * sin(angle), across * cos(angle));
 }
 
 void IntegrateExplicitWithDamping(float deltaTime) {
@@ -446,6 +583,15 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 			d *= max_move / len;
 		tmp_X[selected_index] = X[selected_index] + d;
 	}
+
+	//the driven ends move to where they are at the end of this substep. Like the
+	//dragged particle they move through tmp_X, so the collision handling sees it.
+	if(scene == 5) {
+		for(int i=0;i<=numX;i++) {
+			tmp_X[getIndex(i,0)] = DrivenEndPosition(i, 0, scene_time + deltaTime);
+			tmp_X[getIndex(i,numY)] = DrivenEndPosition(i, numY, scene_time + deltaTime);
+		}
+	}
 }
 
 void Integrate(float deltaTime) {
@@ -495,13 +641,104 @@ void UpdateBendingConstraint(int index) {
 
 //collision with the ground, with friction: a particle touching the ground keeps
 //only part of its sideways motion, so the cloth piles up instead of sliding flat
+//Coulomb friction for a contact, position based (Macklin et al., "Unified
+//Particle Physics for Real-Time Applications", 2014). slide: how far the particle
+//moved along the surface, relative to it, in this substep; depth: how far the
+//contact had to push it out. The normal force is proportional to depth, so the
+//particle sticks while it slides less than mu*depth, and otherwise slides on,
+//slowed down by mu*depth. Returns the correction to add.
+glm::vec3 FrictionCorrection(const glm::vec3& slide, float depth, float mu) {
+	float len = glm::length(slide);
+	if(len <= mu * depth)
+		return -slide;					//static friction: it sticks
+	return -slide * (mu * depth / len);	//kinetic friction
+}
+
 void GroundCollision() {
 	for(size_t i=0;i<total_points;i++) {
-		if(tmp_X[i].y<0) {
+		if(tmp_X[i].y<0 && scene == 3) {	//cloth on the sphere: Coulomb friction on the ground
+			float depth = -tmp_X[i].y;
+			tmp_X[i].y = 0;
+			glm::vec3 slide = tmp_X[i] - X[i];
+			slide.y = 0;
+			tmp_X[i] += FrictionCorrection(slide, depth, SPHERE_GROUND_MU);
+		} else if(tmp_X[i].y<0) {
 			tmp_X[i].y=0;
 			tmp_X[i].x = X[i].x + (tmp_X[i].x - X[i].x)*(1.0f - ground_friction);
 			tmp_X[i].z = X[i].z + (tmp_X[i].z - X[i].z)*(1.0f - ground_friction);
 		}
+	}
+}
+
+//angular speed of the cylinder of scene 2 at time t (rad/s): it speeds up over
+//half a second, turns for CYLINDER_SPIN_DURATION, then stops
+float CylinderSpin(float t) {
+	if(t > CYLINDER_SPIN_DURATION)
+		return 0;
+	return 2.0f * 3.14159265f * CYLINDER_TURNS_PER_SECOND * min(t / 0.5f, 1.0f);
+}
+
+//scene 2: keeps the cloth outside the turning cylinder. Its axis starts along z
+//and turns about the vertical axis by cylinder_angle. The friction acts on the
+//motion relative to the moving surface.
+void CylinderCollision(float h) {
+	const float r_min = CYLINDER_RADIUS + COLLIDER_OFFSET;
+	const glm::vec3 axis(sin(cylinder_angle), 0.0f, cos(cylinder_angle));
+	const glm::vec3 omega(0.0f, CylinderSpin(scene_time), 0.0f);
+	for(size_t i=0;i<total_points;i++) {
+		if(W[i] <= 0)
+			continue;
+		glm::vec3 d = tmp_X[i] - cylinder_center;
+		float along = glm::dot(d, axis);
+		if(fabs(along) > 0.5f*CYLINDER_LENGTH)
+			continue;
+		glm::vec3 radial = d - along * axis;	//from the axis to the particle
+		float r = glm::length(radial);
+		if(r >= r_min || r < 1e-6f)
+			continue;
+		glm::vec3 n = radial / r;				//outward normal
+		float depth = r_min - r;
+		//push the particle out and the cylinder back, shared by inverse mass
+		//(the cylinder only moves vertically)
+		const float w_cyl = 1.0f / CYLINDER_MASS;
+		float share = W[i] / (W[i] + w_cyl * n.y * n.y);
+		tmp_X[i] += share * depth * n;
+		cylinder_center.y -= (1.0f - share) * depth * n.y;
+		glm::vec3 surface = glm::cross(omega, tmp_X[i] - cylinder_center) * h;	//how far the surface moves this substep
+		glm::vec3 slide = (tmp_X[i] - X[i]) - surface;
+		slide -= glm::dot(slide, n) * n;		//the motion relative to the surface, along it
+		tmp_X[i] += FrictionCorrection(slide, depth, CYLINDER_MU);
+	}
+}
+
+//angular speed of the sphere of scene 3 at time t: still while the cloth drapes,
+//then speeding up to SPHERE_SPIN over one second
+float SphereSpin(float t) {
+	if(t < SPHERE_SPIN_START)
+		return 0;
+	return SPHERE_SPIN * min(t - SPHERE_SPIN_START, 1.0f);
+}
+
+//scene 3: keeps the cloth outside the spinning sphere. The friction acts on the
+//motion relative to the sphere's surface, so the spinning surface drags the
+//cloth along.
+void SphereCollision(float h) {
+	const float r_min = SPHERE_RADIUS + COLLIDER_OFFSET;
+	const glm::vec3 omega(0.0f, SphereSpin(scene_time), 0.0f);
+	for(size_t i=0;i<total_points;i++) {
+		if(W[i] <= 0)
+			continue;
+		glm::vec3 d = tmp_X[i] - SPHERE_CENTER;
+		float r = glm::length(d);
+		if(r >= r_min || r < 1e-6f)
+			continue;
+		glm::vec3 n = d / r;
+		float depth = r_min - r;
+		tmp_X[i] = SPHERE_CENTER + r_min * n;
+		glm::vec3 surface = glm::cross(omega, tmp_X[i] - SPHERE_CENTER) * h;	//how far the surface moves this substep
+		glm::vec3 slide = (tmp_X[i] - X[i]) - surface;
+		slide -= glm::dot(slide, n) * n;	//the motion relative to the surface, along it
+		tmp_X[i] += FrictionCorrection(slide, depth, SPHERE_MU);
 	}
 }
 
@@ -1143,13 +1380,33 @@ void StepPhysics(float dt ) {
 	for(int s=0;s<SUBSTEPS;s++) {
 		ComputeForces();
 		IntegrateExplicitWithDamping(h);
+		if(scene == 2) {	//the hanging cylinder: predicted height under gravity
+			cylinder_start_y = cylinder_center.y;
+			cylinder_velocity += gravity.y * h;
+			cylinder_center.y += cylinder_velocity * h;
+		}
 		UpdateInternalConstraints(h);
-		EllipsoidCollision();
+		if(scene == 1 || scene == 4)
+			EllipsoidCollision();
+		else if(scene == 2)
+			CylinderCollision(h);
+		else if(scene == 3)
+			SphereCollision(h);
 		if(bSelfCollision)
 			HandleSelfCollisions(h * (SUBSTEPS - s));
 		else
 			num_contacts = num_frozen = 0;
 		Integrate(h);
+		if(scene == 2) {
+			cylinder_angle += CylinderSpin(scene_time) * h;
+			if(cylinder_center.y < CYLINDER_RADIUS) {	//resting on the ground
+				cylinder_center.y = CYLINDER_RADIUS;
+			}
+			cylinder_velocity = (cylinder_center.y - cylinder_start_y) / h;	//as for the particles
+		}
+		if(scene == 3)
+			sphere_angle += SphereSpin(scene_time) * h;
+		scene_time += h;
 	}
 }
 //==== PHYSICS END ====
@@ -1246,11 +1503,28 @@ void OnKey(unsigned char key, int, int) {
 	switch(key) {
 		case '1':
 			InitScene(1);
+			SetCamera(1);
 			printf("Scene 1: hanging cloth (press r to release it)\n");
 			break;
 		case '2':
 			InitScene(2);
-			printf("Scene 2: falling ribbon\n");
+			SetCamera(2);
+			printf("Scene 2: ribbon around a cylinder\n");
+			break;
+		case '3':
+			InitScene(3);
+			SetCamera(3);
+			printf("Scene 3: cloth on a rotating sphere\n");
+			break;
+		case '4':
+			InitScene(4);
+			SetCamera(4);
+			printf("Scene 4: falling ribbon\n");
+			break;
+		case '5':
+			InitScene(5);
+			SetCamera(5);
+			printf("Scene 5: twisting ribbon\n");
 			break;
 		case 'r': case 'R':
 			ReleaseCorners();
@@ -1450,6 +1724,15 @@ void OnRender() {
 	sprintf_s(info, "FPS: %3.2f, Frame time: %3.1f ms | CCD: %s (c), contacts: %d, frozen: %d | broad: %d rebuild(s) %.1f ms, candidates %d, tested %d | narrow: %.1f ms | debug (d): %s",
 			  fps, frameTimeQP, bSelfCollision ? "on" : "off", num_contacts, num_frozen,
 			  num_rebuilds, broad_ms, (int)(cand_vt.size() + cand_ee.size())/2, num_tested, narrow_ms, debug_view_names[debug_view]);
+	{	//scene progress
+		size_t len = strlen(info);
+		if(scene == 2)
+			snprintf(info + len, sizeof(info) - len, " | cylinder: %.1f turns", cylinder_angle / (2.0f * 3.14159265f));
+		else if(scene == 3)
+			snprintf(info + len, sizeof(info) - len, " | sphere: %.1f rad/s", SphereSpin(scene_time));
+		else if(scene == 5)
+			snprintf(info + len, sizeof(info) - len, " | %.1f turns", min(scene_time, TWIST_DURATION) * 2.0f * TWIST_TURNS_PER_SECOND);
+	}
 	glutSetWindowTitle(info);
 
 	glClear(GL_COLOR_BUFFER_BIT| GL_DEPTH_BUFFER_BIT);
@@ -1478,11 +1761,22 @@ void OnRender() {
 	//draw grid
 	DrawGrid();
 
-	//draw ellipsoid
+	//draw the collider of the scene
 	glColor3f(0,1,0);
 	glPushMatrix();
+	if(scene == 1 || scene == 4) {
 		glMultMatrixf(glm::value_ptr(ellipsoid));
-			glutWireSphere(fRadius, iSlices, iStacks);
+		glutWireSphere(fRadius, iSlices, iStacks);
+	} else if(scene == 2) {
+		glTranslatef(cylinder_center.x, cylinder_center.y, cylinder_center.z);
+		glRotatef(cylinder_angle * 180.0f / 3.14159265f, 0, 1, 0);
+		glTranslatef(0.0f, 0.0f, -0.5f*CYLINDER_LENGTH);
+		glutWireCylinder(CYLINDER_RADIUS, CYLINDER_LENGTH, 24, 4);	//along +z from its base
+	} else if(scene == 3) {
+		glTranslatef(SPHERE_CENTER.x, SPHERE_CENTER.y, SPHERE_CENTER.z);
+		glRotatef(sphere_angle * 180.0f / 3.14159265f, 0, 1, 0);	//so the spin is visible
+		glutWireSphere(SPHERE_RADIUS, 24, 16);
+	}
 	glPopMatrix();
 
 	//draw the cloth
