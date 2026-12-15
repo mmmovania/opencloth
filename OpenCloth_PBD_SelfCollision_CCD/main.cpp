@@ -57,9 +57,7 @@ DAMAGE.
 //   Bridson et al. 2002)
 //3: cloth on a rotating sphere: a square cloth drapes over a sphere, which then
 //   starts to spin and drags the cloth into spiral folds by friction
-//4: falling ribbon: a long ribbon drops from high up and piles up in coils
-//5: twisting ribbon: a floating ribbon whose ends turn in opposite directions and
-//   move together, so it coils up like an over-twisted rubber band
+//4: falling ribbon: a long ribbon drops from high up and piles up in coils 
 //c: toggle self-collision (compare how the cloth passes through itself)
 //d: debug view of the broad phase: hash grid cells, particle boxes, candidate pairs
 //w: toggle wireframe
