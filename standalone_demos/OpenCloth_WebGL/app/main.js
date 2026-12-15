@@ -216,9 +216,12 @@ const sc = ClothMethod.scene;
 sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
 sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
 sceneFolder.add(sc, 'ellipsoid').onChange(reset);
+sceneFolder.add(sc, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
+sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction');
+sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin');
 const note = document.createElement('div');
 note.className = 'note';
-note.textContent = 'Changing the scene restarts the simulation.';
+note.textContent = 'Quads, fabric and the ellipsoid restart the simulation. The margin keeps the cloth a fraction of the radius off the ellipsoid; "stop" with margin 0 is the 0.1 demos\' contact.';
 sceneFolder.$children.appendChild(note);
 
 const displayFolder = gui.addFolder('Display').close();

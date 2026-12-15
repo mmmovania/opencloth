@@ -22,6 +22,14 @@ public:
 		float size = 4.0f;			// side length (m)
 		float gsm = 200.0f;			// fabric weight (g/m^2)
 		bool ellipsoid = true;		// collide with the ellipsoid
+		// a particle that hits the ellipsoid: 0 slides along it (the part of its
+		// velocity into the surface is removed, the rest reduced by the
+		// friction), 1 stops, as in the 0.1 demos
+		int contact = 0;
+		float friction = 0.2f;
+		// the cloth keeps this fraction of the radius off the ellipsoid, so its
+		// triangles do not cut into it between the particles (0: the 0.1 demos)
+		float margin = 0.05f;
 	};
 	static Scene scene;				// changing it resets the method
 
@@ -56,8 +64,35 @@ protected:
 	void CollideScene(float* x, float* y, float* z, OnHit on_hit) const {
 		const std::size_t n = cloth_.particles.size();
 		opencloth::CollideGround(ground_, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
-		if (scene.ellipsoid)
-			opencloth::CollideEllipsoid(ellipsoid_, x, y, z, n, on_hit);
+		if (scene.ellipsoid) {
+			opencloth::Ellipsoid e = ellipsoid_;
+			e.radius = 1.0f + scene.margin;
+			opencloth::CollideEllipsoid(e, x, y, z, n, on_hit);
+		}
+	}
+
+	// the velocity of particle i after it hit the ellipsoid (Scene::contact)
+	void Contact(std::size_t i) {
+		opencloth::ParticleData& p = cloth_.particles;
+		if (scene.contact == 1) {
+			p.set_velocity(i, 0, 0, 0);
+			return;
+		}
+		const opencloth::Vec3 n = ellipsoid_.Normal(opencloth::Vec3(p.x[i], p.y[i], p.z[i]));
+		const opencloth::Vec3 v = opencloth::ContactVelocity(opencloth::Vec3(p.vx[i], p.vy[i], p.vz[i]), n, scene.friction);
+		p.set_velocity(i, v.x, v.y, v.z);
+	}
+	// the same for Verlet, whose velocity is x - x_last
+	void ContactVerlet(std::size_t i, opencloth::Vec3Array& x_last) {
+		const opencloth::ParticleData& p = cloth_.particles;
+		const opencloth::Vec3 x(p.x[i], p.y[i], p.z[i]);
+		if (scene.contact == 1) {
+			x_last.set(i, x.x, x.y, x.z);
+			return;
+		}
+		const opencloth::Vec3 last(x_last.x[i], x_last.y[i], x_last.z[i]);
+		const opencloth::Vec3 v = opencloth::ContactVelocity(x - last, ellipsoid_.Normal(x), scene.friction);
+		x_last.set(i, x.x - v.x, x.y - v.y, x.z - v.z);
 	}
 
 	opencloth::Cloth cloth_;

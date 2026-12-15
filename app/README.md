@@ -12,8 +12,10 @@ in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N`
 method N.
 
 The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
-at two corners, falling onto an ellipsoid) and their default parameters, so each starts out as its
-standalone demo does:
+at two corners, falling onto an ellipsoid) and their default parameters. Only the contact with the
+ellipsoid differs by default: the cloth slides over it and keeps a small margin from it (see Scene
+below). With the contact set to "stop" and the margin to 0, each method gives exactly the positions
+of its standalone demo.
 
 | Method | Solver | Defaults (from the standalone demo) |
 |---|---|---|
@@ -28,6 +30,11 @@ standalone demo does:
 * **Pause / Step / Reset**: also Space, S (when paused) and R.
 * **Scene**: the number of quads per side and the fabric weight (both restart the simulation),
   and whether the ellipsoid is there. The scene is shared by all methods, so they can be compared.
+  * **ellipsoid contact**: "slide" (the default) removes the part of a particle's velocity that
+    goes into the ellipsoid and reduces the part along it by the **contact friction**; "stop" sets
+    the whole velocity to zero, as the 0.1 demos do, which makes the cloth stick to the ellipsoid.
+  * **collision margin**: the particles keep this fraction of the radius off the ellipsoid (0.05
+    by default), so that the triangles between them do not cut into it.
 * **Display**: the cloth's surface, its edges and its particles.
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**: the simulation time of every frame for the current method, and the mean time per

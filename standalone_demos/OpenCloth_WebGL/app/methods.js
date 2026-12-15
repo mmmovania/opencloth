@@ -75,23 +75,32 @@ export class ClothMethod {
 		return true;
 	}
 
-	// the ground, and the ellipsoid if the scene has it; onHit(i) for each
-	// particle pushed out of the ellipsoid
+	// the ground, and the ellipsoid if the scene has it; onHit(i, nx, ny, nz)
+	// for each particle pushed out of the ellipsoid
 	collideScene(x, onHit) {
-		const n = this.particles.n;
+		const n = this.particles.n, sc = ClothMethod.scene;
 		core.collideGround(x, n, 0);
-		if (ClothMethod.scene.ellipsoid) core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, x, n, onHit);
+		if (sc.ellipsoid) core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, x, n, onHit, 1 + sc.margin);
+	}
+
+	// what happens to the velocity of a particle that hit the ellipsoid:
+	// 'slide' removes the part into the surface and reduces the rest by the
+	// friction; 'stop' sets it to zero, as the 0.1 demos did
+	contact(i, nx, ny, nz) {
+		const p = this.particles, sc = ClothMethod.scene;
+		if (sc.contact === 'stop (0.1 demos)') { p.vx[i] = p.vy[i] = p.vz[i] = 0; return; }
+		[p.vx[i], p.vy[i], p.vz[i]] = core.contactVelocity(p.vx[i], p.vy[i], p.vz[i], nx, ny, nz, sc.friction);
 	}
 
 	render(view) { view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget); }
 }
 
-// shared by all methods, so they can be compared; changing it restarts
-ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true };
+// shared by all methods, so they can be compared; changing quads or gsm restarts.
+// margin: the cloth keeps this fraction of the radius away from the ellipsoid,
+// so its triangles do not cut into it between the particles.
+ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05 };
 
 // ---------------------------------------------------------------- mass-spring methods
-
-const zeroVelocity = (p) => (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; };
 
 class MassSpringMethod extends ClothMethod {
 	constructor(defaults) {
@@ -147,7 +156,7 @@ export class ExplicitEuler extends MassSpringMethod {
 			if (this.integrator === 'midpoint (RK2)') core.integrateMidpoint(p, this.f, h, forces);
 			else if (this.integrator === 'Runge-Kutta (RK4)') core.integrateRK4(p, this.f, h, forces);
 			else core.integrateExplicitEuler(p, this.f, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, zeroVelocity(p));
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
 		}
 	}
@@ -180,7 +189,12 @@ export class Verlet extends MassSpringMethod {
 			core.verletVelocities(p, xl, h, this.v);
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
 			core.integrateVerlet(p, xl, this.f, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i) => { xl.x[i] = p.x[i]; xl.y[i] = p.y[i]; xl.z[i] = p.z[i]; });
+			// Verlet keeps the velocity as x - x_last: the contact acts on that
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => {
+				if (ClothMethod.scene.contact === 'stop (0.1 demos)') { xl.x[i] = p.x[i]; xl.y[i] = p.y[i]; xl.z[i] = p.z[i]; return; }
+				const v = core.contactVelocity(p.x[i] - xl.x[i], p.y[i] - xl.y[i], p.z[i] - xl.z[i], nx, ny, nz, ClothMethod.scene.friction);
+				xl.x[i] = p.x[i] - v[0]; xl.y[i] = p.y[i] - v[1]; xl.z[i] = p.z[i] - v[2];
+			});
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch, false);
 		}
 	}
@@ -205,7 +219,7 @@ export class ImplicitEuler extends MassSpringMethod {
 		for (let s = 0; s < this.substeps; s++) {
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.springs, this.f, mouse, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, zeroVelocity(p));
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
 		}
 	}
@@ -238,8 +252,11 @@ export class Pbd extends ClothMethod {
 		for (let s = 0; s < this.substeps; s++) {
 			this.solver.predict(p, h);
 			this.solver.project(p, mouse, 0);
+			// PBD takes the velocities from the positions in finish(), so a
+			// particle pushed out slides along the surface whatever is set here
 			if (ClothMethod.scene.ellipsoid)
-				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n, zeroVelocity(p));
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n,
+				                      (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; }, 1 + ClothMethod.scene.margin);
 			this.solver.finish(p, h);
 		}
 	}

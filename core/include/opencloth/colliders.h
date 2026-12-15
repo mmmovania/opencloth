@@ -73,7 +73,31 @@ struct Ellipsoid {
 		p += transform.Transform(push, 0.0f);
 		return true;
 	}
+
+	// the outward unit normal of the ellipsoid's surface through p: the
+	// direction from the centre in sphere space, through the inverse transpose
+	Vec3 Normal(const Vec3& p) const {
+		const Vec3 l = inverse.Transform(p, 1.0f);
+		const float* m = inverse.m;
+		const Vec3 n(m[0] * l.x + m[1] * l.y + m[2] * l.z,
+		             m[4] * l.x + m[5] * l.y + m[6] * l.z,
+		             m[8] * l.x + m[9] * l.y + m[10] * l.z);
+		const float len = Length(n);
+		return len > 0 ? n / len : Vec3(0, 1, 0);
+	}
 };
+
+// The velocity v of a particle in contact with a surface of outward unit
+// normal n: the part into the surface is removed and the part along it is
+// reduced by 'friction' (0: frictionless, 1: it stops along the surface). A
+// part away from the surface is kept, so the particle can leave it.
+inline Vec3 ContactVelocity(const Vec3& v, const Vec3& n, float friction) {
+	float vn = Dot(v, n);
+	const Vec3 tangent = v - vn * n;
+	if (vn < 0)
+		vn = 0;
+	return (1.0f - friction) * tangent + vn * n;
+}
 
 template <class OnHit>
 void CollideEllipsoid(const Ellipsoid& e, float* x, float* y, float* z, std::size_t n, OnHit on_hit) {

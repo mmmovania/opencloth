@@ -150,7 +150,12 @@ void ClothMethod::DrawUI() {
 		changed |= ImGui::Checkbox("ellipsoid", &scene.ellipsoid);
 		if (changed)
 			Init();
-		ImGui::TextDisabled("Changing the scene restarts the simulation.");
+		const char* contacts[] = { "slide", "stop (0.1 demos)" };
+		ImGui::Combo("ellipsoid contact", &scene.contact, contacts, 2);
+		ImGui::SliderFloat("contact friction", &scene.friction, 0.0f, 1.0f, "%.2f");
+		ImGui::SliderFloat("collision margin", &scene.margin, 0.0f, 0.2f, "%.3f");
+		ImGui::TextDisabled("Quads, fabric and the ellipsoid restart the simulation.");
+		ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");
 	}
 	if (ImGui::CollapsingHeader("Display")) {
 		ImGui::Checkbox("surface", &display.solid);

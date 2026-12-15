@@ -112,6 +112,22 @@ static void TestPick() {
 	CHECK(depth == 5.0f);
 	CHECK(PickParticleOnRay(c.particles, Vec3(1.5f, 5, 1.5f), Vec3(0, -1, 0), 0.2f) == -1);	// between particles
 	CHECK(PickParticleOnRay(c.particles, Vec3(1, -5, 2), Vec3(0, -1, 0), 0.2f) == -1);		// grid behind the camera
+	// a sliding contact: the part into the surface goes, the part along it
+	// is reduced by the friction, the part away from it stays
+	{
+		const Vec3 up(0, 1, 0);
+		const Vec3 a = ContactVelocity(Vec3(2, -3, 0), up, 0.25f);
+		CHECK(near(a.x, 1.5f) && a.y == 0 && a.z == 0);
+		const Vec3 b = ContactVelocity(Vec3(0, 2, 1), up, 0.0f);
+		CHECK(b.y == 2 && b.z == 1);
+		Ellipsoid e;	// the unit sphere, stretched to 2 along x
+		e.transform.m[0] = 2.0f;
+		e.inverse.m[0] = 0.5f;
+		const Vec3 top = e.Normal(Vec3(0, 1, 0)), side = e.Normal(Vec3(2, 0, 0));
+		CHECK(near(top.y, 1) && near(side.x, 1));
+		const Vec3 slope = e.Normal(Vec3(std::sqrt(2.0f), std::sqrt(0.5f), 0));	// x^2/4 + y^2 = 1
+		CHECK(near(slope.x, 1 / std::sqrt(5.0f)) && near(slope.y, 2 / std::sqrt(5.0f)));
+	}
 	// two particles on the ray: the nearer one
 	ParticleData two;
 	two.resize(2);

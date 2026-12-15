@@ -29,9 +29,14 @@ public:
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h);
 			solver_.Project(p, mouse, ground_);
-			if (scene.ellipsoid)
-				opencloth::CollideEllipsoid(ellipsoid_, q.x.data(), q.y.data(), q.z.data(), q.size(),
+			// PBD takes the velocities from the positions in Finish(), so a particle
+			// pushed out slides along the surface whatever is set here
+			if (scene.ellipsoid) {
+				opencloth::Ellipsoid e = ellipsoid_;
+				e.radius = 1.0f + scene.margin;
+				opencloth::CollideEllipsoid(e, q.x.data(), q.y.data(), q.z.data(), q.size(),
 				                            [&](std::size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+			}
 			solver_.Finish(p, h);
 		}
 	}

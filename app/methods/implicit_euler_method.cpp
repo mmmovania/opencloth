@@ -28,8 +28,7 @@ public:
 		for (int s = 0; s < substeps_; s++) {
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
-			CollideScene(p.x.data(), p.y.data(), p.z.data(),
-			             [&](std::size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+			CollideScene(p.x.data(), p.y.data(), p.z.data(), [&](std::size_t i) { Contact(i); });
 			if (strain_limit_)
 				opencloth::LimitStrain(p, springs_, h, max_stretch_);
 		}

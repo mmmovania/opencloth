@@ -540,10 +540,12 @@ export function collideGround(x, n, height = 0) {
 	for (let i = 0; i < n; i++) if (x.y[i] < height) x.y[i] = height;
 }
 
-// A sphere of radius 1 seen through a 4x4 transform (column major, as
+// A sphere of radius 'radius' (1: the ellipsoid itself, a little more: a
+// collision margin) seen through a 4x4 transform (column major, as
 // THREE.Matrix4.elements) and its inverse: a position inside is pushed out to
-// the surface; onHit(i) for each particle moved.
-export function collideEllipsoid(transform, inverse, x, n, onHit) {
+// the surface. onHit(i, nx, ny, nz) for each particle moved, with the
+// surface's outward unit normal there.
+export function collideEllipsoid(transform, inverse, x, n, onHit, radius = 1) {
 	const T = transform, M = inverse;
 	for (let i = 0; i < n; i++) {
 		const px = x.x[i], py = x.y[i], pz = x.z[i];
@@ -551,14 +553,30 @@ export function collideEllipsoid(transform, inverse, x, n, onHit) {
 		const ly = M[1] * px + M[5] * py + M[9] * pz + M[13];
 		const lz = M[2] * px + M[6] * py + M[10] * pz + M[14];
 		const dist = Math.hypot(lx, ly, lz);
-		if (dist >= 1 || dist === 0) continue;
-		const k = (1 - dist) / dist;		// push in local space, then back to the world
+		if (dist >= radius || dist === 0) continue;
+		const k = (radius - dist) / dist;	// push in local space, then back to the world
 		const ux = lx * k, uy = ly * k, uz = lz * k;
 		x.x[i] += T[0] * ux + T[4] * uy + T[8] * uz;
 		x.y[i] += T[1] * ux + T[5] * uy + T[9] * uz;
 		x.z[i] += T[2] * ux + T[6] * uy + T[10] * uz;
-		onHit(i);
+		// the normal: the local direction through the inverse transpose
+		let nx = M[0] * lx + M[1] * ly + M[2] * lz, ny = M[4] * lx + M[5] * ly + M[6] * lz, nz = M[8] * lx + M[9] * ly + M[10] * lz;
+		const len = Math.hypot(nx, ny, nz);
+		nx /= len; ny /= len; nz /= len;
+		onHit(i, nx, ny, nz);
 	}
+}
+
+// The velocity (vx, vy, vz) of a particle in contact with a surface of
+// outward normal n: the part into the surface is removed, and the part along
+// it is reduced by 'friction' (0: frictionless, 1: it stops). Returns the new
+// velocity as [x, y, z].
+export function contactVelocity(vx, vy, vz, nx, ny, nz, friction) {
+	let vn = vx * nx + vy * ny + vz * nz;
+	const tx = vx - vn * nx, ty = vy - vn * ny, tz = vz - vn * nz;	// along the surface
+	if (vn < 0) vn = 0;													// into it: removed
+	const keep = 1 - friction;
+	return [tx * keep + vn * nx, ty * keep + vn * ny, tz * keep + vn * nz];
 }
 
 // ---------------------------------------------------------------- picking and stepping
