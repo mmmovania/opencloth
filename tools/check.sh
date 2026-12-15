@@ -32,12 +32,12 @@ command -v node >/dev/null 2>&1 && web=yes
 
 if [ "$mode" = "--staged" ]; then
 	changed=$(git diff --cached --name-only)
-	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|demos/|common/|dep/|standalone_demos/|CMakeLists\.txt)'; then
+	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|demos/|dep/|v0\.1_demos/|web/|CMakeLists\.txt)'; then
 		say "no code changed, nothing to check"
 		exit 0
 	fi
 	# the web app's test takes about half a minute: only when the web app changed
-	printf '%s\n' "$changed" | grep -q '^standalone_demos/OpenCloth_WebGL/app/' || web=skip
+	printf '%s\n' "$changed" | grep -q '^web/app/' || web=skip
 fi
 
 if ! command -v cmake >/dev/null 2>&1; then
@@ -66,7 +66,7 @@ say "running the core's tests"
 
 case $web in
 yes)	say "running the web app's stability test"
-	node standalone_demos/OpenCloth_WebGL/app/test_stability.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's stability test"; exit 1; } ;;
+	node web/app/test_stability.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's stability test"; exit 1; } ;;
 no)	say "Node.js not found: the web app's test was skipped" ;;
 esac
 

@@ -26,7 +26,7 @@
 # core/ (opencloth_core): the cloth data and solvers with no OpenGL;
 # ctest --test-dir build runs its tests; -DOPENCLOTH_BUILD_TESTS=OFF leaves them out.
 #
-# standalone_demos/: the 0.1 demos, one program each, built as before.
+# v0.1_demos/: the 0.1 demos, one program each, built as before.
 
 cmake_minimum_required(VERSION 3.18)
 project(OpenCloth VERSION 0.2.0 LANGUAGES C CXX)	# C for freeglut and GLEW when they are downloaded
@@ -205,9 +205,9 @@ else()
 	set(GLM_INCLUDE_DIR ${glm_SOURCE_DIR})
 endif()
 
-# everything a demo needs: OpenGL, GLU, freeglut, GLEW, GLM and common/portable.h
+# everything a 0.1 demo needs: OpenGL, GLU, freeglut, GLEW, GLM and v0.1_demos/common/portable.h
 add_library(opencloth_deps INTERFACE)
-target_include_directories(opencloth_deps INTERFACE ${GLM_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/common)
+target_include_directories(opencloth_deps INTERFACE ${GLM_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/v0.1_demos/common)
 target_link_libraries(opencloth_deps INTERFACE ${GLEW_TARGET} ${GLUT_TARGET} OpenGL::GLU OpenGL::GL)
 if(MSVC)
 	target_compile_definitions(opencloth_deps INTERFACE _CRT_SECURE_NO_WARNINGS)
@@ -261,9 +261,9 @@ function(opencloth_data name)
 	add_dependencies(${name}_data ${name})
 endfunction()
 
-# ---------------------------------------------------------------- standalone demos
-# The 0.1 demos, each a program of its own, in standalone_demos/
-set(demos ${CMAKE_SOURCE_DIR}/standalone_demos)
+# ---------------------------------------------------------------- 0.1 demos
+# The 0.1 demos, each a program of its own, in v0.1_demos/
+set(demos ${CMAKE_SOURCE_DIR}/v0.1_demos)
 
 # CPU demos
 foreach(demo
@@ -350,7 +350,7 @@ if(OPENCLOTH_APP)
 		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
 		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp
 		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp)
-	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/common)
+	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR})
 	target_link_libraries(OpenCloth_App PRIVATE opencloth_imgui opencloth_core ${GLEW_TARGET} OpenGL::GL)
 	if(MSVC)
 		target_compile_definitions(OpenCloth_App PRIVATE _CRT_SECURE_NO_WARNINGS)

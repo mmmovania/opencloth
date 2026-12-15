@@ -6,7 +6,7 @@ picking and dragging particles, the ground and ellipsoid colliders, and fixed ti
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
 
-All demos in `standalone_demos/` keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
+All demos in `v0.1_demos/` keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
 GPU demos. The GPU demos pack the positions into RGBA floats for their textures, buffers
 and kernels. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
 their nodes, with their own tetrahedra or neighbours. Each demo builds its
@@ -141,12 +141,12 @@ pbd.Finish(p, dt);
 `opencloth/vec3.h` also has `Cross`, `Normalize` and a `Mat3` (column major, `Inverse`,
 `Transpose`, `OuterProduct`) for the implicit solver and the PBD damping, computed as GLM does.
 
-The demos in `standalone_demos/` keep their own copies of this code, as they were in 0.1, so each
+The demos in `v0.1_demos/` keep their own copies of this code, as they were in 0.1, so each
 still reads as one file. New demos use the core's solvers.
 
 ## Using it from GLM code
 
-The demos do their maths with GLM. `common/cloth_glm.h` (outside the core, since the core does not
+The 0.1 demos do their maths with GLM. `v0.1_demos/common/cloth_glm.h` (outside the core, since the core does not
 depend on GLM) lets them index the arrays as if they were `glm::vec3`s:
 
 ```cpp

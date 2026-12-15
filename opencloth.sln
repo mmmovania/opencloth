@@ -1,0 +1,49 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.37903.5
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_App", "app\OpenCloth_App.vcxproj", "{8C63597A-D16F-53B9-A287-3CDB255389CC}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_explicit_euler", "demos\explicit_euler\OpenCloth_Demo_explicit_euler.vcxproj", "{42965D65-CCCF-5BFC-B429-8E03248FD4C4}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_verlet", "demos\verlet\OpenCloth_Demo_verlet.vcxproj", "{CD5D7386-1D8B-5843-9945-C83D5564ED9F}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_implicit_euler", "demos\implicit_euler\OpenCloth_Demo_implicit_euler.vcxproj", "{3E59140E-B3FE-5159-8672-AF8632F90D20}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_pbd", "demos\pbd\OpenCloth_Demo_pbd.vcxproj", "{8772E7D1-D0A1-55B6-A276-8125E4719EF2}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8C63597A-D16F-53B9-A287-3CDB255389CC}.Debug|x64.ActiveCfg = Debug|x64
+		{8C63597A-D16F-53B9-A287-3CDB255389CC}.Debug|x64.Build.0 = Debug|x64
+		{8C63597A-D16F-53B9-A287-3CDB255389CC}.Release|x64.ActiveCfg = Release|x64
+		{8C63597A-D16F-53B9-A287-3CDB255389CC}.Release|x64.Build.0 = Release|x64
+		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Debug|x64.ActiveCfg = Debug|x64
+		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Debug|x64.Build.0 = Debug|x64
+		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Release|x64.ActiveCfg = Release|x64
+		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Release|x64.Build.0 = Release|x64
+		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Debug|x64.ActiveCfg = Debug|x64
+		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Debug|x64.Build.0 = Debug|x64
+		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Release|x64.ActiveCfg = Release|x64
+		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Release|x64.Build.0 = Release|x64
+		{3E59140E-B3FE-5159-8672-AF8632F90D20}.Debug|x64.ActiveCfg = Debug|x64
+		{3E59140E-B3FE-5159-8672-AF8632F90D20}.Debug|x64.Build.0 = Debug|x64
+		{3E59140E-B3FE-5159-8672-AF8632F90D20}.Release|x64.ActiveCfg = Release|x64
+		{3E59140E-B3FE-5159-8672-AF8632F90D20}.Release|x64.Build.0 = Release|x64
+		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Debug|x64.ActiveCfg = Debug|x64
+		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Debug|x64.Build.0 = Debug|x64
+		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Release|x64.ActiveCfg = Release|x64
+		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {B6BDA391-BB96-5D7E-8AD7-8F2DAB075AAD}
+	EndGlobalSection
+EndGlobal

@@ -4,12 +4,25 @@
 #include "camera.h"
 #include "renderer.h"
 
-#include "cloth_glm.h"
 #include "opencloth/interaction.h"
 
 #include <GL/glew.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
+
+namespace {
+
+// glm -> the core's own Vec3 and Mat4 (same layout: x, y, z and column major)
+opencloth::Vec3 ToCore(const glm::vec3& v) { return opencloth::Vec3(v.x, v.y, v.z); }
+opencloth::Mat4 ToCore(const glm::mat4& m) {
+	opencloth::Mat4 r;
+	const float* p = &m[0][0];
+	for (int i = 0; i < 16; i++)
+		r.m[i] = p[i];
+	return r;
+}
+
+}	// namespace
 
 ClothMethod::Scene ClothMethod::scene;
 ClothMethod::Display ClothMethod::display;
@@ -36,7 +49,9 @@ void ClothMethod::Init() {
 	e = glm::rotate(e, 45.0f, glm::vec3(1, 0, 0));
 	e = glm::scale(e, glm::vec3(1, 1, 0.5f));
 	ellipsoid_matrix_ = e;
-	ellipsoid_ = opencloth::MakeEllipsoid(e, glm::inverse(e), 1.0f);
+	ellipsoid_.transform = ToCore(e);
+	ellipsoid_.inverse = ToCore(glm::inverse(e));
+	ellipsoid_.radius = 1.0f;
 
 	drag_ = -1;
 	InitSolver();
@@ -49,8 +64,8 @@ void ClothMethod::MovePinned(int i, const opencloth::Vec3& p) {
 }
 
 bool ClothMethod::OnMouse(const MouseEvent& event) {
-	const opencloth::Vec3 origin = opencloth::ToCore(event.origin);
-	const opencloth::Vec3 dir = opencloth::ToCore(event.direction);
+	const opencloth::Vec3 origin = ToCore(event.origin);
+	const opencloth::Vec3 dir = ToCore(event.direction);
 	if (event.type == MouseEvent::Press) {
 		// within half a grid spacing of the ray
 		const float radius = 0.5f * scene.size / float(scene.quads);

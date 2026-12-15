@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html">Live WebGL demo</a> ·
+  <a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html">Live WebGL demo</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki">Documentation</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Release-History">Release history</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Roadmap">Roadmap</a>
@@ -35,7 +35,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 - **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
 - **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, Verlet, implicit Euler and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
-- **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html).
+- **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
 - **GPU versions.** Verlet integration in GLSL, CUDA and OpenCL, and a WebGL port that runs in the browser.
@@ -43,7 +43,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 ## Methods
 
-| Method | Standalone demo (`standalone_demos/`) | In the core, `demos/` and the app |
+| Method | 0.1 demo (`v0.1_demos/`) | In the core, `demos/` and the app |
 |---|---|---|
 | Explicit Euler, midpoint, RK4 | `OpenCloth_ExplicitEuler`, with wind: `_Wind`, textured and lit: `_TextureMapped_Lit` | ✓ |
 | Semi-implicit (symplectic) Euler | `OpenCloth_SemiImplicit` | |
@@ -56,14 +56,14 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 | Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | |
 | Meshless FEM | `OpenCloth_MeshlessFEM` | |
 | Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |
-| Mass-spring in WebGL (three.js) | `OpenCloth_WebGL` ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothTextured.html)) | |
-| The OpenCloth app in WebGL: the four core methods | `OpenCloth_WebGL/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)) | ✓ |
+| Mass-spring in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | |
+| The OpenCloth app in WebGL: the four core methods | `web/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)) | ✓ |
 
 The wiki explains each method, with the equations and the code: see the [documentation](https://github.com/mmmovania/opencloth/wiki).
 
 ## Quick start
 
-**In the browser:** open the [OpenCloth app in WebGL](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html). Nothing to install.
+**In the browser:** open the [OpenCloth app in WebGL](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html). Nothing to install.
 
 **Windows, prebuilt:** clone or download the repository and run any executable in `bin/`. The DLLs, shaders and OpenCL kernel it needs are next to it. Start with `OpenCloth_App.exe`.
 
@@ -81,9 +81,14 @@ cmake --build build --config Release
 
 ### Visual Studio (Windows)
 
-Open `opencloth\opencloth.sln` in Visual Studio 2019 or later, select **Release | x64** and build the solution. Every program is written to `bin\`, with the DLLs, shaders and kernel it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
+There are two solutions, for Visual Studio 2019 or later:
 
-The CUDA demo needs a CUDA toolkit with its Visual Studio integration (the project uses the newest one it finds) and an NVIDIA GPU. Without CUDA the solution still loads and everything else builds.
+- `opencloth.sln` at the top: the OpenCloth app and the demos in `demos\`.
+- `v0.1_demos\OpenCloth_v0.1.sln`: the 0.1 demos.
+
+Open one, select **Release | x64** and build the solution. Every program is written to `bin\`, with the DLLs, shaders and kernel it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
+
+The CUDA demo (in the 0.1 solution) needs a CUDA toolkit with its Visual Studio integration (the project uses the newest one it finds) and an NVIDIA GPU. Without CUDA the solution still loads and everything else builds.
 
 ### CMake (Windows, Linux, macOS)
 
@@ -125,13 +130,13 @@ ctest --test-dir build-core -C Release --output-on-failure
 **Automated test.** The web app's methods have the same stability test, run with [Node.js](https://nodejs.org) 18 or later (about 30 s, nothing else to install). It should end with `all checks passed`:
 
 ```sh
-node standalone_demos/OpenCloth_WebGL/app/test_stability.mjs
+node web/app/test_stability.mjs
 ```
 
 **In the browser, before pushing.** Browsers do not load the page's JavaScript modules from a file opened from disk, so serve the folder locally, with Python or Node.js:
 
 ```sh
-cd standalone_demos/OpenCloth_WebGL
+cd web
 python -m http.server 8000        # or: npx serve -l 8000
 ```
 
@@ -139,7 +144,7 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
 - `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD.
-- After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
+- After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library
 
@@ -171,9 +176,9 @@ It builds on its own (`cmake -S core -B build-core`) and is documented in [core/
 core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
 app/                the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
 demos/              one short program per core method (GLFW, OpenGL 3.3)
-standalone_demos/   one program per method, and the WebGL demos and app
-common/             helpers shared by the demos
-opencloth/          Visual Studio solution and shared property sheet
+v0.1_demos/         the 0.1 demos, one program per method, with their Visual Studio solution
+web/                the WebGL demos and the OpenCloth app in the browser
+opencloth.sln       Visual Studio solution for the app and demos/ (opencloth.props: shared settings)
 bin/                prebuilt 64-bit Windows executables
 dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui, ImPlot
 ```
@@ -204,10 +209,10 @@ dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui
 
 ## What's new in 0.2
 
-- **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots, and the same app in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)).
+- **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots, and the same app in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)).
 - **Demos on the core:** `demos/` has explicit Euler, Verlet, implicit Euler and PBD as short programs on the core, a GLFW window and no UI.
 - **The core library:** the cloth data and the explicit Euler, Verlet, implicit Euler and PBD solvers, tested against the 0.1 demos; every demo keeps its cloth in it.
-- **New layout:** the 0.1 demos moved, unchanged, to `standalone_demos/`.
+- **New layout:** the 0.1 demos moved, unchanged, to `v0.1_demos/`, with their own Visual Studio solution; the WebGL demos to `web/`.
 - **CMake** for Windows, Linux and macOS.
 - **New demos:** PBD with self-collision, and with continuous collision detection.
 - **Fixes** to the GPU Verlet demos, and WebGL demos on three.js r187.
@@ -227,7 +232,7 @@ Has OpenCloth helped your research or project? Please [let me know](https://gith
 
 Bug reports, questions and pull requests are welcome on the [issue tracker](https://github.com/mmmovania/opencloth/issues). Planned work is on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
 
-The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy and settling (`core/tests`, and `standalone_demos/OpenCloth_WebGL/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
+The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy and settling (`core/tests`, and `web/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
 
 ```sh
 git config core.hooksPath tools/hooks      # once per clone; needs CMake on the PATH

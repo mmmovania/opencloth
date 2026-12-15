@@ -1,0 +1,42 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Last modified: 15 December 2026 -->
+<!-- The settings the projects of opencloth.sln share (the app and demos\): GLEW and GLM
+     from dep\, and the core library compiled into each program. 64-bit only.
+     The 0.1 demos have their own: v0.1_demos\opencloth_common.props. -->
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ImportGroup Label="PropertySheets" />
+  <PropertyGroup Label="UserMacros">
+    <!-- repository root (this file lives there) -->
+    <OpenClothRoot>$(MSBuildThisFileDirectory)</OpenClothRoot>
+  </PropertyGroup>
+  <!-- executables go to <root>\bin, next to the 64-bit DLLs -->
+  <PropertyGroup>
+    <OutDir>$(OpenClothRoot)bin\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\</IntDir>
+    <!-- run inside bin\ from Visual Studio too, so it behaves the same as double-clicking the exe -->
+    <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
+  <!-- Debug and Release share bin\, so give Debug executables a _d suffix -->
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'">
+    <TargetName>$(ProjectName)_d</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;$(OpenClothRoot)core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(OpenClothRoot)dep\glew\lib\Release\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+    </Link>
+    <PostBuildEvent>
+      <Message>Copying the GLEW DLL next to the executable</Message>
+      <Command>xcopy /y /d "$(OpenClothRoot)dep\glew\bin\Release\x64\glew32.dll" "$(OutDir)."</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <!-- the core library, compiled into every program -->
+  <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
+  </ItemGroup>
+</Project>

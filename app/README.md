@@ -5,9 +5,9 @@ pause, step or reset it, drag the cloth with the mouse, and compare how long the
 It uses GLFW for the window, Dear ImGui for the panels, ImPlot for the timing plots and
 OpenGL 3.3 for drawing. All three libraries are in `dep/`, so it builds offline.
 
-The same app runs in the browser: `standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html`
-([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)),
-with the core ported to JavaScript (`OpenCloth_WebGL/app/core.js`), the same methods and defaults
+The same app runs in the browser: `web/WebGLOpenClothApp.html`
+([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)),
+with the core ported to JavaScript (`web/app/core.js`), the same methods and defaults
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
 method N.
 
@@ -87,6 +87,6 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 `-DOPENCLOTH_APP=OFF` leaves it out. On Linux, GLFW needs the X11 development headers
 (`sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`), or an
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
-`OpenCloth_App` project of `opencloth\opencloth.sln` as Release | x64; it is written to `bin\`.
+`OpenCloth_App` project of `opencloth.sln` as Release | x64; it is written to `bin\`.
 
 _Last modified: 15 December 2026_
