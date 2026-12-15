@@ -149,16 +149,7 @@ const float SPHERE_GROUND_MU = 0.8f;		//and between cloth and ground in this sce
 											//on the ground holds on and the cloth on the sphere twists into folds
 float sphere_angle = 0;						//how far it has turned (rad), for drawing
 
-//scene 5: the two end rows turn about the ribbon's long axis in opposite
-//directions while they move towards each other. With a slow twist and the ends
-//coming close, the ribbon has time to pass the twist along its length and slack
-//to form a loop, which winds around itself into a tight coil (a plectoneme, as
-//in an over-twisted rubber band). A wider ribbon, more turns or a faster twist
-//stretch it instead.
-const float TWIST_TURNS_PER_SECOND = 0.25f;	//per end: the ribbon twists by half a turn per second
-const float TWIST_DURATION = 20.0f;			//seconds of twisting (10 turns), then the ends stop
-const float TWIST_END_APPROACH = 0.8f;		//fraction of the length the ends move together over that time
-const float TWIST_HEIGHT = 1.5f;			//height of the ribbon's axis (m)
+ 
 
 float scene_time = 0;						//simulated time since the scene started (s)
 float ribbon_length = 0, ribbon_width = 0;
@@ -243,8 +234,7 @@ void SetCamera(int s) {
 	rY = 0; tx = 0;	//(scene 2 turns the camera)
 	if(s == 2)      { rX = 10; rY = 50; ty = -1.6f; tz = -4.5f; }	//ribbon around the cylinder, from the side
 	else if(s == 3) { rX = 25; ty = -0.6f; tz = -5.5f; }	//cloth on the sphere
-	else if(s == 4) { rX = 10; ty = -5.0f; tz = -25.0f; }	//the long ribbon starts 12 m up
-	else if(s == 5) { rX = 20; ty = -1.4f; tz = -5.0f; }	//twisting ribbon
+	else if(s == 4) { rX = 0; ty = -1.0f; tz = -7.0f; }	//the long ribbon starts 12 m up 
 	else            { rX = 15; ty = 0.0f; tz = -23.0f; }
 }
 const int GRID_SIZE=10;
@@ -327,12 +317,9 @@ void InitScene(int s) {
 	} else if(scene == 3) {	//cloth on the sphere: 3.2 x 3.2 m, so a wide border lies on the ground
 		numX = 40; numY = 40;
 		sizeX = 3.2f; sizeY = 3.2f;
-	} else if(scene == 5) {	//twisting ribbon: 0.2 m wide, 3 m long
-		numX = 4; numY = 60;
-		sizeX = 0.2f; sizeY = 3.0f;
 	} else {			//falling ribbon: a long narrow strip, 0.3 m wide and 10 m long
-		numX = 4; numY = 134;
-		sizeX = 0.3f; sizeY = 10.05f;
+		numX = 2; numY = 500;
+		sizeX = 0.4f; sizeY = 50.05f;
 	}
 	int u = numX+1;
 	int v = numY+1;
@@ -368,9 +355,7 @@ void InitScene(int s) {
 			else if(scene == 2)	//a vertical strip, wrapped around the cylinder below
 				X[count++] = glm::vec3(0.0f, 3.0f - fy*sizeY, (fx*2-1)*sizeX/2);
 			else if(scene == 3)	//horizontal, just above the sphere
-				X[count++] = glm::vec3((fx*2-1)*sizeX/2, 1.25f, (fy*2-1)*sizeY/2);
-			else if(scene == 5)	//horizontal, along the x axis, floating
-				X[count++] = glm::vec3((fy - 0.5f)*sizeY, TWIST_HEIGHT, (fx*2-1)*sizeX/2);
+				X[count++] = glm::vec3((fx*2-1)*sizeX/2, 1.25f, (fy*2-1)*sizeY/2); 
 			else				//in front of the ellipsoid, hanging from 12 m down to 2 m
 				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 2.0f + sizeY - fy*sizeY, 1.8f);
 		}
@@ -508,19 +493,7 @@ void ComputeForces( ) {
 	}
 }
 
-//position at time t of particle i of a driven end row (j = 0 or j = numY) of the
-//twisting ribbon (scene 5)
-glm::vec3 DrivenEndPosition(int i, int j, float t) {
-	float across = (float(i) / numX * 2.0f - 1.0f) * 0.5f * ribbon_width;	//offset across the ribbon
-	float side = (j == 0) ? -1.0f : 1.0f;
-	//scene 5: each end row turns about the ribbon's long axis (opposite ways),
-	//and both move towards the middle
-	float s = min(t, TWIST_DURATION);
-	float angle = side * 2.0f * 3.14159265f * TWIST_TURNS_PER_SECOND * s;
-	float half = side * 0.5f * ribbon_length * (1.0f - TWIST_END_APPROACH * s / TWIST_DURATION);
-	return glm::vec3(half, TWIST_HEIGHT - across * sin(angle), across * cos(angle));
-}
-
+ 
 void IntegrateExplicitWithDamping(float deltaTime) {
 	size_t i=0;
 	//global_dampening is per 1/60 s; spread it over the substeps
@@ -588,16 +561,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 		if(len > max_move)
 			d *= max_move / len;
 		tmp_X[selected_index] = X[selected_index] + d;
-	}
-
-	//the driven ends move to where they are at the end of this substep. Like the
-	//dragged particle they move through tmp_X, so the collision handling sees it.
-	if(scene == 5) {
-		for(int i=0;i<=numX;i++) {
-			tmp_X[getIndex(i,0)] = DrivenEndPosition(i, 0, scene_time + deltaTime);
-			tmp_X[getIndex(i,numY)] = DrivenEndPosition(i, numY, scene_time + deltaTime);
-		}
-	}
+	} 
 }
 
 void Integrate(float deltaTime) {
@@ -1526,12 +1490,7 @@ void OnKey(unsigned char key, int, int) {
 			InitScene(4);
 			SetCamera(4);
 			printf("Scene 4: falling ribbon\n");
-			break;
-		case '5':
-			InitScene(5);
-			SetCamera(5);
-			printf("Scene 5: twisting ribbon\n");
-			break;
+			break; 
 		case 'r': case 'R':
 			ReleaseCorners();
 			printf("Corners released\n");
@@ -1735,9 +1694,7 @@ void OnRender() {
 		if(scene == 2)
 			snprintf(info + len, sizeof(info) - len, " | cylinder: %.1f turns", cylinder_angle / (2.0f * 3.14159265f));
 		else if(scene == 3)
-			snprintf(info + len, sizeof(info) - len, " | sphere: %.1f rad/s", SphereSpin(scene_time));
-		else if(scene == 5)
-			snprintf(info + len, sizeof(info) - len, " | %.1f turns", min(scene_time, TWIST_DURATION) * 2.0f * TWIST_TURNS_PER_SECOND);
+			snprintf(info + len, sizeof(info) - len, " | sphere: %.1f rad/s", SphereSpin(scene_time)); 
 	}
 	glutSetWindowTitle(info);
 
@@ -1770,7 +1727,7 @@ void OnRender() {
 	//draw the collider of the scene
 	glColor3f(0,1,0);
 	glPushMatrix();
-	if(scene == 1 || scene == 4) {
+	if(scene == 1  ) {
 		glMultMatrixf(glm::value_ptr(ellipsoid));
 		glutWireSphere(fRadius, iSlices, iStacks);
 	} else if(scene == 2) {
