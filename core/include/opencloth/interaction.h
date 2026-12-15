@@ -20,19 +20,19 @@ namespace opencloth {
 
 // The particle nearest to 'point' that is closer than 'radius', or -1 if
 // there is none.
-int PickParticle(const ParticleData& particles, const Vec3& point, float radius);
+int PickParticle(const ParticleData& particles, const Vec3& point, Real radius);
 
 // The same for n positions stored together (array of structures), particle i
 // at positions[i*stride], [i*stride+1] and [i*stride+2]: stride 3 for x, y, z
 // and 4 for x, y, z, w as in a GPU buffer.
-int PickParticle(const float* positions, std::size_t stride, std::size_t n, const Vec3& point, float radius);
+int PickParticle(const Real* positions, std::size_t stride, std::size_t n, const Vec3& point, Real radius);
 
 // Picking along a ray from the camera through the mouse (origin, unit
 // direction): of the particles closer than 'radius' to the ray and in front
 // of the origin, the one nearest to the origin, or -1. The distance along the
 // ray to it goes to *depth if depth is not null.
 int PickParticleOnRay(const ParticleData& particles, const Vec3& origin, const Vec3& direction,
-                      float radius, float* depth = nullptr);
+                      Real radius, Real* depth = nullptr);
 
 // A spring of rest length 0 from the dragged particle to the mouse.
 //   ks          stiffness (N/m)
@@ -40,18 +40,18 @@ int PickParticleOnRay(const ParticleData& particles, const Vec3& origin, const V
 //   max_force   limit of the elastic force (N): a huge pull on one light
 //               particle makes explicit integration blow up
 struct MouseSpring {
-	float ks = 200.0f;
-	float kd = -1.0f;
-	float max_force = 100.0f;
+	Real ks = Real(200.0);
+	Real kd = -Real(1.0);
+	Real max_force = Real(100.0);
 
 	// force on the particle at x moving with velocity v, the mouse at target
 	Vec3 Force(const Vec3& x, const Vec3& v, const Vec3& target) const {
 		const Vec3 d = x - target;
-		const float len = Length(d);
-		if (len < 1e-6f)
+		const Real len = Length(d);
+		if (len < Real(1e-6))
 			return Vec3(0, 0, 0);
 		const Vec3 dir = d / len;
-		float stretch = len;
+		Real stretch = len;
 		if (stretch > max_force / ks)
 			stretch = max_force / ks;
 		return (-ks * stretch + kd * Dot(v, dir)) * dir;
@@ -61,9 +61,9 @@ struct MouseSpring {
 // PBD: moves x towards target as a distance constraint of length 'rest' with
 // stiffness k (0..1), the target end held still. False if x is (nearly) on
 // the target already.
-inline bool ProjectToTarget(Vec3& x, const Vec3& target, float rest, float k, float epsilon = 0.0000001f) {
+inline bool ProjectToTarget(Vec3& x, const Vec3& target, Real rest, Real k, Real epsilon = Real(0.0000001)) {
 	const Vec3 dir = x - target;
-	const float len = Length(dir);
+	const Real len = Length(dir);
 	if (len <= epsilon)
 		return false;
 	x -= (len - rest) * (dir / len) * k;
@@ -71,9 +71,9 @@ inline bool ProjectToTarget(Vec3& x, const Vec3& target, float rest, float k, fl
 }
 
 // x moved towards target by at most max_step
-inline Vec3 MoveTowards(const Vec3& x, const Vec3& target, float max_step) {
+inline Vec3 MoveTowards(const Vec3& x, const Vec3& target, Real max_step) {
 	Vec3 d = target - x;
-	const float len = Length(d);
+	const Real len = Length(d);
 	if (len > max_step)
 		d *= max_step / len;
 	return x + d;

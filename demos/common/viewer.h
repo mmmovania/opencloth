@@ -145,7 +145,7 @@ public:
 		opencloth::Vec3 origin, dir;
 		Ray(origin, dir);
 		if (down && !was_down_) {
-			float depth = 0;
+			opencloth::Real depth = 0;
 			drag_.index = opencloth::PickParticleOnRay(p, origin, dir, pick_radius, &depth);
 			dragging_ = drag_.index != -1;
 			turning_ = !dragging_;
@@ -216,7 +216,7 @@ private:
 	float mouse_dx_ = 0, mouse_dy_ = 0;
 	bool was_down_ = false, dragging_ = false, turning_ = false;
 	Drag drag_;
-	float drag_depth_ = 0;
+	opencloth::Real drag_depth_ = 0;
 
 	// the camera orbits target_ at distance_
 	opencloth::Vec3 target_ = opencloth::Vec3(0, 2.2f, 0.8f);
@@ -225,7 +225,8 @@ private:
 	float aspect_ = 1;
 
 	void Line(const opencloth::Vec3& a, const opencloth::Vec3& b) {
-		lines_.insert(lines_.end(), { a.x, a.y, a.z, b.x, b.y, b.z });
+		// the core computes in double; OpenGL draws floats
+		lines_.insert(lines_.end(), { float(a.x), float(a.y), float(a.z), float(b.x), float(b.y), float(b.z) });
 	}
 
 	void DrawLines(float r, float g, float b) {
@@ -250,17 +251,18 @@ private:
 		// the view matrix (as gluLookAt) and the projection (as gluPerspective),
 		// both column major, and their product
 		const Vec3 &r = right_, &u = up_, &b = forward_;
-		const float view[16] = { r.x, u.x, -b.x, 0, r.y, u.y, -b.y, 0, r.z, u.z, -b.z, 0,
+		const opencloth::Real view[16] = { r.x, u.x, -b.x, 0, r.y, u.y, -b.y, 0, r.z, u.z, -b.z, 0,
 		                         -opencloth::Dot(r, eye_), -opencloth::Dot(u, eye_), opencloth::Dot(b, eye_), 1 };
 		const float f = 1.0f / std::tan(fov_ * 3.14159265f / 360), n = 0.1f, fa = 1000.0f;
-		float proj[16] = { 0 };
+		opencloth::Real proj[16] = { 0 };
 		proj[0] = f / aspect; proj[5] = f;
 		proj[10] = -(fa + n) / (fa - n); proj[11] = -1; proj[14] = -2 * fa * n / (fa - n);
 		float m[16];
 		for (int c = 0; c < 4; c++)
 			for (int row = 0; row < 4; row++) {
-				m[4 * c + row] = 0;
-				for (int k = 0; k < 4; k++) m[4 * c + row] += proj[4 * k + row] * view[4 * c + k];
+				opencloth::Real sum = 0;
+				for (int k = 0; k < 4; k++) sum += proj[4 * k + row] * view[4 * c + k];
+				m[4 * c + row] = float(sum);		// OpenGL takes floats
 			}
 		glUseProgram(program_);
 		glUniformMatrix4fv(mvp_, 1, GL_FALSE, m);

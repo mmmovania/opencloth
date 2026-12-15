@@ -97,6 +97,7 @@
     <ClInclude Include="timing.h" />
     <ClInclude Include="methods\methods.h" />
     <ClInclude Include="methods\mass_spring_ui.h" />
+    <ClInclude Include="methods\real_slider.h" />
   </ItemGroup>
   <!-- Dear ImGui with its GLFW and OpenGL 3 backends, and ImPlot -->
   <ItemGroup>

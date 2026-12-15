@@ -11,19 +11,19 @@ namespace opencloth {
 
 // ---------------------------------------------------------------- particles
 void ParticleData::resize(std::size_t n) {
-	x.assign(n, 0.0f); y.assign(n, 0.0f); z.assign(n, 0.0f);
-	vx.assign(n, 0.0f); vy.assign(n, 0.0f); vz.assign(n, 0.0f);
-	mass.assign(n, 0.0f);
-	inv_mass.assign(n, 0.0f);
+	x.assign(n, Real(0.0)); y.assign(n, Real(0.0)); z.assign(n, Real(0.0));
+	vx.assign(n, Real(0.0)); vy.assign(n, Real(0.0)); vz.assign(n, Real(0.0));
+	mass.assign(n, Real(0.0));
+	inv_mass.assign(n, Real(0.0));
 }
 
-void ParticleData::set_mass(std::size_t i, float m) {
+void ParticleData::set_mass(std::size_t i, Real m) {
 	mass[i] = m;
-	inv_mass[i] = (m > 0.0f) ? 1.0f / m : 0.0f;
+	inv_mass[i] = (m > Real(0.0)) ? Real(1.0) / m : Real(0.0);
 }
 
-float ParticleData::distance(std::size_t a, std::size_t b) const {
-	const float dx = x[a] - x[b], dy = y[a] - y[b], dz = z[a] - z[b];
+Real ParticleData::distance(std::size_t a, std::size_t b) const {
+	const Real dx = x[a] - x[b], dy = y[a] - y[b], dz = z[a] - z[b];
 	return std::sqrt(dx*dx + dy*dy + dz*dz);
 }
 
@@ -32,7 +32,7 @@ void Cloth::Pin(std::uint32_t i) {
 	if (IsPinned(i))
 		return;
 	pinned.push_back(i);
-	particles.inv_mass[i] = 0.0f;
+	particles.inv_mass[i] = Real(0.0);
 }
 
 void Cloth::Unpin(std::uint32_t i) {
@@ -40,8 +40,8 @@ void Cloth::Unpin(std::uint32_t i) {
 	if (it == pinned.end())
 		return;
 	pinned.erase(it);
-	const float m = particles.mass[i];
-	particles.inv_mass[i] = (m > 0.0f) ? 1.0f / m : 0.0f;
+	const Real m = particles.mass[i];
+	particles.inv_mass[i] = (m > Real(0.0)) ? Real(1.0) / m : Real(0.0);
 }
 
 bool Cloth::IsPinned(std::uint32_t i) const {
@@ -85,9 +85,9 @@ Cloth MakeGrid(const GridDesc& d) {
 
 	// positions, row by row (j), particle i along each row
 	for (int j = 0; j <= ny; j++) {
-		const float fv = float(j) / ny * d.size_v;
+		const Real fv = Real(j) / ny * d.size_v;
 		for (int i = 0; i <= nx; i++) {
-			const float fu = float(i) / nx * d.size_u;
+			const Real fu = Real(i) / nx * d.size_u;
 			p.set_position(GridIndex(nx, i, j),
 				d.origin[0] + fu*d.axis_u[0] + fv*d.axis_v[0],
 				d.origin[1] + fu*d.axis_u[1] + fv*d.axis_v[1],
@@ -96,13 +96,13 @@ Cloth MakeGrid(const GridDesc& d) {
 	}
 
 	// lumped masses: a quarter of every quad's mass to each of its corners
-	const float density = d.gsm / 1000.0f;		// kg/m^2
-	const float quad_mass = density * (d.size_u / nx) * (d.size_v / ny);
+	const Real density = d.gsm / Real(1000.0);		// kg/m^2
+	const Real quad_mass = density * (d.size_u / nx) * (d.size_v / ny);
 	for (int j = 0; j < ny; j++)
 		for (int i = 0; i < nx; i++)
 			for (std::uint32_t corner : { GridIndex(nx, i, j), GridIndex(nx, i + 1, j),
 			                               GridIndex(nx, i, j + 1), GridIndex(nx, i + 1, j + 1) })
-				p.mass[corner] += 0.25f * quad_mass;
+				p.mass[corner] += Real(0.25) * quad_mass;
 	for (std::size_t i = 0; i < p.size(); i++)
 		p.set_mass(i, p.mass[i]);
 

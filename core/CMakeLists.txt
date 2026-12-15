@@ -20,38 +20,49 @@ if(PROJECT_IS_TOP_LEVEL OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 	option(OPENCLOTH_BUILD_TESTS "Build the core's tests" ON)
 endif()
 
-add_library(opencloth_core STATIC
+option(OPENCLOTH_DOUBLE "The core computes in double precision (OFF: float)" ON)
+
+# The core's sources, built twice: opencloth_core in the precision chosen with
+# OPENCLOTH_DOUBLE (double by default), and opencloth_core_float always in float,
+# for the 0.1 demos (see include/opencloth/real.h).
+set(opencloth_core_sources
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/interaction.h
 	include/opencloth/mass_spring.h
 	include/opencloth/pbd.h
+	include/opencloth/real.h
 	include/opencloth/stepping.h
 	include/opencloth/vec3.h
 	src/cloth.cpp
 	src/interaction.cpp
 	src/mass_spring.cpp
 	src/pbd.cpp)
-target_include_directories(opencloth_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_features(opencloth_core PUBLIC cxx_std_14)
-if(MSVC)
-	target_compile_options(opencloth_core PRIVATE /W4)
-else()
-	target_compile_options(opencloth_core PRIVATE -Wall -Wextra)
+foreach(lib opencloth_core opencloth_core_float)
+	add_library(${lib} STATIC ${opencloth_core_sources})
+	target_include_directories(${lib} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+	target_compile_features(${lib} PUBLIC cxx_std_14)
+	if(MSVC)
+		target_compile_options(${lib} PRIVATE /W4)
+	else()
+		target_compile_options(${lib} PRIVATE -Wall -Wextra)
+	endif()
+endforeach()
+target_compile_definitions(opencloth_core_float PUBLIC OPENCLOTH_FLOAT)
+if(NOT OPENCLOTH_DOUBLE)
+	target_compile_definitions(opencloth_core PUBLIC OPENCLOTH_FLOAT)
 endif()
 
+# every test runs in both precisions: test_x with opencloth_core, test_x_float
+# with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	add_executable(test_cloth tests/test_cloth.cpp)
-	target_link_libraries(test_cloth PRIVATE opencloth_core)
-	add_test(NAME test_cloth COMMAND test_cloth)
-	add_executable(test_interaction tests/test_interaction.cpp)
-	target_link_libraries(test_interaction PRIVATE opencloth_core)
-	add_test(NAME test_interaction COMMAND test_interaction)
-	add_executable(test_solvers tests/test_solvers.cpp tests/reference_0_1.h)
-	target_link_libraries(test_solvers PRIVATE opencloth_core)
-	add_test(NAME test_solvers COMMAND test_solvers)
-	add_executable(test_stability tests/test_stability.cpp)
-	target_link_libraries(test_stability PRIVATE opencloth_core)
-	add_test(NAME test_stability COMMAND test_stability)
+	foreach(test test_cloth test_interaction test_solvers test_stability)
+		foreach(variant "" _float)
+			add_executable(${test}${variant} tests/${test}.cpp)
+			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})
+			add_test(NAME ${test}${variant} COMMAND ${test}${variant})
+		endforeach()
+	endforeach()
+	target_sources(test_solvers PRIVATE tests/reference_0_1.h)
 endif()

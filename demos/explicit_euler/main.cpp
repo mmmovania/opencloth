@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
 
 	const int substeps = 48;
 	const float friction = 0.2f;	// along the ellipsoid
-	FixedTimeStep stepper(1.0f / 60.0f, 5);
+	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
 		// the mouse: a spring from the particle under it to the mouse
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
 
 		stepper.AddTime(viewer.FrameSeconds());
 		while (stepper.TakeStep()) {
-			const float h = stepper.step / substeps;
+			const Real h = stepper.step / substeps;
 			for (int s = 0; s < substeps; s++) {
 				// f = gravity + air drag + springs + mouse
 				ComputeForces(p, springs, params, mouse, f);

@@ -9,7 +9,7 @@
 namespace opencloth {
 
 namespace {
-inline Vec3 At(const std::vector<float>& x, const std::vector<float>& y, const std::vector<float>& z, std::size_t i) {
+inline Vec3 At(const std::vector<Real>& x, const std::vector<Real>& y, const std::vector<Real>& z, std::size_t i) {
 	return Vec3(x[i], y[i], z[i]);
 }
 inline Vec3 Pos(const ParticleData& p, std::size_t i) { return At(p.x, p.y, p.z, i); }
@@ -19,14 +19,14 @@ inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[
 inline void SetVel(ParticleData& p, std::size_t i, const Vec3& v) { p.vx[i] = v.x; p.vy[i] = v.y; p.vz[i] = v.z; }
 }	// namespace
 
-float IterationStiffness(float k, int iterations) {
-	float k_prime = 1.0f - std::pow(1.0f - k, 1.0f / (float)iterations);
-	if (k_prime > 1.0f)
-		k_prime = 1.0f;
+Real IterationStiffness(Real k, int iterations) {
+	Real k_prime = Real(1.0) - std::pow(Real(1.0) - k, Real(1.0) / (Real)iterations);
+	if (k_prime > Real(1.0))
+		k_prime = Real(1.0);
 	return k_prime;
 }
 
-void PbdSolver::Init(const Cloth& cloth, float k_stretch, float k_bend) {
+void PbdSolver::Init(const Cloth& cloth, Real k_stretch, Real k_bend) {
 	const ParticleData& p = cloth.particles;
 	const std::size_t n = p.size();
 	predicted.x = p.x; predicted.y = p.y; predicted.z = p.z;
@@ -48,14 +48,14 @@ void PbdSolver::Init(const Cloth& cloth, float k_stretch, float k_bend) {
 		c.b = (int)cloth.bending[3 * t + 1];
 		c.c = (int)cloth.bending[3 * t + 2];
 		c.w = p.inv_mass[c.a] + p.inv_mass[c.b] + 2 * p.inv_mass[c.c];
-		const Vec3 centre = (Pos(p, c.a) + Pos(p, c.b) + Pos(p, c.c)) / 3.0f;
+		const Vec3 centre = (Pos(p, c.a) + Pos(p, c.b) + Pos(p, c.c)) / Real(3.0);
 		c.rest = Length(Pos(p, c.c) - centre);
 		c.k_prime = IterationStiffness(k_bend, iterations);
 		bending.push_back(c);
 	}
 }
 
-void PbdSolver::Predict(ParticleData& p, float dt) {
+void PbdSolver::Predict(ParticleData& p, Real dt) {
 	const std::size_t n = p.size();
 	if (predicted.size() != n)
 		predicted.resize(n);
@@ -64,7 +64,7 @@ void PbdSolver::Predict(ParticleData& p, float dt) {
 
 	// velocity damping, gravity (on particles that can move), centre of mass
 	Vec3 xcm(0, 0, 0), vcm(0, 0, 0);
-	float sum_m = 0;
+	Real sum_m = 0;
 	for (std::size_t i = 0; i < n; i++) {
 		Vec3 v = Vel(p, i);
 		v *= velocity_damping;
@@ -79,7 +79,7 @@ void PbdSolver::Predict(ParticleData& p, float dt) {
 	vcm = vcm / sum_m;
 
 	// angular momentum and inertia about the centre of mass
-	Mat3 inertia(0.0f);
+	Mat3 inertia(Real(0.0));
 	Vec3 l(0, 0, 0);
 	for (std::size_t i = 0; i < n; i++) {
 		const Vec3 r = Pos(p, i) - xcm;
@@ -100,7 +100,7 @@ void PbdSolver::Predict(ParticleData& p, float dt) {
 
 	// predicted positions
 	for (std::size_t i = 0; i < n; i++) {
-		if (p.inv_mass[i] <= 0.0f)
+		if (p.inv_mass[i] <= Real(0.0))
 			Set(predicted, i, Pos(p, i));
 		else
 			Set(predicted, i, Pos(p, i) + (Vel(p, i) * dt));
@@ -109,38 +109,38 @@ void PbdSolver::Predict(ParticleData& p, float dt) {
 
 void PbdSolver::ProjectDistance(const ParticleData& p, const DistanceConstraint& c) {
 	const Vec3 dir = Get(predicted, c.a) - Get(predicted, c.b);
-	const float len = Length(dir);
+	const Real len = Length(dir);
 	if (len <= epsilon)
 		return;
-	const float w1 = p.inv_mass[c.a];
-	const float w2 = p.inv_mass[c.b];
-	const float inv_mass = w1 + w2;
+	const Real w1 = p.inv_mass[c.a];
+	const Real w2 = p.inv_mass[c.b];
+	const Real inv_mass = w1 + w2;
 	if (inv_mass <= epsilon)
 		return;
-	const Vec3 dp = (1.0f / inv_mass) * (len - c.rest) * (dir / len) * c.k_prime;
-	if (w1 > 0.0f)
+	const Vec3 dp = (Real(1.0) / inv_mass) * (len - c.rest) * (dir / len) * c.k_prime;
+	if (w1 > Real(0.0))
 		Set(predicted, c.a, Get(predicted, c.a) - dp * w1);
-	if (w2 > 0.0f)
+	if (w2 > Real(0.0))
 		Set(predicted, c.b, Get(predicted, c.b) + dp * w2);
 }
 
 void PbdSolver::ProjectBending(const ParticleData& p, const BendingConstraint& c) {
-	const float global_k = 0;	// a fraction of the global damping, unused
-	const Vec3 centre = (Get(predicted, c.a) + Get(predicted, c.b) + Get(predicted, c.c)) / 3.0f;
+	const Real global_k = 0;	// a fraction of the global damping, unused
+	const Vec3 centre = (Get(predicted, c.a) + Get(predicted, c.b) + Get(predicted, c.c)) / Real(3.0);
 	const Vec3 dir_centre = Get(predicted, c.c) - centre;
-	const float dist_centre = Length(dir_centre);
+	const Real dist_centre = Length(dir_centre);
 	if (dist_centre < epsilon)
 		return;
-	const float diff = 1.0f - ((global_k + c.rest) / dist_centre);
+	const Real diff = Real(1.0) - ((global_k + c.rest) / dist_centre);
 	const Vec3 dir_force = dir_centre * diff;
-	const Vec3 fa = c.k_prime * ((2.0f * p.inv_mass[c.a]) / c.w) * dir_force;
-	const Vec3 fb = c.k_prime * ((2.0f * p.inv_mass[c.b]) / c.w) * dir_force;
-	const Vec3 fc = -c.k_prime * ((4.0f * p.inv_mass[c.c]) / c.w) * dir_force;
-	if (p.inv_mass[c.a] > 0.0f)
+	const Vec3 fa = c.k_prime * ((Real(2.0) * p.inv_mass[c.a]) / c.w) * dir_force;
+	const Vec3 fb = c.k_prime * ((Real(2.0) * p.inv_mass[c.b]) / c.w) * dir_force;
+	const Vec3 fc = -c.k_prime * ((Real(4.0) * p.inv_mass[c.c]) / c.w) * dir_force;
+	if (p.inv_mass[c.a] > Real(0.0))
 		Set(predicted, c.a, Get(predicted, c.a) + fa);
-	if (p.inv_mass[c.b] > 0.0f)
+	if (p.inv_mass[c.b] > Real(0.0))
 		Set(predicted, c.b, Get(predicted, c.b) + fb);
-	if (p.inv_mass[c.c] > 0.0f)
+	if (p.inv_mass[c.c] > Real(0.0))
 		Set(predicted, c.c, Get(predicted, c.c) + fc);
 }
 
@@ -150,10 +150,10 @@ void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Grou
 			ProjectDistance(p, distance[i]);
 		for (std::size_t i = 0; i < bending.size(); i++)
 			ProjectBending(p, bending[i]);
-		if (mouse.index != -1 && p.inv_mass[mouse.index] > 0.0f) {
+		if (mouse.index != -1 && p.inv_mass[mouse.index] > Real(0.0)) {
 			const std::size_t m = (std::size_t)mouse.index;
 			Vec3 x = Get(predicted, m);
-			if (ProjectToTarget(x, mouse.target, 0.0f, mouse.k_prime, epsilon))
+			if (ProjectToTarget(x, mouse.target, Real(0.0), mouse.k_prime, epsilon))
 				Set(predicted, m, x);
 		}
 		CollideGround(ground, predicted.x.data(), predicted.y.data(), predicted.z.data(),
@@ -161,8 +161,8 @@ void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Grou
 	}
 }
 
-void PbdSolver::Finish(ParticleData& p, float dt) {
-	const float inv_dt = 1.0f / dt;
+void PbdSolver::Finish(ParticleData& p, Real dt) {
+	const Real inv_dt = Real(1.0) / dt;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		SetVel(p, i, (Get(predicted, i) - Pos(p, i)) * inv_dt);
 		p.x[i] = predicted.x[i]; p.y[i] = predicted.y[i]; p.z[i] = predicted.z[i];

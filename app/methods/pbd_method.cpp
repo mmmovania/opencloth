@@ -4,6 +4,7 @@
 // to satisfy distance and bending constraints a number of times, and take the
 // velocities from the change.
 #include "methods.h"
+#include "real_slider.h"
 #include "../cloth_method.h"
 
 #include "opencloth/pbd.h"
@@ -18,13 +19,13 @@ public:
 		return "Position based dynamics: distance and triangle bending constraints, solved by projection, iteration after iteration.";
 	}
 
-	void Step(float dt) override {
+	void Step(opencloth::Real dt) override {
 		opencloth::ParticleData& p = cloth_.particles;
 		opencloth::PbdMouse mouse;
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.k_prime = opencloth::IterationStiffness(k_mouse_, solver_.iterations);
-		const float h = dt / float(substeps_);
+		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		opencloth::Vec3Array& q = solver_.predicted;
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h);
@@ -51,8 +52,8 @@ protected:
 	// or of the number of iterations (their rest lengths stay)
 	void UpdateStiffness() {
 		solver_.iterations = iterations_;
-		const float ks = opencloth::IterationStiffness(k_stretch_, iterations_);
-		const float kb = opencloth::IterationStiffness(k_bend_, iterations_);
+		const opencloth::Real ks = opencloth::IterationStiffness(k_stretch_, iterations_);
+		const opencloth::Real kb = opencloth::IterationStiffness(k_bend_, iterations_);
 		for (opencloth::DistanceConstraint& c : solver_.distance) c.k_prime = ks;
 		for (opencloth::BendingConstraint& c : solver_.bending) c.k_prime = kb;
 	}
@@ -66,9 +67,9 @@ protected:
 		changed |= ImGui::SliderFloat("bending", &k_bend_, 0.0f, 1.0f, "%.3f");
 		if (changed)
 			UpdateStiffness();
-		ImGui::SliderFloat("velocity damping", &solver_.velocity_damping, 0.9f, 1.0f, "%.3f");
-		ImGui::SliderFloat("rigid-motion damping", &solver_.k_damp, 0.0f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
-		ImGui::SliderFloat("gravity (m/s^2)", &solver_.gravity.y, -20.0f, 0.0f, "%.2f");
+		SliderReal("velocity damping", &solver_.velocity_damping, 0.9f, 1.0f, "%.3f");
+		SliderReal("rigid-motion damping", &solver_.k_damp, 0.0f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
+		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0f, 0.0f, "%.2f");
 		ImGui::SliderFloat("mouse stiffness", &k_mouse_, 0.0f, 1.0f, "%.2f");
 	}
 

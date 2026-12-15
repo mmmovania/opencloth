@@ -14,6 +14,8 @@
 // demo can move to this data without changing its results. See core/README.md.
 #pragma once
 
+#include "opencloth/real.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -24,12 +26,12 @@ namespace opencloth {
 // n 3D vectors as three arrays, for per-particle quantities a solver keeps
 // besides the particle data: forces, predicted positions, saved states
 struct Vec3Array {
-	std::vector<float> x, y, z;
+	std::vector<Real> x, y, z;
 
 	std::size_t size() const { return x.size(); }
 	// n zero vectors
-	void resize(std::size_t n) { x.assign(n, 0.0f); y.assign(n, 0.0f); z.assign(n, 0.0f); }
-	void set(std::size_t i, float vx_, float vy_, float vz_) { x[i] = vx_; y[i] = vy_; z[i] = vz_; }
+	void resize(std::size_t n) { x.assign(n, Real(0.0)); y.assign(n, Real(0.0)); z.assign(n, Real(0.0)); }
+	void set(std::size_t i, Real vx_, Real vy_, Real vz_) { x[i] = vx_; y[i] = vy_; z[i] = vz_; }
 };
 
 // ---------------------------------------------------------------- particles
@@ -37,20 +39,20 @@ struct Vec3Array {
 // inv_mass[i] is 1/mass[i], or 0 for a particle the solver must not move
 // (pinned, or moved by the demo itself). Units: m, m/s, kg, 1/kg.
 struct ParticleData {
-	std::vector<float> x, y, z;
-	std::vector<float> vx, vy, vz;
-	std::vector<float> mass;
-	std::vector<float> inv_mass;
+	std::vector<Real> x, y, z;
+	std::vector<Real> vx, vy, vz;
+	std::vector<Real> mass;
+	std::vector<Real> inv_mass;
 
 	std::size_t size() const { return x.size(); }
 	// n particles at the origin, at rest, with zero mass
 	void resize(std::size_t n);
-	void set_position(std::size_t i, float px, float py, float pz) { x[i] = px; y[i] = py; z[i] = pz; }
-	void set_velocity(std::size_t i, float ux, float uy, float uz) { vx[i] = ux; vy[i] = uy; vz[i] = uz; }
+	void set_position(std::size_t i, Real px, Real py, Real pz) { x[i] = px; y[i] = py; z[i] = pz; }
+	void set_velocity(std::size_t i, Real ux, Real uy, Real uz) { vx[i] = ux; vy[i] = uy; vz[i] = uz; }
 	// sets the mass and the inverse mass together
-	void set_mass(std::size_t i, float m);
+	void set_mass(std::size_t i, Real m);
 	// distance between particles a and b
-	float distance(std::size_t a, std::size_t b) const;
+	Real distance(std::size_t a, std::size_t b) const;
 };
 
 // ---------------------------------------------------------------- mesh
@@ -65,7 +67,7 @@ struct Cloth {
 	// links kept at their rest length by springs or distance constraints:
 	// edge e joins edges[2e] and edges[2e+1]
 	std::vector<std::uint32_t> edges;
-	std::vector<float> edge_rest;			// rest length of each edge (m)
+	std::vector<Real> edge_rest;			// rest length of each edge (m)
 	std::vector<EdgeKind> edge_kind;
 
 	// triangles for rendering and collisions: triangle t is
@@ -79,7 +81,7 @@ struct Cloth {
 	// (end a, end b, middle). Mass-spring demos put a bend spring between the
 	// two ends, PBD demos a triangle bending constraint on all three.
 	std::vector<std::uint32_t> bending;
-	std::vector<float> bending_rest;		// distance between the two ends at rest (m)
+	std::vector<Real> bending_rest;		// distance between the two ends at rest (m)
 
 	// particles held still: inverse mass 0, mass kept for Unpin()
 	std::vector<std::uint32_t> pinned;
@@ -116,11 +118,11 @@ enum class Diagonal {
 // axis_u and axis_v are normally unit length and at right angles.
 struct GridDesc {
 	int nx = 20, ny = 20;					// quads along u and v (at least 1 each)
-	float size_u = 4.0f, size_v = 4.0f;		// size of the cloth (m)
-	float origin[3] = {-2.0f, 5.0f, 0.0f};	// position of particle (0, 0)
-	float axis_u[3] = {1.0f, 0.0f, 0.0f};	// direction of increasing i
-	float axis_v[3] = {0.0f, 0.0f, 1.0f};	// direction of increasing j
-	float gsm = 200.0f;						// fabric weight (g/m^2), gives the masses
+	Real size_u = Real(4.0), size_v = Real(4.0);		// size of the cloth (m)
+	Real origin[3] = {-Real(2.0), Real(5.0), Real(0.0)};	// position of particle (0, 0)
+	Real axis_u[3] = {Real(1.0), Real(0.0), Real(0.0)};	// direction of increasing i
+	Real axis_v[3] = {Real(0.0), Real(0.0), Real(1.0)};	// direction of increasing j
+	Real gsm = Real(200.0);						// fabric weight (g/m^2), gives the masses
 	Diagonal diagonal = Diagonal::Alternating;
 	bool shear = true;						// add the shear edges
 	bool bend = true;						// add the bending triples

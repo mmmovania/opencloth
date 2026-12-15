@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
 
 	const int substeps = 24;
 	const float friction = 0.2f;
-	FixedTimeStep stepper(1.0f / 60.0f, 5);
+	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
 
 		stepper.AddTime(viewer.FrameSeconds());
 		while (stepper.TakeStep()) {
-			const float h = stepper.step / substeps;
+			const Real h = stepper.step / substeps;
 			for (int s = 0; s < substeps; s++) {
 				// the forces need velocities (damping): v = (x - x_last) / h
 				VerletVelocities(p, x_last, h, v);

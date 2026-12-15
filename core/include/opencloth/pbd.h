@@ -26,17 +26,17 @@ namespace opencloth {
 
 struct DistanceConstraint {
 	int a, b;
-	float rest;			// rest length (m)
-	float k_prime;		// stiffness per iteration (IterationStiffness)
+	Real rest;			// rest length (m)
+	Real k_prime;		// stiffness per iteration (IterationStiffness)
 };
 
 // keeps the middle particle c at its rest distance from the centre of the
 // triangle (a, b, c)
 struct BendingConstraint {
 	int a, b, c;
-	float rest;			// rest distance of c from the centre
-	float w;			// inv_mass[a] + inv_mass[b] + 2 inv_mass[c]
-	float k_prime;
+	Real rest;			// rest distance of c from the centre
+	Real w;			// inv_mass[a] + inv_mass[b] + 2 inv_mass[c]
+	Real k_prime;
 };
 
 // The mouse: a zero-length constraint pulling particle 'index' to 'target'
@@ -44,21 +44,21 @@ struct BendingConstraint {
 struct PbdMouse {
 	int index = -1;
 	Vec3 target;
-	float k_prime = 0.0f;
+	Real k_prime = Real(0.0);
 };
 
 // a stiffness k (0..1) for one whole step turned into the stiffness per
 // solver iteration that closes the same fraction after 'iterations' passes:
 // 1 - (1 - k)^(1/iterations)
-float IterationStiffness(float k, int iterations);
+Real IterationStiffness(Real k, int iterations);
 
 class PbdSolver {
 public:
-	Vec3 gravity = Vec3(0.0f, -9.81f, 0.0f);
-	float velocity_damping = 0.98f;	// every velocity is scaled by this each step
-	float k_damp = 0.00125f;		// centre-of-mass damping (0..1): pull towards the rigid motion
+	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));
+	Real velocity_damping = Real(0.98);	// every velocity is scaled by this each step
+	Real k_damp = Real(0.00125);		// centre-of-mass damping (0..1): pull towards the rigid motion
 	int iterations = 10;
-	float epsilon = 0.0000001f;
+	Real epsilon = Real(0.0000001);
 
 	std::vector<DistanceConstraint> distance;
 	std::vector<BendingConstraint> bending;
@@ -67,14 +67,14 @@ public:
 	// distance constraints on every edge with stiffness k_stretch, bending
 	// constraints on every bending triple with k_bend (both 0..1). Set
 	// 'iterations' first.
-	void Init(const Cloth& cloth, float k_stretch, float k_bend);
+	void Init(const Cloth& cloth, Real k_stretch, Real k_bend);
 
 	// gravity, damping and the predicted positions (fixed particles stay put)
-	void Predict(ParticleData& p, float dt);
+	void Predict(ParticleData& p, Real dt);
 	// distance, bending, mouse and ground, 'iterations' times
 	void Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground);
 	// v = (predicted - x) / dt, x = predicted
-	void Finish(ParticleData& p, float dt);
+	void Finish(ParticleData& p, Real dt);
 
 	// one constraint, on the predicted positions
 	void ProjectDistance(const ParticleData& p, const DistanceConstraint& c);

@@ -34,8 +34,8 @@ int main(int argc, char** argv) {
 	Vec3Array& q = solver.predicted;
 
 	// the mouse closes half the distance to the particle in a step
-	const float k_mouse = IterationStiffness(0.5f, solver.iterations);
-	FixedTimeStep stepper(1.0f / 60.0f, 5);
+	const Real k_mouse = IterationStiffness(0.5f, solver.iterations);
+	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
 
 		stepper.AddTime(viewer.FrameSeconds());
 		while (stepper.TakeStep()) {
-			const float h = stepper.step;
+			const Real h = stepper.step;
 			// gravity and damping on the velocities, then q = x + h v
 			solver.Predict(p, h);
 			// the edges, the bending triples, the mouse and the ground, on q

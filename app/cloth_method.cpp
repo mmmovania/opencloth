@@ -69,7 +69,7 @@ bool ClothMethod::OnMouse(const MouseEvent& event) {
 	if (event.type == MouseEvent::Press) {
 		// within half a grid spacing of the ray
 		const float radius = 0.5f * scene.size / float(scene.quads);
-		float depth = 0;
+		opencloth::Real depth = 0;
 		drag_ = opencloth::PickParticleOnRay(cloth_.particles, origin, dir, radius, &depth);
 		if (drag_ == -1)
 			return false;
@@ -112,7 +112,7 @@ void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
 	// positions as x, y, z triples
 	xyz_.resize(3 * n);
 	for (std::size_t i = 0; i < n; i++) {
-		xyz_[3 * i] = p.x[i]; xyz_[3 * i + 1] = p.y[i]; xyz_[3 * i + 2] = p.z[i];
+		xyz_[3 * i] = float(p.x[i]); xyz_[3 * i + 1] = float(p.y[i]); xyz_[3 * i + 2] = float(p.z[i]);	// OpenGL draws floats
 	}
 
 	if (display.solid) {
@@ -152,7 +152,7 @@ void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
 	if (drag_ != -1) {
 		const float* x = &xyz_[3 * drag_];
 		renderer.Points(x, 1, 8.0f, glm::vec4(0, 1, 1, 1));
-		const float line[6] = { x[0], x[1], x[2], drag_target_.x, drag_target_.y, drag_target_.z };
+		const float line[6] = { x[0], x[1], x[2], float(drag_target_.x), float(drag_target_.y), float(drag_target_.z) };
 		renderer.Lines(line, 2, glm::vec4(0, 1, 1, 1));
 	}
 }

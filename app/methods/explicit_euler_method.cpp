@@ -18,13 +18,13 @@ public:
 		return "Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.";
 	}
 
-	void Step(float dt) override {
+	void Step(opencloth::Real dt) override {
 		opencloth::ParticleData& p = cloth_.particles;
 		opencloth::MouseDrag mouse;
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
-		const float h = dt / float(substeps_);
+		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		auto compute_forces = [&]() { opencloth::ComputeForces(p, springs_, forces_, mouse, f_); };
 		for (int s = 0; s < substeps_; s++) {
 			compute_forces();

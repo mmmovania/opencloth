@@ -18,13 +18,13 @@ public:
 		return "Mass-spring cloth, backward Euler (Baraff & Witkin), conjugate gradients; stable at large steps.";
 	}
 
-	void Step(float dt) override {
+	void Step(opencloth::Real dt) override {
 		opencloth::ParticleData& p = cloth_.particles;
 		opencloth::MouseDrag mouse;
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
-		const float h = dt / float(substeps_);
+		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		for (int s = 0; s < substeps_; s++) {
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
@@ -43,7 +43,7 @@ protected:
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 20);
 		ImGui::SliderInt("CG iterations (max)", &solver_.max_iterations, 1, 200);
-		ImGui::SliderFloat("CG tolerance", &solver_.tolerance, 1e-5f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
+		SliderReal("CG tolerance", &solver_.tolerance, 1e-5f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
 		if (SpringSliders(stiffness_))
 			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
 		ForceSliders(forces_);

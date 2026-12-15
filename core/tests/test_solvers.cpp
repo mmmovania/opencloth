@@ -3,9 +3,13 @@
 // solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
 // the positions are compared with reference_0_1.h, recorded from the demos.
-// On the compiler the reference was made with the results are the same to the
-// last bit; elsewhere (other rounding, fused multiply-adds) they may drift a
-// little, so the test allows 1 mm. Also checks the 3x3 matrix helpers.
+// The demos compute in float. In the float build (test_solvers_float) the
+// results are the same to the last bit on the compiler the reference was made
+// with; elsewhere (other rounding, fused multiply-adds) they may drift a
+// little, so the test allows 1 mm. In double (test_solvers) the demos' float
+// rounding is gone, and contact with the ellipsoid amplifies the difference to
+// about 2 mm after a second, so the test allows 1 cm. Also checks the 3x3
+// matrix helpers.
 //
 // Run by ctest, or on its own; prints the largest difference of each solver
 // and each failed check, and returns 1 if any failed.
@@ -25,7 +29,7 @@ using namespace opencloth;
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
-static bool Near(float a, float b, float eps = 1e-5f) { return std::fabs(a - b) <= eps; }
+static bool Near(Real a, Real b, Real eps = Real(1e-5)) { return std::fabs(a - b) <= eps; }
 
 // ---------------------------------------------------------------- Mat3
 
@@ -35,11 +39,11 @@ static void TestMat3() {
 	             1, 0, 4);	// columns
 	const Mat3 i = m * Inverse(m);
 	for (int c = 0; c < 3; c++) {
-		CHECK(Near(i.c[c].x, c == 0 ? 1.0f : 0.0f));
-		CHECK(Near(i.c[c].y, c == 1 ? 1.0f : 0.0f));
-		CHECK(Near(i.c[c].z, c == 2 ? 1.0f : 0.0f));
+		CHECK(Near(i.c[c].x, c == 0 ? Real(1.0) : Real(0.0)));
+		CHECK(Near(i.c[c].y, c == 1 ? Real(1.0) : Real(0.0)));
+		CHECK(Near(i.c[c].z, c == 2 ? Real(1.0) : Real(0.0)));
 	}
-	CHECK(Near(Determinant(m), 25.0f));
+	CHECK(Near(Determinant(m), Real(25.0)));
 	const Vec3 v = m * Vec3(1, 2, 3);		// 1*col0 + 2*col1 + 3*col2
 	CHECK(Near(v.x, 5) && Near(v.y, 7) && Near(v.z, 14));
 	const Mat3 t = Transpose(m);
@@ -48,7 +52,7 @@ static void TestMat3() {
 	CHECK(o.c[1].z == 15 && o.c[2].x == 6);
 	const Vec3 x = Cross(Vec3(1, 0, 0), Vec3(0, 1, 0));
 	CHECK(x.x == 0 && x.y == 0 && x.z == 1);
-	CHECK(Near(Length(Normalize(Vec3(3, 4, 12))), 1.0f));
+	CHECK(Near(Length(Normalize(Vec3(3, 4, 12))), Real(1.0)));
 }
 
 // ---------------------------------------------------------------- the demos' scene
@@ -56,9 +60,9 @@ static void TestMat3() {
 static Cloth DemoCloth() {
 	GridDesc g;
 	g.nx = 20; g.ny = 20;
-	g.size_u = 4.0f; g.size_v = 4.0f;
-	g.origin[0] = -2.0f; g.origin[1] = 5.0f; g.origin[2] = 0.0f;
-	g.gsm = 200.0f;
+	g.size_u = Real(4.0); g.size_v = Real(4.0);
+	g.origin[0] = -Real(2.0); g.origin[1] = Real(5.0); g.origin[2] = Real(0.0);
+	g.gsm = Real(200.0);
 	Cloth c = MakeGrid(g);
 	c.Pin(0);
 	c.Pin(20);
@@ -75,7 +79,7 @@ static Ellipsoid DemoEllipsoid() {
 }
 
 const int kFrames = 60;
-const float kFrame = 1.0f / 60.0f;
+const Real kFrame = Real(1.0) / Real(60.0);
 
 static void ZeroVelocity(ParticleData& p, std::size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; }
 
@@ -90,12 +94,12 @@ static Cloth RunExplicitEuler() {
 	SpringStiffness k;	// 500/-1, 500/-1, 600/-1
 	const std::vector<Spring> springs = MakeSprings(c, k);
 	ForceParams fp;
-	fp.damping = -1.25f;
+	fp.damping = -Real(1.25);
 	const MouseDrag mouse;
 	const Ground ground;
 	const Ellipsoid ellipsoid = DemoEllipsoid();
 	Vec3Array f;
-	const float h = kFrame / 48;
+	const Real h = kFrame / 48;
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 48; s++) {
 			ComputeForces(p, springs, fp, mouse, f);
@@ -113,16 +117,16 @@ static Cloth RunVerlet() {
 	Cloth c = DemoCloth();
 	ParticleData& p = c.particles;
 	SpringStiffness k;
-	k.kd_struct = k.kd_shear = k.kd_bend = -0.25f;
+	k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25);
 	const std::vector<Spring> springs = MakeSprings(c, k);
 	ForceParams fp;
-	fp.damping = -1.25f;
+	fp.damping = -Real(1.25);
 	const MouseDrag mouse;
 	const Ground ground;
 	const Ellipsoid ellipsoid = DemoEllipsoid();
 	Vec3Array f, v, x_last;
 	x_last.x = p.x; x_last.y = p.y; x_last.z = p.z;	// at rest
-	const float h = kFrame / 24;
+	const Real h = kFrame / 24;
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 24; s++) {
 			VerletVelocities(p, x_last, h, v);
@@ -142,7 +146,7 @@ static Cloth RunImplicitEuler() {
 	Cloth c = DemoCloth();
 	ParticleData& p = c.particles;
 	SpringStiffness k;
-	k.kd_struct = k.kd_shear = k.kd_bend = -2.0f;
+	k.kd_struct = k.kd_shear = k.kd_bend = -Real(2.0);
 	const std::vector<Spring> springs = MakeSprings(c, k);
 	const ForceParams fp;	// no air drag
 	const MouseDrag mouse;
@@ -166,7 +170,7 @@ static Cloth RunPbd() {
 	Cloth c = DemoCloth();
 	ParticleData& p = c.particles;
 	PbdSolver solver;	// gravity, damping 0.98 and 0.00125, 10 iterations
-	solver.Init(c, 1.0f, 0.5f);
+	solver.Init(c, Real(1.0), Real(0.5));
 	const PbdMouse mouse;
 	const Ground ground;
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -183,11 +187,11 @@ static Cloth RunPbd() {
 
 static void Compare(const char* name, const Cloth& c, const float (*ref)[3]) {
 	const ParticleData& p = c.particles;
-	float worst = 0;
+	Real worst = 0;
 	bool finite = true;
 	for (int s = 0; s < 25; s++) {
 		const int i = reference_0_1::kSamples[s];
-		const float d[3] = { p.x[i] - ref[s][0], p.y[i] - ref[s][1], p.z[i] - ref[s][2] };
+		const Real d[3] = { p.x[i] - ref[s][0], p.y[i] - ref[s][1], p.z[i] - ref[s][2] };
 		for (int k = 0; k < 3; k++) {
 			if (!std::isfinite(d[k]))
 				finite = false;
@@ -197,13 +201,17 @@ static void Compare(const char* name, const Cloth& c, const float (*ref)[3]) {
 	}
 	std::printf("%-16s largest difference from the 0.1 demo: %g m\n", name, worst);
 	CHECK(finite);
-	CHECK(worst <= 1e-3f);
+#ifdef OPENCLOTH_FLOAT
+	CHECK(worst <= Real(1e-3));
+#else
+	CHECK(worst <= Real(1e-2));
+#endif
 	// the pinned corners stay where they are
-	CHECK(p.x[0] == -2.0f && p.y[0] == 5.0f && p.z[0] == 0.0f);
-	CHECK(p.x[20] == 2.0f && p.y[20] == 5.0f && p.z[20] == 0.0f);
+	CHECK(p.x[0] == -Real(2.0) && p.y[0] == Real(5.0) && p.z[0] == Real(0.0));
+	CHECK(p.x[20] == Real(2.0) && p.y[20] == Real(5.0) && p.z[20] == Real(0.0));
 	// nothing below the ground
 	for (std::size_t i = 0; i < p.size(); i++)
-		if (p.y[i] < 0.0f) { CHECK(p.y[i] >= 0.0f); break; }
+		if (p.y[i] < Real(0.0)) { CHECK(p.y[i] >= Real(0.0)); break; }
 }
 
 // ---------------------------------------------------------------- strain limit
@@ -212,17 +220,17 @@ static void TestLimitStrain() {
 	ParticleData p;
 	p.resize(2);
 	p.set_mass(0, 1); p.set_mass(1, 1);
-	p.set_position(1, 2.0f, 0, 0);	// spring of rest 1 stretched to 2
+	p.set_position(1, Real(2.0), 0, 0);	// spring of rest 1 stretched to 2
 	std::vector<Spring> s(1);
-	s[0].a = 0; s[0].b = 1; s[0].rest = 1.0f; s[0].ks = 1; s[0].kd = 0;
-	LimitStrain(p, s, 0.5f);
-	CHECK(Near(p.x[1] - p.x[0], 1.1f));		// both ends moved: back to 110 %
-	CHECK(Near(p.x[0], 0.45f) && Near(p.vx[0], 0.9f) && Near(p.vx[1], -0.9f));
+	s[0].a = 0; s[0].b = 1; s[0].rest = Real(1.0); s[0].ks = 1; s[0].kd = 0;
+	LimitStrain(p, s, Real(0.5));
+	CHECK(Near(p.x[1] - p.x[0], Real(1.1)));		// both ends moved: back to 110 %
+	CHECK(Near(p.x[0], Real(0.45)) && Near(p.vx[0], Real(0.9)) && Near(p.vx[1], -Real(0.9)));
 	p.inv_mass[0] = 0;	// fixed: only the other end moves
 	p.set_position(0, 0, 0, 0);
-	p.set_position(1, 2.0f, 0, 0);
+	p.set_position(1, Real(2.0), 0, 0);
 	LimitStrainPositions(p, s);
-	CHECK(p.x[0] == 0.0f && Near(p.x[1], 1.1f));
+	CHECK(p.x[0] == Real(0.0) && Near(p.x[1], Real(1.1)));
 }
 
 int main() {

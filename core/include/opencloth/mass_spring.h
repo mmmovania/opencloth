@@ -32,15 +32,15 @@ namespace opencloth {
 
 struct Spring {
 	int a, b;		// particles
-	float rest;		// rest length (m)
-	float ks;		// stiffness (N/m)
-	float kd;		// damping along the spring (N s/m, negative = damping)
+	Real rest;		// rest length (m)
+	Real ks;		// stiffness (N/m)
+	Real kd;		// damping along the spring (N s/m, negative = damping)
 };
 
 struct SpringStiffness {
-	float ks_struct = 500.0f, kd_struct = -1.0f;
-	float ks_shear = 500.0f, kd_shear = -1.0f;
-	float ks_bend = 600.0f, kd_bend = -1.0f;
+	Real ks_struct = Real(500.0), kd_struct = -Real(1.0);
+	Real ks_shear = Real(500.0), kd_shear = -Real(1.0);
+	Real ks_bend = Real(600.0), kd_bend = -Real(1.0);
 };
 
 // The demos' springs: one per edge (structural or shear), then one between
@@ -48,8 +48,8 @@ struct SpringStiffness {
 std::vector<Spring> MakeSprings(const Cloth& cloth, const SpringStiffness& k);
 
 struct ForceParams {
-	Vec3 gravity = Vec3(0.0f, -9.81f, 0.0f);	// acceleration (m/s^2), on particles that can move
-	float damping = 0.0f;						// air drag per kg (1/s, negative = drag), 0 = none
+	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));	// acceleration (m/s^2), on particles that can move
+	Real damping = Real(0.0);						// air drag per kg (1/s, negative = drag), 0 = none
 };
 
 // the mouse spring on one particle (index -1: none)
@@ -70,18 +70,18 @@ void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
 
 // ---------------------------------------------------------------- explicit
 // x += dt v_old, v += dt f/m
-void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, float dt);
+void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt);
 // midpoint (RK2) and classic Runge-Kutta: compute_forces() must fill f for the
 // particles' current positions and velocities. f holds the forces of the
 // current state on entry.
-void IntegrateMidpoint(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces);
-void IntegrateRK4(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces);
+void IntegrateMidpoint(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces);
+void IntegrateRK4(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces);
 
 // ---------------------------------------------------------------- Verlet
 // Position Verlet: x_new = x + (x - x_last) + dt^2/m f, x_last = x
-void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, float dt);
+void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, Real dt);
 // v = (x - x_last) / dt
-void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, float dt, Vec3Array& v);
+void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, Real dt, Vec3Array& v);
 
 // ---------------------------------------------------------------- implicit
 // Backward Euler, linearised once per step and solved for the new velocities
@@ -91,16 +91,16 @@ void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, float dt, 
 // keep v = 0. f must hold the forces of the current state (ComputeForces).
 class ImplicitEuler {
 public:
-	float tolerance = 0.001f;	// stops when |r| < tolerance |b|
+	Real tolerance = Real(0.001);	// stops when |r| < tolerance |b|
 	int max_iterations = 50;
 
 	void Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
-	          const MouseDrag& mouse, float h);
+	          const MouseDrag& mouse, Real h);
 
 private:
 	std::vector<Mat3> kx_, kv_, diag_;
 	std::vector<Vec3> b_, r_, d_, q_, x_;
-	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, float h,
+	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, Real h,
 	               const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
 };
 
@@ -108,8 +108,8 @@ private:
 // Provot's strain limiting: a spring longer than max_stretch times its rest
 // length has its ends moved back together (only the free end when the other is
 // fixed), and their velocities changed by the same amount per unit time dt.
-void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, float dt, float max_stretch = 1.1f);
+void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, Real dt, Real max_stretch = Real(1.1));
 // the same for Verlet: positions only (the velocity is in x - x_last)
-void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, float max_stretch = 1.1f);
+void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, Real max_stretch = Real(1.1));
 
 }	// namespace opencloth

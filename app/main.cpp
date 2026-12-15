@@ -52,7 +52,7 @@ struct App {
 	std::vector<Timing> timing = std::vector<Timing>(methods.size());
 	int current = 0;
 	Camera camera;
-	opencloth::FixedTimeStep stepper = opencloth::FixedTimeStep(1.0f / 60.0f, 5);
+	opencloth::FixedTimeStep stepper = opencloth::FixedTimeStep(opencloth::Real(1) / 60, 5);
 	bool paused = false;
 	bool step_once = false;
 	long steps = 0;					// since the last reset, for the simulated time

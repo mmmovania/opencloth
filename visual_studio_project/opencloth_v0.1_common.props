@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <!-- Last modified: 15 December 2026 -->
 <!-- The settings every 0.1 demo project shares (opencloth_v0.1.sln): freeglut, GLEW and
-     GLM from dep\, common\, and the core library compiled into each demo. -->
+     GLM from dep\, common\, and the core library compiled into each demo, in float. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros">
@@ -22,6 +22,8 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;$(OpenClothRoot)v0.1_demos\common;$(OpenClothRoot)core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- the 0.1 demos use the core in float (core\include\opencloth\real.h) -->
+      <PreprocessorDefinitions>OPENCLOTH_FLOAT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">

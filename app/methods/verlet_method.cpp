@@ -17,13 +17,13 @@ public:
 		return "Mass-spring cloth, position Verlet: the velocity is in x - x_last.";
 	}
 
-	void Step(float dt) override {
+	void Step(opencloth::Real dt) override {
 		opencloth::ParticleData& p = cloth_.particles;
 		opencloth::MouseDrag mouse;
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
-		const float h = dt / float(substeps_);
+		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		for (int s = 0; s < substeps_; s++) {
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);

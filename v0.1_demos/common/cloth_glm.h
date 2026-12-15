@@ -25,6 +25,11 @@
 #include <glm/glm.hpp>
 #include <cstddef>
 
+// the arrays are read as glm::vec3s, so the core must be built in float
+#ifndef OPENCLOTH_FLOAT
+#error "cloth_glm.h needs the core in float: define OPENCLOTH_FLOAT (see opencloth/real.h)"
+#endif
+
 namespace opencloth {
 
 struct Vec3Ref {

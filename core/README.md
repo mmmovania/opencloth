@@ -13,6 +13,18 @@ their nodes, with their own tetrahedra or neighbours. Each demo builds its
 cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
 did.
 
+## Precision
+
+Every number the core stores, computes or takes as a parameter is an `opencloth::Real`
+(`opencloth/real.h`): `double` by default, `float` when `OPENCLOTH_FLOAT` is defined. Collision
+(the narrow phase and continuous collision detection, coming in 0.3) needs double precision.
+
+CMake builds the core twice: `opencloth_core` in double (or float with `-DOPENCLOTH_DOUBLE=OFF`)
+for the app and `demos/`, and `opencloth_core_float` for the 0.1 demos, which read the core's
+arrays as `glm::vec3`s and copy them into float GPU buffers. Their Visual Studio projects define
+`OPENCLOTH_FLOAT` in `visual_studio_project/opencloth_v0.1_common.props`. Code that hands the
+core's numbers to OpenGL converts them to `float` itself.
+
 ## What is in it
 
 `#include "opencloth/cloth.h"`, everything in namespace `opencloth`:
@@ -186,7 +198,7 @@ position differently in the last bit. Everything else is bit for bit the same.
 
 ## Building and testing
 
-The core is built with the rest of the project, and `ctest --test-dir build` runs its test. It also
+The core is built with the rest of the project, and `ctest --test-dir build` runs its tests. It also
 builds on its own, without OpenGL:
 
 ```
@@ -195,12 +207,16 @@ cmake --build build-core
 ctest --test-dir build-core
 ```
 
+Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
+`test_x_float` with `opencloth_core_float`.
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
 `tests/test_solvers.cpp` runs the explicit Euler, Verlet, implicit Euler and PBD demos' scene (the
 hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
-positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. With GCC and Clang they match to
-the last bit; the test allows 1 mm for compilers that round differently or fuse multiply-adds
-(about 0.4 mm at most with GCC's `-ffp-contract=fast`).
+positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. In float, with GCC and Clang
+they match to the last bit; the test allows 1 mm for compilers that round differently or fuse
+multiply-adds (about 0.4 mm at most with GCC's `-ffp-contract=fast`). In double the demos' float
+rounding is gone and contact with the ellipsoid amplifies the difference to about 2 mm, so the
+double test allows 1 cm.
 `tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
 falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
 every step all positions and velocities must be finite, no particle below the ground or deep in the

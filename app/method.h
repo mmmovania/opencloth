@@ -10,6 +10,8 @@
 //   OnMouse()  picking and dragging: the app passes the mouse ray
 #pragma once
 
+#include "opencloth/real.h"
+
 #include <glm/glm.hpp>
 
 class Renderer;
@@ -32,7 +34,7 @@ public:
 	virtual const char* Description() const = 0;
 
 	virtual void Init() = 0;
-	virtual void Step(float dt) = 0;
+	virtual void Step(opencloth::Real dt) = 0;
 	virtual void Render(Renderer& renderer, const Camera& camera) = 0;
 	virtual void DrawUI() = 0;
 	// returns true if the method uses the event (a particle was picked on

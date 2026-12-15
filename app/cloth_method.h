@@ -61,7 +61,7 @@ protected:
 	// the ground and, if the scene has it, the ellipsoid, on positions x, y, z;
 	// on_hit(i) for each particle pushed out of the ellipsoid
 	template <class OnHit>
-	void CollideScene(float* x, float* y, float* z, OnHit on_hit) const {
+	void CollideScene(opencloth::Real* x, opencloth::Real* y, opencloth::Real* z, OnHit on_hit) const {
 		const std::size_t n = cloth_.particles.size();
 		opencloth::CollideGround(ground_, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
 		if (scene.ellipsoid) {
@@ -102,7 +102,7 @@ protected:
 private:
 	glm::mat4 ellipsoid_matrix_ = glm::mat4(1.0f);
 	int drag_ = -1;						// particle being dragged
-	float drag_depth_ = 0;				// its distance from the camera along the ray
+	opencloth::Real drag_depth_ = 0;				// its distance from the camera along the ray
 	opencloth::Vec3 drag_target_;
 
 	// drawing

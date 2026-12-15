@@ -8,10 +8,10 @@ namespace opencloth {
 
 namespace {
 
-inline Vec3 Get(const std::vector<float>& x, const std::vector<float>& y, const std::vector<float>& z, std::size_t i) {
+inline Vec3 Get(const std::vector<Real>& x, const std::vector<Real>& y, const std::vector<Real>& z, std::size_t i) {
 	return Vec3(x[i], y[i], z[i]);
 }
-inline void Put(std::vector<float>& x, std::vector<float>& y, std::vector<float>& z, std::size_t i, const Vec3& v) {
+inline void Put(std::vector<Real>& x, std::vector<Real>& y, std::vector<Real>& z, std::size_t i, const Vec3& v) {
 	x[i] = v.x; y[i] = v.y; z[i] = v.z;
 }
 inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Get(p.x, p.y, p.z, i); }
@@ -32,7 +32,7 @@ void ComputeForcesImpl(const ParticleData& p, VelocityOf vel, const std::vector<
 		Vec3 fi(0, 0, 0);
 		if (p.inv_mass[i] > 0)
 			fi += params.gravity * p.mass[i];
-		if (params.damping != 0.0f)
+		if (params.damping != Real(0.0))
 			fi += params.damping * p.mass[i] * vel(i);
 		Set(f, i, fi);
 	}
@@ -40,9 +40,9 @@ void ComputeForcesImpl(const ParticleData& p, VelocityOf vel, const std::vector<
 		const int a = springs[s].a, b = springs[s].b;
 		const Vec3 delta_p = Pos(p, a) - Pos(p, b);
 		const Vec3 delta_v = vel(a) - vel(b);
-		const float dist = Length(delta_p);
-		const float left = -springs[s].ks * (dist - springs[s].rest);
-		const float right = springs[s].kd * (Dot(delta_v, delta_p) / dist);
+		const Real dist = Length(delta_p);
+		const Real left = -springs[s].ks * (dist - springs[s].rest);
+		const Real right = springs[s].kd * (Dot(delta_v, delta_p) / dist);
 		const Vec3 force = (left + right) * Normalize(delta_p);
 		if (p.inv_mass[a] > 0)
 			Set(f, a, At(f, a) + force);
@@ -94,7 +94,7 @@ void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
 
 // ---------------------------------------------------------------- explicit
 
-void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, float dt) {
+void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
 	for (std::size_t i = 0; i < p.size(); i++) {
 		const Vec3 old_v = Vel(p, i);
 		SetVel(p, i, Vel(p, i) + At(f, i) * (dt / p.mass[i]));
@@ -112,8 +112,8 @@ struct State {
 };
 }	// namespace
 
-void IntegrateMidpoint(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces) {
-	const float half = dt / 2.0f;
+void IntegrateMidpoint(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces) {
+	const Real half = dt / Real(2.0);
 	const State s0(p);
 	const std::size_t n = p.size();
 	for (std::size_t i = 0; i < n; i++) {
@@ -128,11 +128,11 @@ void IntegrateMidpoint(ParticleData& p, Vec3Array& f, float dt, const std::funct
 	}
 }
 
-void IntegrateRK4(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces) {
+void IntegrateRK4(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces) {
 	const State s0(p);
 	const std::size_t n = p.size();
 	std::vector<Vec3> kx[4], kv[4];
-	const float c[3] = { 0.5f, 0.5f, 1.0f };
+	const Real c[3] = { Real(0.5), Real(0.5), Real(1.0) };
 	for (int s = 0; s < 4; s++) {
 		if (s > 0) {
 			for (std::size_t i = 0; i < n; i++) {
@@ -149,14 +149,14 @@ void IntegrateRK4(ParticleData& p, Vec3Array& f, float dt, const std::function<v
 		}
 	}
 	for (std::size_t i = 0; i < n; i++) {
-		SetPos(p, i, At(s0.x, i) + (dt / 6.0f) * (kx[0][i] + 2.0f * kx[1][i] + 2.0f * kx[2][i] + kx[3][i]));
-		SetVel(p, i, At(s0.v, i) + (dt / 6.0f) * (kv[0][i] + 2.0f * kv[1][i] + 2.0f * kv[2][i] + kv[3][i]));
+		SetPos(p, i, At(s0.x, i) + (dt / Real(6.0)) * (kx[0][i] + Real(2.0) * kx[1][i] + Real(2.0) * kx[2][i] + kx[3][i]));
+		SetVel(p, i, At(s0.v, i) + (dt / Real(6.0)) * (kv[0][i] + Real(2.0) * kv[1][i] + Real(2.0) * kv[2][i] + kv[3][i]));
 	}
 }
 
 // ---------------------------------------------------------------- Verlet
 
-void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, float dt) {
+void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, Real dt) {
 	for (std::size_t i = 0; i < p.size(); i++) {
 		const Vec3 x = Pos(p, i);
 		SetPos(p, i, x + (x - At(x_last, i)) + (dt * dt / p.mass[i]) * At(f, i));
@@ -164,7 +164,7 @@ void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, flo
 	}
 }
 
-void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, float dt, Vec3Array& v) {
+void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, Real dt, Vec3Array& v) {
 	const std::size_t n = p.size();
 	if (v.size() != n)
 		v.resize(n);
@@ -175,8 +175,8 @@ void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, float dt, 
 // ---------------------------------------------------------------- implicit
 
 namespace {
-inline float Sum(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
-	float sum = 0;
+inline Real Sum(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+	Real sum = 0;
 	for (std::size_t i = 0; i < a.size(); i++)
 		sum += Dot(a[i], b[i]);
 	return sum;
@@ -185,11 +185,11 @@ inline float Sum(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
 // Jacobians of the mouse spring at x: kx = df/dx, kv = df/dv
 void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv) {
 	const Vec3 d = x - mouse.target;
-	const float len = Length(d);
+	const Real len = Length(d);
 	const MouseSpring& s = mouse.spring;
-	if (len < 1e-6f) {
+	if (len < Real(1e-6)) {
 		kx = Mat3(-s.ks);
-		kv = Mat3(0.0f);
+		kv = Mat3(Real(0.0));
 		return;
 	}
 	const Vec3 dir = d / len;
@@ -197,12 +197,12 @@ void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv) {
 	if (len * s.ks <= s.max_force)
 		kx = Mat3(-s.ks);	// rest length 0: -ks times identity
 	else					// limited force: constant size, only its direction changes
-		kx = -(s.max_force / len) * (Mat3(1.0f) - nnt);
+		kx = -(s.max_force / len) * (Mat3(Real(1.0)) - nnt);
 	kv = s.kd * nnt;
 }
 }	// namespace
 
-void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, float h,
+void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, Real h,
                               const std::vector<Vec3>& x, std::vector<Vec3>& y) const {
 	const std::size_t n = p.size();
 	for (std::size_t i = 0; i < n; i++)
@@ -219,31 +219,31 @@ void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& 
 }
 
 void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
-                         const MouseDrag& mouse, float h) {
+                         const MouseDrag& mouse, Real h) {
 	const std::size_t n = p.size();
 	const std::size_t ns = springs.size();
 	kx_.resize(ns); kv_.resize(ns);
 	diag_.resize(n);
 	b_.resize(n); r_.resize(n); d_.resize(n); q_.resize(n); x_.resize(n);
-	const Mat3 identity(1.0f);
+	const Mat3 identity(Real(1.0));
 
 	// per spring Jacobians
 	for (std::size_t s = 0; s < ns; s++) {
 		const Vec3 d = Pos(p, springs[s].a) - Pos(p, springs[s].b);
-		const float l = Length(d);
-		if (l < 1e-6f) { kx_[s] = Mat3(0.0f); kv_[s] = Mat3(0.0f); continue; }
+		const Real l = Length(d);
+		if (l < Real(1e-6)) { kx_[s] = Mat3(Real(0.0)); kv_[s] = Mat3(Real(0.0)); continue; }
 		const Vec3 nrm = d / l;
 		const Mat3 nnt = OuterProduct(nrm, nrm);
-		float t = 1.0f - springs[s].rest / l;
-		if (t < 0.0f)
-			t = 0.0f;	// no term under compression, so that A stays positive definite
+		Real t = Real(1.0) - springs[s].rest / l;
+		if (t < Real(0.0))
+			t = Real(0.0);	// no term under compression, so that A stays positive definite
 		kx_[s] = -springs[s].ks * (nnt + t * (identity - nnt));
 		kv_[s] = springs[s].kd * nnt;
 	}
 
 	// diagonal of A and b = M v + h f - h D v
 	for (std::size_t i = 0; i < n; i++) {
-		diag_[i] = Mat3(1.0f) * p.mass[i];
+		diag_[i] = Mat3(Real(1.0)) * p.mass[i];
 		b_[i] = p.mass[i] * Vel(p, i) + h * At(f, i);
 	}
 	for (std::size_t s = 0; s < ns; s++) {
@@ -276,19 +276,19 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 		r_[i] = b_[i] - q_[i];
 		d_[i] = r_[i];
 	}
-	float delta_new = Sum(r_, r_);
-	const float delta0 = Sum(b_, b_);
-	const float tol2 = tolerance * tolerance;
+	Real delta_new = Sum(r_, r_);
+	const Real delta0 = Sum(b_, b_);
+	const Real tol2 = tolerance * tolerance;
 	for (int it = 0; it < max_iterations && delta_new > tol2 * delta0; it++) {
 		MultiplyA(p, springs, h, d_, q_);
-		const float alpha = delta_new / Sum(d_, q_);
+		const Real alpha = delta_new / Sum(d_, q_);
 		for (std::size_t i = 0; i < n; i++) {
 			x_[i] += alpha * d_[i];
 			r_[i] -= alpha * q_[i];
 		}
-		const float delta_old = delta_new;
+		const Real delta_old = delta_new;
 		delta_new = Sum(r_, r_);
-		const float beta = delta_new / delta_old;
+		const Real beta = delta_new / delta_old;
 		for (std::size_t i = 0; i < n; i++)
 			d_[i] = r_[i] + beta * d_[i];
 	}
@@ -303,24 +303,24 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 
 namespace {
 template <bool kVelocities>
-void LimitStrainImpl(ParticleData& p, const std::vector<Spring>& springs, float dt, float max_stretch) {
+void LimitStrainImpl(ParticleData& p, const std::vector<Spring>& springs, Real dt, Real max_stretch) {
 	for (std::size_t s = 0; s < springs.size(); s++) {
 		const int a = springs[s].a, b = springs[s].b;
 		Vec3 delta_p = Pos(p, a) - Pos(p, b);
-		float dist = Length(delta_p);
-		const float max_length = springs[s].rest * max_stretch;
+		Real dist = Length(delta_p);
+		const Real max_length = springs[s].rest * max_stretch;
 		if (!(dist > max_length))
 			continue;
 		dist -= max_length;
-		dist /= 2.0f;
+		dist /= Real(2.0);
 		delta_p = Normalize(delta_p);
 		delta_p *= dist;
 		if (p.inv_mass[a] == 0) {
-			SetPos(p, b, Pos(p, b) + 2.0f * delta_p);
-			if (kVelocities) SetVel(p, b, Vel(p, b) + 2.0f * delta_p / dt);
+			SetPos(p, b, Pos(p, b) + Real(2.0) * delta_p);
+			if (kVelocities) SetVel(p, b, Vel(p, b) + Real(2.0) * delta_p / dt);
 		} else if (p.inv_mass[b] == 0) {
-			SetPos(p, a, Pos(p, a) - 2.0f * delta_p);
-			if (kVelocities) SetVel(p, a, Vel(p, a) - 2.0f * delta_p / dt);
+			SetPos(p, a, Pos(p, a) - Real(2.0) * delta_p);
+			if (kVelocities) SetVel(p, a, Vel(p, a) - Real(2.0) * delta_p / dt);
 		} else {
 			SetPos(p, a, Pos(p, a) - delta_p);
 			if (kVelocities) SetVel(p, a, Vel(p, a) - delta_p / dt);
@@ -331,12 +331,12 @@ void LimitStrainImpl(ParticleData& p, const std::vector<Spring>& springs, float 
 }
 }	// namespace
 
-void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, float dt, float max_stretch) {
+void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, Real dt, Real max_stretch) {
 	LimitStrainImpl<true>(p, springs, dt, max_stretch);
 }
 
-void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, float max_stretch) {
-	LimitStrainImpl<false>(p, springs, 0.0f, max_stretch);
+void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, Real max_stretch) {
+	LimitStrainImpl<false>(p, springs, Real(0.0), max_stretch);
 }
 
 }	// namespace opencloth

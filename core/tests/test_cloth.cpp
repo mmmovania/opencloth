@@ -23,36 +23,36 @@ static int checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; \
 	std::printf("%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
-static bool near(float a, float b, float tol = 1e-5f) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(b)); }
+static bool near(Real a, Real b, Real tol = Real(1e-5)) { return std::fabs(a - b) <= tol * (Real(1.0) + std::fabs(b)); }
 
 // ---------------------------------------------------------------- the demos' loops
 // copied from v0.1_demos/OpenCloth_PBD_SelfCollision_CCD/main.cpp (InitScene, ComputeMasses)
 struct DemoGrid {
-	std::vector<float> px, py, pz, mass;
+	std::vector<Real> px, py, pz, mass;
 	std::vector<std::pair<int, int>> links;		// distance constraints / springs
 	std::vector<int> tris;
 	std::vector<int> bend;						// (p1, p2, p3) as in AddBendingConstraint
 };
 
-static DemoGrid DemoLoops(int numX, int numY, float sizeX, float sizeY, float gsm) {
+static DemoGrid DemoLoops(int numX, int numY, Real sizeX, Real sizeY, Real gsm) {
 	DemoGrid g;
 	const int u = numX + 1, v = numY + 1;
 	auto getIndex = [&](int i, int j) { return j*(numX+1) + i; };
 	for (int j = 0; j <= numY; j++)
 		for (int i = 0; i <= numX; i++) {
-			float fx = float(i)/(u-1), fy = float(j)/(v-1);
+			Real fx = Real(i)/(u-1), fy = Real(j)/(v-1);
 			g.px.push_back((fx*2-1)*sizeX/2);
 			g.py.push_back(sizeY + 1);
 			g.pz.push_back(fy*sizeY);
 		}
-	const float density = gsm / 1000.0f;
-	const float quad_mass = density * (sizeX / numX) * (sizeY / numY);
-	g.mass.assign(u*v, 0.0f);
+	const Real density = gsm / Real(1000.0);
+	const Real quad_mass = density * (sizeX / numX) * (sizeY / numY);
+	g.mass.assign(u*v, Real(0.0));
 	for (int j = 0; j < numY; j++)
 		for (int i = 0; i < numX; i++) {
 			int i0 = j * (numX + 1) + i, i1 = i0 + 1, i2 = i0 + (numX + 1), i3 = i2 + 1;
-			g.mass[i0] += 0.25f * quad_mass; g.mass[i1] += 0.25f * quad_mass;
-			g.mass[i2] += 0.25f * quad_mass; g.mass[i3] += 0.25f * quad_mass;
+			g.mass[i0] += Real(0.25) * quad_mass; g.mass[i1] += Real(0.25) * quad_mass;
+			g.mass[i2] += Real(0.25) * quad_mass; g.mass[i3] += Real(0.25) * quad_mass;
 		}
 	for (int l1 = 0; l1 < v; l1++)
 		for (int l2 = 0; l2 < (u - 1); l2++)
@@ -81,15 +81,15 @@ static DemoGrid DemoLoops(int numX, int numY, float sizeX, float sizeY, float gs
 }
 
 // the cloth of the hanging-cloth scenes, built the way the demos place it
-static GridDesc DemoDesc(int nx, int ny, float sx, float sy) {
+static GridDesc DemoDesc(int nx, int ny, Real sx, Real sy) {
 	GridDesc d;
 	d.nx = nx; d.ny = ny; d.size_u = sx; d.size_v = sy;
 	d.origin[0] = -sx / 2; d.origin[1] = sy + 1; d.origin[2] = 0;
 	return d;
 }
 
-static void TestMatchesDemos(int nx, int ny, float sx, float sy) {
-	const DemoGrid g = DemoLoops(nx, ny, sx, sy, 200.0f);
+static void TestMatchesDemos(int nx, int ny, Real sx, Real sy) {
+	const DemoGrid g = DemoLoops(nx, ny, sx, sy, Real(200.0));
 	const Cloth c = MakeGrid(DemoDesc(nx, ny, sx, sy));
 	const ParticleData& p = c.particles;
 
@@ -97,7 +97,7 @@ static void TestMatchesDemos(int nx, int ny, float sx, float sy) {
 	bool pos_ok = true, mass_ok = true;
 	for (std::size_t i = 0; i < p.size() && i < g.px.size(); i++) {
 		pos_ok = pos_ok && near(p.x[i], g.px[i]) && near(p.y[i], g.py[i]) && near(p.z[i], g.pz[i]);
-		mass_ok = mass_ok && near(p.mass[i], g.mass[i]) && near(p.inv_mass[i], 1.0f / g.mass[i]);
+		mass_ok = mass_ok && near(p.mass[i], g.mass[i]) && near(p.inv_mass[i], Real(1.0) / g.mass[i]);
 	}
 	CHECK(pos_ok);
 	CHECK(mass_ok);
@@ -122,11 +122,11 @@ static void TestMatchesDemos(int nx, int ny, float sx, float sy) {
 }
 
 // ---------------------------------------------------------------- general properties
-static void TestGrid(int nx, int ny, float su, float sv, Diagonal diag) {
+static void TestGrid(int nx, int ny, Real su, Real sv, Diagonal diag) {
 	GridDesc d;
 	d.nx = nx; d.ny = ny; d.size_u = su; d.size_v = sv; d.diagonal = diag;
 	// a tilted plane: u along (0.6, 0.8, 0), v along z
-	d.axis_u[0] = 0.6f; d.axis_u[1] = 0.8f; d.axis_u[2] = 0.0f;
+	d.axis_u[0] = Real(0.6); d.axis_u[1] = Real(0.8); d.axis_u[2] = Real(0.0);
 	d.origin[0] = 1; d.origin[1] = 2; d.origin[2] = 3;
 	const Cloth c = MakeGrid(d);
 	const ParticleData& p = c.particles;
@@ -160,33 +160,33 @@ static void TestGrid(int nx, int ny, float su, float sv, Diagonal diag) {
 	// positions: corners where GridDesc says
 	const std::uint32_t last = GridIndex(nx, nx, ny);
 	CHECK(near(p.x[0], 1) && near(p.y[0], 2) && near(p.z[0], 3));
-	CHECK(near(p.x[last], 1 + 0.6f*su) && near(p.y[last], 2 + 0.8f*su) && near(p.z[last], 3 + sv));
+	CHECK(near(p.x[last], 1 + Real(0.6)*su) && near(p.y[last], 2 + Real(0.8)*su) && near(p.z[last], 3 + sv));
 
 	// velocities zero; total mass = gsm * area; inverse masses match
 	bool vel_ok = true, inv_ok = true;
 	double total = 0;
 	for (std::size_t i = 0; i < n; i++) {
 		vel_ok = vel_ok && p.vx[i] == 0 && p.vy[i] == 0 && p.vz[i] == 0;
-		inv_ok = inv_ok && p.mass[i] > 0 && near(p.inv_mass[i] * p.mass[i], 1.0f);
+		inv_ok = inv_ok && p.mass[i] > 0 && near(p.inv_mass[i] * p.mass[i], Real(1.0));
 		total += p.mass[i];
 	}
 	CHECK(vel_ok);
 	CHECK(inv_ok);
-	CHECK(near(float(total), d.gsm / 1000.0f * su * sv, 1e-4f));
+	CHECK(near(Real(total), d.gsm / Real(1000.0) * su * sv, Real(1e-4)));
 	// interior particle = 4 corner particles' worth, corner = a quarter quad
-	const float quad = d.gsm / 1000.0f * (su / nx) * (sv / ny);
-	CHECK(near(p.mass[0], 0.25f * quad));
+	const Real quad = d.gsm / Real(1000.0) * (su / nx) * (sv / ny);
+	CHECK(near(p.mass[0], Real(0.25) * quad));
 	if (nx > 1 && ny > 1)
 		CHECK(near(p.mass[GridIndex(nx, 1, 1)], quad));
 
 	// rest lengths: structural = grid spacing, shear = quad diagonal, bending = 2 spacings
-	const float du = su / nx, dv = sv / ny, diag_len = std::sqrt(du*du + dv*dv);
+	const Real du = su / nx, dv = sv / ny, diag_len = std::sqrt(du*du + dv*dv);
 	bool rest_ok = true;
 	for (std::size_t e = 0; e < c.num_edges(); e++) {
 		const std::uint32_t a = c.edges[2*e], b = c.edges[2*e+1];
 		const bool along_u = (b - a == 1u);
-		const float want = (c.edge_kind[e] == EdgeKind::Shear) ? diag_len : (along_u ? du : dv);
-		rest_ok = rest_ok && near(c.edge_rest[e], want, 1e-4f) && near(c.edge_rest[e], p.distance(a, b));
+		const Real want = (c.edge_kind[e] == EdgeKind::Shear) ? diag_len : (along_u ? du : dv);
+		rest_ok = rest_ok && near(c.edge_rest[e], want, Real(1e-4)) && near(c.edge_rest[e], p.distance(a, b));
 	}
 	CHECK(rest_ok);
 	bool bend_ok = true;
@@ -194,27 +194,27 @@ static void TestGrid(int nx, int ny, float su, float sv, Diagonal diag) {
 		const std::uint32_t pa = c.bending[3*b], pb = c.bending[3*b+1], pm = c.bending[3*b+2];
 		const bool along_u = (pb - pa == 2u);
 		bend_ok = bend_ok && pm * 2 == pa + pb		// the middle particle
-			&& near(c.bending_rest[b], along_u ? 2*du : 2*dv, 1e-4f);
+			&& near(c.bending_rest[b], along_u ? 2*du : 2*dv, Real(1e-4));
 	}
 	CHECK(bend_ok);
 
 	// triangles: non-degenerate, all facing the same way (along axis_v x axis_u),
 	// covering the cloth's area exactly
-	const float nrm[3] = { d.axis_v[1]*d.axis_u[2] - d.axis_v[2]*d.axis_u[1],
+	const Real nrm[3] = { d.axis_v[1]*d.axis_u[2] - d.axis_v[2]*d.axis_u[1],
 	                       d.axis_v[2]*d.axis_u[0] - d.axis_v[0]*d.axis_u[2],
 	                       d.axis_v[0]*d.axis_u[1] - d.axis_v[1]*d.axis_u[0] };
 	bool facing_ok = true;
 	double area = 0;
 	for (std::size_t t = 0; t < c.num_triangles(); t++) {
 		const std::uint32_t a = c.triangles[3*t], b = c.triangles[3*t+1], e = c.triangles[3*t+2];
-		const float ux = p.x[b]-p.x[a], uy = p.y[b]-p.y[a], uz = p.z[b]-p.z[a];
-		const float wx = p.x[e]-p.x[a], wy = p.y[e]-p.y[a], wz = p.z[e]-p.z[a];
-		const float cx = uy*wz - uz*wy, cy = uz*wx - ux*wz, cz = ux*wy - uy*wx;
+		const Real ux = p.x[b]-p.x[a], uy = p.y[b]-p.y[a], uz = p.z[b]-p.z[a];
+		const Real wx = p.x[e]-p.x[a], wy = p.y[e]-p.y[a], wz = p.z[e]-p.z[a];
+		const Real cx = uy*wz - uz*wy, cy = uz*wx - ux*wz, cz = ux*wy - uy*wx;
 		facing_ok = facing_ok && (cx*nrm[0] + cy*nrm[1] + cz*nrm[2]) > 0 && a != b && b != e && a != e;
 		area += 0.5 * std::sqrt(double(cx)*cx + double(cy)*cy + double(cz)*cz);
 	}
 	CHECK(facing_ok);
-	CHECK(near(float(area), su * sv, 1e-4f));
+	CHECK(near(Real(area), su * sv, Real(1e-4)));
 
 	// mesh edges: V - E + F = 1 for a disc; border edges belong to one triangle
 	const std::vector<std::uint32_t> me = UniqueTriangleEdges(c.triangles);
@@ -256,17 +256,17 @@ static void TestPin() {
 	GridDesc d;
 	d.nx = 4; d.ny = 3;
 	Cloth c = MakeGrid(d);
-	const float m = c.particles.mass[4];
+	const Real m = c.particles.mass[4];
 	c.Pin(0);
 	c.Pin(4);
 	c.Pin(4);	// twice: still once in the list
 	CHECK(c.pinned.size() == 2);
 	CHECK(c.IsPinned(0) && c.IsPinned(4) && !c.IsPinned(1));
-	CHECK(c.particles.inv_mass[0] == 0.0f && c.particles.inv_mass[4] == 0.0f);
+	CHECK(c.particles.inv_mass[0] == Real(0.0) && c.particles.inv_mass[4] == Real(0.0));
 	CHECK(c.particles.mass[4] == m);		// the mass is kept
 	c.Unpin(4);
 	CHECK(c.pinned.size() == 1 && !c.IsPinned(4));
-	CHECK(near(c.particles.inv_mass[4], 1.0f / m));
+	CHECK(near(c.particles.inv_mass[4], Real(1.0) / m));
 	c.Unpin(4);	// not pinned: nothing happens
 	CHECK(c.pinned.size() == 1);
 }
@@ -277,22 +277,22 @@ static void TestRestLengths() {
 	Cloth c = MakeGrid(d);
 	// stretch the cloth to twice its size along x: rest lengths follow on request
 	for (std::size_t i = 0; i < c.num_particles(); i++)
-		c.particles.x[i] *= 2.0f;
-	CHECK(near(c.edge_rest[0], 2.0f));		// unchanged until recomputed
+		c.particles.x[i] *= Real(2.0);
+	CHECK(near(c.edge_rest[0], Real(2.0)));		// unchanged until recomputed
 	c.ComputeRestLengths();
-	CHECK(near(c.edge_rest[0], 4.0f));
-	CHECK(near(c.bending_rest[c.num_bending() - 1], 8.0f));	// the last triple runs along u
+	CHECK(near(c.edge_rest[0], Real(4.0)));
+	CHECK(near(c.bending_rest[c.num_bending() - 1], Real(8.0)));	// the last triple runs along u
 }
 
 static void TestVec3Array() {
 	Vec3Array a;
 	a.resize(3);
 	CHECK(a.size() == 3 && a.x.size() == 3 && a.y.size() == 3 && a.z.size() == 3);
-	CHECK(a.x[2] == 0.0f && a.y[2] == 0.0f && a.z[2] == 0.0f);
-	a.set(1, 1.0f, 2.0f, 3.0f);
-	CHECK(a.x[1] == 1.0f && a.y[1] == 2.0f && a.z[1] == 3.0f);
+	CHECK(a.x[2] == Real(0.0) && a.y[2] == Real(0.0) && a.z[2] == Real(0.0));
+	a.set(1, Real(1.0), Real(2.0), Real(3.0));
+	CHECK(a.x[1] == Real(1.0) && a.y[1] == Real(2.0) && a.z[1] == Real(3.0));
 	a.resize(2);	// resizing clears
-	CHECK(a.size() == 2 && a.x[1] == 0.0f);
+	CHECK(a.size() == 2 && a.x[1] == Real(0.0));
 }
 
 static void TestInvalid() {
@@ -305,17 +305,17 @@ static void TestInvalid() {
 
 int main() {
 	// the demos' cloth sizes: hanging cloth, ribbons, the sphere scene's cloth
-	TestMatchesDemos(20, 20, 4.0f, 4.0f);
-	TestMatchesDemos(30, 30, 4.0f, 4.0f);
-	TestMatchesDemos(4, 78, 0.4f, 7.8f);
-	TestMatchesDemos(40, 40, 3.2f, 3.2f);
-	TestMatchesDemos(2, 500, 0.4f, 50.05f);
+	TestMatchesDemos(20, 20, Real(4.0), Real(4.0));
+	TestMatchesDemos(30, 30, Real(4.0), Real(4.0));
+	TestMatchesDemos(4, 78, Real(0.4), Real(7.8));
+	TestMatchesDemos(40, 40, Real(3.2), Real(3.2));
+	TestMatchesDemos(2, 500, Real(0.4), Real(50.05));
 
-	TestGrid(1, 1, 1.0f, 1.0f, Diagonal::Alternating);
-	TestGrid(1, 5, 0.5f, 3.0f, Diagonal::Alternating);
-	TestGrid(7, 3, 2.0f, 1.5f, Diagonal::Alternating);
-	TestGrid(20, 20, 4.0f, 4.0f, Diagonal::Uniform);
-	TestGrid(64, 48, 3.0f, 2.0f, Diagonal::Alternating);
+	TestGrid(1, 1, Real(1.0), Real(1.0), Diagonal::Alternating);
+	TestGrid(1, 5, Real(0.5), Real(3.0), Diagonal::Alternating);
+	TestGrid(7, 3, Real(2.0), Real(1.5), Diagonal::Alternating);
+	TestGrid(20, 20, Real(4.0), Real(4.0), Diagonal::Uniform);
+	TestGrid(64, 48, Real(3.0), Real(2.0), Diagonal::Alternating);
 	TestUniformDiagonal();
 	TestPin();
 	TestRestLengths();

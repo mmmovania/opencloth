@@ -107,6 +107,7 @@ brew install cmake freeglut glew
 | `OPENCLOTH_APP` | `ON` | Build the OpenCloth app |
 | `OPENCLOTH_DEMOS` | `ON` | Build the demos in `demos/` |
 | `OPENCLOTH_BUILD_TESTS` | `ON` | Build the core's tests (`ctest --test-dir build`) |
+| `OPENCLOTH_DOUBLE` | `ON` | The core computes in double precision (`OFF`: float). The 0.1 demos always use the core in float |
 | `OPENCLOTH_CUDA` | `ON` | Build the CUDA demo when CUDA and OpenCL are found |
 | `OPENCLOTH_DOWNLOAD_DEPS` | `ON` | Download libraries that are not found |
 | `OPENCLOTH_FORCE_DOWNLOAD` | `OFF` | Download freeglut, GLEW and GLM even when local copies exist |

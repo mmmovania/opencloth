@@ -1,37 +1,40 @@
 // Last modified: 15 December 2026
 // opencloth/vec3.h: a small 3D vector for the core's interfaces (the core does
-// not depend on GLM). The operations are done component by component, in the
-// same order as GLM's, so code moved from GLM to the core gives the same
-// results to the last bit.
+// not depend on GLM), in the core's number type Real (opencloth/real.h). The
+// operations are done component by component, in the same order as GLM's, so
+// in the float build code moved from GLM to the core gives the same results to
+// the last bit.
 #pragma once
+
+#include "opencloth/real.h"
 
 #include <cmath>
 
 namespace opencloth {
 
 struct Vec3 {
-	float x = 0, y = 0, z = 0;
+	Real x = 0, y = 0, z = 0;
 	Vec3() = default;
-	Vec3(float x_, float y_, float z_) : x(x_), y(y_), z(z_) {}
+	Vec3(Real x_, Real y_, Real z_) : x(x_), y(y_), z(z_) {}
 
 	Vec3& operator+=(const Vec3& v) { x += v.x; y += v.y; z += v.z; return *this; }
 	Vec3& operator-=(const Vec3& v) { x -= v.x; y -= v.y; z -= v.z; return *this; }
-	Vec3& operator*=(float s) { x *= s; y *= s; z *= s; return *this; }
+	Vec3& operator*=(Real s) { x *= s; y *= s; z *= s; return *this; }
 };
 
 inline Vec3 operator+(const Vec3& a, const Vec3& b) { return Vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
 inline Vec3 operator-(const Vec3& a, const Vec3& b) { return Vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
 inline Vec3 operator-(const Vec3& a) { return Vec3(-a.x, -a.y, -a.z); }
-inline Vec3 operator*(const Vec3& a, float s) { return Vec3(a.x * s, a.y * s, a.z * s); }
-inline Vec3 operator*(float s, const Vec3& a) { return Vec3(s * a.x, s * a.y, s * a.z); }
-inline Vec3 operator/(const Vec3& a, float s) { return Vec3(a.x / s, a.y / s, a.z / s); }
-inline float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-inline float Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+inline Vec3 operator*(const Vec3& a, Real s) { return Vec3(a.x * s, a.y * s, a.z * s); }
+inline Vec3 operator*(Real s, const Vec3& a) { return Vec3(s * a.x, s * a.y, s * a.z); }
+inline Vec3 operator/(const Vec3& a, Real s) { return Vec3(a.x / s, a.y / s, a.z / s); }
+inline Real Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Real Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 inline Vec3 Cross(const Vec3& a, const Vec3& b) {
 	return Vec3(a.y * b.z - b.y * a.z, a.z * b.x - b.z * a.x, a.x * b.y - b.x * a.y);
 }
 // a / |a|, computed as GLM does: a times 1/sqrt(a.a)
-inline Vec3 Normalize(const Vec3& a) { return a * (1.0f / std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z)); }
+inline Vec3 Normalize(const Vec3& a) { return a * (Real(1.0) / std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z)); }
 
 // a 3x3 matrix stored as three columns, for the implicit solver and the PBD
 // damping. Same operations, in the same order, as GLM's mat3.
@@ -39,23 +42,23 @@ struct Mat3 {
 	Vec3 c[3];		// columns
 
 	Mat3() = default;	// zero
-	explicit Mat3(float s) { c[0] = Vec3(s, 0, 0); c[1] = Vec3(0, s, 0); c[2] = Vec3(0, 0, s); }	// s times identity
+	explicit Mat3(Real s) { c[0] = Vec3(s, 0, 0); c[1] = Vec3(0, s, 0); c[2] = Vec3(0, 0, s); }	// s times identity
 	Mat3(const Vec3& c0, const Vec3& c1, const Vec3& c2) { c[0] = c0; c[1] = c1; c[2] = c2; }
 	// nine values column by column, as glm::mat3(x0, y0, z0, x1, ...)
-	Mat3(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2) {
+	Mat3(Real x0, Real y0, Real z0, Real x1, Real y1, Real z1, Real x2, Real y2, Real z2) {
 		c[0] = Vec3(x0, y0, z0); c[1] = Vec3(x1, y1, z1); c[2] = Vec3(x2, y2, z2);
 	}
 
 	Mat3& operator+=(const Mat3& m) { c[0] += m.c[0]; c[1] += m.c[1]; c[2] += m.c[2]; return *this; }
 	Mat3& operator-=(const Mat3& m) { c[0] -= m.c[0]; c[1] -= m.c[1]; c[2] -= m.c[2]; return *this; }
-	Mat3& operator/=(float s) { c[0] = c[0] / s; c[1] = c[1] / s; c[2] = c[2] / s; return *this; }
+	Mat3& operator/=(Real s) { c[0] = c[0] / s; c[1] = c[1] / s; c[2] = c[2] / s; return *this; }
 };
 
 inline Mat3 operator+(const Mat3& a, const Mat3& b) { return Mat3(a.c[0] + b.c[0], a.c[1] + b.c[1], a.c[2] + b.c[2]); }
 inline Mat3 operator-(const Mat3& a, const Mat3& b) { return Mat3(a.c[0] - b.c[0], a.c[1] - b.c[1], a.c[2] - b.c[2]); }
 inline Mat3 operator-(const Mat3& a) { return Mat3(-a.c[0], -a.c[1], -a.c[2]); }
-inline Mat3 operator*(const Mat3& a, float s) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
-inline Mat3 operator*(float s, const Mat3& a) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
+inline Mat3 operator*(const Mat3& a, Real s) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
+inline Mat3 operator*(Real s, const Mat3& a) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
 inline Vec3 operator*(const Mat3& m, const Vec3& v) {
 	return Vec3(m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z,
 	            m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z,
@@ -76,7 +79,7 @@ inline Mat3 Transpose(const Mat3& m) {
 }
 // the matrix c r^T: column i is c times r's component i
 inline Mat3 OuterProduct(const Vec3& c, const Vec3& r) { return Mat3(c * r.x, c * r.y, c * r.z); }
-inline float Determinant(const Mat3& m) {
+inline Real Determinant(const Mat3& m) {
 	const Vec3 &a = m.c[0], &b = m.c[1], &d = m.c[2];
 	return + a.x * (b.y * d.z - d.y * b.z)
 	       - b.x * (a.y * d.z - d.y * a.z)
@@ -84,7 +87,7 @@ inline float Determinant(const Mat3& m) {
 }
 inline Mat3 Inverse(const Mat3& m) {
 	const Vec3 &a = m.c[0], &b = m.c[1], &d = m.c[2];
-	const float det = Determinant(m);
+	const Real det = Determinant(m);
 	Mat3 r;
 	r.c[0].x = + (b.y * d.z - d.y * b.z);
 	r.c[1].x = - (b.x * d.z - d.x * b.z);
@@ -102,10 +105,10 @@ inline Mat3 Inverse(const Mat3& m) {
 // a 4x4 matrix in column-major order, as OpenGL and glm::value_ptr store it:
 // element (row r, column c) is m[4*c + r]
 struct Mat4 {
-	float m[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+	Real m[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 
 	// the matrix times (v, w): w = 1 for a point, 0 for a direction
-	Vec3 Transform(const Vec3& v, float w) const {
+	Vec3 Transform(const Vec3& v, Real w) const {
 		return Vec3(m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12] * w,
 		            m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13] * w,
 		            m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14] * w);
