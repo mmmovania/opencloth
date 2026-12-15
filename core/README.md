@@ -4,8 +4,9 @@
 beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
 arrays can be handed straight to a GPU buffer.
 
-The mass-spring, position based dynamics (PBD) and FEM demos keep their particles in it; the GPU
-and CCD demos follow. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
+The mass-spring, position based dynamics (PBD), FEM and GPU demos keep their particles in it; the
+CCD demo follows. The GPU demos pack the positions into RGBA floats for their textures, buffers
+and kernels. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
 their nodes, with their own tetrahedra or neighbours. Each demo builds its
 cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
 did.

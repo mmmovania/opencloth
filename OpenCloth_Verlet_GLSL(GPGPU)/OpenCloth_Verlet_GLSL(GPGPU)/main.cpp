@@ -33,6 +33,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp> //for matrices
 #include <glm/gtc/type_ptr.hpp>
+#include "cloth_glm.h"	//the cloth data of core/, seen as glm vectors
 
 #include <cassert>
 
@@ -86,12 +87,16 @@ struct Spring {
 };
 
 Mode current_mode = GPU;
-vector<GLushort> indices;
 vector<Spring> springs;
 
-vector<glm::vec4> X;
-vector<glm::vec4> X_last;
-vector<glm::vec3> F;
+//The cloth, from core/: particles (positions and masses as a structure of
+//arrays), edges, triangles, bending pairs and pinned particles. The CPU mode
+//works on it directly; the GPU mode gets the positions packed as RGBA floats
+//(PackPositions) and keeps its own copy in textures.
+opencloth::Cloth cloth;
+opencloth::Vec3Array X_last_data, F_data;
+opencloth::Vec3Span X, X_last, F;	//as glm vectors (InitGL)
+vector<float>& W = cloth.particles.inv_mass;	//inverse mass, 0 for the two pinned corners
 
 int oldX=0, oldY=0;
 float rX=15, rY=0;
@@ -181,18 +186,20 @@ GLuint vboID;
 GLenum mrt[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
 
 
-float* dataX[2];
 size_t i=0;
 GLfloat vRed[4]={1,0,0,1};
 GLfloat vWhite[4]={1,1,1,1};
 
-glm::vec3 vec3(glm::vec4 v) {
-	return glm::vec3(v.x, v.y, v.z);
+//positions as RGBA floats (w = 1), the layout of the GPU's textures and VBO
+vector<glm::vec4> PackPositions(const opencloth::Vec3Span& P) {
+	vector<glm::vec4> packed(P.size());
+	for (size_t k = 0; k < P.size(); k++)
+		packed[k] = glm::vec4(P.x[k], P.y[k], P.z[k], 1.0f);
+	return packed;
 }
 
 void InitFBO() { 
-	dataX[0] = &X[0].x;
-	dataX[1] = &X_last[0].x;
+	const vector<glm::vec4> packed[2] = { PackPositions(X), PackPositions(X_last) };	//current and previous positions
 	glGenTextures(4, attachID);
 	glGenFramebuffers(2, fboID);
 	
@@ -208,7 +215,7 @@ void InitFBO() {
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, texture_size_x, texture_size_y, 0, GL_RGBA, GL_FLOAT, dataX[i]); // NULL = Empty texture
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, texture_size_x, texture_size_y, 0, GL_RGBA, GL_FLOAT, &packed[i][0].x);
 			
 			glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, mrt[i],	GL_TEXTURE_2D, attachID[i+2*j], 0);			 
 			printf(" %d ", i+ 2*j);
@@ -229,15 +236,14 @@ void InitFBO() {
 }
 
 void StepPhysics(float dt );
-void AddSpring(int a, int b, float ks, float kd, int type) {
+void AddSpring(int a, int b, float rest_length, float ks, float kd, int type) {
 	Spring spring;
 	spring.p1=a;
 	spring.p2=b;
 	spring.Ks=ks;
 	spring.Kd=kd;
 	spring.type = type;
-	glm::vec3 deltaP = vec3(X[a]-X[b]);
-	spring.rest_length = sqrt(glm::dot(deltaP, deltaP));
+	spring.rest_length = rest_length;
 	springs.push_back(spring);
 }
 void OnMouseDown(int button, int s, int x, int y)
@@ -261,9 +267,9 @@ void OnMouseDown(int button, int s, int x, int y)
 		size_t i=0;
 		if(current_mode == CPU) {
 			for(i=0;i<total_points;i++) {			 
-				if( glm::distance(vec3(X[i]),pt)<0.1) {
+				if( glm::distance(X.get(i),pt)<0.1) {
 					selected_index = i;
-					if (i != 0 && i != numX) {	//free particle: pull it with the mouse spring
+					if (W[i] > 0) {	//free particle: pull it with the mouse spring
 						mouse_index = (int)i;
 						mouse_position = glm::vec3(X[i].x, X[i].y, X[i].z);
 						mouse_depth = winZ;
@@ -280,7 +286,7 @@ void OnMouseDown(int button, int s, int x, int y)
 				for(i=0;i<total_points;i++) {
 					if( glm::distance(glm::vec3(ptr[i].x, ptr[i].y, ptr[i].z),pt)<0.1) {
 						selected_index = i;
-						if (i != 0 && i != numX) {	//free particle: pull it with the mouse spring
+						if (W[i] > 0) {	//free particle: pull it with the mouse spring
 							mouse_index = (int)i;
 							mouse_position = glm::vec3(ptr[i].x, ptr[i].y, ptr[i].z);
 							mouse_depth = winZ;
@@ -402,7 +408,8 @@ void InitVBO(){
 	const int size = texture_size_x*texture_size_y*4*sizeof(float);
 	glGenBuffers(1, &vboID);
 	glBindBuffer(GL_ARRAY_BUFFER, vboID);
-	glBufferData(GL_ARRAY_BUFFER, size, &X[0].x, GL_DYNAMIC_DRAW);	//start with the initial positions
+	const vector<glm::vec4> packed = PackPositions(X);
+	glBufferData(GL_ARRAY_BUFFER, size, &packed[0].x, GL_DYNAMIC_DRAW);	//start with the initial positions
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
@@ -475,43 +482,25 @@ void InitGL() {
     QueryPerformanceCounter(&t1);
 
 	glEnable(GL_DEPTH_TEST);
-	int i=0, j=0, count=0;
-	int l1=0, l2=0; 
-	int v = numY+1;
-	int u = numX+1;
-
-	indices.resize( numX*numY*2*3);
- 
-	X.resize(total_points);
-	X_last.resize(total_points); 
-	F.resize(total_points);
-  
-	//fill in positions
-	for( j=0;j<=numY;j++) {		 
-		for( i=0;i<=numX;i++) {	 
-			X[count] = glm::vec4( ((float(i)/(u-1)) *2-1)* hsize, sizeX+1, ((float(j)/(v-1) )* sizeY),1);
-			X_last[count] = X[count];
-			count++;
-		}
-	} 
-
-	//fill in indices
-	GLushort* id=&indices[0];
-	for (i = 0; i < numY; i++) {        
-		for (j = 0; j < numX; j++) {            
-			int i0 = i * (numX+1) + j;            
-			int i1 = i0 + 1;            
-			int i2 = i0 + (numX+1);            
-			int i3 = i2 + 1;            
-			if ((j+i)%2) {                
-				*id++ = i0; *id++ = i2; *id++ = i1;                
-				*id++ = i1; *id++ = i2; *id++ = i3;            
-			} else {                
-				*id++ = i0; *id++ = i2; *id++ = i3;                
-				*id++ = i0; *id++ = i3; *id++ = i1;            
-			}        
-		}    
-	}
+	//the cloth: a sizeX x sizeY grid of numX x numY quads, horizontal at height
+	//sizeX+1, held at its two corners on the z = 0 side. Its masses are those of
+	//ParticleMass, which the shaders use too.
+	opencloth::GridDesc grid;
+	grid.nx = numX; grid.ny = numY;
+	grid.size_u = (float)sizeX; grid.size_v = (float)sizeY;
+	grid.origin[0] = -hsize; grid.origin[1] = sizeX + 1.0f; grid.origin[2] = 0;	//u along x, v along z
+	grid.gsm = FABRIC_GSM;
+	cloth = opencloth::MakeGrid(grid);
+	for (size_t k = 0; k < total_points; k++)
+		cloth.particles.set_mass(k, ParticleMass((int)k));
+	cloth.Pin(0);
+	cloth.Pin(numX);
+	X_last_data.resize(total_points);
+	F_data.resize(total_points);
+	X = opencloth::Positions(cloth.particles);
+	X_last = opencloth::View(X_last_data);
+	F = opencloth::View(F_data);
+	opencloth::Copy(X_last, X);		//at rest
 
 	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 	//glPolygonMode(GL_BACK, GL_LINE);
@@ -519,42 +508,17 @@ void InitGL() {
 
 	DisableVSync();
 
-	// Setup springs
-	// Horizontal
-	for (l1 = 0; l1 < v; l1++)	// v
-		for (l2 = 0; l2 < (u - 1); l2++) {
-			AddSpring((l1 * u) + l2,(l1 * u) + l2 + 1,KsStruct,KdStruct,STRUCTURAL_SPRING);
-		}
-
-	// Vertical
-	for (l1 = 0; l1 < (u); l1++)	
-		for (l2 = 0; l2 < (v - 1); l2++) {
-			AddSpring((l2 * u) + l1,((l2 + 1) * u) + l1,KsStruct,KdStruct,STRUCTURAL_SPRING);
-		}
-
-	
-	// Shearing Springs
-	for (l1 = 0; l1 < (v - 1); l1++)	
-		for (l2 = 0; l2 < (u - 1); l2++) {
-			AddSpring((l1 * u) + l2,((l1 + 1) * u) + l2 + 1,KsShear,KdShear,SHEAR_SPRING);
-			AddSpring(((l1 + 1) * u) + l2,(l1 * u) + l2 + 1,KsShear,KdShear,SHEAR_SPRING);
-		}
-
-	
-	// Bend Springs
-	for (l1 = 0; l1 < (v); l1++) {
-		for (l2 = 0; l2 < (u - 2); l2++) {
-			AddSpring((l1 * u) + l2,(l1 * u) + l2 + 2,KsBend,KdBend,BEND_SPRING);
-		}
-		AddSpring((l1 * u) + (u - 3),(l1 * u) + (u - 1),KsBend,KdBend,BEND_SPRING);
+	//springs for the CPU mode: structural and shear along the cloth's edges, bend
+	//springs between particles two apart (the shaders find their neighbours by
+	//texture offsets)
+	for (size_t e = 0; e < cloth.num_edges(); e++) {
+		const bool shear = (cloth.edge_kind[e] == opencloth::EdgeKind::Shear);
+		AddSpring(cloth.edges[2*e], cloth.edges[2*e+1], cloth.edge_rest[e],
+			shear ? KsShear : KsStruct, shear ? KdShear : KdStruct, shear ? SHEAR_SPRING : STRUCTURAL_SPRING);
 	}
-	for (l1 = 0; l1 < (u); l1++) {
-		for (l2 = 0; l2 < (v - 2); l2++) {
-			AddSpring((l2 * u) + l1,((l2 + 2) * u) + l1,KsBend,KdBend,BEND_SPRING);
-		}
-		AddSpring(((v - 3) * u) + l1,((v - 1) * u) + l1,KsBend,KdBend,BEND_SPRING);
-	}
-	  
+	for (size_t b = 0; b < cloth.num_bending(); b++)
+		AddSpring(cloth.bending[3*b], cloth.bending[3*b+1], cloth.bending_rest[b], KsBend, KdBend, BEND_SPRING);
+
 	InitFBO();
 	InitVBO(); 
 
@@ -694,7 +658,7 @@ void RenderGPU(int numSteps) {
 		glEnableClientState(GL_VERTEX_ARRAY);
 			//draw plygons
 			glUniform4fv(renderShader("color"),1,vWhite);
-			glDrawElements(GL_TRIANGLES, (GLsizei)indices.size(), GL_UNSIGNED_SHORT, &(indices[0]));
+			glDrawElements(GL_TRIANGLES, (GLsizei)cloth.triangles.size(), GL_UNSIGNED_INT, cloth.triangles.data());
 
 			//draw points			
 			glUniform4fv(renderShader("color"),1,vRed);
@@ -726,10 +690,10 @@ void RenderCPU(int numSteps) {
  	//draw polygons
 	glColor3f(1,1,1);
 	glBegin(GL_TRIANGLES);
-	for(i=0;i<indices.size();i+=3) {
-		glm::vec3 p1 = vec3(X[indices[i]]);
-		glm::vec3 p2 = vec3(X[indices[i+1]]);
-		glm::vec3 p3 = vec3(X[indices[i+2]]);
+	for(i=0;i<cloth.triangles.size();i+=3) {
+		glm::vec3 p1 = X[cloth.triangles[i]];
+		glm::vec3 p2 = X[cloth.triangles[i+1]];
+		glm::vec3 p3 = X[cloth.triangles[i+2]];
 		glVertex3f(p1.x,p1.y,p1.z);
 		glVertex3f(p2.x,p2.y,p2.z);
 		glVertex3f(p3.x,p3.y,p3.z);
@@ -739,7 +703,7 @@ void RenderCPU(int numSteps) {
 	//draw points	
 	glBegin(GL_POINTS);
 	for(i=0;i<total_points;i++) {
-		glm::vec3 p = vec3(X[i]);
+		glm::vec3 p = X[i];
 		int is = (i==selected_index);
 		glColor3f((float)!is,(float)is,(float)is);
 		glVertex3f(p.x,p.y,p.z);
@@ -816,7 +780,7 @@ void OnRender() {
 	} 	
 	//draw the mouse spring
 	if (mouse_index != -1) {
-		glm::vec4 p = X[mouse_index];
+		glm::vec4 p(X.get(mouse_index), 1.0f);
 		if (!(current_mode == CPU)) {	//GPU modes: the latest position is in the VBO
 			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glGetBufferSubData(GL_ARRAY_BUFFER, mouse_index * sizeof(glm::vec4), sizeof(glm::vec4), &p.x);
@@ -833,10 +797,6 @@ void OnRender() {
 }
 
 void OnShutdown() {
-	X.clear();
-	X_last.clear();
-	F.clear();
-	indices.clear();
 	springs.clear();
 
 	glDeleteBuffers(1, &vboID);
@@ -857,9 +817,9 @@ void IntegrateVerlet(float deltaTime) {
 	size_t i=0; 
 	
 	for(i=0;i<total_points;i++) {		
-		glm::vec4 buffer = X[i];
+		glm::vec3 buffer = X[i];
 		 
-		X[i] = X[i] + (X[i] - X_last[i]) + deltaTime2*glm::vec4(F[i],0)/ParticleMass(i);
+		X[i] = X[i] + (X[i] - X_last[i]) + deltaTime2*F.get(i)/ParticleMass(i);
 		  
 		X_last[i] = buffer;
 
@@ -877,10 +837,10 @@ void ComputeForces(float dt) {
 	 
 	for(i=0;i<total_points;i++) {
 		F[i] = glm::vec3(0);
-		glm::vec3 V = GetVerletVelocity(vec3(X[i]), vec3(X_last[i]), dt);
+		glm::vec3 V = GetVerletVelocity(X[i], X_last[i], dt);
 		float m = ParticleMass(i);
 		//add gravity force
-		if(i!=0 && i!=( numX)	)		 
+		if(W[i] > 0)
 			F[i] += gravity*m;
 		//add force due to damping of velocity
 		F[i] += DEFAULT_DAMPING*m*V;
@@ -888,10 +848,10 @@ void ComputeForces(float dt) {
 
 	 
 	for(i=0;i<springs.size();i++) {
-		glm::vec3 p1 = vec3(X[springs[i].p1]);
-		glm::vec3 p1Last = vec3(X_last[springs[i].p1]);
-		glm::vec3 p2 = vec3(X[springs[i].p2]);
-		glm::vec3 p2Last = vec3(X_last[springs[i].p2]);
+		glm::vec3 p1 = X[springs[i].p1];
+		glm::vec3 p1Last = X_last[springs[i].p1];
+		glm::vec3 p2 = X[springs[i].p2];
+		glm::vec3 p2Last = X_last[springs[i].p2];
 
 		glm::vec3 v1 = GetVerletVelocity(p1, p1Last, dt);
 		glm::vec3 v2 = GetVerletVelocity(p2, p2Last, dt);
@@ -904,15 +864,15 @@ void ComputeForces(float dt) {
 		float rightTerm = springs[i].Kd * (glm::dot(deltaV, deltaP)/dist);		
 		glm::vec3 springForce = (leftTerm + rightTerm)*glm::normalize(deltaP);
 			 
-		if(springs[i].p1 != 0 && springs[i].p1 != numX)
+		if(W[springs[i].p1] > 0)
 			F[springs[i].p1] += springForce; 
-		if(springs[i].p2 != 0 && springs[i].p2 != numX )
+		if(W[springs[i].p2] > 0)
 			F[springs[i].p2] -= springForce;
 	}
 
 	//mouse spring
 	if (mouse_index != -1)
-		F[mouse_index] += MouseSpringForce(glm::vec3(X[mouse_index]), GetVerletVelocity(glm::vec3(X[mouse_index]), glm::vec3(X_last[mouse_index]), dt));
+		F[mouse_index] += MouseSpringForce(X.get(mouse_index), GetVerletVelocity(X.get(mouse_index), X_last.get(mouse_index), dt));
 }
  
 // Provot's strain limiting: if a spring is stretched beyond the allowed
@@ -923,8 +883,8 @@ void ApplyProvotDynamicInverse(float dt) {
 
 	for (size_t i = 0; i < springs.size(); i++) {
 		//check the current lengths of all springs
-		glm::vec3 p1 = glm::vec3(X[springs[i].p1]);
-		glm::vec3 p2 = glm::vec3(X[springs[i].p2]);
+		glm::vec3 p1 = X[springs[i].p1];
+		glm::vec3 p2 = X[springs[i].p2];
 		glm::vec3 deltaP = p1 - p2;
 		float dist = glm::length(deltaP);
 		float maxLength = springs[i].rest_length;
@@ -933,22 +893,22 @@ void ApplyProvotDynamicInverse(float dt) {
 			dist /= 2.0f;
 			deltaP = glm::normalize(deltaP);
 			deltaP *= dist;
-			if (springs[i].p1 == 0 || springs[i].p1 == numX) {
-				X[springs[i].p2] += glm::vec4(2.0f * deltaP, 0.0f);
+			if (W[springs[i].p1] == 0) {
+				X[springs[i].p2] += 2.0f * deltaP;
 			}
-			else if (springs[i].p2 == 0 || springs[i].p2 == numX) {
-				X[springs[i].p1] -= glm::vec4(2.0f * deltaP, 0.0f);
+			else if (W[springs[i].p2] == 0) {
+				X[springs[i].p1] -= 2.0f * deltaP;
 			}
 			else {
-				X[springs[i].p1] -= glm::vec4(deltaP, 0.0f);
-				X[springs[i].p2] += glm::vec4(deltaP, 0.0f);
+				X[springs[i].p1] -= deltaP;
+				X[springs[i].p2] += deltaP;
 			}
 		}
 	}
 }
 void EllipsoidCollision() {
 	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*X[i]);
+		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(X.get(i), 1.0f));
 		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
 		float distance = glm::length(delta0);
 		if (distance < 1.0f) {
@@ -956,7 +916,7 @@ void EllipsoidCollision() {
 
 			// Transform the delta back to original space
 			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
-			X[i] +=  glm::vec4(delta, 0); ; 
+			X[i] +=  delta;
 			X_last[i] = X[i];
 		} 
 	}
