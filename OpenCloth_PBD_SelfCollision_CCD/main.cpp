@@ -57,7 +57,7 @@ DAMAGE.
 //   Bridson et al. 2002)
 //3: cloth on a rotating sphere: a square cloth drapes over a sphere, which then
 //   starts to spin and drags the cloth into spiral folds by friction
-//4: falling ribbon: a long ribbon drops from high up and piles up in coils 
+//4: falling ribbon: a long ribbon drops from high up and piles up in coils
 //c: toggle self-collision (compare how the cloth passes through itself)
 //d: debug view of the broad phase: hash grid cells, particle boxes, candidate pairs
 //w: toggle wireframe
@@ -91,7 +91,7 @@ const int width = 1024, height = 1024;
 
 //==== SIMULATION STATE BEGIN ====
 int scene = 1;				//1: hanging cloth, 2: ribbon around a cylinder, 3: rotating sphere,
-							//4: falling ribbon, 5: twisting ribbon
+							//4: falling ribbon
 int numX = 30, numY = 30;	//number of quads in each direction (set per scene)
 size_t total_points = 0;
 float spacing = 0;			//rest distance between neighbouring particles
@@ -147,10 +147,7 @@ const float SPHERE_GROUND_MU = 0.8f;		//and between cloth and ground in this sce
 											//on the ground holds on and the cloth on the sphere twists into folds
 float sphere_angle = 0;						//how far it has turned (rad), for drawing
 
- 
-
 float scene_time = 0;						//simulated time since the scene started (s)
-float ribbon_length = 0, ribbon_width = 0;
 
 //Fabric weight. Real fabric is specified in gsm (grams per square metre): about
 //100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
@@ -232,7 +229,7 @@ void SetCamera(int s) {
 	rY = 0; tx = 0;	//(scene 2 turns the camera)
 	if(s == 2)      { rX = 10; rY = 50; ty = -1.6f; tz = -4.5f; }	//ribbon around the cylinder, from the side
 	else if(s == 3) { rX = 25; ty = -0.6f; tz = -5.5f; }	//cloth on the sphere
-	else if(s == 4) { rX = 0; ty = -1.0f; tz = -7.0f; }	//the long ribbon starts 12 m up 
+	else if(s == 4) { rX = 0; ty = -1.0f; tz = -7.0f; }	//the falling ribbon, near the ground
 	else            { rX = 15; ty = 0.0f; tz = -23.0f; }
 }
 const int GRID_SIZE=10;
@@ -315,7 +312,7 @@ void InitScene(int s) {
 	} else if(scene == 3) {	//cloth on the sphere: 3.2 x 3.2 m, so a wide border lies on the ground
 		numX = 40; numY = 40;
 		sizeX = 3.2f; sizeY = 3.2f;
-	} else {			//falling ribbon: a long narrow strip, 0.3 m wide and 10 m long
+	} else {			//falling ribbon: a long narrow strip, 0.4 m wide and 50 m long
 		numX = 2; numY = 500;
 		sizeX = 0.4f; sizeY = 50.05f;
 	}
@@ -338,8 +335,6 @@ void InitScene(int s) {
 	cylinder_angle = 0;
 	cylinder_center = glm::vec3(0.0f, CYLINDER_START_HEIGHT, 0.0f);
 	cylinder_velocity = 0;
-	ribbon_width = sizeX;
-	ribbon_length = sizeY;
 
 	//fill in flat positions; the rest lengths of the constraints are taken from
 	//these, and some scenes are bent into their starting shape afterwards
@@ -353,8 +348,8 @@ void InitScene(int s) {
 			else if(scene == 2)	//a vertical strip, wrapped around the cylinder below
 				X[count++] = glm::vec3(0.0f, 3.0f - fy*sizeY, (fx*2-1)*sizeX/2);
 			else if(scene == 3)	//horizontal, just above the sphere
-				X[count++] = glm::vec3((fx*2-1)*sizeX/2, 1.25f, (fy*2-1)*sizeY/2); 
-			else				//in front of the ellipsoid, hanging from 12 m down to 2 m
+				X[count++] = glm::vec3((fx*2-1)*sizeX/2, 1.25f, (fy*2-1)*sizeY/2);
+			else				//falling ribbon: hanging from 52 m down to 2 m
 				X[count++] = glm::vec3( (fx*2-1)*sizeX/2, 2.0f + sizeY - fy*sizeY, 1.8f);
 		}
 	}
@@ -367,7 +362,7 @@ void InitScene(int s) {
 	if(scene == 1) {
 		W[0] = 0.0;
 		W[numX] = 0.0;
-	} else if(scene == 2 || scene == 5) {	//the two end rows: held still (2) or driven by DrivenEndPosition() (5)
+	} else if(scene == 2) {	//the two upper end rows of the ribbon are held still
 		for(int i=0;i<=numX;i++) {
 			W[getIndex(i,0)] = 0.0;
 			W[getIndex(i,numY)] = 0.0;
@@ -428,9 +423,6 @@ void InitScene(int s) {
 				}
 			} else if(scene == 3) {	//a slight unevenness, so the folds do not form symmetrically
 				x.y += 0.005f*sin(11.0f*fx + 7.0f*fy);
-			} else if(scene == 5) {	//a tiny unevenness, so it does not stay perfectly symmetric
-				if(j > 0 && j < numY)
-					x.y += 0.002f*sin(13.0f*fy + 3.0f*fx);
 			} else {
 				x.x += 0.2f*sin(9.0f*fy);
 				x.z += 0.2f*cos(9.0f*fy);
@@ -486,12 +478,11 @@ void ReleaseCorners() {
 void ComputeForces( ) {
 	for(size_t i=0;i<total_points;i++) {
 		F[i] = glm::vec3(0);
-		if(W[i]>0 && scene != 5)	//the twisting ribbon floats
+		if(W[i]>0)
 			F[i] += gravity;	//F is used as an acceleration here
 	}
 }
 
- 
 void IntegrateExplicitWithDamping(float deltaTime) {
 	size_t i=0;
 	//global_dampening is per 1/60 s; spread it over the substeps
@@ -559,7 +550,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 		if(len > max_move)
 			d *= max_move / len;
 		tmp_X[selected_index] = X[selected_index] + d;
-	} 
+	}
 }
 
 void Integrate(float deltaTime) {
@@ -1354,7 +1345,7 @@ void StepPhysics(float dt ) {
 			cylinder_center.y += cylinder_velocity * h;
 		}
 		UpdateInternalConstraints(h);
-		if(scene == 1 || scene == 4)
+		if(scene == 1)
 			EllipsoidCollision();
 		else if(scene == 2)
 			CylinderCollision(h);
@@ -1488,7 +1479,7 @@ void OnKey(unsigned char key, int, int) {
 			InitScene(4);
 			SetCamera(4);
 			printf("Scene 4: falling ribbon\n");
-			break; 
+			break;
 		case 'r': case 'R':
 			ReleaseCorners();
 			printf("Corners released\n");
@@ -1692,7 +1683,7 @@ void OnRender() {
 		if(scene == 2)
 			snprintf(info + len, sizeof(info) - len, " | cylinder: %.1f turns", cylinder_angle / (2.0f * 3.14159265f));
 		else if(scene == 3)
-			snprintf(info + len, sizeof(info) - len, " | sphere: %.1f rad/s", SphereSpin(scene_time)); 
+			snprintf(info + len, sizeof(info) - len, " | sphere: %.1f rad/s", SphereSpin(scene_time));
 	}
 	glutSetWindowTitle(info);
 
@@ -1725,7 +1716,7 @@ void OnRender() {
 	//draw the collider of the scene
 	glColor3f(0,1,0);
 	glPushMatrix();
-	if(scene == 1  ) {
+	if(scene == 1) {
 		glMultMatrixf(glm::value_ptr(ellipsoid));
 		glutWireSphere(fRadius, iSlices, iStacks);
 	} else if(scene == 2) {
