@@ -32,7 +32,7 @@ command -v node >/dev/null 2>&1 && web=yes
 
 if [ "$mode" = "--staged" ]; then
 	changed=$(git diff --cached --name-only)
-	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|common/|dep/|standalone_demos/|CMakeLists\.txt)'; then
+	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|demos/|common/|dep/|standalone_demos/|CMakeLists\.txt)'; then
 		say "no code changed, nothing to check"
 		exit 0
 	fi

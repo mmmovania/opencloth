@@ -318,12 +318,13 @@ endif()
 # Dear ImGui, ImPlot and GLFW are in dep/; a GLFW 3.3 or later installed on the
 # system is used instead when CMake finds one.
 option(OPENCLOTH_APP "Build the showcase app" ON)
-if(OPENCLOTH_APP)
+option(OPENCLOTH_DEMOS "Build the small demos in demos/" ON)
+if(OPENCLOTH_APP OR OPENCLOTH_DEMOS)
 	if(NOT OPENCLOTH_FORCE_DOWNLOAD)
 		find_package(glfw3 3.3 QUIET CONFIG)
 	endif()
 	if(TARGET glfw)
-		message(STATUS "OpenCloth: using the system's GLFW for the app")
+		message(STATUS "OpenCloth: using the system's GLFW for the app and the demos")
 	else()
 		set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 		set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -332,7 +333,9 @@ if(OPENCLOTH_APP)
 		set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)	# X11 on Linux, like freeglut
 		add_subdirectory(${dep}/glfw ${CMAKE_BINARY_DIR}/_deps/glfw EXCLUDE_FROM_ALL)
 	endif()
+endif()
 
+if(OPENCLOTH_APP)
 	set(imgui ${dep}/imgui)
 	set(implot ${dep}/implot)
 	add_library(opencloth_imgui STATIC
@@ -359,4 +362,23 @@ if(OPENCLOTH_APP)
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${opencloth_dlls} $<TARGET_FILE_DIR:OpenCloth_App>
 			VERBATIM)
 	endif()
+endif()
+
+# demos/: one small program per method on opencloth_core, a GLFW window and
+# nothing else (no ImGui), to read and learn from
+if(OPENCLOTH_DEMOS)
+	foreach(demo explicit_euler verlet implicit_euler pbd)
+		set(target OpenCloth_Demo_${demo})
+		add_executable(${target} ${CMAKE_SOURCE_DIR}/demos/${demo}/main.cpp ${CMAKE_SOURCE_DIR}/demos/common/viewer.h)
+		target_link_libraries(${target} PRIVATE opencloth_core glfw ${GLEW_TARGET} OpenGL::GL)
+		if(APPLE)
+			target_compile_definitions(${target} PRIVATE GL_SILENCE_DEPRECATION)
+		endif()
+		set_target_properties(${target} PROPERTIES FOLDER demos)
+		if(opencloth_dlls)
+			add_custom_command(TARGET ${target} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different ${opencloth_dlls} $<TARGET_FILE_DIR:${target}>
+				VERBATIM)
+		endif()
+	endforeach()
 endif()

@@ -1,0 +1,318 @@
+// Last modified: 15 December 2026
+// demos/common/viewer.h: the little that every program in demos/ needs to
+// show a cloth, so that each main.cpp is only about its method: a GLFW
+// window with OpenGL 3.3, an orbit camera, line drawing, the demos' scene
+// (the ground and the ellipsoid) and dragging a particle with the mouse.
+//
+//   Viewer viewer;
+//   if (!viewer.Open("OpenCloth: my method")) return 1;
+//   while (viewer.NextFrame()) {          // false when the window closes
+//       ... step the simulation by viewer.FrameSeconds() ...
+//       viewer.Draw(cloth, ellipsoid);
+//   }
+//
+// Mouse: left drag on the cloth pulls a particle (Drag()), left drag
+// elsewhere turns the camera, right drag moves it, the wheel zooms. Esc quits.
+// Command line: --frames N quits after N frames of exactly 1/60 s, and
+// --screenshot file.ppm saves the last one (for running without a person).
+#pragma once
+
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+
+#include "opencloth/cloth.h"
+#include "opencloth/colliders.h"
+#include "opencloth/interaction.h"
+#include "opencloth/vec3.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+// The scene of the 0.1 demos: a 4 m cloth of 20 x 20 quads at y = 5, held at
+// its two corners on the z = 0 side, above the ellipsoid
+inline opencloth::Cloth DemoCloth() {
+	opencloth::Cloth cloth = opencloth::MakeGrid(opencloth::GridDesc());
+	cloth.Pin(0);
+	cloth.Pin(20);
+	return cloth;
+}
+
+// the demos' ellipsoid: a unit sphere moved to (0, 2, 0), turned 45 degrees
+// about x and flattened to half its depth. radius a little over 1 keeps the
+// cloth off it, so that its triangles do not cut into it between the particles.
+inline opencloth::Ellipsoid DemoEllipsoid(float radius = 1.05f) {
+	const float c = std::cos(3.14159265f / 4), s = std::sin(3.14159265f / 4);
+	const float t[16] = { 1, 0, 0, 0, 0, c, s, 0, 0, -s * 0.5f, c * 0.5f, 0, 0, 2, 0, 1 };
+	const float i[16] = { 1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1 };
+	opencloth::Ellipsoid e;
+	for (int k = 0; k < 16; k++) { e.transform.m[k] = t[k]; e.inverse.m[k] = i[k]; }
+	e.radius = radius;
+	return e;
+}
+
+// the particle the mouse drags (index -1: none), and where the mouse is
+struct Drag {
+	int index = -1;
+	opencloth::Vec3 target;
+};
+
+class Viewer {
+public:
+	bool Open(const char* title, int argc = 0, char** argv = nullptr) {
+		for (int i = 1; i + 1 < argc; i++) {
+			if (!std::strcmp(argv[i], "--frames")) max_frames_ = std::atoi(argv[++i]);
+			else if (!std::strcmp(argv[i], "--screenshot")) screenshot_ = argv[++i];
+		}
+		if (!glfwInit())
+			return false;
+		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+		glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);	// macOS
+		glfwWindowHint(GLFW_SAMPLES, 4);
+		window_ = glfwCreateWindow(1024, 768, title, nullptr, nullptr);
+		if (!window_) {
+			std::fprintf(stderr, "Could not open an OpenGL 3.3 window.\n");
+			return false;
+		}
+		glfwMakeContextCurrent(window_);
+		glfwSwapInterval(1);
+		glfwSetWindowUserPointer(window_, this);
+		glfwSetScrollCallback(window_, [](GLFWwindow* w, double, double dy) {
+			static_cast<Viewer*>(glfwGetWindowUserPointer(w))->distance_ *= std::pow(0.9f, float(dy));
+		});
+		glewExperimental = GL_TRUE;
+		if (glewInit() != GLEW_OK)
+			return false;
+		glGetError();
+		return CreateShader();
+	}
+
+	~Viewer() {
+		if (window_) {
+			glDeleteProgram(program_);
+			glDeleteBuffers(1, &vbo_);
+			glDeleteVertexArrays(1, &vao_);
+			glfwDestroyWindow(window_);
+		}
+		glfwTerminate();
+	}
+
+	// shows the last frame, reads the mouse; false when it is time to quit
+	bool NextFrame() {
+		if (frame_ > 0) {
+			if (max_frames_ && frame_ >= max_frames_) {
+				if (!screenshot_.empty()) SaveScreenshot();
+				return false;
+			}
+			glfwSwapBuffers(window_);
+		}
+		frame_++;
+		glfwPollEvents();
+		if (glfwWindowShouldClose(window_) || glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+			return false;
+		const double now = glfwGetTime();
+		frame_seconds_ = max_frames_ ? 1.0 / 60.0 : now - last_time_;
+		last_time_ = now;
+		double x, y;
+		glfwGetCursorPos(window_, &x, &y);
+		mouse_dx_ = float(x - mouse_x_); mouse_dy_ = float(y - mouse_y_);
+		mouse_x_ = x; mouse_y_ = y;
+		if (!dragging_ && glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS && turning_) {
+			yaw_ -= 0.3f * mouse_dx_;
+			pitch_ = std::fmax(-89.0f, std::fmin(89.0f, pitch_ + 0.3f * mouse_dy_));
+		}
+		if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+			const float k = distance_ * 0.0015f;
+			target_ = target_ - (k * mouse_dx_) * right_ + (k * mouse_dy_) * up_;
+		}
+		return true;
+	}
+
+	// the time the last frame took (s)
+	double FrameSeconds() const { return frame_seconds_; }
+
+	// Dragging a particle: on a left press over the cloth the particle under
+	// the mouse is picked; while the button is held, its target follows the
+	// mouse at the same distance from the camera. A press elsewhere turns the
+	// camera instead.
+	const Drag& UpdateDrag(const opencloth::ParticleData& p, float pick_radius) {
+		const bool down = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+		opencloth::Vec3 origin, dir;
+		Ray(origin, dir);
+		if (down && !was_down_) {
+			float depth = 0;
+			drag_.index = opencloth::PickParticleOnRay(p, origin, dir, pick_radius, &depth);
+			dragging_ = drag_.index != -1;
+			turning_ = !dragging_;
+			drag_depth_ = depth;
+		}
+		if (!down) {
+			drag_.index = -1;
+			dragging_ = turning_ = false;
+		}
+		if (dragging_)
+			drag_.target = origin + drag_depth_ * dir;
+		was_down_ = down;
+		return drag_;
+	}
+
+	// the ground, the ellipsoid (as a wire frame) and the cloth's edges
+	void Draw(const opencloth::Cloth& cloth, const opencloth::Ellipsoid& ellipsoid) {
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		glViewport(0, 0, w, h);
+		glClearColor(0.18f, 0.2f, 0.24f, 1);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		glEnable(GL_DEPTH_TEST);
+		SetCamera(float(w) / float(h > 0 ? h : 1));
+
+		lines_.clear();
+		for (int i = -10; i <= 10; i++) {		// 1 m squares
+			Line(opencloth::Vec3(float(i), 0, -10), opencloth::Vec3(float(i), 0, 10));
+			Line(opencloth::Vec3(-10, 0, float(i)), opencloth::Vec3(10, 0, float(i)));
+		}
+		DrawLines(0.45f, 0.45f, 0.45f);
+
+		// the ellipsoid itself (radius 1), as rings of latitude and longitude
+		const float pi = 3.14159265f;
+		for (int a = 0; a < 12; a++)
+			for (int b = 0; b < 24; b++) {
+				const float t0 = pi * a / 12, t1 = pi * (a + 1) / 12, p0 = 2 * pi * b / 24, p1 = 2 * pi * (b + 1) / 24;
+				const opencloth::Vec3 q(std::sin(t0) * std::cos(p0), std::cos(t0), std::sin(t0) * std::sin(p0));
+				Line(ellipsoid.transform.Transform(q, 1), ellipsoid.transform.Transform(
+					opencloth::Vec3(std::sin(t1) * std::cos(p0), std::cos(t1), std::sin(t1) * std::sin(p0)), 1));
+				Line(ellipsoid.transform.Transform(q, 1), ellipsoid.transform.Transform(
+					opencloth::Vec3(std::sin(t0) * std::cos(p1), std::cos(t0), std::sin(t0) * std::sin(p1)), 1));
+			}
+		DrawLines(0.55f, 0.55f, 0.62f);
+
+		const opencloth::ParticleData& p = cloth.particles;
+		for (std::size_t e = 0; e < cloth.num_edges(); e++) {
+			const std::uint32_t a = cloth.edges[2 * e], b = cloth.edges[2 * e + 1];
+			Line(opencloth::Vec3(p.x[a], p.y[a], p.z[a]), opencloth::Vec3(p.x[b], p.y[b], p.z[b]));
+		}
+		DrawLines(0.9f, 0.5f, 0.3f);
+
+		if (drag_.index != -1) {		// the mouse spring
+			const int i = drag_.index;
+			Line(opencloth::Vec3(p.x[i], p.y[i], p.z[i]), drag_.target);
+			DrawLines(0, 1, 1);
+		}
+	}
+
+private:
+	GLFWwindow* window_ = nullptr;
+	GLuint program_ = 0, vao_ = 0, vbo_ = 0;
+	GLint mvp_ = -1, color_ = -1;
+	std::vector<float> lines_;
+	int frame_ = 0, max_frames_ = 0;
+	std::string screenshot_;
+	double last_time_ = 0, frame_seconds_ = 1.0 / 60.0, mouse_x_ = 0, mouse_y_ = 0;
+	float mouse_dx_ = 0, mouse_dy_ = 0;
+	bool was_down_ = false, dragging_ = false, turning_ = false;
+	Drag drag_;
+	float drag_depth_ = 0;
+
+	// the camera orbits target_ at distance_
+	opencloth::Vec3 target_ = opencloth::Vec3(0, 2.2f, 0.8f);
+	float yaw_ = 55, pitch_ = 18, distance_ = 10, fov_ = 45;
+	opencloth::Vec3 eye_, forward_, right_, up_;
+	float aspect_ = 1;
+
+	void Line(const opencloth::Vec3& a, const opencloth::Vec3& b) {
+		lines_.insert(lines_.end(), { a.x, a.y, a.z, b.x, b.y, b.z });
+	}
+
+	void DrawLines(float r, float g, float b) {
+		glUseProgram(program_);
+		glUniform3f(color_, r, g, b);
+		glBindVertexArray(vao_);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+		glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(lines_.size() * sizeof(float)), lines_.data(), GL_STREAM_DRAW);
+		glDrawArrays(GL_LINES, 0, GLsizei(lines_.size() / 3));
+		lines_.clear();
+	}
+
+	// the camera's frame, and the matrix projection * view for the shader
+	void SetCamera(float aspect) {
+		using opencloth::Vec3;
+		aspect_ = aspect;
+		const float yaw = yaw_ * 3.14159265f / 180, pitch = pitch_ * 3.14159265f / 180;
+		eye_ = target_ + distance_ * Vec3(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch));
+		forward_ = opencloth::Normalize(target_ - eye_);
+		right_ = opencloth::Normalize(opencloth::Cross(forward_, Vec3(0, 1, 0)));
+		up_ = opencloth::Cross(right_, forward_);
+		// the view matrix (as gluLookAt) and the projection (as gluPerspective),
+		// both column major, and their product
+		const Vec3 &r = right_, &u = up_, &b = forward_;
+		const float view[16] = { r.x, u.x, -b.x, 0, r.y, u.y, -b.y, 0, r.z, u.z, -b.z, 0,
+		                         -opencloth::Dot(r, eye_), -opencloth::Dot(u, eye_), opencloth::Dot(b, eye_), 1 };
+		const float f = 1.0f / std::tan(fov_ * 3.14159265f / 360), n = 0.1f, fa = 1000.0f;
+		float proj[16] = { 0 };
+		proj[0] = f / aspect; proj[5] = f;
+		proj[10] = -(fa + n) / (fa - n); proj[11] = -1; proj[14] = -2 * fa * n / (fa - n);
+		float m[16];
+		for (int c = 0; c < 4; c++)
+			for (int row = 0; row < 4; row++) {
+				m[4 * c + row] = 0;
+				for (int k = 0; k < 4; k++) m[4 * c + row] += proj[4 * k + row] * view[4 * c + k];
+			}
+		glUseProgram(program_);
+		glUniformMatrix4fv(mvp_, 1, GL_FALSE, m);
+	}
+
+	// the ray from the eye through the mouse
+	void Ray(opencloth::Vec3& origin, opencloth::Vec3& dir) const {
+		int w, h;
+		glfwGetWindowSize(window_, &w, &h);
+		const float x = float(2 * mouse_x_ / w - 1), y = float(1 - 2 * mouse_y_ / h);
+		const float t = std::tan(fov_ * 3.14159265f / 360);
+		origin = eye_;
+		dir = opencloth::Normalize(forward_ + (x * t * aspect_) * right_ + (y * t) * up_);
+	}
+
+	bool CreateShader() {
+		const char* vs = "#version 330 core\nlayout(location = 0) in vec3 p;\nuniform mat4 mvp;\n"
+		                 "void main() { gl_Position = mvp * vec4(p, 1.0); }\n";
+		const char* fs = "#version 330 core\nuniform vec3 color;\nout vec4 frag;\n"
+		                 "void main() { frag = vec4(color, 1.0); }\n";
+		GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
+		glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
+		glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
+		program_ = glCreateProgram();
+		glAttachShader(program_, v); glAttachShader(program_, f);
+		glLinkProgram(program_);
+		glDeleteShader(v); glDeleteShader(f);
+		GLint ok = 0;
+		glGetProgramiv(program_, GL_LINK_STATUS, &ok);
+		if (!ok) { std::fprintf(stderr, "The shaders did not compile.\n"); return false; }
+		mvp_ = glGetUniformLocation(program_, "mvp");
+		color_ = glGetUniformLocation(program_, "color");
+		glGenVertexArrays(1, &vao_);
+		glGenBuffers(1, &vbo_);
+		glBindVertexArray(vao_);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+		return true;
+	}
+
+	void SaveScreenshot() {
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		std::vector<unsigned char> rgb(std::size_t(w) * std::size_t(h) * 3);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+		if (FILE* f = std::fopen(screenshot_.c_str(), "wb")) {
+			std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+			for (int y = h - 1; y >= 0; y--)
+				std::fwrite(&rgb[std::size_t(y) * std::size_t(w) * 3], 1, std::size_t(w) * 3, f);
+			std::fclose(f);
+		}
+	}
+};

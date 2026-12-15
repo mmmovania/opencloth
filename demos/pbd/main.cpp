@@ -1,0 +1,66 @@
+// Last modified: 15 December 2026
+// demos/pbd: position based dynamics (Mueller et al. 2007), on
+// opencloth_core. The cloth hangs from two corners and falls onto an
+// ellipsoid; drag it with the left mouse button.
+//
+// PBD has no springs and no forces but gravity. A step predicts the new
+// positions from the velocities, moves them until the constraints hold
+// (each edge at its rest length, each bending triple at its rest shape),
+// and takes the velocities from how far the particles moved:
+//     v = (x_predicted - x) / h
+// It is unconditionally stable; stiffness depends on the iteration count.
+#include "../common/viewer.h"
+
+#include "opencloth/pbd.h"
+#include "opencloth/stepping.h"
+
+using namespace opencloth;
+
+int main(int argc, char** argv) {
+	Viewer viewer;
+	if (!viewer.Open("OpenCloth demo: position based dynamics", argc, argv))
+		return 1;
+
+	Cloth cloth = DemoCloth();
+	const Ellipsoid ellipsoid = DemoEllipsoid();
+	const Ground ground;
+	ParticleData& p = cloth.particles;
+
+	// distance constraints on the edges (stiffness 1), bending constraints on
+	// the bending triples (0.5), solved 10 times a step, as in the 0.1 demo
+	PbdSolver solver;
+	solver.iterations = 10;
+	solver.Init(cloth, 1.0f, 0.5f);
+	Vec3Array& q = solver.predicted;
+
+	// the mouse closes half the distance to the particle in a step
+	const float k_mouse = IterationStiffness(0.5f, solver.iterations);
+	FixedTimeStep stepper(1.0f / 60.0f, 5);
+
+	while (viewer.NextFrame()) {
+		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
+		PbdMouse mouse;
+		if (drag.index != -1 && p.inv_mass[drag.index] > 0) {
+			mouse.index = drag.index;
+			mouse.target = drag.target;
+			mouse.k_prime = k_mouse;
+		}
+
+		stepper.AddTime(viewer.FrameSeconds());
+		while (stepper.TakeStep()) {
+			const float h = stepper.step;
+			// gravity and damping on the velocities, then q = x + h v
+			solver.Predict(p, h);
+			// the edges, the bending triples, the mouse and the ground, on q
+			solver.Project(p, mouse, ground);
+			// the ellipsoid pushes q out. The velocity comes from q in
+			// Finish(), so a particle pushed out slides along the surface.
+			CollideEllipsoid(ellipsoid, q.x.data(), q.y.data(), q.z.data(), q.size(), [](std::size_t) {});
+			// v = (q - x) / h, x = q
+			solver.Finish(p, h);
+		}
+
+		viewer.Draw(cloth, ellipsoid);
+	}
+	return 0;
+}

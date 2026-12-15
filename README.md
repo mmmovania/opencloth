@@ -36,13 +36,14 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 - **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
 - **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, Verlet, implicit Euler and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
 - **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html).
+- **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
 - **GPU versions.** Verlet integration in GLSL, CUDA and OpenCL, and a WebGL port that runs in the browser.
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
 
 ## Methods
 
-| Method | Standalone demo (`standalone_demos/`) | In the core and the app |
+| Method | Standalone demo (`standalone_demos/`) | In the core, `demos/` and the app |
 |---|---|---|
 | Explicit Euler, midpoint, RK4 | `OpenCloth_ExplicitEuler`, with wind: `_Wind`, textured and lit: `_TextureMapped_Lit` | ✓ |
 | Semi-implicit (symplectic) Euler | `OpenCloth_SemiImplicit` | |
@@ -99,6 +100,7 @@ brew install cmake freeglut glew
 | Option | Default | |
 |---|---|---|
 | `OPENCLOTH_APP` | `ON` | Build the OpenCloth app |
+| `OPENCLOTH_DEMOS` | `ON` | Build the demos in `demos/` |
 | `OPENCLOTH_BUILD_TESTS` | `ON` | Build the core's tests (`ctest --test-dir build`) |
 | `OPENCLOTH_CUDA` | `ON` | Build the CUDA demo when CUDA and OpenCL are found |
 | `OPENCLOTH_DOWNLOAD_DEPS` | `ON` | Download libraries that are not found |
@@ -161,13 +163,14 @@ CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
 LimitStrain(p, springs, h);
 ```
 
-It builds on its own (`cmake -S core -B build-core`) and is documented in [core/README.md](core/README.md). The app's methods show how to put the pieces together: see [app/README.md](app/README.md).
+It builds on its own (`cmake -S core -B build-core`) and is documented in [core/README.md](core/README.md). The demos in [demos/](demos/README.md) show how to put the pieces together, one short file per method; the app's methods do the same with every parameter on a slider (see [app/README.md](app/README.md)).
 
 ## Repository layout
 
 ```
 core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
 app/                the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
+demos/              one short program per core method (GLFW, OpenGL 3.3)
 standalone_demos/   one program per method, and the WebGL demos and app
 common/             helpers shared by the demos
 opencloth/          Visual Studio solution and shared property sheet
@@ -178,6 +181,8 @@ dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui
 ## Controls
 
 **OpenCloth app:** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right or middle drag moves it, and the wheel zooms. Space pauses, S steps when paused, R resets. Everything else is in its panels.
+
+**Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
 <details>
 <summary><b>Standalone demos</b></summary>
@@ -200,6 +205,7 @@ dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui
 ## What's new in 0.2
 
 - **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots, and the same app in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)).
+- **Demos on the core:** `demos/` has explicit Euler, Verlet, implicit Euler and PBD as short programs on the core, a GLFW window and no UI.
 - **The core library:** the cloth data and the explicit Euler, Verlet, implicit Euler and PBD solvers, tested against the 0.1 demos; every demo keeps its cloth in it.
 - **New layout:** the 0.1 demos moved, unchanged, to `standalone_demos/`.
 - **CMake** for Windows, Linux and macOS.

@@ -1,0 +1,75 @@
+// Last modified: 15 December 2026
+// demos/explicit_euler: a mass-spring cloth stepped with explicit (forward)
+// Euler, on opencloth_core. The cloth hangs from two corners and falls onto
+// an ellipsoid; drag it with the left mouse button.
+//
+// Explicit Euler uses the forces at the start of a step for the whole step:
+//     x += h v,  v += h f/m
+// It is the simplest integrator and the least stable: stiff springs need
+// small steps, so each 1/60 s step is split into 48 substeps here.
+#include "../common/viewer.h"
+
+#include "opencloth/mass_spring.h"
+#include "opencloth/stepping.h"
+
+using namespace opencloth;
+
+int main(int argc, char** argv) {
+	Viewer viewer;
+	if (!viewer.Open("OpenCloth demo: explicit Euler", argc, argv))
+		return 1;
+
+	// the scene: the cloth, the ellipsoid, the ground at y = 0
+	Cloth cloth = DemoCloth();
+	const Ellipsoid ellipsoid = DemoEllipsoid();
+	const Ground ground;
+	ParticleData& p = cloth.particles;
+
+	// the springs along the edges and the bending triples, with the
+	// stiffness and damping of the 0.1 demo (ks 500/500/600, kd -1)
+	const std::vector<Spring> springs = MakeSprings(cloth, SpringStiffness());
+	ForceParams params;
+	params.damping = -1.25f;		// air drag (1/s)
+	Vec3Array f;
+	f.resize(p.size());
+
+	const int substeps = 48;
+	const float friction = 0.2f;	// along the ellipsoid
+	FixedTimeStep stepper(1.0f / 60.0f, 5);
+
+	while (viewer.NextFrame()) {
+		// the mouse: a spring from the particle under it to the mouse
+		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
+		MouseDrag mouse;
+		if (drag.index != -1 && p.inv_mass[drag.index] > 0) {
+			mouse.index = drag.index;
+			mouse.target = drag.target;
+		}
+
+		stepper.AddTime(viewer.FrameSeconds());
+		while (stepper.TakeStep()) {
+			const float h = stepper.step / substeps;
+			for (int s = 0; s < substeps; s++) {
+				// f = gravity + air drag + springs + mouse
+				ComputeForces(p, springs, params, mouse, f);
+				// x += h v, v += h f/m
+				IntegrateExplicitEuler(p, f, h);
+				// out of the ground and the ellipsoid. A particle pushed out
+				// of the ellipsoid loses the part of its velocity into it and
+				// slides along it with a little friction.
+				CollideGround(ground, p.x.data(), p.y.data(), p.z.data(), nullptr, nullptr, nullptr,
+				              p.size(), [](std::size_t) {});
+				CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(), [&](std::size_t i) {
+					const Vec3 x(p.x[i], p.y[i], p.z[i]);
+					const Vec3 v = ContactVelocity(Vec3(p.vx[i], p.vy[i], p.vz[i]), ellipsoid.Normal(x), friction);
+					p.set_velocity(i, v.x, v.y, v.z);
+				});
+				// no spring stretched by more than 10 % (Provot 1995)
+				LimitStrain(p, springs, h, 1.1f);
+			}
+		}
+
+		viewer.Draw(cloth, ellipsoid);
+	}
+	return 0;
+}
