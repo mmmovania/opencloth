@@ -48,18 +48,28 @@
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <!-- The CUDA toolkit's Visual Studio integration ("CUDA X.Y.props/.targets").
-       Its version is taken from CUDA_PATH, which the CUDA installer sets (for
-       example ...\NVIDIA GPU Computing Toolkit\CUDA\v12.4 gives 12.4); set
-       CudaVersion yourself to use another one (msbuild /p:CudaVersion=12.4).
-       Without the integration the project still loads, and building it stops
-       with a message saying what is missing. -->
+  <!-- The CUDA toolkit's Visual Studio integration ("CUDA X.Y.props/.targets"),
+       found in this order:
+         1. the version in CudaVersion, if you set it (msbuild /p:CudaVersion=12.8)
+         2. the version of the toolkit in CUDA_PATH, which the CUDA installer sets
+            (...\CUDA\v12.1 gives 12.1), if Visual Studio has its integration
+         3. the newest version whose integration Visual Studio has
+         4. the CUDA_PATH version's integration straight from the toolkit
+            (extras\visual_studio_integration\MSBuildExtensions)
+       The integrations Visual Studio has are in $(VCTargetsPath)BuildCustomizations.
+       Without any of them the project still loads, and building it stops with a
+       message saying what is missing. -->
   <PropertyGroup Label="CUDA">
+    <CudaCustomizationDir>$(VCTargetsPath)\BuildCustomizations</CudaCustomizationDir>
     <CudaPathTrimmed Condition="'$(CUDA_PATH)'!=''">$(CUDA_PATH.TrimEnd('\'))</CudaPathTrimmed>
-    <CudaVersion Condition="'$(CudaVersion)'=='' and '$(CudaPathTrimmed)'!=''">$([System.IO.Path]::GetFileName('$(CudaPathTrimmed)').TrimStart('v'))</CudaVersion>
-    <CudaVersion Condition="'$(CudaVersion)'==''">11.8</CudaVersion>
-    <CudaBuildCustomization>$(VCTargetsPath)\BuildCustomizations\CUDA $(CudaVersion)</CudaBuildCustomization>
-    <CudaIntegrationFound Condition="exists('$(CudaBuildCustomization).props') and exists('$(CudaBuildCustomization).targets')">true</CudaIntegrationFound>
+    <CudaPathVersion Condition="'$(CudaPathTrimmed)'!=''">$([System.IO.Path]::GetFileName('$(CudaPathTrimmed)').TrimStart('v'))</CudaPathVersion>
+    <CudaVersion Condition="'$(CudaVersion)'=='' and '$(CudaPathVersion)'!='' and exists('$(CudaCustomizationDir)\CUDA $(CudaPathVersion).props')">$(CudaPathVersion)</CudaVersion>
+    <CudaInstalledProps Condition="'$(CudaVersion)'=='' and exists('$(CudaCustomizationDir)')">$([System.IO.Directory]::GetFiles('$(CudaCustomizationDir)', 'CUDA *.props'))</CudaInstalledProps>
+    <CudaVersion Condition="'$(CudaVersion)'=='' and '$(CudaInstalledProps)'!=''">$([System.Text.RegularExpressions.Regex]::Replace('$(CudaInstalledProps)', '^.*CUDA ([0-9.]+)\.props$', '$1'))</CudaVersion>
+    <CudaVersion Condition="'$(CudaVersion)'==''">$(CudaPathVersion)</CudaVersion>
+    <CudaBuildCustomization>$(CudaCustomizationDir)\CUDA $(CudaVersion)</CudaBuildCustomization>
+    <CudaBuildCustomization Condition="!exists('$(CudaBuildCustomization).props') and '$(CudaPathTrimmed)'!=''">$(CudaPathTrimmed)\extras\visual_studio_integration\MSBuildExtensions\CUDA $(CudaVersion)</CudaBuildCustomization>
+    <CudaIntegrationFound Condition="'$(CudaVersion)'!='' and exists('$(CudaBuildCustomization).props') and exists('$(CudaBuildCustomization).targets')">true</CudaIntegrationFound>
   </PropertyGroup>
   <ImportGroup Label="ExtensionSettings">
     <Import Project="$(CudaBuildCustomization).props" Condition="'$(CudaIntegrationFound)'=='true'" />
@@ -202,6 +212,6 @@
     <Import Project="$(CudaBuildCustomization).targets" Condition="'$(CudaIntegrationFound)'=='true'" />
   </ImportGroup>
   <Target Name="OpenClothCheckCuda" BeforeTargets="PrepareForBuild" Condition="'$(CudaIntegrationFound)'!='true'">
-    <Error Text="CUDA $(CudaVersion) for Visual Studio was not found ($(CudaBuildCustomization).props). Install the CUDA toolkit with its Visual Studio integration for this Visual Studio version, or set CudaVersion to an installed version (the files are in $(VCTargetsPath)\BuildCustomizations). The other demos are not affected; CMake can build this one too." />
+    <Error Text="No CUDA integration for Visual Studio was found (looked for CUDA $(CudaVersion) in $(CudaCustomizationDir) and in the toolkit at $(CUDA_PATH)\extras\visual_studio_integration\MSBuildExtensions). Install the CUDA toolkit with its Visual Studio integration, or set CudaVersion to an installed version. The other demos are not affected; CMake can build this one too." />
   </Target>
 </Project>
