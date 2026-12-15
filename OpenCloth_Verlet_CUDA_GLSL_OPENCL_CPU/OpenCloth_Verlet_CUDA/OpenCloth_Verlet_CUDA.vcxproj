@@ -48,8 +48,21 @@
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <!-- The CUDA toolkit's Visual Studio integration ("CUDA X.Y.props/.targets").
+       Its version is taken from CUDA_PATH, which the CUDA installer sets (for
+       example ...\NVIDIA GPU Computing Toolkit\CUDA\v12.4 gives 12.4); set
+       CudaVersion yourself to use another one (msbuild /p:CudaVersion=12.4).
+       Without the integration the project still loads, and building it stops
+       with a message saying what is missing. -->
+  <PropertyGroup Label="CUDA">
+    <CudaPathTrimmed Condition="'$(CUDA_PATH)'!=''">$(CUDA_PATH.TrimEnd('\'))</CudaPathTrimmed>
+    <CudaVersion Condition="'$(CudaVersion)'=='' and '$(CudaPathTrimmed)'!=''">$([System.IO.Path]::GetFileName('$(CudaPathTrimmed)').TrimStart('v'))</CudaVersion>
+    <CudaVersion Condition="'$(CudaVersion)'==''">11.8</CudaVersion>
+    <CudaBuildCustomization>$(VCTargetsPath)\BuildCustomizations\CUDA $(CudaVersion)</CudaBuildCustomization>
+    <CudaIntegrationFound Condition="exists('$(CudaBuildCustomization).props') and exists('$(CudaBuildCustomization).targets')">true</CudaIntegrationFound>
+  </PropertyGroup>
   <ImportGroup Label="ExtensionSettings">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 11.8.props" />
+    <Import Project="$(CudaBuildCustomization).props" Condition="'$(CudaIntegrationFound)'=='true'" />
   </ImportGroup>
   <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
@@ -186,6 +199,9 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 11.8.targets" />
+    <Import Project="$(CudaBuildCustomization).targets" Condition="'$(CudaIntegrationFound)'=='true'" />
   </ImportGroup>
+  <Target Name="OpenClothCheckCuda" BeforeTargets="PrepareForBuild" Condition="'$(CudaIntegrationFound)'!='true'">
+    <Error Text="CUDA $(CudaVersion) for Visual Studio was not found ($(CudaBuildCustomization).props). Install the CUDA toolkit with its Visual Studio integration for this Visual Studio version, or set CudaVersion to an installed version (the files are in $(VCTargetsPath)\BuildCustomizations). The other demos are not affected; CMake can build this one too." />
+  </Target>
 </Project>
