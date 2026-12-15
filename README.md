@@ -106,6 +106,18 @@ brew install cmake freeglut glew
 
 More in the wiki's [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running).
 
+### Running the tests
+
+The tests run without a window: the core's data structures, every solver against the 0.1 demos, and every method checked for NaNs, bounded energy and settling. They need only CMake and a C++ compiler (on Windows, use a *Developer Command Prompt for VS*):
+
+```sh
+cmake -S core -B build-core
+cmake --build build-core --config Release
+ctest --test-dir build-core -C Release --output-on-failure
+```
+
+`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. The web app's methods have the same test, run with Node.js: `node standalone_demos/OpenCloth_WebGL/app/test_stability.mjs`. `sh tools/check.sh` (Git Bash on Windows) runs all of them in one go; see [Contributing](#contributing) to have git run it before every commit.
+
 ## Using the core library
 
 `opencloth_core` (`core/`) has no OpenGL and no dependency beyond the C++14 standard library. One explicit Euler substep of the cloth falling onto an ellipsoid:
