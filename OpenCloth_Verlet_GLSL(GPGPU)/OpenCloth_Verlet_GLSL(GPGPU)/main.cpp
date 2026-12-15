@@ -942,10 +942,49 @@ void StepPhysics(float dt ) {
 	}
 }
 
+//The CPU mode keeps the cloth in X / X_last, the GPU mode in the textures of
+//fboID[readID] (current and previous positions), with a copy of the current
+//ones in vboID for drawing. Switching modes carries the cloth over, so the new
+//mode continues from where the old one stopped.
+
+//GPU -> CPU: the GPU's current and previous positions into X / X_last
+void ReadGPUState() {
+	vector<glm::vec4> packed(texture_size_x * texture_size_y);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
+	glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, &packed[0].x);
+	for (size_t k = 0; k < total_points; k++)
+		X.set(k, glm::vec3(packed[k].x, packed[k].y, packed[k].z));
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
+	glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, &packed[0].x);
+	for (size_t k = 0; k < total_points; k++)
+		X_last.set(k, glm::vec3(packed[k].x, packed[k].y, packed[k].z));
+	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+//CPU -> GPU: X / X_last into the textures the next GPU pass reads, and X into
+//the VBO, in case the next frame takes no step
+void WriteGPUState() {
+	const vector<glm::vec4> x = PackPositions(X), x_last = PackPositions(X_last);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID]);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture_size_x, texture_size_y, GL_RGBA, GL_FLOAT, &x[0].x);
+	glBindTexture(GL_TEXTURE_2D, attachID[2 * readID + 1]);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture_size_x, texture_size_y, GL_RGBA, GL_FLOAT, &x_last[0].x);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindBuffer(GL_ARRAY_BUFFER, vboID);
+	glBufferSubData(GL_ARRAY_BUFFER, 0, total_points * sizeof(glm::vec4), &x[0].x);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 void OnKey(unsigned char key, int , int) {
 	switch(key) {
 		case ' ':
+			//carry the cloth over, so the other mode continues from where this one stopped
+			if (current_mode == GPU)
+				ReadGPUState();
+			else
+				WriteGPUState();
 			current_mode = (current_mode==CPU)?GPU:CPU;
+			printf("Current mode: %s\n", current_mode == CPU ? "CPU" : "GPU");
 		break;
 	}
 	glutPostRedisplay();
