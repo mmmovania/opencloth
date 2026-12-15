@@ -58,7 +58,7 @@ bool bShowForces=false, bShowJacobians=false;
 
 float timeStep =  1/60.0f;
 float currentTime = 0;
-double accumulator = timeStep;
+opencloth::FixedTimeStep stepper(timeStep, 5);	//fixed steps of timeStep, at most 5 after a slow frame
 int selected_index = -1;
 
 //Mouse spring: dragging a free particle pulls it towards the mouse with a damped
@@ -71,17 +71,15 @@ int mouse_index = -1;					//particle pulled by the mouse spring, -1: none
 glm::vec3 mouse_position;				//mouse end of the spring
 float mouse_depth = 0;					//window depth of the picked point; the mouse end moves in that plane
 
+const opencloth::Ground ground;	//the ground plane y = 0
+
 //force of the mouse spring on a particle at x with velocity v
 glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
-	glm::vec3 d = x - mouse_position;
-	float len = glm::length(d);
-	if (len < 1e-6f)
-		return glm::vec3(0);
-	glm::vec3 dir = d / len;
-	float stretch = len;
-	if (stretch > MAX_MOUSE_FORCE / MOUSE_KS)
-		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
-	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
+	opencloth::MouseSpring spring;
+	spring.ks = MOUSE_KS;
+	spring.kd = MOUSE_KD;
+	spring.max_force = MAX_MOUSE_FORCE;
+	return opencloth::ToGlm(spring.Force(opencloth::ToCore(x), opencloth::ToCore(v), opencloth::ToCore(mouse_position)));
 }
 
 int what=0;//0-displacements, 1-stresses, 2-strains
@@ -182,18 +180,17 @@ void OnMouseDown(int button, int s, int x, int y)
 		double objX=0, objY=0, objZ=0;
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ);
-		int i=0;
-		for(i=0;i<total_points;i++) {
-			if( glm::distance(X.get(i),pt)<0.1) {
-				selected_index = i;
-				if (!isFixed[i]) {	//free particle: pull it with the mouse spring
-					mouse_index = (int)i;
-					mouse_position = X[i];
-					mouse_depth = winZ;
-				}
-				printf("Intersected at %d\n",i);
-				break;
+		//the particle nearest to the point under the mouse, within 0.1
+		int picked = opencloth::PickParticle(particles, opencloth::ToCore(pt), 0.1f);
+		if (picked != -1) {
+			int i = picked;
+			selected_index = i;
+			if (!isFixed[i]) {	//free particle: pull it with the mouse spring
+				mouse_index = (int)i;
+				mouse_position = X[i];
+				mouse_depth = winZ;
 			}
+			printf("Intersected at %d\n",i);
 		}
 	}
 
@@ -617,9 +614,7 @@ void OnRender() {
 	// compute and print the elapsed time in millisec
 	frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
-	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
-		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
+	stepper.AddTime(frameTimeQP / 1000.0);	//frameTimeQP is in milliseconds
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -766,9 +761,7 @@ void IntegrateLeapFrog(float dt) {
 
 			X[i] += dt*V[i]+(acc0[i]*half_dt2);
 
-			if(X[i].y <0) {
-				X[i].y = 0;
-			}
+			opencloth::Collide(ground, X[i]);
 		}
 	}
 	//Calculate the new acceleration
@@ -795,11 +788,8 @@ void OnIdle() {
 	*/
 
 	//Fixed time stepping + rendering at different fps
-	while ( accumulator >= timeStep )
-	{
-		StepPhysics(timeStep );
-		accumulator -= timeStep;
-	}
+	while (stepper.TakeStep())
+		StepPhysics(stepper.step);
 
 	glutPostRedisplay();
 }
