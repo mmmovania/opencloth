@@ -92,6 +92,10 @@ cmake --build build --config Release
 
 The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`build/bin/Release` with Visual Studio). Run them from that folder. CMake uses local copies of the libraries when it finds them: the prebuilt freeglut and GLEW in `dep` on Windows, the system packages on Linux (`sudo apt install build-essential cmake freeglut3-dev libglew-dev`) or Homebrew on macOS (`brew install cmake freeglut glew`, untested), and the GLM in `dep/glm`. Any library it does not find is downloaded from GitHub with git (git must be installed) and built as a static library: freeglut 3.6.0, GLEW 2.2.0 and GLM 0.9.5.4. Building freeglut on Linux needs the X11 development headers (`libx11-dev libxext-dev`). `-DOPENCLOTH_DOWNLOAD_DEPS=OFF` turns the downloads off, `-DOPENCLOTH_FORCE_DOWNLOAD=ON` downloads all three even when local copies exist. The CUDA demo is built only when the CUDA toolkit and OpenCL are found. See the [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running) wiki page for details.
 
+## Core library
+
+`core/` holds `opencloth_core`, the cloth data shared by the demos with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator. CMake builds it with the demos, and `ctest --test-dir build` runs its test. It also builds on its own with `cmake -S core -B build-core`. The demos do not use it yet. See [core/README.md](core/README.md).
+
 # Controls
 
 * **Left mouse drag:** rotate the camera

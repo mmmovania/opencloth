@@ -21,6 +21,9 @@
 #   -DOPENCLOTH_FORCE_DOWNLOAD=ON     download all three, ignore local copies
 #
 # CUDA demo: built only when the CUDA toolkit and OpenCL are found.
+#
+# core/ (opencloth_core): the cloth data with no OpenGL; ctest --test-dir build
+# runs its tests. -DOPENCLOTH_BUILD_TESTS=OFF leaves them out.
 
 cmake_minimum_required(VERSION 3.18)
 project(OpenCloth LANGUAGES C CXX)	# C for freeglut and GLEW when they are downloaded
@@ -35,6 +38,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 option(OPENCLOTH_CUDA "Build the CUDA/OpenCL/GLSL Verlet demo when CUDA and OpenCL are found" ON)
 option(OPENCLOTH_DOWNLOAD_DEPS "Download freeglut, GLEW and GLM when no local copy is found" ON)
 option(OPENCLOTH_FORCE_DOWNLOAD "Download freeglut, GLEW and GLM even when a local copy exists" OFF)
+
+# ---------------------------------------------------------------- core
+# opencloth_core: cloth data with no OpenGL (core/README.md); test with ctest
+option(OPENCLOTH_BUILD_TESTS "Build the core's tests (run them with ctest)" ON)
+if(OPENCLOTH_BUILD_TESTS)
+	enable_testing()
+endif()
+add_subdirectory(core)
 
 # ---------------------------------------------------------------- dependencies
 find_package(OpenGL REQUIRED)
