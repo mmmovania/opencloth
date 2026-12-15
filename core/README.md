@@ -4,7 +4,8 @@
 beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
 arrays can be handed straight to a GPU buffer.
 
-The mass-spring demos keep their particles in it; the other demos follow. Each demo builds its
+The mass-spring and position based dynamics (PBD) demos keep their particles in it; the other
+demos follow. Each demo builds its
 cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
 did.
 

@@ -75,6 +75,7 @@ DAMAGE.
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp> //for matrices
 #include <glm/gtc/type_ptr.hpp>
+#include "cloth_glm.h"	//the cloth data of core/, seen as glm vectors
 
 #pragma comment(lib, "glew32.lib")
 
@@ -107,29 +108,10 @@ float ground_friction = 0.5f;	//fraction of the sideways motion removed on groun
 //100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
 //more for canvas or denim.
 const float FABRIC_GSM = 200.0f;
-vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
-
-//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
-//four corners. An interior particle so carries the mass of one quad, an edge
-//particle half of that and a corner particle a quarter, and together they weigh
-//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
-void ComputeMasses() {
-	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
-	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
-	M.assign(total_points, 0.0f);
-	for (int j = 0; j < numY; j++) {
-		for (int i = 0; i < numX; i++) {
-			int i0 = j * (numX + 1) + i;		//the quad's four corners
-			int i1 = i0 + 1;
-			int i2 = i0 + (numX + 1);
-			int i3 = i2 + 1;
-			M[i0] += 0.25f * quad_mass;
-			M[i1] += 0.25f * quad_mass;
-			M[i2] += 0.25f * quad_mass;
-			M[i3] += 0.25f * quad_mass;
-		}
-	}
-}
+//The masses are lumped (opencloth::MakeGrid): every quad of the grid gives a
+//quarter of its mass to each of its four corners. An interior particle so carries
+//the mass of one quad, an edge particle half of that and a corner particle a
+//quarter, and together they weigh exactly as much as the whole cloth.
 
 struct DistanceConstraint {	int p1, p2;	float rest_length, k; float k_prime; };
 struct BendingConstraint {	int p1, p2, p3;	float rest_length,  w,  k; float k_prime;};	//Kelager's triangle bending
@@ -138,12 +120,17 @@ vector<DistanceConstraint> d_constraints;
 vector<BendingConstraint> b_constraints;
 
 //particle system
-vector<glm::vec3> X;		//position
-vector<glm::vec3> tmp_X;	//predicted position
-vector<glm::vec3> V;		//velocity
-vector<glm::vec3> F;
-vector<float> W;			//inverse particle mass
-vector<glm::vec3> Ri;		//Ri = Xi-Xcm
+//the cloth from core/: positions, velocities and masses as a structure of
+//arrays, edges, triangles, bending pairs and pinned particles
+opencloth::Cloth cloth;
+opencloth::Vec3Array tmp_X_data, F_data, Ri_data;
+opencloth::Vec3Span X;		//position
+opencloth::Vec3Span tmp_X;	//predicted position
+opencloth::Vec3Span V;		//velocity
+opencloth::Vec3Span F;
+opencloth::Vec3Span Ri;		//Ri = Xi-Xcm
+vector<float>& M = cloth.particles.mass;		//mass of each particle (kg), from FABRIC_GSM
+vector<float>& W = cloth.particles.inv_mass;	//inverse particle mass
 
 //self-collision
 bool bSelfCollision = true;
@@ -172,7 +159,6 @@ DistanceConstraint mouse_constraint;
 glm::vec3 mouse_position;
 
 
-vector<GLushort> indices;
 vector<glm::vec3> N;		//vertex normals for shading
 
 int oldX=0, oldY=0;
@@ -209,7 +195,7 @@ inline int getIndex(int i, int j) {
 	return j*(numX+1) + i;
 }
 
-void AddDistanceConstraint(int a, int b, float k) {
+void AddDistanceConstraint(int a, int b, float rest_length, float k) {
 	DistanceConstraint c;
 	c.p1=a;
 	c.p2=b;
@@ -217,7 +203,7 @@ void AddDistanceConstraint(int a, int b, float k) {
 	c.k_prime = 1.0f-pow((1.0f-c.k), 1.0f/solver_iterations);
 	if(c.k_prime>1.0)
 		c.k_prime = 1.0;
-	c.rest_length = glm::length(X[c.p1]-X[c.p2]);
+	c.rest_length = rest_length;
 	d_constraints.push_back(c);
 }
 
@@ -247,58 +233,37 @@ void UpdateBendingWeights() {
 
 //(re)creates the cloth: positions, masses, constraints and the ellipsoid
 void InitCloth() {
-	int u = numX+1;
-	int v = numY+1;
-
-	X.resize(total_points);
-	tmp_X.resize(total_points);
-	V.assign(total_points, glm::vec3(0));
-	F.resize(total_points);
-	ComputeMasses();
-	Ri.resize(total_points);
+	//the cloth: a fullsize x fullsize sheet of numX x numY quads, horizontal at
+	//height fullsize+1 above the ellipsoid, held at its two corners on the z = 0
+	//side
+	opencloth::GridDesc grid;
+	grid.nx = numX; grid.ny = numY;
+	grid.size_u = fullsize; grid.size_v = fullsize;
+	grid.origin[0] = -halfsize; grid.origin[1] = fullsize + 1; grid.origin[2] = 0;	//u along x, v along z
+	grid.gsm = FABRIC_GSM;
+	cloth = opencloth::MakeGrid(grid);
+	cloth.Pin(0);
+	cloth.Pin(numX);
+	tmp_X_data.resize(total_points);
+	F_data.resize(total_points);
+	Ri_data.resize(total_points);
+	X = opencloth::Positions(cloth.particles);
+	V = opencloth::Velocities(cloth.particles);
+	tmp_X = opencloth::View(tmp_X_data);
+	F = opencloth::View(F_data);
+	Ri = opencloth::View(Ri_data);
+	opencloth::Copy(tmp_X, X);
 	d_constraints.clear();
 	b_constraints.clear();
 
-	//fill in positions: a vertical sheet hanging above the ellipsoid, held at its
-	//two top corners. The small ripple in z makes it buckle into folds instead of
-	//staying perfectly flat when it lands.
-	size_t count = 0;
-	for(int j=0;j<=numY;j++) {
-		for(int i=0;i<=numX;i++) {
-			float fx = float(i)/(u-1), fy = float(j)/(v-1);
-			//X[count++] = glm::vec3( (fx*2-1)* halfsize, 3.0f + fullsize - fy*fullsize, 0.03f*sin(7.0f*fx + 5.0f*fy));
-			X[count++] = glm::vec3(((float(i) / (u - 1)) * 2 - 1) * halfsize, fullsize + 1, ((float(j) / (v - 1)) * fullsize));
-		}
-	}
-	tmp_X = X;
+	//distance constraints along the cloth's edges: structural and shear
+	for (size_t e = 0; e < cloth.num_edges(); e++)
+		AddDistanceConstraint(cloth.edges[2*e], cloth.edges[2*e+1], cloth.edge_rest[e], kStretch);
 
-	//inverse masses, 2 fixed points
-	W.resize(total_points);
-	for(size_t i=0;i<total_points;i++)
-		W[i] = 1.0f/M[i];
-	W[0] = 0.0;
-	W[numX] = 0.0;
-
-	//distance constraints: horizontal, vertical and shear
-	for (int l1 = 0; l1 < v; l1++)
-		for (int l2 = 0; l2 < (u - 1); l2++)
-			AddDistanceConstraint((l1 * u) + l2,(l1 * u) + l2 + 1, kStretch);
-	for (int l1 = 0; l1 < u; l1++)
-		for (int l2 = 0; l2 < (v - 1); l2++)
-			AddDistanceConstraint((l2 * u) + l1,((l2 + 1) * u) + l1, kStretch);
-	for (int l1 = 0; l1 < (v - 1); l1++)
-		for (int l2 = 0; l2 < (u - 1); l2++) {
-			AddDistanceConstraint((l1 * u) + l2,((l1 + 1) * u) + l2 + 1, kStretch);
-			AddDistanceConstraint(((l1 + 1) * u) + l2,(l1 * u) + l2 + 1, kStretch);
-		}
-
-	//bending constraints along both grid directions
-	for(int i=0;i<=numX;i++)
-		for(int j=0;j<numY-1 ;j++)
-			AddBendingConstraint(getIndex(i,j), getIndex(i,(j+2)), getIndex(i,j+1), kBend);
-	for(int i=0;i<numX-1;i++)
-		for(int j=0;j<=numY;j++)
-			AddBendingConstraint(getIndex(i,j), getIndex(i+2,j), getIndex(i+1,j), kBend);
+	//bending constraints: particles two apart along a column or a row, with the
+	//particle between them
+	for(size_t b=0;b<cloth.num_bending();b++)
+		AddBendingConstraint(cloth.bending[3*b], cloth.bending[3*b+1], cloth.bending[3*b+2], kBend);
 
 	//self-collision: a particle crossing a quad passes its centre at 0.707 grid
 	//spacings from the corners. A thickness of one spacing leaves a clear margin
@@ -320,8 +285,8 @@ void InitCloth() {
 
 //let the cloth fall: give the two pinned corners a normal mass
 void ReleaseCorners() {
-	W[0] = 1.0f/M[0];
-	W[numX] = 1.0f/M[numX];
+	cloth.Unpin(0);
+	cloth.Unpin(numX);
 	UpdateBendingWeights();
 }
 
@@ -359,7 +324,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 
 	for(i=0;i<total_points;i++) {
 		Ri[i] = (X[i] - Xcm);
-		L += glm::cross(Ri[i],M[i]*V[i]);
+		L += glm::cross(Ri.get(i),M[i]*V[i]);
 		glm::mat3 tmp = glm::mat3(0,-Ri[i].z,  Ri[i].y,
 							 Ri[i].z,       0,-Ri[i].x,
 							 -Ri[i].y,Ri[i].x,        0);
@@ -369,7 +334,7 @@ void IntegrateExplicitWithDamping(float deltaTime) {
 
 	//damp the velocities towards a rigid body motion
 	for(i=0;i<total_points;i++) {
-		glm::vec3 delVi = Vcm + glm::cross(w,Ri[i])-V[i];
+		glm::vec3 delVi = Vcm + glm::cross(w,Ri.get(i))-V[i];
 		V[i] += kDamp*delVi;
 	}
 
@@ -545,7 +510,7 @@ void GroundCollision() {
 
 void EllipsoidCollision() {
 	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(tmp_X[i],1));
+		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(tmp_X.get(i),1));
 		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
 		float distance = glm::length(delta0);
 		if (distance < 1.0f) {
@@ -625,7 +590,7 @@ void OnMouseDown(int button, int s, int x, int y)
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ);
 		for(size_t i=0;i<total_points;i++) {
-			if( glm::distance(X[i],pt)<0.1) {
+			if( glm::distance(X.get(i),pt)<0.1) {
 				selected_index = (int)i;
 
 				//every particle, the pinned corners too, follows drag_target
@@ -737,14 +702,14 @@ void DrawGrid()
 //averaged vertex normals, for shading the cloth
 void ComputeNormals() {
 	N.assign(total_points, glm::vec3(0));
-	for(size_t i=0;i<indices.size();i+=3) {
-		glm::vec3 p1 = X[indices[i]];
-		glm::vec3 p2 = X[indices[i+1]];
-		glm::vec3 p3 = X[indices[i+2]];
+	for(size_t i=0;i<cloth.triangles.size();i+=3) {
+		glm::vec3 p1 = X[cloth.triangles[i]];
+		glm::vec3 p2 = X[cloth.triangles[i+1]];
+		glm::vec3 p3 = X[cloth.triangles[i+2]];
 		glm::vec3 n = glm::cross(p2-p1, p3-p1);	//area weighted
-		N[indices[i]] += n;
-		N[indices[i+1]] += n;
-		N[indices[i+2]] += n;
+		N[cloth.triangles[i]] += n;
+		N[cloth.triangles[i+1]] += n;
+		N[cloth.triangles[i+2]] += n;
 	}
 	for(size_t i=0;i<total_points;i++) {
 		float len = glm::length(N[i]);
@@ -776,25 +741,6 @@ void InitGL() {
 	glEnable(GL_DEPTH_TEST);
 
 	InitCloth();
-
-	//fill in indices
-	indices.resize( numX*numY*2*3);
-	GLushort* id=&indices[0];
-	for (int i = 0; i < numY; i++) {
-		for (int j = 0; j < numX; j++) {
-			int i0 = i * (numX+1) + j;
-			int i1 = i0 + 1;
-			int i2 = i0 + (numX+1);
-			int i3 = i2 + 1;
-			if ((j+i)%2) {
-				*id++ = i0; *id++ = i2; *id++ = i1;
-				*id++ = i1; *id++ = i2; *id++ = i3;
-			} else {
-				*id++ = i0; *id++ = i2; *id++ = i3;
-				*id++ = i0; *id++ = i3; *id++ = i1;
-			}
-		}
-	}
 
 	//lighting: two-sided with a different colour on each side, so the folds and
 	//the layers lying on top of each other are easy to tell apart
@@ -895,10 +841,10 @@ void OnRender() {
 		ComputeNormals();
 	}
 	glBegin(GL_TRIANGLES);
-	for(i=0;i<indices.size();i++) {
-		glm::vec3 p = X[indices[i]];
+	for(i=0;i<cloth.triangles.size();i++) {
+		glm::vec3 p = X[cloth.triangles[i]];
 		if(!bWireframe) {
-			glm::vec3 n = N[indices[i]];
+			glm::vec3 n = N[cloth.triangles[i]];
 			glNormal3f(n.x, n.y, n.z);
 		}
 		glVertex3f(p.x,p.y,p.z);
@@ -921,7 +867,7 @@ void OnRender() {
 	if (mouse_constraint.p1 != -1) {
 		glBegin(GL_LINES);
 		glColor3f(0, 1, 1);
-			glVertex3fv(&X[mouse_constraint.p1].x);
+			glVertex3f(X.x[mouse_constraint.p1], X.y[mouse_constraint.p1], X.z[mouse_constraint.p1]);
 			glVertex3f(mouse_position.x, mouse_position.y, mouse_position.z);
 		glEnd();
 	}
@@ -932,13 +878,6 @@ void OnRender() {
 void OnShutdown() {
 	d_constraints.clear();
 	b_constraints.clear();
-	indices.clear();
-	X.clear();
-	F.clear();
-	V.clear();
-	W.clear();
-	tmp_X.clear();
-	Ri.clear();
 	N.clear();
 	collision_pairs.clear();
 }
