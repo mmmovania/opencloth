@@ -4,8 +4,8 @@
 beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
 arrays can be handed straight to a GPU buffer.
 
-The mass-spring, position based dynamics (PBD), FEM and GPU demos keep their particles in it; the
-CCD demo follows. The GPU demos pack the positions into RGBA floats for their textures, buffers
+All demos keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
+GPU demos. The GPU demos pack the positions into RGBA floats for their textures, buffers
 and kernels. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
 their nodes, with their own tetrahedra or neighbours. Each demo builds its
 cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
@@ -80,7 +80,10 @@ keeps the same results, including the order a PBD solver visits its constraints:
 One difference from the mass-spring demos' old loops: they added the last bend spring of every row and
 column twice, and in a different order. The core has each bending triple once, so those demos moved
 slightly when they changed to the core: a few millimetres to about 1.5 cm in the first second of the
-hanging cloth, on a 4 m cloth. Everything else is bit for bit the same.
+hanging cloth, on a 4 m cloth. The CCD demo also changed slightly: its collision edges now come from
+`UniqueTriangleEdges()`, in a different order than its own loop had, so collisions are resolved in a
+different order, and its ribbons and the sphere cloth are placed by `MakeGrid()`, which can round a
+position differently in the last bit. Everything else is bit for bit the same.
 
 ## Building and testing
 
