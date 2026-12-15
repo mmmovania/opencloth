@@ -58,7 +58,7 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | |
 |---|---|
 | `opencloth/vec3.h` | `Vec3` (`+ - * /`, `Dot`, `Length`) and `Mat4` (column major, `Transform(v, w)`), computed in the same order as GLM. |
-| `opencloth/interaction.h` | `PickParticle(particles, point, radius)`: the particle nearest to a point, within a radius, or -1. An overload takes positions stored together (`stride` 4 for a GPU buffer of x, y, z, w). |
+| `opencloth/interaction.h` | `PickParticle(particles, point, radius)`: the particle nearest to a point, within a radius, or -1. An overload takes positions stored together (`stride` 4 for a GPU buffer of x, y, z, w). `PickParticleOnRay(particles, origin, direction, radius)`: the particle nearest to the camera within a radius of the mouse ray, for applications that do not read the depth buffer. |
 | | `MouseSpring`: a damped spring of rest length 0 from a particle to the mouse, `ks`, `kd`, `max_force`, for the force-based solvers. `Force(x, v, target)`. |
 | | `ProjectToTarget(x, target, rest, k)`: the same as a PBD distance constraint whose other end does not move. |
 | | `MoveTowards(x, target, max_step)`: a kinematic drag at a limited speed. |

@@ -105,6 +105,18 @@ static void TestPick() {
 	CHECK(PickParticle(xyzw.data(), 4, n, Vec3(1.1f, 0, 2.05f), 0.5f) == (int)GridIndex(4, 1, 2));
 	CHECK(PickParticle(xyzw.data(), 4, n, Vec3(1.5f, 0, 1.5f), 0.5f) == -1);
 	CHECK(PickParticle(xyzw.data(), 4, n, Vec3(1.55f, 0, 1.0f), 1.0f) == (int)GridIndex(4, 2, 1));
+
+	// along a ray: the grid lies in y = 0, the camera looks straight down
+	float depth = 0;
+	CHECK(PickParticleOnRay(c.particles, Vec3(1.05f, 5, 2.0f), Vec3(0, -1, 0), 0.2f, &depth) == (int)GridIndex(4, 1, 2));
+	CHECK(depth == 5.0f);
+	CHECK(PickParticleOnRay(c.particles, Vec3(1.5f, 5, 1.5f), Vec3(0, -1, 0), 0.2f) == -1);	// between particles
+	CHECK(PickParticleOnRay(c.particles, Vec3(1, -5, 2), Vec3(0, -1, 0), 0.2f) == -1);		// grid behind the camera
+	// two particles on the ray: the nearer one
+	ParticleData two;
+	two.resize(2);
+	two.set_position(0, 0, 0, -3); two.set_position(1, 0, 0, -1);
+	CHECK(PickParticleOnRay(two, Vec3(0, 0, 0), Vec3(0, 0, -1), 0.1f) == 1);
 }
 
 static void TestMouse() {

@@ -27,6 +27,13 @@ int PickParticle(const ParticleData& particles, const Vec3& point, float radius)
 // and 4 for x, y, z, w as in a GPU buffer.
 int PickParticle(const float* positions, std::size_t stride, std::size_t n, const Vec3& point, float radius);
 
+// Picking along a ray from the camera through the mouse (origin, unit
+// direction): of the particles closer than 'radius' to the ray and in front
+// of the origin, the one nearest to the origin, or -1. The distance along the
+// ray to it goes to *depth if depth is not null.
+int PickParticleOnRay(const ParticleData& particles, const Vec3& origin, const Vec3& direction,
+                      float radius, float* depth = nullptr);
+
 // A spring of rest length 0 from the dragged particle to the mouse.
 //   ks          stiffness (N/m)
 //   kd          damping along the spring (N s/m, negative = damping)
