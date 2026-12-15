@@ -4,7 +4,20 @@ I made this project during my PhD study from Nanyang Technological University in
 
 # Introduction
 
-Introducing an OpenGL based cloth simulation code base. We implement all of the existing cloth simulation algorithms in as simplistic an approach as possible so that learners may know exactly what is needed to get a cloth simulation system up and running in OpenGL with a minimum of fuss. OpenCloth project has been initiated with a view that it may help beginners and researchers alike to implement the basic algorithms for cloth simulation using OpenGL API. It is not intended as another library that you can plugin into your game engine directly. Rather, you can learn from it and then implement a technique or two in you own game/physics engine. With a little bit of effort, it should be straight forward to implement the discussed algorithms on other platforms and Graphics API. Focus is on how to handle the bare minimum required to implement the techniques. Rather than wrapping code into classes, we implement the whole code in a single source file.
+Introducing an OpenGL based cloth simulation code base. We implement all of the existing cloth simulation algorithms in as simplistic an approach as possible so that learners may know exactly what is needed to get a cloth simulation system up and running in OpenGL with a minimum of fuss. OpenCloth project has been initiated with a view that it may help beginners and researchers alike to implement the basic algorithms for cloth simulation using OpenGL API. You can learn from it and then implement a technique or two in your own game/physics engine. With a little bit of effort, it should be straight forward to implement the discussed algorithms on other platforms and Graphics API. Focus is on how to handle the bare minimum required to implement the techniques.
+
+Each method has a standalone demo in `standalone_demos/`: one source file with the whole simulation, as in the first release. The code the methods share (the cloth data, the solvers, picking, collision with the ground and an ellipsoid, fixed time stepping) is also in a small library, `core/`, with no OpenGL and with tests, so that it can be reused, and new methods can be compared on the same footing.
+
+# Repository layout
+
+```
+core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests (no OpenGL)
+standalone_demos/   one program per method (the 0.1 demos), plus the WebGL demos
+common/             helpers shared by the demos (portable timer, GLM view of the core's arrays)
+opencloth/          Visual Studio solution and shared property sheet
+bin/                prebuilt 64-bit Windows executables
+dep/                freeglut, GLEW and GLM
+```
 
 # Publications using OpenCloth
 
@@ -24,7 +37,7 @@ If this project has helped you with your research or project, please let me know
 
 # Details
 
-Currently. this project contains complete implementations of (in alphabetical order)
+Currently, this project contains complete implementations of (in alphabetical order, each a demo in `standalone_demos`)
   * Co-Rotated Linear FEM
   * Explicit Euler integration
   * Explicit Euler integration with texture mapping and lighting
@@ -40,7 +53,19 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
   * WebGL port of the mass-spring cloth (semi-implicit Euler) using three.js r187 ES modules: standalone_demos/OpenCloth_WebGL/cloth.js is the simulation, app.js the scene and mouse dragging
 
-# What's new in this release
+# What's new in 0.2
+
+* **Core library** (`core/`, `opencloth_core`): the cloth data as a structure of arrays, and the explicit Euler (with midpoint and RK4), Verlet, implicit Euler and position based dynamics solvers, ported from the demos and tested to give the same results to the last bit. Also picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. Every demo now keeps its cloth in it. See [core/README.md](core/README.md).
+* **New layout:** the demos moved to `standalone_demos/`, unchanged.
+* **CMake build for Windows, Linux and macOS**, next to the Visual Studio solution, downloading any missing library.
+* **New demos:** position based dynamics with self-collision (spatial hashing), and with continuous collision detection (hanging cloth, ribbon around a turning cylinder, cloth on a rotating sphere, falling ribbon).
+* **Fabric weight in gsm:** the cloth's mass comes from its fabric weight, spread over the particles by the area each one covers.
+* **GPU Verlet demos:** strain limiting that keeps the cloth calm when a corner is moved, and switching between CPU and GPU modes keeps the cloth where it is.
+* **WebGL demos** on three.js r187.
+
+The full list, and the changes of 0.1, are in the [Release History](https://github.com/mmmovania/opencloth/wiki/Release-History).
+
+# What's new in 0.1
 
 All demos were reviewed and corrected, and they now share one consistent setup:
 
@@ -57,7 +82,7 @@ All demos were reviewed and corrected, and they now share one consistent setup:
   * Wind and WebGL demos: gravity and wind scaled correctly by mass.
 * **GPU Verlet demos (GLSL, and CUDA/OpenCL/GLSL/CPU)** share one set of constants between all backends, collide with the same ellipsoid, and support dragging points in every mode.
 * **64-bit build.** All projects build as x64 with Visual Studio 2019 or later, and the executables are written straight to `bin`.
-* 
+
 # Live WebGL Demos
 
 * <a target="_blank" href="https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL Demo 1</a>
@@ -81,7 +106,7 @@ Download or clone the repository. The 64-bit Windows executables are in the `bin
 2. Select **Release | x64** and build the solution.
 3. Every demo is written to `bin`. The build also copies the 64-bit DLLs, the `shaders` folder and `verlet_kernel.cl` there, so each exe runs straight away, from Visual Studio (F5) or by double clicking.
 
-Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs the CUDA 11.8 toolkit and an NVIDIA GPU. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
+Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The projects are in `standalone_demos`, one folder per demo. The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs a CUDA toolkit whose Visual Studio integration is installed (the project uses the newest one it finds) and an NVIDIA GPU; without CUDA the solution still loads and the other demos build. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
 
 ## CMake (Windows, Linux, macOS)
 
@@ -94,7 +119,7 @@ The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`
 
 ## Core library
 
-`core/` holds `opencloth_core`, the cloth data shared by the demos with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator, plus picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. CMake builds it with the demos, and `ctest --test-dir build` runs its tests. It also builds on its own with `cmake -S core -B build-core`. All demos keep their particles in it. See [core/README.md](core/README.md).
+`core/` holds `opencloth_core`, the code shared by the demos, with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator; the explicit Euler, Verlet, implicit Euler and position based dynamics solvers; picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. CMake builds it with the demos, and `ctest --test-dir build` runs its tests, including one that checks the solvers against the 0.1 demos. It also builds on its own with `cmake -S core -B build-core`. See [core/README.md](core/README.md).
 
 # Controls
 

@@ -1,12 +1,9 @@
-Open Cloth solution for C++ projects, except for the CUDA project.
+Open Cloth solution for the C++ projects.
 
-The C++ projects are included in this one solution, so it's easy to compile all projects at once.
+opencloth.sln holds every demo of standalone_demos\, including the CUDA demo, so all of them can be built at once. Open it in Visual Studio 2019 or later, select Release | x64 and build the solution; the executables are written to bin\.
 
-A common properties sheet has been added to the C++ projects, so changing paths to the include directories or to the library directories can be done in one spot and will apply to all projects.
+The projects share the property sheet opencloth_common.props: the paths to freeglut, GLEW and GLM in dep\, to common\ and to the core library, and the core's sources, which every demo compiles. Changing a path there applies to all projects.
 
-Open Cloth C++ projects depend on freeglut, glew, and glm, and those dependencies are located in the 'dep' folder.  The common property sheet has relative paths to the dep folder, so no changes should be needed to compile the solution.
+The CUDA demo needs a CUDA toolkit with its Visual Studio integration; without one, the solution still loads and the other demos build.
 
-Clone or download the github repository, open 'opencloth.sln' in Visual Studio, select either 'debug' or 'release' targets, and click on 'rebuild solution'.
-
-The included Visual Studio C++ projects were upgraded to VC++ 2010 Express Edition from VC++ 2008.  VC++ 2010 projects can be opened with Visual Studio 2012, 2015, 2017, or 2019.  Upon first opening, newer versions of Visual Studio will perform a one-way upgrade on the projects.  Then proceed with 'rebuild solution' as above.
-
+For Linux, macOS, or Windows without Visual Studio, use the CMake build described in the main README.
