@@ -66,15 +66,11 @@ float mouse_depth = 0;					//window depth of the picked point; the mouse end mov
 
 //force of the mouse spring on a particle at x with velocity v
 glm::vec3 MouseSpringForce(const glm::vec3& x, const glm::vec3& v) {
-	glm::vec3 d = x - mouse_position;
-	float len = glm::length(d);
-	if (len < 1e-6f)
-		return glm::vec3(0);
-	glm::vec3 dir = d / len;
-	float stretch = len;
-	if (stretch > MAX_MOUSE_FORCE / MOUSE_KS)
-		stretch = MAX_MOUSE_FORCE / MOUSE_KS;	//(not min(): windows.h defines it as a macro)
-	return (-MOUSE_KS * stretch + MOUSE_KD * glm::dot(v, dir)) * dir;
+	opencloth::MouseSpring spring;
+	spring.ks = MOUSE_KS;
+	spring.kd = MOUSE_KD;
+	spring.max_force = MAX_MOUSE_FORCE;
+	return opencloth::ToGlm(spring.Force(opencloth::ToCore(x), opencloth::ToCore(v), opencloth::ToCore(mouse_position)));
 }
 
 enum Mode {CPU, GPU};
@@ -143,7 +139,7 @@ float timeStep =  1.0f/60.0f;
 const int SUBSTEPS = 48;	//the particles of this 64x64 grid are light (0.8 g, corners 0.2 g),
 							//so Verlet needs these small steps to stay stable
 float currentTime = 0;
-double accumulator = timeStep;
+opencloth::FixedTimeStep stepper(timeStep, 5);	//fixed steps of timeStep, at most 5 after a slow frame
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -169,6 +165,8 @@ float fRadius = 1;
 // Resolve constraint in object space
 glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
+opencloth::Ellipsoid ellipsoid_collider;	//the ellipsoid for the CPU mode (InitGL)
+const opencloth::Ground ground;			//the ground plane y = 0
 
 
 GLSLShader verletShader, renderShader, strainShader;
@@ -264,40 +262,32 @@ void OnMouseDown(int button, int s, int x, int y)
 		double objX=0, objY=0, objZ=0;
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ); 
-		size_t i=0;
+		//the particle nearest to the point under the mouse, within 0.1
+		int picked = -1;
+		glm::vec3 picked_x;
 		if(current_mode == CPU) {
-			for(i=0;i<total_points;i++) {			 
-				if( glm::distance(X.get(i),pt)<0.1) {
-					selected_index = i;
-					if (W[i] > 0) {	//free particle: pull it with the mouse spring
-						mouse_index = (int)i;
-						mouse_position = glm::vec3(X[i].x, X[i].y, X[i].z);
-						mouse_depth = winZ;
-					}
-					printf("Intersected at %d\n",i);
-					break;
-				}
-			}
+			picked = opencloth::PickParticle(cloth.particles, opencloth::ToCore(pt), 0.1f);
+			if (picked != -1)
+				picked_x = X[picked];
 		} else {
 			glBindBuffer(GL_ARRAY_BUFFER, vboID);
 			glm::vec4* ptr = (glm::vec4*)glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
-			// if the pointer is valid(mapped), update VBO
 			if(ptr) {
-				for(i=0;i<total_points;i++) {
-					if( glm::distance(glm::vec3(ptr[i].x, ptr[i].y, ptr[i].z),pt)<0.1) {
-						selected_index = i;
-						if (W[i] > 0) {	//free particle: pull it with the mouse spring
-							mouse_index = (int)i;
-							mouse_position = glm::vec3(ptr[i].x, ptr[i].y, ptr[i].z);
-							mouse_depth = winZ;
-						}
-						printf("Intersected at %d\n",i);
-						break;
-					}
-				}
+				picked = opencloth::PickParticle(&ptr[0].x, 4, total_points, opencloth::ToCore(pt), 0.1f);
+				if (picked != -1)
+					picked_x = glm::vec3(ptr[picked].x, ptr[picked].y, ptr[picked].z);
 				glUnmapBuffer(GL_ARRAY_BUFFER); // unmap it after use
-			}	
+			}
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
+		}
+		if (picked != -1) {
+			selected_index = picked;
+			if (W[picked] > 0) {	//free particle: pull it with the mouse spring
+				mouse_index = picked;
+				mouse_position = picked_x;
+				mouse_depth = winZ;
+			}
+			printf("Intersected at %d\n", picked);
 		}
 	}	
 
@@ -527,6 +517,7 @@ void InitGL() {
 	ellipsoid = glm::rotate(ellipsoid, 45.0f ,glm::vec3(1,0,0));
 	ellipsoid = glm::scale(ellipsoid, glm::vec3(fRadius,fRadius,fRadius/2));
 	inverse_ellipsoid = glm::inverse(ellipsoid);
+	ellipsoid_collider = opencloth::MakeEllipsoid(ellipsoid, inverse_ellipsoid, radius);
 }
 
 void OnReshape(int nw, int nh) {
@@ -723,16 +714,12 @@ void OnRender() {
 	 // compute and print the elapsed time in millisec
     frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
-	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
-		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
+	stepper.AddTime(frameTimeQP / 1000.0);	//frameTimeQP is in milliseconds
 
 	//how many fixed time steps this frame has to take (used by both modes)
 	int numSteps = 0;
-	while (accumulator >= timeStep) {
+	while (stepper.TakeStep())
 		numSteps++;
-		accumulator -= timeStep;
-	}
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -823,9 +810,7 @@ void IntegrateVerlet(float deltaTime) {
 		  
 		X_last[i] = buffer;
 
-		if(X[i].y <0) {
-			X[i].y = 0; 
-		}
+		opencloth::Collide(ground, X[i]);
 	}
 }
 
@@ -913,19 +898,8 @@ void ApplyProvotDynamicInverse(float dt) {
 	}
 }
 void EllipsoidCollision() {
-	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(X.get(i), 1.0f));
-		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
-		float distance = glm::length(delta0);
-		if (distance < 1.0f) {
-			delta0 = (radius - distance) * delta0 / distance;
-
-			// Transform the delta back to original space
-			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
-			X[i] +=  delta;
-			X_last[i] = X[i];
-		} 
-	}
+	opencloth::CollideEllipsoid(ellipsoid_collider, X.x, X.y, X.z, total_points,
+		[](size_t i) { X_last[i] = X[i]; });
 }
 
 void OnIdle() {		
