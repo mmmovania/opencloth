@@ -312,3 +312,51 @@ if(OPENCLOTH_CUDA)
 		message(STATUS "OpenCloth: CUDA or OpenCL not found, skipping the CUDA/OpenCL/GLSL Verlet demo")
 	endif()
 endif()
+
+# ---------------------------------------------------------------- showcase app
+# app/: one window with every method (GLFW, Dear ImGui and ImPlot, OpenGL 3.3).
+# Dear ImGui, ImPlot and GLFW are in dep/; a GLFW 3.3 or later installed on the
+# system is used instead when CMake finds one.
+option(OPENCLOTH_APP "Build the showcase app" ON)
+if(OPENCLOTH_APP)
+	if(NOT OPENCLOTH_FORCE_DOWNLOAD)
+		find_package(glfw3 3.3 QUIET CONFIG)
+	endif()
+	if(TARGET glfw)
+		message(STATUS "OpenCloth: using the system's GLFW for the app")
+	else()
+		set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+		set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+		set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+		set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+		set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)	# X11 on Linux, like freeglut
+		add_subdirectory(${dep}/glfw ${CMAKE_BINARY_DIR}/_deps/glfw EXCLUDE_FROM_ALL)
+	endif()
+
+	set(imgui ${dep}/imgui)
+	set(implot ${dep}/implot)
+	add_library(opencloth_imgui STATIC
+		${imgui}/imgui.cpp ${imgui}/imgui_draw.cpp ${imgui}/imgui_tables.cpp ${imgui}/imgui_widgets.cpp
+		${imgui}/backends/imgui_impl_glfw.cpp ${imgui}/backends/imgui_impl_opengl3.cpp
+		${implot}/implot.cpp ${implot}/implot_items.cpp)
+	target_include_directories(opencloth_imgui PUBLIC ${imgui} ${imgui}/backends ${implot})
+	target_link_libraries(opencloth_imgui PUBLIC glfw OpenGL::GL)
+
+	set(app ${CMAKE_SOURCE_DIR}/app)
+	add_executable(OpenCloth_App
+		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
+		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp
+		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp)
+	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/common)
+	target_link_libraries(OpenCloth_App PRIVATE opencloth_imgui opencloth_core ${GLEW_TARGET} OpenGL::GL)
+	if(MSVC)
+		target_compile_definitions(OpenCloth_App PRIVATE _CRT_SECURE_NO_WARNINGS)
+	elseif(APPLE)
+		target_compile_definitions(OpenCloth_App PRIVATE GL_SILENCE_DEPRECATION)
+	endif()
+	if(opencloth_dlls)
+		add_custom_command(TARGET OpenCloth_App POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${opencloth_dlls} $<TARGET_FILE_DIR:OpenCloth_App>
+			VERBATIM)
+	endif()
+endif()

@@ -1,0 +1,45 @@
+// Last modified: 15 December 2026
+// app/method.h: the interface every simulation method of the OpenCloth app
+// implements. The app owns the window, the camera, the user interface frame,
+// time stepping and timing; a method owns its simulation and draws it.
+//
+//   Init()     builds the scene and the solver (also on Reset)
+//   Step(dt)   advances the simulation by one fixed step dt (s)
+//   Render()   draws the simulation with the app's renderer
+//   DrawUI()   draws the method's parameter sliders (inside the app's panel)
+//   OnMouse()  picking and dragging: the app passes the mouse ray
+#pragma once
+
+#include <glm/glm.hpp>
+
+class Renderer;
+struct Camera;
+
+// a mouse event, as a ray from the camera through the mouse position
+struct MouseEvent {
+	enum Type { Press, Move, Release };
+	Type type;
+	glm::vec3 origin;		// camera position
+	glm::vec3 direction;	// unit vector
+};
+
+class Method {
+public:
+	virtual ~Method() {}
+
+	virtual const char* Name() const = 0;
+	// one line about the method, shown under the method selector
+	virtual const char* Description() const = 0;
+
+	virtual void Init() = 0;
+	virtual void Step(float dt) = 0;
+	virtual void Render(Renderer& renderer, const Camera& camera) = 0;
+	virtual void DrawUI() = 0;
+	// returns true if the method uses the event (a particle was picked on
+	// Press); the app then sends Move and Release to it instead of moving the
+	// camera
+	virtual bool OnMouse(const MouseEvent& event) = 0;
+
+	// for the statistics line
+	virtual int NumParticles() const = 0;
+};

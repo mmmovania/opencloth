@@ -6,17 +6,18 @@ I made this project during my PhD study from Nanyang Technological University in
 
 Introducing an OpenGL based cloth simulation code base. We implement all of the existing cloth simulation algorithms in as simplistic an approach as possible so that learners may know exactly what is needed to get a cloth simulation system up and running in OpenGL with a minimum of fuss. OpenCloth project has been initiated with a view that it may help beginners and researchers alike to implement the basic algorithms for cloth simulation using OpenGL API. You can learn from it and then implement a technique or two in your own game/physics engine. With a little bit of effort, it should be straight forward to implement the discussed algorithms on other platforms and Graphics API. Focus is on how to handle the bare minimum required to implement the techniques.
 
-Each method has a standalone demo in `standalone_demos/`: one source file with the whole simulation, as in the first release. The code the methods share (the cloth data, the solvers, picking, collision with the ground and an ellipsoid, fixed time stepping) is also in a small library, `core/`, with no OpenGL and with tests, so that it can be reused, and new methods can be compared on the same footing.
+Each method has a standalone demo in `standalone_demos/`: one source file with the whole simulation, as in the first release. The code the methods share (the cloth data, the solvers, picking, collision with the ground and an ellipsoid, fixed time stepping) is also in a small library, `core/`, with no OpenGL and with tests, so that it can be reused, and new methods can be compared on the same footing. The **OpenCloth app** (`app/`) shows the core's methods in one window, with their parameters, mouse dragging and timing plots.
 
 # Repository layout
 
 ```
 core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests (no OpenGL)
+app/                the OpenCloth app: every core method in one window (GLFW, Dear ImGui, ImPlot)
 standalone_demos/   one program per method (the 0.1 demos), plus the WebGL demos
 common/             helpers shared by the demos (portable timer, GLM view of the core's arrays)
 opencloth/          Visual Studio solution and shared property sheet
 bin/                prebuilt 64-bit Windows executables
-dep/                freeglut, GLEW and GLM
+dep/                freeglut, GLEW, GLM, and GLFW, Dear ImGui and ImPlot for the app
 ```
 
 # Publications using OpenCloth
@@ -55,6 +56,7 @@ Currently, this project contains complete implementations of (in alphabetical or
 
 # What's new in 0.2
 
+* **The OpenCloth app** (`app/`): one window with the explicit Euler, Verlet, implicit Euler and PBD methods. Choose a method, change its parameters while it runs, pause, step or reset it, drag the cloth, and compare the methods' timings in ImPlot plots. Each method implements one small interface (`Init`, `Step`, `Render`, `DrawUI`, `OnMouse`). See [app/README.md](app/README.md).
 * **Core library** (`core/`, `opencloth_core`): the cloth data as a structure of arrays, and the explicit Euler (with midpoint and RK4), Verlet, implicit Euler and position based dynamics solvers, ported from the demos and tested to give the same results to the last bit. Also picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. Every demo now keeps its cloth in it. See [core/README.md](core/README.md).
 * **New layout:** the demos moved to `standalone_demos/`, unchanged.
 * **CMake build for Windows, Linux and macOS**, next to the Visual Studio solution, downloading any missing library.
@@ -96,7 +98,7 @@ TODO
 
 # Quick start
 
-Download or clone the repository. The 64-bit Windows executables are in the `bin` folder, together with the required DLLs (freeglut.dll, glew32.dll), the GLSL shaders and the OpenCL kernel. Double click any exe.
+Download or clone the repository. The 64-bit Windows executables are in the `bin` folder, together with the required DLLs (freeglut.dll, glew32.dll), the GLSL shaders and the OpenCL kernel. Double click any exe. `OpenCloth_App.exe` shows the core's methods in one window; if it is not in `bin` yet, build it as described below.
 
 # Building from source
 
@@ -106,7 +108,7 @@ Download or clone the repository. The 64-bit Windows executables are in the `bin
 2. Select **Release | x64** and build the solution.
 3. Every demo is written to `bin`. The build also copies the 64-bit DLLs, the `shaders` folder and `verlet_kernel.cl` there, so each exe runs straight away, from Visual Studio (F5) or by double clicking.
 
-Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The projects are in `standalone_demos`, one folder per demo. The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs a CUDA toolkit whose Visual Studio integration is installed (the project uses the newest one it finds) and an NVIDIA GPU; without CUDA the solution still loads and the other demos build. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
+Debug | x64 builds also go to `bin`, with a `_d` suffix, so they don't overwrite the Release builds. The projects are in `standalone_demos`, one folder per demo, and `app` (the OpenCloth app, 64-bit only). The CUDA demo (OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU) needs a CUDA toolkit whose Visual Studio integration is installed (the project uses the newest one it finds) and an NVIDIA GPU; without CUDA the solution still loads and the other demos build. The CUDA runtime is linked statically, so running it needs only the NVIDIA driver.
 
 ## CMake (Windows, Linux, macOS)
 
@@ -115,13 +117,17 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`build/bin/Release` with Visual Studio). Run them from that folder. CMake uses local copies of the libraries when it finds them: the prebuilt freeglut and GLEW in `dep` on Windows, the system packages on Linux (`sudo apt install build-essential cmake freeglut3-dev libglew-dev`) or Homebrew on macOS (`brew install cmake freeglut glew`, untested), and the GLM in `dep/glm`. Any library it does not find is downloaded from GitHub with git (git must be installed) and built as a static library: freeglut 3.6.0, GLEW 2.2.0 and GLM 0.9.5.4. Building freeglut on Linux needs the X11 development headers (`libx11-dev libxext-dev`). `-DOPENCLOTH_DOWNLOAD_DEPS=OFF` turns the downloads off, `-DOPENCLOTH_FORCE_DOWNLOAD=ON` downloads all three even when local copies exist. The CUDA demo is built only when the CUDA toolkit and OpenCL are found. See the [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running) wiki page for details.
+The demos, the app (`OpenCloth_App`), the shaders and (on Windows) the DLLs are written to `build/bin` (`build/bin/Release` with Visual Studio). Run them from that folder. CMake uses local copies of the libraries when it finds them: the prebuilt freeglut and GLEW in `dep` on Windows, the system packages on Linux (`sudo apt install build-essential cmake freeglut3-dev libglew-dev`) or Homebrew on macOS (`brew install cmake freeglut glew`, untested), and the GLM in `dep/glm`. Any library it does not find is downloaded from GitHub with git (git must be installed) and built as a static library: freeglut 3.6.0, GLEW 2.2.0 and GLM 0.9.5.4. Building freeglut on Linux needs the X11 development headers (`libx11-dev libxext-dev`). `-DOPENCLOTH_DOWNLOAD_DEPS=OFF` turns the downloads off, `-DOPENCLOTH_FORCE_DOWNLOAD=ON` downloads all three even when local copies exist. The CUDA demo is built only when the CUDA toolkit and OpenCL are found. The app needs GLFW, which CMake builds from `dep/glfw` (on Linux this needs `libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev` as well) unless GLFW 3.3 or later is installed; `-DOPENCLOTH_APP=OFF` leaves the app out. See the [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running) wiki page for details.
 
 ## Core library
 
 `core/` holds `opencloth_core`, the code shared by the demos, with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator; the explicit Euler, Verlet, implicit Euler and position based dynamics solvers; picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. CMake builds it with the demos, and `ctest --test-dir build` runs its tests, including one that checks the solvers against the 0.1 demos. It also builds on its own with `cmake -S core -B build-core`. See [core/README.md](core/README.md).
 
 # Controls
+
+**OpenCloth app:** left drag on the cloth pulls a particle, left drag elsewhere turns the camera, right or middle drag moves it, the wheel zooms; Space pauses, S steps when paused, R resets. Everything else is in its panels.
+
+**Standalone demos:**
 
 * **Left mouse drag:** rotate the camera
 * **Middle mouse drag:** zoom

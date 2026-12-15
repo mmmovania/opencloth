@@ -1,0 +1,78 @@
+# OpenCloth app
+
+One window with every method of the core: choose a method, change its parameters while it runs,
+pause, step or reset it, drag the cloth with the mouse, and compare how long the methods take.
+It uses GLFW for the window, Dear ImGui for the panels, ImPlot for the timing plots and
+OpenGL 3.3 for drawing. All three libraries are in `dep/`, so it builds offline.
+
+The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
+at two corners, falling onto an ellipsoid) and their default parameters, so each starts out as its
+standalone demo does:
+
+| Method | Solver | Defaults (from the standalone demo) |
+|---|---|---|
+| Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps, ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
+| Verlet | position Verlet, positions-only strain limiting | 24 substeps, kd -0.25, air drag -1.25 /s |
+| Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | one step per 1/60 s, kd -2, no air drag |
+| PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
+
+## Using it
+
+* **Method**: the selector at the top. Switching restarts the simulation with that method.
+* **Pause / Step / Reset**: also Space, S (when paused) and R.
+* **Scene**: the number of quads per side and the fabric weight (both restart the simulation),
+  and whether the ellipsoid is there. The scene is shared by all methods, so they can be compared.
+* **Display**: the cloth's surface, its edges and its particles.
+* **Solver**: the method's own parameters, applied while it runs.
+* **Timing**: the simulation time of every frame for the current method, and the mean time per
+  1/60 s step of every method that has run, side by side.
+* **Mouse**: left drag on the cloth pulls a particle (a mouse spring for the force-based methods,
+  a constraint for PBD; a pinned corner follows the mouse directly). Left drag elsewhere turns the
+  camera, right or middle drag moves it, the wheel zooms.
+
+The simulation advances in fixed steps of 1/60 s, independent of the frame rate, and catches up
+by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
+
+For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
+(stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame.
+
+## The code
+
+| File | |
+|---|---|
+| `method.h` | The interface every method implements: `Init`, `Step`, `Render`, `DrawUI`, `OnMouse`. |
+| `main.cpp` | The window, the method selector, pause/step/reset, fixed time stepping, timing and the plots. |
+| `camera.h` | The orbit camera, and the ray through the mouse for picking. |
+| `renderer.h/.cpp` | Lines, points and lit triangle meshes with OpenGL 3.3. |
+| `cloth_method.h/.cpp` | What the cloth methods share: the scene, drawing it, picking and dragging. |
+| `methods/` | One file per method: the solver calls of its step and its sliders. |
+
+A method's step is a few calls into the core. Explicit Euler, for example:
+
+```cpp
+for (int s = 0; s < substeps_; s++) {
+    opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
+    opencloth::IntegrateExplicitEuler(p, f_, h);
+    CollideScene(p.x.data(), p.y.data(), p.z.data(),
+                 [&](std::size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+    opencloth::LimitStrain(p, springs_, h, max_stretch_);
+}
+```
+
+### Adding a method
+
+1. Write a class in `methods/` that implements `Method`. A cloth method derives from
+   `ClothMethod`, which provides the scene, drawing and the mouse; it then only implements
+   `Name`, `Description`, `InitSolver`, `Step` and `DrawSolverUI`.
+2. Add its `Make` function to `methods/methods.h` and a line to `MakeMethods()` in `main.cpp`.
+3. Add the file to `CMakeLists.txt` and `OpenCloth_App.vcxproj`.
+
+## Building
+
+CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/OpenCloth_App`);
+`-DOPENCLOTH_APP=OFF` leaves it out. On Linux, GLFW needs the X11 development headers
+(`sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`), or an
+installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
+`OpenCloth_App` project of `opencloth\opencloth.sln` as Release | x64; it is written to `bin\`.
+
+_Last modified: 15 December 2026_
