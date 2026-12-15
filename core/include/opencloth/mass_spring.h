@@ -1,0 +1,114 @@
+// opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler, Verlet
+// and implicit Euler demos. Springs along the cloth's edges and bending triples,
+// forces from gravity, air drag, the springs and the mouse, three integrators and
+// Provot's strain limiting.
+//
+// A step of the 0.1 demos, put together from these pieces:
+//
+//   explicit Euler (48 substeps)       ComputeForces, IntegrateExplicitEuler,
+//                                      CollideGround, CollideEllipsoid (v = 0),
+//                                      LimitStrain
+//   Verlet (24 substeps)               VerletVelocities, ComputeForces,
+//                                      IntegrateVerlet, CollideGround,
+//                                      CollideEllipsoid (x_last = x),
+//                                      LimitStrainPositions
+//   implicit Euler (one step a frame)  ComputeForces, ImplicitEuler::Step,
+//                                      CollideGround, CollideEllipsoid (v = 0),
+//                                      LimitStrain
+//
+// Every operation is done in the same order as the demos' GLM code, so the
+// results are the same to the last bit.
+#pragma once
+
+#include "opencloth/cloth.h"
+#include "opencloth/interaction.h"
+#include "opencloth/vec3.h"
+
+#include <functional>
+#include <vector>
+
+namespace opencloth {
+
+struct Spring {
+	int a, b;		// particles
+	float rest;		// rest length (m)
+	float ks;		// stiffness (N/m)
+	float kd;		// damping along the spring (N s/m, negative = damping)
+};
+
+struct SpringStiffness {
+	float ks_struct = 500.0f, kd_struct = -1.0f;
+	float ks_shear = 500.0f, kd_shear = -1.0f;
+	float ks_bend = 600.0f, kd_bend = -1.0f;
+};
+
+// The demos' springs: one per edge (structural or shear), then one between
+// the two ends of every bending triple.
+std::vector<Spring> MakeSprings(const Cloth& cloth, const SpringStiffness& k);
+
+struct ForceParams {
+	Vec3 gravity = Vec3(0.0f, -9.81f, 0.0f);	// acceleration (m/s^2), on particles that can move
+	float damping = 0.0f;						// air drag per kg (1/s, negative = drag), 0 = none
+};
+
+// the mouse spring on one particle (index -1: none)
+struct MouseDrag {
+	int index = -1;
+	Vec3 target;
+	MouseSpring spring;
+};
+
+// f = gravity + air drag + springs + mouse, with the velocities v (for Verlet,
+// from VerletVelocities). Fixed particles (inverse mass 0) get no gravity and
+// no spring forces.
+void ComputeForces(const ParticleData& p, const Vec3Array& v, const std::vector<Spring>& springs,
+                   const ForceParams& params, const MouseDrag& mouse, Vec3Array& f);
+// the same with the particles' own velocities
+void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
+                   const ForceParams& params, const MouseDrag& mouse, Vec3Array& f);
+
+// ---------------------------------------------------------------- explicit
+// x += dt v_old, v += dt f/m
+void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, float dt);
+// midpoint (RK2) and classic Runge-Kutta: compute_forces() must fill f for the
+// particles' current positions and velocities. f holds the forces of the
+// current state on entry.
+void IntegrateMidpoint(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces);
+void IntegrateRK4(ParticleData& p, Vec3Array& f, float dt, const std::function<void()>& compute_forces);
+
+// ---------------------------------------------------------------- Verlet
+// Position Verlet: x_new = x + (x - x_last) + dt^2/m f, x_last = x
+void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, float dt);
+// v = (x - x_last) / dt
+void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, float dt, Vec3Array& v);
+
+// ---------------------------------------------------------------- implicit
+// Backward Euler, linearised once per step and solved for the new velocities
+// with conjugate gradients, matrix-free:
+//   (M - h D - h^2 K) v_new = M v + h f - h D v
+// K = df/dx and D = df/dv of the springs and the mouse spring. Fixed particles
+// keep v = 0. f must hold the forces of the current state (ComputeForces).
+class ImplicitEuler {
+public:
+	float tolerance = 0.001f;	// stops when |r| < tolerance |b|
+	int max_iterations = 50;
+
+	void Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
+	          const MouseDrag& mouse, float h);
+
+private:
+	std::vector<Mat3> kx_, kv_, diag_;
+	std::vector<Vec3> b_, r_, d_, q_, x_;
+	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, float h,
+	               const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
+};
+
+// ---------------------------------------------------------------- strain limit
+// Provot's strain limiting: a spring longer than max_stretch times its rest
+// length has its ends moved back together (only the free end when the other is
+// fixed), and their velocities changed by the same amount per unit time dt.
+void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, float dt, float max_stretch = 1.1f);
+// the same for Verlet: positions only (the velocity is in x - x_last)
+void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, float max_stretch = 1.1f);
+
+}	// namespace opencloth

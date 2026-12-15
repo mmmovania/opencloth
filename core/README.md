@@ -1,12 +1,12 @@
 # OpenCloth core
 
-`opencloth_core` holds the cloth data that the demos share, and what they do with it besides
-the solver: picking and dragging particles, the ground and ellipsoid colliders, and fixed time
-stepping. It has no OpenGL and no dependency
-beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
-arrays can be handed straight to a GPU buffer.
+`opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
+Verlet, implicit Euler and position based dynamics demos, and what the demos do around them:
+picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
+has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
+including headless machines, and its arrays can be handed straight to a GPU buffer.
 
-All demos keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
+All demos in `standalone_demos/` keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
 GPU demos. The GPU demos pack the positions into RGBA floats for their textures, buffers
 and kernels. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
 their nodes, with their own tetrahedra or neighbours. Each demo builds its
@@ -86,6 +86,64 @@ where the demos took the first one they found. That matters only when several pa
 range, which happens in the two GPU demos with their finer cloth; everywhere else the demos run
 bit for bit as before.
 
+## Solvers
+
+Four integrators, ported from the 0.1 demos with every operation in the same order, so they give
+the same results to the last bit (`tests/test_solvers.cpp` checks this against positions recorded
+from the demos).
+
+`#include "opencloth/mass_spring.h"`: the mass-spring cloth.
+
+| | |
+|---|---|
+| `Spring`, `MakeSprings(cloth, SpringStiffness)` | One spring per edge (structural or shear stiffness), then one between the ends of each bending triple, as the demos build them. |
+| `ComputeForces()` | Gravity on the particles that can move, air drag (`ForceParams::damping`, per kg), damped springs and the mouse spring (`MouseDrag`). Takes the particles' velocities, or an array of them for Verlet. |
+| `IntegrateExplicitEuler()`, `IntegrateMidpoint()`, `IntegrateRK4()` | Explicit Euler, and the midpoint and Runge-Kutta options of the explicit Euler demo, which recompute the forces through a callback. |
+| `IntegrateVerlet()`, `VerletVelocities()` | Position Verlet with the previous positions in `x_last`, and the velocities (x - x_last)/dt for the damping terms. |
+| `ImplicitEuler` | Backward Euler (Baraff and Witkin), linearised once per step and solved for the new velocities with conjugate gradients, matrix-free, with the mouse spring implicit too. |
+| `LimitStrain()`, `LimitStrainPositions()` | Provot's strain limiting with the velocity correction, and the positions-only version for Verlet. |
+
+`#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
+constraint on every edge and a triangle bending constraint on every bending triple. A step is
+`Predict()` (velocity and centre-of-mass damping, predicted positions), `Project()` (the
+constraints, the mouse and the ground, `iterations` times), the caller's collisions on
+`predicted`, and `Finish()` (new velocities and positions).
+
+A step of each 0.1 demo put together from these pieces:
+
+```cpp
+// explicit Euler, 48 substeps of h
+ComputeForces(p, springs, params, mouse, f);
+IntegrateExplicitEuler(p, f, h);
+CollideGround(...); CollideEllipsoid(...);          // velocity 0 on an ellipsoid hit
+LimitStrain(p, springs, h);
+
+// Verlet, 24 substeps
+VerletVelocities(p, x_last, h, v);
+ComputeForces(p, v, springs, params, mouse, f);
+IntegrateVerlet(p, x_last, f, h);
+CollideGround(...); CollideEllipsoid(...);          // x_last = x on an ellipsoid hit
+LimitStrainPositions(p, springs);
+
+// implicit Euler, one step of 1/60 s
+ComputeForces(p, springs, params, mouse, f);
+implicit.Step(p, springs, f, mouse, dt);
+CollideGround(...); CollideEllipsoid(...);
+LimitStrain(p, springs, dt);
+
+// PBD, one step of 1/60 s
+pbd.Predict(p, dt);
+pbd.Project(p, pbd_mouse, ground);
+CollideEllipsoid(..., pbd.predicted ...);
+pbd.Finish(p, dt);
+```
+
+`opencloth/vec3.h` also has `Cross`, `Normalize` and a `Mat3` (column major, `Inverse`,
+`Transpose`, `OuterProduct`) for the implicit solver and the PBD damping, computed as GLM does.
+
+The demos in `standalone_demos/` keep their own copies of this code, as they were in 0.1, so each
+still reads as one file. New demos use the core's solvers.
+
 ## Using it from GLM code
 
 The demos do their maths with GLM. `common/cloth_glm.h` (outside the core, since the core does not
@@ -138,6 +196,11 @@ ctest --test-dir build-core
 ```
 
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
+`tests/test_solvers.cpp` runs the explicit Euler, Verlet, implicit Euler and PBD demos' scene (the
+hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
+positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. With GCC and Clang they match to
+the last bit; the test allows 1 mm for compilers that round differently or fuse multiply-adds
+(about 0.4 mm at most with GCC's `-ffp-contract=fast`).
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.

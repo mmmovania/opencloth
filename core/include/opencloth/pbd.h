@@ -1,0 +1,86 @@
+// opencloth/pbd.h: position based dynamics (Mueller et al. 2007) as in the
+// PositionBasedDynamics demo: distance constraints along the cloth's edges,
+// triangle bending constraints (Kelager et al. 2010) on the bending triples,
+// global and centre-of-mass velocity damping, the mouse as a zero-length
+// constraint and the ground.
+//
+// One step of the 0.1 demo is
+//
+//   solver.Predict(p, dt);                    // damped velocities, predicted positions
+//   solver.Project(p, mouse, ground);         // the constraints, 'iterations' times
+//   CollideEllipsoid(..., solver.predicted)   // velocity set to 0 on a hit
+//   solver.Finish(p, dt);                     // v = (predicted - x) / dt, x = predicted
+//
+// Every operation is done in the same order as the demo's GLM code, so the
+// results are the same to the last bit.
+#pragma once
+
+#include "opencloth/cloth.h"
+#include "opencloth/colliders.h"
+#include "opencloth/vec3.h"
+
+#include <vector>
+
+namespace opencloth {
+
+struct DistanceConstraint {
+	int a, b;
+	float rest;			// rest length (m)
+	float k_prime;		// stiffness per iteration (IterationStiffness)
+};
+
+// keeps the middle particle c at its rest distance from the centre of the
+// triangle (a, b, c)
+struct BendingConstraint {
+	int a, b, c;
+	float rest;			// rest distance of c from the centre
+	float w;			// inv_mass[a] + inv_mass[b] + 2 inv_mass[c]
+	float k_prime;
+};
+
+// The mouse: a zero-length constraint pulling particle 'index' to 'target'
+// (index -1: none), with stiffness k_prime per iteration.
+struct PbdMouse {
+	int index = -1;
+	Vec3 target;
+	float k_prime = 0.0f;
+};
+
+// a stiffness k (0..1) for one whole step turned into the stiffness per
+// solver iteration that closes the same fraction after 'iterations' passes:
+// 1 - (1 - k)^(1/iterations)
+float IterationStiffness(float k, int iterations);
+
+class PbdSolver {
+public:
+	Vec3 gravity = Vec3(0.0f, -9.81f, 0.0f);
+	float velocity_damping = 0.98f;	// every velocity is scaled by this each step
+	float k_damp = 0.00125f;		// centre-of-mass damping (0..1): pull towards the rigid motion
+	int iterations = 10;
+	float epsilon = 0.0000001f;
+
+	std::vector<DistanceConstraint> distance;
+	std::vector<BendingConstraint> bending;
+	Vec3Array predicted;			// positions during a step (the demo's tmp_X)
+
+	// distance constraints on every edge with stiffness k_stretch, bending
+	// constraints on every bending triple with k_bend (both 0..1). Set
+	// 'iterations' first.
+	void Init(const Cloth& cloth, float k_stretch, float k_bend);
+
+	// gravity, damping and the predicted positions (fixed particles stay put)
+	void Predict(ParticleData& p, float dt);
+	// distance, bending, mouse and ground, 'iterations' times
+	void Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground);
+	// v = (predicted - x) / dt, x = predicted
+	void Finish(ParticleData& p, float dt);
+
+	// one constraint, on the predicted positions
+	void ProjectDistance(const ParticleData& p, const DistanceConstraint& c);
+	void ProjectBending(const ParticleData& p, const BendingConstraint& c);
+
+private:
+	Vec3Array r_;	// x - centre of mass
+};
+
+}	// namespace opencloth

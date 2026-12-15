@@ -42,5 +42,7 @@ if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
   <ItemGroup>
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
   </ItemGroup>
 </Project>

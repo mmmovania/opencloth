@@ -26,6 +26,77 @@ inline Vec3 operator*(float s, const Vec3& a) { return Vec3(s * a.x, s * a.y, s 
 inline Vec3 operator/(const Vec3& a, float s) { return Vec3(a.x / s, a.y / s, a.z / s); }
 inline float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+inline Vec3 Cross(const Vec3& a, const Vec3& b) {
+	return Vec3(a.y * b.z - b.y * a.z, a.z * b.x - b.z * a.x, a.x * b.y - b.x * a.y);
+}
+// a / |a|, computed as GLM does: a times 1/sqrt(a.a)
+inline Vec3 Normalize(const Vec3& a) { return a * (1.0f / std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z)); }
+
+// a 3x3 matrix stored as three columns, for the implicit solver and the PBD
+// damping. Same operations, in the same order, as GLM's mat3.
+struct Mat3 {
+	Vec3 c[3];		// columns
+
+	Mat3() = default;	// zero
+	explicit Mat3(float s) { c[0] = Vec3(s, 0, 0); c[1] = Vec3(0, s, 0); c[2] = Vec3(0, 0, s); }	// s times identity
+	Mat3(const Vec3& c0, const Vec3& c1, const Vec3& c2) { c[0] = c0; c[1] = c1; c[2] = c2; }
+	// nine values column by column, as glm::mat3(x0, y0, z0, x1, ...)
+	Mat3(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2) {
+		c[0] = Vec3(x0, y0, z0); c[1] = Vec3(x1, y1, z1); c[2] = Vec3(x2, y2, z2);
+	}
+
+	Mat3& operator+=(const Mat3& m) { c[0] += m.c[0]; c[1] += m.c[1]; c[2] += m.c[2]; return *this; }
+	Mat3& operator-=(const Mat3& m) { c[0] -= m.c[0]; c[1] -= m.c[1]; c[2] -= m.c[2]; return *this; }
+	Mat3& operator/=(float s) { c[0] = c[0] / s; c[1] = c[1] / s; c[2] = c[2] / s; return *this; }
+};
+
+inline Mat3 operator+(const Mat3& a, const Mat3& b) { return Mat3(a.c[0] + b.c[0], a.c[1] + b.c[1], a.c[2] + b.c[2]); }
+inline Mat3 operator-(const Mat3& a, const Mat3& b) { return Mat3(a.c[0] - b.c[0], a.c[1] - b.c[1], a.c[2] - b.c[2]); }
+inline Mat3 operator-(const Mat3& a) { return Mat3(-a.c[0], -a.c[1], -a.c[2]); }
+inline Mat3 operator*(const Mat3& a, float s) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
+inline Mat3 operator*(float s, const Mat3& a) { return Mat3(a.c[0] * s, a.c[1] * s, a.c[2] * s); }
+inline Vec3 operator*(const Mat3& m, const Vec3& v) {
+	return Vec3(m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z,
+	            m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z,
+	            m.c[0].z * v.x + m.c[1].z * v.y + m.c[2].z * v.z);
+}
+inline Mat3 operator*(const Mat3& a, const Mat3& b) {
+	Mat3 r;
+	for (int j = 0; j < 3; j++) {
+		const Vec3& bj = b.c[j];
+		r.c[j] = Vec3(a.c[0].x * bj.x + a.c[1].x * bj.y + a.c[2].x * bj.z,
+		              a.c[0].y * bj.x + a.c[1].y * bj.y + a.c[2].y * bj.z,
+		              a.c[0].z * bj.x + a.c[1].z * bj.y + a.c[2].z * bj.z);
+	}
+	return r;
+}
+inline Mat3 Transpose(const Mat3& m) {
+	return Mat3(m.c[0].x, m.c[1].x, m.c[2].x, m.c[0].y, m.c[1].y, m.c[2].y, m.c[0].z, m.c[1].z, m.c[2].z);
+}
+// the matrix c r^T: column i is c times r's component i
+inline Mat3 OuterProduct(const Vec3& c, const Vec3& r) { return Mat3(c * r.x, c * r.y, c * r.z); }
+inline float Determinant(const Mat3& m) {
+	const Vec3 &a = m.c[0], &b = m.c[1], &d = m.c[2];
+	return + a.x * (b.y * d.z - d.y * b.z)
+	       - b.x * (a.y * d.z - d.y * a.z)
+	       + d.x * (a.y * b.z - b.y * a.z);
+}
+inline Mat3 Inverse(const Mat3& m) {
+	const Vec3 &a = m.c[0], &b = m.c[1], &d = m.c[2];
+	const float det = Determinant(m);
+	Mat3 r;
+	r.c[0].x = + (b.y * d.z - d.y * b.z);
+	r.c[1].x = - (b.x * d.z - d.x * b.z);
+	r.c[2].x = + (b.x * d.y - d.x * b.y);
+	r.c[0].y = - (a.y * d.z - d.y * a.z);
+	r.c[1].y = + (a.x * d.z - d.x * a.z);
+	r.c[2].y = - (a.x * d.y - d.x * a.y);
+	r.c[0].z = + (a.y * b.z - b.y * a.z);
+	r.c[1].z = - (a.x * b.z - b.x * a.z);
+	r.c[2].z = + (a.x * b.y - b.x * a.y);
+	r /= det;
+	return r;
+}
 
 // a 4x4 matrix in column-major order, as OpenGL and glm::value_ptr store it:
 // element (row r, column c) is m[4*c + r]

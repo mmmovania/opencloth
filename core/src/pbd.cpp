@@ -1,0 +1,171 @@
+// opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
+// order of the PositionBasedDynamics demo's GLM code.
+#include "opencloth/pbd.h"
+#include "opencloth/interaction.h"
+
+#include <cmath>
+
+namespace opencloth {
+
+namespace {
+inline Vec3 At(const std::vector<float>& x, const std::vector<float>& y, const std::vector<float>& z, std::size_t i) {
+	return Vec3(x[i], y[i], z[i]);
+}
+inline Vec3 Pos(const ParticleData& p, std::size_t i) { return At(p.x, p.y, p.z, i); }
+inline Vec3 Vel(const ParticleData& p, std::size_t i) { return At(p.vx, p.vy, p.vz, i); }
+inline Vec3 Get(const Vec3Array& a, std::size_t i) { return At(a.x, a.y, a.z, i); }
+inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[i] = v.y; a.z[i] = v.z; }
+inline void SetVel(ParticleData& p, std::size_t i, const Vec3& v) { p.vx[i] = v.x; p.vy[i] = v.y; p.vz[i] = v.z; }
+}	// namespace
+
+float IterationStiffness(float k, int iterations) {
+	float k_prime = 1.0f - std::pow(1.0f - k, 1.0f / (float)iterations);
+	if (k_prime > 1.0f)
+		k_prime = 1.0f;
+	return k_prime;
+}
+
+void PbdSolver::Init(const Cloth& cloth, float k_stretch, float k_bend) {
+	const ParticleData& p = cloth.particles;
+	const std::size_t n = p.size();
+	predicted.x = p.x; predicted.y = p.y; predicted.z = p.z;
+	r_.resize(n);
+
+	distance.clear();
+	for (std::size_t e = 0; e < cloth.num_edges(); e++) {
+		DistanceConstraint c;
+		c.a = (int)cloth.edges[2 * e];
+		c.b = (int)cloth.edges[2 * e + 1];
+		c.rest = cloth.edge_rest[e];
+		c.k_prime = IterationStiffness(k_stretch, iterations);
+		distance.push_back(c);
+	}
+	bending.clear();
+	for (std::size_t t = 0; t < cloth.num_bending(); t++) {
+		BendingConstraint c;
+		c.a = (int)cloth.bending[3 * t];
+		c.b = (int)cloth.bending[3 * t + 1];
+		c.c = (int)cloth.bending[3 * t + 2];
+		c.w = p.inv_mass[c.a] + p.inv_mass[c.b] + 2 * p.inv_mass[c.c];
+		const Vec3 centre = (Pos(p, c.a) + Pos(p, c.b) + Pos(p, c.c)) / 3.0f;
+		c.rest = Length(Pos(p, c.c) - centre);
+		c.k_prime = IterationStiffness(k_bend, iterations);
+		bending.push_back(c);
+	}
+}
+
+void PbdSolver::Predict(ParticleData& p, float dt) {
+	const std::size_t n = p.size();
+	if (predicted.size() != n)
+		predicted.resize(n);
+	if (r_.size() != n)
+		r_.resize(n);
+
+	// velocity damping, gravity (on particles that can move), centre of mass
+	Vec3 xcm(0, 0, 0), vcm(0, 0, 0);
+	float sum_m = 0;
+	for (std::size_t i = 0; i < n; i++) {
+		Vec3 v = Vel(p, i);
+		v *= velocity_damping;
+		const Vec3 f = (p.inv_mass[i] > 0) ? gravity : Vec3(0, 0, 0);
+		v = v + f * dt;
+		SetVel(p, i, v);
+		xcm += (Pos(p, i) * p.mass[i]);
+		vcm += (v * p.mass[i]);
+		sum_m += p.mass[i];
+	}
+	xcm = xcm / sum_m;
+	vcm = vcm / sum_m;
+
+	// angular momentum and inertia about the centre of mass
+	Mat3 inertia(0.0f);
+	Vec3 l(0, 0, 0);
+	for (std::size_t i = 0; i < n; i++) {
+		const Vec3 r = Pos(p, i) - xcm;
+		Set(r_, i, r);
+		l += Cross(r, p.mass[i] * Vel(p, i));
+		const Mat3 t(0, -r.z, r.y,
+		             r.z, 0, -r.x,
+		             -r.y, r.x, 0);
+		inertia += (t * Transpose(t)) * p.mass[i];
+	}
+	const Vec3 w = Inverse(inertia) * l;	// angular velocity
+
+	// damping: pull every velocity towards the rigid motion of the cloth
+	for (std::size_t i = 0; i < n; i++) {
+		const Vec3 del_v = vcm + Cross(w, Get(r_, i)) - Vel(p, i);
+		SetVel(p, i, Vel(p, i) + k_damp * del_v);
+	}
+
+	// predicted positions
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] <= 0.0f)
+			Set(predicted, i, Pos(p, i));
+		else
+			Set(predicted, i, Pos(p, i) + (Vel(p, i) * dt));
+	}
+}
+
+void PbdSolver::ProjectDistance(const ParticleData& p, const DistanceConstraint& c) {
+	const Vec3 dir = Get(predicted, c.a) - Get(predicted, c.b);
+	const float len = Length(dir);
+	if (len <= epsilon)
+		return;
+	const float w1 = p.inv_mass[c.a];
+	const float w2 = p.inv_mass[c.b];
+	const float inv_mass = w1 + w2;
+	if (inv_mass <= epsilon)
+		return;
+	const Vec3 dp = (1.0f / inv_mass) * (len - c.rest) * (dir / len) * c.k_prime;
+	if (w1 > 0.0f)
+		Set(predicted, c.a, Get(predicted, c.a) - dp * w1);
+	if (w2 > 0.0f)
+		Set(predicted, c.b, Get(predicted, c.b) + dp * w2);
+}
+
+void PbdSolver::ProjectBending(const ParticleData& p, const BendingConstraint& c) {
+	const float global_k = 0;	// a fraction of the global damping, unused
+	const Vec3 centre = (Get(predicted, c.a) + Get(predicted, c.b) + Get(predicted, c.c)) / 3.0f;
+	const Vec3 dir_centre = Get(predicted, c.c) - centre;
+	const float dist_centre = Length(dir_centre);
+	if (dist_centre < epsilon)
+		return;
+	const float diff = 1.0f - ((global_k + c.rest) / dist_centre);
+	const Vec3 dir_force = dir_centre * diff;
+	const Vec3 fa = c.k_prime * ((2.0f * p.inv_mass[c.a]) / c.w) * dir_force;
+	const Vec3 fb = c.k_prime * ((2.0f * p.inv_mass[c.b]) / c.w) * dir_force;
+	const Vec3 fc = -c.k_prime * ((4.0f * p.inv_mass[c.c]) / c.w) * dir_force;
+	if (p.inv_mass[c.a] > 0.0f)
+		Set(predicted, c.a, Get(predicted, c.a) + fa);
+	if (p.inv_mass[c.b] > 0.0f)
+		Set(predicted, c.b, Get(predicted, c.b) + fb);
+	if (p.inv_mass[c.c] > 0.0f)
+		Set(predicted, c.c, Get(predicted, c.c) + fc);
+}
+
+void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground) {
+	for (int it = 0; it < iterations; it++) {
+		for (std::size_t i = 0; i < distance.size(); i++)
+			ProjectDistance(p, distance[i]);
+		for (std::size_t i = 0; i < bending.size(); i++)
+			ProjectBending(p, bending[i]);
+		if (mouse.index != -1 && p.inv_mass[mouse.index] > 0.0f) {
+			const std::size_t m = (std::size_t)mouse.index;
+			Vec3 x = Get(predicted, m);
+			if (ProjectToTarget(x, mouse.target, 0.0f, mouse.k_prime, epsilon))
+				Set(predicted, m, x);
+		}
+		CollideGround(ground, predicted.x.data(), predicted.y.data(), predicted.z.data(),
+		              nullptr, nullptr, nullptr, predicted.size(), [](std::size_t) {});
+	}
+}
+
+void PbdSolver::Finish(ParticleData& p, float dt) {
+	const float inv_dt = 1.0f / dt;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		SetVel(p, i, (Get(predicted, i) - Pos(p, i)) * inv_dt);
+		p.x[i] = predicted.x[i]; p.y[i] = predicted.y[i]; p.z[i] = predicted.z[i];
+	}
+}
+
+}	// namespace opencloth
