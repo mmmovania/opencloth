@@ -94,7 +94,7 @@ The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`
 
 ## Core library
 
-`core/` holds `opencloth_core`, the cloth data shared by the demos with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator. CMake builds it with the demos, and `ctest --test-dir build` runs its test. It also builds on its own with `cmake -S core -B build-core`. All demos keep their particles in it. See [core/README.md](core/README.md).
+`core/` holds `opencloth_core`, the cloth data shared by the demos with no OpenGL: particle data as a structure of arrays, edges, triangles, bending triples, pinned particles and a rectangular-grid generator, plus picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. CMake builds it with the demos, and `ctest --test-dir build` runs its tests. It also builds on its own with `cmake -S core -B build-core`. All demos keep their particles in it. See [core/README.md](core/README.md).
 
 # Controls
 

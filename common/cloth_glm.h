@@ -17,6 +17,10 @@
 #pragma once
 
 #include "opencloth/cloth.h"
+#include "opencloth/colliders.h"
+#include "opencloth/interaction.h"
+#include "opencloth/stepping.h"
+#include "opencloth/vec3.h"
 #include <glm/glm.hpp>
 #include <cstddef>
 
@@ -95,5 +99,45 @@ inline Vec3Array Snapshot(const Vec3Span& src) {
 	a.z.assign(src.z, src.z + src.n);
 	return a;
 }
+
+// ---------------------------------------------------------------- core types
+// glm <-> the core's own Vec3 and Mat4 (same layout: x, y, z and column major)
+inline Vec3 ToCore(const glm::vec3& v) { return Vec3(v.x, v.y, v.z); }
+inline Vec3 ToCore(const Vec3Ref& v) { return Vec3(v.x, v.y, v.z); }
+inline glm::vec3 ToGlm(const Vec3& v) { return glm::vec3(v.x, v.y, v.z); }
+inline Mat4 ToCore(const glm::mat4& m) {
+	Mat4 r;
+	const float* p = &m[0][0];
+	for (int i = 0; i < 16; i++)
+		r.m[i] = p[i];
+	return r;
+}
+
+// the core's ellipsoid collider from the demo's transform and its inverse
+inline Ellipsoid MakeEllipsoid(const glm::mat4& transform, const glm::mat4& inverse, float radius = 1.0f) {
+	Ellipsoid e;
+	e.transform = ToCore(transform);
+	e.inverse = ToCore(inverse);
+	e.radius = radius;
+	return e;
+}
+
+// pushes particle p out of a collider; true if it had to be moved. 'start' is
+// the particle's position at the start of the step, for the ground's friction.
+inline bool Collide(const Ellipsoid& e, const Vec3Ref& p) {
+	Vec3 q = ToCore(p);
+	if (!e.Collide(q))
+		return false;
+	p.x = q.x; p.y = q.y; p.z = q.z;
+	return true;
+}
+inline bool Collide(const Ground& g, const Vec3Ref& p, const glm::vec3& start) {
+	Vec3 q = ToCore(p);
+	if (!g.Collide(q, ToCore(start)))
+		return false;
+	p.x = q.x; p.y = q.y; p.z = q.z;
+	return true;
+}
+inline bool Collide(const Ground& g, const Vec3Ref& p) { return Collide(g, p, glm::vec3(p.x, p.y, p.z)); }
 
 }	// namespace opencloth

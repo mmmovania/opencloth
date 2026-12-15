@@ -21,7 +21,12 @@ endif()
 
 add_library(opencloth_core STATIC
 	include/opencloth/cloth.h
-	src/cloth.cpp)
+	include/opencloth/colliders.h
+	include/opencloth/interaction.h
+	include/opencloth/stepping.h
+	include/opencloth/vec3.h
+	src/cloth.cpp
+	src/interaction.cpp)
 target_include_directories(opencloth_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(opencloth_core PUBLIC cxx_std_14)
 if(MSVC)
@@ -35,4 +40,7 @@ if(OPENCLOTH_BUILD_TESTS)
 	add_executable(test_cloth tests/test_cloth.cpp)
 	target_link_libraries(test_cloth PRIVATE opencloth_core)
 	add_test(NAME test_cloth COMMAND test_cloth)
+	add_executable(test_interaction tests/test_interaction.cpp)
+	target_link_libraries(test_interaction PRIVATE opencloth_core)
+	add_test(NAME test_interaction COMMAND test_interaction)
 endif()

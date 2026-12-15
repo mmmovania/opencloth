@@ -1,6 +1,8 @@
 # OpenCloth core
 
-`opencloth_core` holds the cloth data that the demos share. It has no OpenGL and no dependency
+`opencloth_core` holds the cloth data that the demos share, and what they do with it besides
+the solver: picking and dragging particles, the ground and ellipsoid colliders, and fixed time
+stepping. It has no OpenGL and no dependency
 beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
 arrays can be handed straight to a GPU buffer.
 
@@ -48,6 +50,42 @@ for (size_t i = 0; i < p.size(); i++)
     p.vy[i] -= 9.81f * dt * (p.inv_mass[i] > 0);
 ```
 
+## Picking, colliders and time stepping
+
+Four more headers, also without OpenGL. The demos still turn the mouse position into a point in
+the world (that needs the camera and the depth buffer); from there on it is all in the core.
+
+| | |
+|---|---|
+| `opencloth/vec3.h` | `Vec3` (`+ - * /`, `Dot`, `Length`) and `Mat4` (column major, `Transform(v, w)`), computed in the same order as GLM. |
+| `opencloth/interaction.h` | `PickParticle(particles, point, radius)`: the particle nearest to a point, within a radius, or -1. An overload takes positions stored together (`stride` 4 for a GPU buffer of x, y, z, w). |
+| | `MouseSpring`: a damped spring of rest length 0 from a particle to the mouse, `ks`, `kd`, `max_force`, for the force-based solvers. `Force(x, v, target)`. |
+| | `ProjectToTarget(x, target, rest, k)`: the same as a PBD distance constraint whose other end does not move. |
+| | `MoveTowards(x, target, max_step)`: a kinematic drag at a limited speed. |
+| `opencloth/colliders.h` | `Ground` (`height`, `friction`): a particle below the plane is put on it; with friction, its sideways motion in the step is scaled by `1 - friction`. |
+| | `Ellipsoid` (`transform`, `inverse`, `radius`): a sphere seen through a transform; a particle inside is pushed out to the surface. |
+| | `CollideGround()` and `CollideEllipsoid()` do all particles and call `on_hit(i)` for each one they move, where a solver sets the velocity to zero or resets the Verlet previous position. |
+| `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
+
+```cpp
+opencloth::FixedTimeStep stepper(1.0f / 60.0f, 5);
+opencloth::Ellipsoid ellipsoid;     // transform and inverse set from the scene
+opencloth::Ground ground;           // y = 0, no friction
+
+// every frame
+stepper.AddTime(frame_seconds);
+while (stepper.TakeStep()) {
+    Step(stepper.step);             // the solver, maybe in substeps
+    opencloth::CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
+        [&](size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+}
+```
+
+All demos use these. The only change in behaviour: picking takes the nearest particle in range,
+where the demos took the first one they found. That matters only when several particles are in
+range, which happens in the two GPU demos with their finer cloth; everywhere else the demos run
+bit for bit as before.
+
 ## Using it from GLM code
 
 The demos do their maths with GLM. `common/cloth_glm.h` (outside the core, since the core does not
@@ -62,7 +100,10 @@ glm::vec3 d = X[a] - X[b];
 float l = glm::length(X[a] - X[b]);
 ```
 
-`X[i]` is a reference to the three floats; it converts to `glm::vec3` wherever one is expected. GLM's
+`X[i]` is a reference to the three floats; it converts to `glm::vec3` wherever one is expected.
+`ToCore()` and `ToGlm()` convert between `glm::vec3` or `glm::mat4` and the core's `Vec3` and `Mat4`,
+`MakeEllipsoid(transform, inverse)` builds the collider from a demo's matrices, and
+`Collide(collider, X[i])` pushes one particle out. GLM's
 function templates do not convert their arguments, so they take `X.get(i)` or `X[i].get()`. Every
 operation works on the components as GLM does, so the results are bit for bit those of a
 `std::vector<glm::vec3>`. `Copy()`, `Fill()` and `Snapshot()` copy, fill and save whole arrays.
@@ -96,6 +137,7 @@ cmake --build build-core
 ctest --test-dir build-core
 ```
 
+`tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
