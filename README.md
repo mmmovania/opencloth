@@ -116,7 +116,28 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
-`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. The web app's methods have the same test, run with Node.js: `node standalone_demos/OpenCloth_WebGL/app/test_stability.mjs`. `sh tools/check.sh` (Git Bash on Windows) runs all of them in one go; see [Contributing](#contributing) to have git run it before every commit.
+`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
+
+### Testing the web app
+
+**Automated test.** The web app's methods have the same stability test, run with [Node.js](https://nodejs.org) 18 or later (about 30 s, nothing else to install). It should end with `all checks passed`:
+
+```sh
+node standalone_demos/OpenCloth_WebGL/app/test_stability.mjs
+```
+
+**In the browser, before pushing.** Browsers do not load the page's JavaScript modules from a file opened from disk, so serve the folder locally, with Python or Node.js:
+
+```sh
+cd standalone_demos/OpenCloth_WebGL
+python -m http.server 8000        # or: npx serve -l 8000
+```
+
+Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos are in the same folder, e.g. `WebGLOpenCloth.html`), and stop the server with Ctrl+C. three.js still comes from the CDN, so an internet connection is needed.
+
+- After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
+- `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD.
+- After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library
 
