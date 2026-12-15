@@ -34,7 +34,7 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Meshless FEM
   * Position based dynamics
   * Position based dynamics with self-collision (spatial hashing)
-  * Position based dynamics with self-collision using continuous collision detection (hanging cloth and falling ribbon scenes)
+  * Position based dynamics with self-collision using continuous collision detection (hanging cloth, ribbon around a turning cylinder, cloth on a rotating sphere and falling ribbon scenes)
   * Semi-Implicit integration (Symplectic Euler)
   * Verlet integration
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
@@ -106,5 +106,5 @@ The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`
 * **W** (Wind): toggle wind
 * **M** (Texture mapped): toggle drawing the points
 * **PBD self-collision:** R releases the pinned corners so the cloth falls onto the ellipsoid and folds, C toggles self-collision, W toggles wireframe, Space resets the cloth
-* **PBD self-collision with CCD:** 1 hanging cloth scene (R releases it), 2 ribbon twisted around a cylinder, 3 cloth on a rotating sphere, 4 long falling ribbon, 5 twisting ribbon, C toggles self-collision, D cycles the broad-phase debug view (hash grid cells, particle boxes, candidate pairs), W toggles wireframe, Space resets the scene
+* **PBD self-collision with CCD:** 1 hanging cloth scene (R releases it), 2 ribbon twisted around a cylinder, 3 cloth on a rotating sphere, 4 long falling ribbon, C toggles self-collision, D cycles the broad-phase debug view (hash grid cells, particle boxes, candidate pairs), W toggles wireframe, Space resets the scene
 * **Meshless FEM:** A / D select a particle, F show forces, J show Jacobians, X / S / E choose what is visualised, `,` / `.` decrease or increase Young's modulus, `[` / `]` decrease or increase Poisson's ratio
