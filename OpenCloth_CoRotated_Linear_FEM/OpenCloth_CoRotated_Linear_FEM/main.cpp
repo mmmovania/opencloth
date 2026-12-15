@@ -33,6 +33,7 @@
 #include <map>
 #include <glm/glm.hpp>
 #include <algorithm>
+#include "cloth_glm.h"	//the particle data of core/, seen as glm vectors
 
 #pragma comment(lib, "glew32.lib")
 
@@ -132,11 +133,14 @@ char info[MAX_PATH] = { 0 };
 
 int total_tetrahedra = 0;
 
-vector<glm::vec3> Xi;		//Model coordinates
-vector<glm::vec3> X;		//Current coordinates
-vector<glm::vec3> V;		//Velocity
-vector<float> mass;			//Mass matrix
-vector<glm::vec3> F;		//Force
+//the nodes, kept in the core's particle data (structure of arrays)
+opencloth::ParticleData particles;
+opencloth::Vec3Array Xi_data, F_data;
+opencloth::Vec3Span Xi;		//Model coordinates
+opencloth::Vec3Span X;		//Current coordinates
+opencloth::Vec3Span V;		//Velocity
+vector<float>& mass = particles.mass;	//Mass matrix (lumped)
+opencloth::Vec3Span F;		//Force
 vector<bool> IsFixed;		//Fixed point
 glm::mat3 I = glm::mat3(1);	//3x3 identity matrix
 
@@ -178,7 +182,7 @@ void OnMouseDown(int button, int s, int x, int y)
 		printf("\nObj [ %3.3f,%3.3f,%3.3f ]", objX, objY, objZ);
 		size_t i = 0;
 		for (i = 0; i < total_points; i++) {
-			if (glm::distance(X[i], pt) < 0.01) {
+			if (glm::distance(X.get(i), pt) < 0.01) {
 				selected_index = i;
 				if (!IsFixed[i]) {	//free particle: pull it with the mouse spring
 					mouse_index = (int)i;
@@ -365,8 +369,13 @@ void CalculateK() {
 
 void GenerateBlocks(size_t xdim, size_t ydim, size_t zdim, float width, float height, float depth) {
 	total_points = (xdim + 1) * (ydim + 1) * (zdim + 1);
-	X.resize(total_points);
-	Xi.resize(total_points);
+	particles.resize(total_points);
+	Xi_data.resize(total_points);
+	F_data.resize(total_points);
+	X = opencloth::Positions(particles);
+	V = opencloth::Velocities(particles);
+	Xi = opencloth::View(Xi_data);
+	F = opencloth::View(F_data);
 	IsFixed.resize(total_points);
 	int ind = 0;
 	float hzdim = zdim / 2.0f;
@@ -437,6 +446,8 @@ void RecalcMassMatrix() {
 		mass[tetrahedra[i].indices[2]] += m;
 		mass[tetrahedra[i].indices[3]] += m;
 	}
+	for (size_t i = 0; i < total_points; i++)
+		particles.set_mass(i, mass[i]);		//keeps the inverse masses in step
 }
 
 void InitializePlastic() {
@@ -462,21 +473,16 @@ void InitGL() {
 	total_tetrahedra = tetrahedra.size();
 
 	total_points = X.size();
-	mass.resize(total_points);
 
 	//copy positions to buffer 
 	A_row.resize(total_points);
 	K_row.resize(total_points);
 	b.resize(total_points);
-	V.resize(total_points);
-	F.resize(total_points);
 	F0.resize(total_points);
 	residual.resize(total_points);
 	update.resize(total_points);
 	previous.resize(total_points);
 
-	//fill in V
-	memset(&(V[0].x), 0, total_points * sizeof(glm::vec3));
 
 	startTime = (float)glutGet(GLUT_ELAPSED_TIME);
 	currentTime = startTime;
@@ -599,11 +605,6 @@ void OnRender() {
 }
 
 void OnShutdown() {
-	X.clear();
-	Xi.clear();
-	V.clear();
-	mass.clear();
-	F.clear();
 	IsFixed.clear();
 	tetrahedra.clear();
 	K_row.clear();
@@ -895,7 +896,7 @@ void DynamicsAssembly(float dt) {
 		}
 
 		b[k] -= F0[k];
-		b[k] += F[k];
+		b[k] += F.get(k);
 		b[k] *= dt;
 		b[k] += V[k] * m_i;
 	}

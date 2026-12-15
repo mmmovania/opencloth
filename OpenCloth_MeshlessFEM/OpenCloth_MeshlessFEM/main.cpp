@@ -38,6 +38,7 @@
 #include <math.h>
 
 #include <glm/glm.hpp>
+#include "cloth_glm.h"	//the particle data of core/, seen as glm vectors
 
 #pragma comment(lib, "glew32.lib")
 
@@ -88,19 +89,23 @@ int what=0;//0-displacements, 1-stresses, 2-strains
 struct neighbor { int  j; float w;glm::vec3 rdist, dj; };
 
 glm::mat3		I=glm::mat3(1);			//identity matrix
-vector<glm::vec3>			Xi;			//initial positions
-vector<glm::vec3>			X;			//current positions
-vector<glm::vec3>			U;			//displacements
+//the phyxels, kept in the core's particle data (structure of arrays):
+//positions, velocities and masses
+opencloth::ParticleData		particles;
+opencloth::Vec3Array		Xi_data, U_data, di_data, acc0_data, F_data;
+opencloth::Vec3Span			Xi;			//initial positions
+opencloth::Vec3Span			X;			//current positions
+opencloth::Vec3Span			U;			//displacements
 
-vector<float>				M;			//masses
+vector<float>&				M = particles.mass;	//masses
 vector<glm::mat3>			Minv;		//inverse of moment matrix (Ainv in paper)
 
-vector<glm::vec3>			di;
+opencloth::Vec3Span			di;
 
 vector<glm::mat3>			sigma;		//stresses
 vector<glm::mat3>			epsilon;	//strains
 vector<glm::mat3>			J;			//Jacobian
-vector<glm::vec3>			acc0;
+opencloth::Vec3Span			acc0;
 
 vector<vector<neighbor>>	neighbors;	//Neighboring phyxels
 
@@ -108,8 +113,8 @@ vector<float>				r;			//distance to the neighboring phyxel
 vector<float>				h;			//support radius of kernel
 vector<float>				rho;		//density of phyxel
 vector<float>				Vol;		//volume of phyxel
-vector<glm::vec3>			V;			//current velocity
-vector<glm::vec3>			F;			//total force
+opencloth::Vec3Span			V;			//current velocity
+opencloth::Vec3Span			F;			//total force
 vector<bool>				isFixed;
 
 float scFac = 0; //scaling constant
@@ -179,7 +184,7 @@ void OnMouseDown(int button, int s, int x, int y)
 		glm::vec3 pt(objX,objY, objZ);
 		int i=0;
 		for(i=0;i<total_points;i++) {
-			if( glm::distance(X[i],pt)<0.1) {
+			if( glm::distance(X.get(i),pt)<0.1) {
 				selected_index = i;
 				if (!isFixed[i]) {	//free particle: pull it with the mouse spring
 					mouse_index = (int)i;
@@ -293,7 +298,7 @@ void GetKNearestNeighbors(int index, int k, vector<float>& dis, vector<neighbor>
 		if(index!=i) {
 			mypair m;
 			m.first = i;
-			m.second= fabs(glm::distance(X[index], X[i]));
+			m.second= fabs(glm::distance(X.get(index), X.get(i)));
 			distances.push_back(m);
 		}
 	}
@@ -359,7 +364,7 @@ void ComputeScalingConstant() {
 void ComputeMass(float dm, int index)
 {
 	// See last paragraph of Section 3.2 on page 4
-	M[index] = scFac * pow(r[index], 3) * dm;
+	particles.set_mass(index, scFac * pow(r[index], 3) * dm);	//M[index], and the inverse mass
 }
 void ComputeDensityAndVolume(int index)
 {
@@ -516,24 +521,29 @@ void InitGL() {
 
 	float ypos = 4.0f;
 
-	Xi.resize(total_points);
+	particles.resize(total_points);
+	Xi_data.resize(total_points);
+	U_data.resize(total_points);
+	di_data.resize(total_points);
+	acc0_data.resize(total_points);
+	F_data.resize(total_points);
+	X = opencloth::Positions(particles);
+	V = opencloth::Velocities(particles);
+	Xi = opencloth::View(Xi_data);
+	U = opencloth::View(U_data);
+	di = opencloth::View(di_data);
+	acc0 = opencloth::View(acc0_data);
+	F = opencloth::View(F_data);
 	r.resize(total_points);
 	h.resize(total_points);
-	M.resize(total_points);
 	isFixed.resize(total_points);
 	J.resize(total_points);
 	sigma.resize(total_points);
 	epsilon.resize(total_points);
-	X.resize(total_points);
-	U.resize(total_points);
-	V.resize(total_points);
-	F.resize(total_points);
 	rho.resize(total_points);
 	Vol.resize(total_points);
 	neighbors.resize(total_points);
 	Minv.resize(total_points);
-	acc0.resize(total_points);
-	di.resize(total_points);
 
 	//fill in X
 	for(int k=0;k<numZ;k++) {
@@ -548,10 +558,7 @@ void InitGL() {
 	}
 
 
-	memcpy(&Xi[0].x, &X[0].x, total_points*sizeof(glm::vec3));
-
-	//fill in V
-	memset(&(V[0].x),0,total_points*sizeof(glm::vec3));
+	opencloth::Copy(Xi, X);
 
 	for(i=0; i < total_points; ++i) {
 		//Fix the phyxels at the X axis edges
@@ -646,8 +653,9 @@ void OnRender() {
 	glBegin(GL_LINES);
 		for(int i=0;i<total_points;i++) {
 			for(size_t j=0;j<neighbors[i].size();j++) {
-				glVertex3fv(&X[i].x);
-				glVertex3fv(&X[neighbors[i][j].j].x);
+				const int n = neighbors[i][j].j;
+				glVertex3f(X.x[i], X.y[i], X.z[i]);
+				glVertex3f(X.x[n], X.y[n], X.z[n]);
 			}
 		}
 	glEnd();
@@ -667,11 +675,11 @@ void OnRender() {
 	//Debug code to see the neighbors of a given node
 	glColor3f(1,1,0);
 
-	glVertex3fv(&X[whichIndex ].x);
+	glVertex3f(X.x[whichIndex], X.y[whichIndex], X.z[whichIndex]);
 	glColor3f(0,1,1);
 	for(int i=0;i<neighbors[whichIndex].size();i++) {
 		if(neighbors[whichIndex][i].j !=whichIndex) {
-			glVertex3fv(&X[neighbors[whichIndex][i].j].x);
+			glVertex3f(X.x[neighbors[whichIndex][i].j], X.y[neighbors[whichIndex][i].j], X.z[neighbors[whichIndex][i].j]);
 			printf("Index: %d\n",neighbors[whichIndex][i].j);
 		}
 	}
@@ -725,24 +733,16 @@ void OnRender() {
 
 void OnShutdown() {
 
-	Xi.clear();
-	X.clear();
-	U.clear();
 
-	M.clear();
 	Minv.clear();
 
-	V.clear();
-	F.clear();
 
 	rho.clear();
 	Vol.clear();
 
-	di.clear();
 	sigma.clear();
 	epsilon.clear();
 	J.clear();
-	acc0.clear();
 	neighbors.clear();
 
 	r.clear();
