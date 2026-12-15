@@ -75,7 +75,7 @@ char info[MAX_PATH]={0};
 
 float timeStep = 1.0f/60.0f; //1.0/60.0f;
 float currentTime = 0;
-double accumulator = timeStep;
+opencloth::FixedTimeStep stepper(timeStep, 5);	//fixed steps of timeStep, at most 5 after a slow frame
 int selected_index = -1;
 float global_dampening = 0.98f; //DevO: 24.07.2011  //global velocity dampening !!!
 
@@ -153,8 +153,9 @@ int iSlices = 30;
 float fRadius = 1;
 
 // Resolve constraint in object space
-glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
+opencloth::Ellipsoid ellipsoid_collider;	//the ellipsoid for the core's collision (InitGL)
+const opencloth::Ground ground;			//the ground plane y = 0
 
 
 void StepPhysics(float dt);
@@ -232,19 +233,18 @@ void OnMouseDown(int button, int s, int x, int y)
 		double objX=0, objY=0, objZ=0;
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ); 
-		size_t i=0;
-		for(i=0;i<total_points;i++) {			 
-			if( glm::distance(X.get(i),pt)<0.1) {
-				selected_index = i;
-				//the two pinned corners have no mass for the constraint to move, so
-				//they are moved directly in OnMouseMove instead
-				if (W[i] > 0) {
-					mouse_constraint.p1 = (int)i;
-					mouse_position = X[i];
-				}
-				printf("Intersected at %d\n",i);
-				break;
+		//the particle nearest to the point under the mouse, within 0.1
+		int picked = opencloth::PickParticle(cloth.particles, opencloth::ToCore(pt), 0.1f);
+		if (picked != -1) {
+			size_t i = (size_t)picked;
+			selected_index = i;
+			//the two pinned corners have no mass for the constraint to move, so
+			//they are moved directly in OnMouseMove instead
+			if (W[i] > 0) {
+				mouse_constraint.p1 = (int)i;
+				mouse_position = X[i];
 			}
+			printf("Intersected at %d\n",i);
 		}
 	}	
 
@@ -450,6 +450,7 @@ void InitGL() {
 	ellipsoid = glm::rotate(ellipsoid, 45.0f ,glm::vec3(1,0,0));
 	ellipsoid = glm::scale(ellipsoid, glm::vec3(fRadius,fRadius,fRadius/2));
 	inverse_ellipsoid = glm::inverse(ellipsoid);
+	ellipsoid_collider = opencloth::MakeEllipsoid(ellipsoid, inverse_ellipsoid, radius);
 }
 
 void OnReshape(int nw, int nh) {
@@ -476,9 +477,7 @@ void OnRender() {
 	 // compute and print the elapsed time in millisec
     frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
-	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
-		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
+	stepper.AddTime(frameTimeQP / 1000.0);	//frameTimeQP is in milliseconds
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -834,25 +833,12 @@ void UpdateBendingConstraint(int index) {
 //----------------------------------------------------------------------------------------------------
 void GroundCollision() //DevO: 24.07.2011
 {
-	for(size_t i=0;i<total_points;i++) {	
-		if(tmp_X[i].y<0) //collision with ground
-			tmp_X[i].y=0;
-	}
+	opencloth::CollideGround(ground, tmp_X.x, tmp_X.y, tmp_X.z, nullptr, nullptr, nullptr, total_points,
+		[](size_t) {});
 }
 void EllipsoidCollision() {
-	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(tmp_X.get(i),1));
-		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
-		float distance = glm::length(delta0);
-		if (distance < 1.0f) {
-			delta0 = (radius - distance) * delta0 / distance;
-
-			// Transform the delta back to original space
-			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
-			tmp_X[i] +=  delta ;
-			V[i] = glm::vec3(0);
-		} 
-	}
+	opencloth::CollideEllipsoid(ellipsoid_collider, tmp_X.x, tmp_X.y, tmp_X.z, total_points,
+		[](size_t i) { V[i] = glm::vec3(0); });
 }
 
 void UpdateMouseConstraint() {
@@ -861,12 +847,10 @@ void UpdateMouseConstraint() {
 	int p = mouse_constraint.p1;
 	if (W[p] <= 0.0)
 		return;
-	glm::vec3 dir = tmp_X[p] - mouse_position;
-	float len = glm::length(dir);
-	if (len <= EPSILON)
-		return;
+	opencloth::Vec3 x = opencloth::ToCore(tmp_X[p]);
 	//the mouse end has zero inverse mass, so the whole correction goes to the particle
-	tmp_X[p] -= (len - mouse_constraint.rest_length) * (dir / len) * mouse_constraint.k_prime;
+	if (opencloth::ProjectToTarget(x, opencloth::ToCore(mouse_position), mouse_constraint.rest_length, mouse_constraint.k_prime, EPSILON))
+		tmp_X[p] = opencloth::ToGlm(x);
 }
 
 void UpdateExternalConstraints() {
@@ -903,11 +887,8 @@ void OnIdle() {
 	
 	//printf(" ### OnIdle %f ### \n",accumulator);
 	//Fixed time stepping + rendering at different fps	
-	while ( accumulator >= timeStep )
-    {	 
-        StepPhysics(timeStep );		
-        accumulator -= timeStep;
-    }
+	while (stepper.TakeStep())
+		StepPhysics(stepper.step);
 	
 	glutPostRedisplay(); 
 	Sleep(5); //TODO

@@ -102,7 +102,7 @@ float kBend = 0.5f;
 float kStretch = 1.0f;
 float kDamp = 0.00125f;
 glm::vec3 gravity=glm::vec3(0.0f,-9.81f,0.0f);
-float ground_friction = 0.5f;	//fraction of the sideways motion removed on ground contact
+const opencloth::Ground ground(0.0f, 0.5f);	//the ground y = 0; friction 0.5: half the sideways motion is removed on contact
 
 //Fabric weight. Real fabric is specified in gsm (grams per square metre): about
 //100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
@@ -151,8 +151,8 @@ glm::vec3 drag_target;
 //ellipsoid
 glm::mat4 ellipsoid, inverse_ellipsoid;
 float fRadius = 1;
-glm::vec3 center = glm::vec3(0,0,0); //object space center of ellipsoid
 float radius = 1;					 //object space radius of ellipsoid
+opencloth::Ellipsoid ellipsoid_collider;	//the ellipsoid for the core's collision (InitGL)
 //==== SIMULATION STATE END ====
 
 DistanceConstraint mouse_constraint;
@@ -169,7 +169,7 @@ const int GRID_SIZE=10;
 bool bWireframe = false;
 
 float currentTime = 0;
-double accumulator = timeStep;
+opencloth::FixedTimeStep stepper(timeStep, 5);	//fixed steps of timeStep, at most 5 after a slow frame
 
 GLint viewport[4];
 GLdouble MV[16];
@@ -281,6 +281,7 @@ void InitCloth() {
 	ellipsoid = glm::rotate(ellipsoid, 45.0f ,glm::vec3(1,0,0));
 	ellipsoid = glm::scale(ellipsoid, glm::vec3(fRadius,fRadius,fRadius/2));
 	inverse_ellipsoid = glm::inverse(ellipsoid);
+	ellipsoid_collider = opencloth::MakeEllipsoid(ellipsoid, inverse_ellipsoid, radius);
 }
 
 //let the cloth fall: give the two pinned corners a normal mass
@@ -499,27 +500,13 @@ void SolveSelfCollisions() {
 //collision with the ground, with friction: a particle touching the ground keeps
 //only part of its sideways motion, so the cloth piles up instead of sliding flat
 void GroundCollision() {
-	for(size_t i=0;i<total_points;i++) {
-		if(tmp_X[i].y<0) {
-			tmp_X[i].y=0;
-			tmp_X[i].x = X[i].x + (tmp_X[i].x - X[i].x)*(1.0f - ground_friction);
-			tmp_X[i].z = X[i].z + (tmp_X[i].z - X[i].z)*(1.0f - ground_friction);
-		}
-	}
+	opencloth::CollideGround(ground, tmp_X.x, tmp_X.y, tmp_X.z, X.x, X.y, X.z, total_points,
+		[](size_t) {});
 }
 
 void EllipsoidCollision() {
-	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(tmp_X.get(i),1));
-		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
-		float distance = glm::length(delta0);
-		if (distance < 1.0f) {
-			delta0 = (radius - distance) * delta0 / distance;
-			// Transform the delta back to original space
-			glm::vec3 delta = glm::vec3(ellipsoid * glm::vec4(delta0, 0.0f));
-			tmp_X[i] +=  delta ;
-		}
-	}
+	opencloth::CollideEllipsoid(ellipsoid_collider, tmp_X.x, tmp_X.y, tmp_X.z, total_points,
+		[](size_t) {});
 }
 
 void UpdateInternalConstraints(float deltaTime) {
@@ -539,12 +526,8 @@ void UpdateInternalConstraints(float deltaTime) {
 void MoveDraggedParticle() {
 	if(selected_index == -1)
 		return;
-	glm::vec3 d = drag_target - X[selected_index];
-	float len = glm::length(d);
-	float max_move = 0.25f * thickness;	//about 8 m/s
-	if(len > max_move)
-		d *= max_move / len;
-	X[selected_index] += d;
+	const float max_move = 0.25f * thickness;	//about 8 m/s
+	X[selected_index] = opencloth::ToGlm(opencloth::MoveTowards(opencloth::ToCore(X[selected_index]), opencloth::ToCore(drag_target), max_move));
 	V[selected_index] = glm::vec3(0);
 }
 
@@ -589,24 +572,24 @@ void OnMouseDown(int button, int s, int x, int y)
 		double objX=0, objY=0, objZ=0;
 		gluUnProject(window_x,window_y, winZ,  MV,  P, viewport, &objX, &objY, &objZ);
 		glm::vec3 pt(objX,objY, objZ);
-		for(size_t i=0;i<total_points;i++) {
-			if( glm::distance(X.get(i),pt)<0.1) {
-				selected_index = (int)i;
+		//the particle nearest to the point under the mouse, within 0.1
+		int picked = opencloth::PickParticle(cloth.particles, opencloth::ToCore(pt), 0.1f);
+		if (picked != -1) {
+			size_t i = (size_t)picked;
+			selected_index = (int)i;
 
-				//every particle, the pinned corners too, follows drag_target
-				mouse_constraint.p1 = (int)i;
-				mouse_constraint.p2 = -1;
-				mouse_position = X[i];
+			//every particle, the pinned corners too, follows drag_target
+			mouse_constraint.p1 = (int)i;
+			mouse_constraint.p2 = -1;
+			mouse_position = X[i];
 
-				//hold the particle while it is dragged: with zero inverse mass the
-				//solver moves its neighbours instead of pulling it back
-				selected_W = W[i];
-				W[i] = 0;
-				drag_target = X[i];
-				UpdateBendingWeights();
-				printf("Intersected at %d\n",(int)i);
-				break;
-			}
+			//hold the particle while it is dragged: with zero inverse mass the
+			//solver moves its neighbours instead of pulling it back
+			selected_W = W[i];
+			W[i] = 0;
+			drag_target = X[i];
+			UpdateBendingWeights();
+			printf("Intersected at %d\n",(int)i);
 		}
 	}
 
@@ -781,9 +764,7 @@ void OnRender() {
 	// compute and print the elapsed time in millisec
 	frameTimeQP = (t2.QuadPart - t1.QuadPart) * 1000.0 / frequency.QuadPart;
 	t1=t2;
-	accumulator += frameTimeQP / 1000.0f;	//frameTimeQP is in milliseconds, timeStep in seconds
-	if (accumulator > 5 * timeStep)			//after a very slow frame, skip ahead instead of
-		accumulator = 5 * timeStep;			//trying to catch up with many steps at once
+	stepper.AddTime(frameTimeQP / 1000.0);	//frameTimeQP is in milliseconds
 
 	++totalFrames;
 	if((newTime-startTime)>1000)
@@ -884,11 +865,8 @@ void OnShutdown() {
 
 void OnIdle() {
 	//Fixed time stepping + rendering at different fps
-	while ( accumulator >= timeStep )
-	{
-		StepPhysics(timeStep );
-		accumulator -= timeStep;
-	}
+	while (stepper.TakeStep())
+		StepPhysics(stepper.step);
 
 	glutPostRedisplay();
 }
