@@ -3,33 +3,33 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 16
 VisualStudioVersion = 16.0.37903.5
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_CoRotated_Linear_FEM", "OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM.vcxproj", "{EF8F5CED-A836-4F48-9D3A-DCA351F6B04A}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_CoRotated_Linear_FEM", "..\v0.1_demos\OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM\OpenCloth_CoRotated_Linear_FEM.vcxproj", "{EF8F5CED-A836-4F48-9D3A-DCA351F6B04A}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler", "OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler.vcxproj", "{98451911-9FB5-477E-ABE5-686EAACF06AA}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler", "..\v0.1_demos\OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler\OpenCloth_ExplicitEuler.vcxproj", "{98451911-9FB5-477E-ABE5-686EAACF06AA}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_TextureMapped_Lit", "OpenCloth_ExplicitEuler_TextureMapped_Lit\OpenCloth_ExplicitEuler_TextureMapped_Lit\OpenCloth_ExplicitEuler_TextureMapped_Lit.vcxproj", "{F6D09CB1-09B5-42CC-8A51-98FAAEB4CC4C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_TextureMapped_Lit", "..\v0.1_demos\OpenCloth_ExplicitEuler_TextureMapped_Lit\OpenCloth_ExplicitEuler_TextureMapped_Lit\OpenCloth_ExplicitEuler_TextureMapped_Lit.vcxproj", "{F6D09CB1-09B5-42CC-8A51-98FAAEB4CC4C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_Wind", "OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind.vcxproj", "{1FCFCCE4-35B0-42C0-B08B-EB1338CDFD00}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_Wind", "..\v0.1_demos\OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind\OpenCloth_ExplicitEuler_Wind.vcxproj", "{1FCFCCE4-35B0-42C0-B08B-EB1338CDFD00}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_IMEX", "OpenCloth_IMEX\OpenCloth_IMEX\OpenCloth_IMEX.vcxproj", "{D7F42E70-A420-4922-83EF-73B79B65A734}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_IMEX", "..\v0.1_demos\OpenCloth_IMEX\OpenCloth_IMEX\OpenCloth_IMEX.vcxproj", "{D7F42E70-A420-4922-83EF-73B79B65A734}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler", "OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler.vcxproj", "{F20A34F9-DB67-465D-A156-81890F02A07C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler", "..\v0.1_demos\OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler\OpenCloth_ImplicitEuler.vcxproj", "{F20A34F9-DB67-465D-A156-81890F02A07C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MeshlessFEM", "OpenCloth_MeshlessFEM\OpenCloth_MeshlessFEM\OpenCloth_MeshlessFEM.vcxproj", "{CECDBAEA-0494-4405-8D6A-1837B11E905E}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MeshlessFEM", "..\v0.1_demos\OpenCloth_MeshlessFEM\OpenCloth_MeshlessFEM\OpenCloth_MeshlessFEM.vcxproj", "{CECDBAEA-0494-4405-8D6A-1837B11E905E}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PositionBasedDynamics", "OpenCloth_PositionBasedDynamics\OpenCloth_PositionBasedDynamics\OpenCloth_PositionBasedDynamics.vcxproj", "{C9797D48-9820-48DC-9F82-7E41DE610BF2}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PositionBasedDynamics", "..\v0.1_demos\OpenCloth_PositionBasedDynamics\OpenCloth_PositionBasedDynamics\OpenCloth_PositionBasedDynamics.vcxproj", "{C9797D48-9820-48DC-9F82-7E41DE610BF2}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SemiImplicit", "OpenCloth_SemiImplicit\OpenCloth_SemiImplicit\OpenCloth_SemiImplicit.vcxproj", "{5ED87C3D-B1DC-467C-AE0F-DE3CCE38C648}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SemiImplicit", "..\v0.1_demos\OpenCloth_SemiImplicit\OpenCloth_SemiImplicit\OpenCloth_SemiImplicit.vcxproj", "{5ED87C3D-B1DC-467C-AE0F-DE3CCE38C648}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet", "OpenCloth_Verlet\OpenCloth_Verlet\OpenCloth_Verlet.vcxproj", "{734B6D12-4F66-4804-B96C-ECDF99FFC635}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet", "..\v0.1_demos\OpenCloth_Verlet\OpenCloth_Verlet\OpenCloth_Verlet.vcxproj", "{734B6D12-4F66-4804-B96C-ECDF99FFC635}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_GLSL(GPGPU)", "OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU).vcxproj", "{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_GLSL(GPGPU)", "..\v0.1_demos\OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU)\OpenCloth_Verlet_GLSL(GPGPU).vcxproj", "{D076999F-5255-4D3B-BDC0-F6A03DC2B9DE}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU", "OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU\OpenCloth_Verlet_CUDA\OpenCloth_Verlet_CUDA.vcxproj", "{B34329AC-86CE-4648-9138-AD1A1C56ACB9}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU", "..\v0.1_demos\OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU\OpenCloth_Verlet_CUDA\OpenCloth_Verlet_CUDA.vcxproj", "{B34329AC-86CE-4648-9138-AD1A1C56ACB9}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision", "OpenCloth_PBD_SelfCollision\OpenCloth_PBD_SelfCollision.vcxproj", "{8CF3D2DD-8338-4A39-A150-32B0BE25B564}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision", "..\v0.1_demos\OpenCloth_PBD_SelfCollision\OpenCloth_PBD_SelfCollision.vcxproj", "{8CF3D2DD-8338-4A39-A150-32B0BE25B564}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision_CCD", "OpenCloth_PBD_SelfCollision_CCD\OpenCloth_PBD_SelfCollision_CCD.vcxproj", "{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_SelfCollision_CCD", "..\v0.1_demos\OpenCloth_PBD_SelfCollision_CCD\OpenCloth_PBD_SelfCollision_CCD.vcxproj", "{C5561EF5-90F9-4B9A-8E30-8F6AA07BA36B}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

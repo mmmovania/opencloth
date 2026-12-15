@@ -2,12 +2,12 @@
 <!-- Last modified: 15 December 2026 -->
 <!-- The settings the projects of opencloth.sln share (the app and demos\): GLEW and GLM
      from dep\, and the core library compiled into each program. 64-bit only.
-     The 0.1 demos have their own: v0.1_demos\opencloth_common.props. -->
+     The 0.1 demos have their own: opencloth_v0.1_common.props. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros">
-    <!-- repository root (this file lives there) -->
-    <OpenClothRoot>$(MSBuildThisFileDirectory)</OpenClothRoot>
+    <!-- repository root (this file lives in <root>\visual_studio_project\) -->
+    <OpenClothRoot>$(MSBuildThisFileDirectory)..\</OpenClothRoot>
   </PropertyGroup>
   <!-- executables go to <root>\bin, next to the 64-bit DLLs -->
   <PropertyGroup>

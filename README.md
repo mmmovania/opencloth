@@ -81,10 +81,10 @@ cmake --build build --config Release
 
 ### Visual Studio (Windows)
 
-There are two solutions, for Visual Studio 2019 or later:
+There are two solutions in `visual_studio_project\`, for Visual Studio 2019 or later:
 
-- `opencloth.sln` at the top: the OpenCloth app and the demos in `demos\`.
-- `v0.1_demos\OpenCloth_v0.1.sln`: the 0.1 demos.
+- `opencloth.sln`: the OpenCloth app and the demos in `demos\`.
+- `opencloth_v0.1.sln`: the 0.1 demos.
 
 Open one, select **Release | x64** and build the solution. Every program is written to `bin\`, with the DLLs, shaders and kernel it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
 
@@ -173,14 +173,15 @@ It builds on its own (`cmake -S core -B build-core`) and is documented in [core/
 ## Repository layout
 
 ```
-core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
-app/                the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
-demos/              one short program per core method (GLFW, OpenGL 3.3)
-v0.1_demos/         the 0.1 demos, one program per method, with their Visual Studio solution
-web/                the WebGL demos and the OpenCloth app in the browser
-opencloth.sln       Visual Studio solution for the app and demos/ (opencloth.props: shared settings)
-bin/                prebuilt 64-bit Windows executables
-dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui, ImPlot
+core/                   opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
+app/                    the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
+demos/                  one short program per core method (GLFW, OpenGL 3.3)
+v0.1_demos/             the 0.1 demos, one program per method, and their shared helpers
+web/                    the WebGL demos and the OpenCloth app in the browser
+visual_studio_project/  the Visual Studio solutions and their shared settings
+bin/                    prebuilt 64-bit Windows executables
+dep/                    third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui, ImPlot
+tools/                  the checks and git hooks
 ```
 
 ## Controls

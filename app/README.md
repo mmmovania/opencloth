@@ -87,6 +87,6 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 `-DOPENCLOTH_APP=OFF` leaves it out. On Linux, GLFW needs the X11 development headers
 (`sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`), or an
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
-`OpenCloth_App` project of `opencloth.sln` as Release | x64; it is written to `bin\`.
+`OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
 _Last modified: 15 December 2026_

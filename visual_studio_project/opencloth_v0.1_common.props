@@ -1,11 +1,11 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <!-- Last modified: 15 December 2026 -->
-<!-- The settings every 0.1 demo project shares (OpenCloth_v0.1.sln): freeglut, GLEW and
+<!-- The settings every 0.1 demo project shares (opencloth_v0.1.sln): freeglut, GLEW and
      GLM from dep\, common\, and the core library compiled into each demo. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros">
-    <!-- repository root (this file lives in <root>\v0.1_demos\) -->
+    <!-- repository root (this file lives in <root>\visual_studio_project\) -->
     <OpenClothRoot>$(MSBuildThisFileDirectory)..\</OpenClothRoot>
   </PropertyGroup>
   <!-- 64-bit builds: executables go to <root>\bin, next to the 64-bit DLLs -->

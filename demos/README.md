@@ -21,7 +21,7 @@ cmake --build build --config Release
 ./build/bin/OpenCloth_Demo_pbd          # build/bin/Release/ with Visual Studio
 ```
 
-In Visual Studio, they are the `OpenCloth_Demo_*` projects of `opencloth.sln` at the top of the repository (x64).
+In Visual Studio, they are the `OpenCloth_Demo_*` projects of `visual_studio_project\opencloth.sln` (x64).
 
 **Mouse:** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
@@ -29,6 +29,6 @@ In Visual Studio, they are the `OpenCloth_Demo_*` projects of `opencloth.sln` at
 
 ## Adding a demo
 
-Copy a folder, change its `main.cpp`, and add its name to the `foreach` over the demos at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `opencloth.sln`.
+Copy a folder, change its `main.cpp`, and add its name to the `foreach` over the demos at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `visual_studio_project\opencloth.sln`.
 
 _Last modified: 15 December 2026_
