@@ -26,6 +26,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp> //for matrices
 #include <glm/gtc/type_ptr.hpp>
+#include "cloth_glm.h"	//the cloth data of core/, seen as glm vectors
 
 #include <ctime>
 
@@ -78,12 +79,16 @@ struct Spring {
 	int type;
 };
 
-vector<GLushort> indices;
 vector<Spring> springs;
 
-vector<glm::vec3> X;
-vector<glm::vec3> V;
-vector<glm::vec3> F; 
+//The cloth, from core/: particles (positions, velocities and masses as a
+//structure of arrays), edges, triangles, bending pairs and pinned particles.
+opencloth::Cloth cloth;
+opencloth::Vec3Array F_data;
+opencloth::Vec3Span X, V, F;	//as glm vectors (InitGL)
+vector<float>& M = cloth.particles.mass;		//mass of each particle (kg), from FABRIC_GSM
+vector<float>& W = cloth.particles.inv_mass;	//inverse mass, 0 for the two pinned corners
+
 
 int oldX=0, oldY=0;
 float rX=15, rY=0;
@@ -105,30 +110,11 @@ glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);	//an acceleration (m/s^2)
 //Fabric weight. Real fabric is specified in gsm (grams per square metre): about
 //100 for silk or shirting, 150 for a T-shirt, 200 for medium cotton and 300 or
 //more for canvas or denim.
+//The masses are lumped (opencloth::MakeGrid): every quad of the grid gives a
+//quarter of its mass to each of its four corners. An interior particle so carries
+//the mass of one quad, an edge particle half of that and a corner particle a
+//quarter, and together they weigh exactly as much as the whole cloth.
 const float FABRIC_GSM = 200.0f;
-vector<float> M;		//mass of each particle (kg), from FABRIC_GSM in ComputeMasses()
-
-//Lumped masses: every quad of the grid gives a quarter of its mass to each of its
-//four corners. An interior particle so carries the mass of one quad, an edge
-//particle half of that and a corner particle a quarter, and together they weigh
-//exactly as much as the whole cloth (FABRIC_GSM g/m^2 times its area).
-void ComputeMasses() {
-	const float density = FABRIC_GSM / 1000.0f;					//kg/m^2
-	const float quad_mass = density * (fullsize / numX) * (fullsize / numY);	//kg
-	M.assign(total_points, 0.0f);
-	for (int j = 0; j < numY; j++) {
-		for (int i = 0; i < numX; i++) {
-			int i0 = j * (numX + 1) + i;		//the quad's four corners
-			int i1 = i0 + 1;
-			int i2 = i0 + (numX + 1);
-			int i3 = i2 + 1;
-			M[i0] += 0.25f * quad_mass;
-			M[i1] += 0.25f * quad_mass;
-			M[i2] += 0.25f * quad_mass;
-			M[i3] += 0.25f * quad_mass;
-		}
-	}
-}
 glm::vec3 wind = glm::vec3(0, 0, 0);
  
 GLint viewport[4];
@@ -159,15 +145,14 @@ float radius = 1;					 //object space radius of ellipsoid
 
 void StepPhysics(float dt);
 
-void AddSpring(int a, int b, float ks, float kd, int type) {
+void AddSpring(int a, int b, float rest_length, float ks, float kd, int type) {
 	Spring spring;
 	spring.p1=a;
 	spring.p2=b;
 	spring.Ks=ks;
 	spring.Kd=kd;
 	spring.type = type;
-	glm::vec3 deltaP = X[a]-X[b];
-	spring.rest_length = sqrt(glm::dot(deltaP, deltaP));
+	spring.rest_length = rest_length;
 	springs.push_back(spring);
 }
 void OnMouseDown(int button, int s, int x, int y)
@@ -190,9 +175,9 @@ void OnMouseDown(int button, int s, int x, int y)
 		glm::vec3 pt(objX,objY, objZ); 
 		size_t i=0;
 		for(i=0;i<total_points;i++) {			 
-			if( glm::distance(X[i],pt)<0.1) {
+			if( glm::distance(X.get(i),pt)<0.1) {
 				selected_index = i;
-				if (i != 0 && i != numX) {	//free particle: pull it with the mouse spring
+				if (W[i] > 0) {	//free particle: pull it with the mouse spring
 					mouse_index = (int)i;
 					mouse_position = X[i];
 					mouse_depth = winZ;
@@ -290,87 +275,34 @@ void InitGL() {
 
 
 	glEnable(GL_DEPTH_TEST);
-	int i=0, j=0, count=0;
-	int l1=0, l2=0;
-	float ypos = 7.0f;
-	int v = numY+1;
-	int u = numX+1;
 
-	indices.resize( numX*numY*2*3);
-	X.resize(total_points);
-	V.resize(total_points);
-	F.resize(total_points);  
-	ComputeMasses();
-
-	//fill in X
-	for( j=0;j<v;j++) {		 
-		for( i=0;i<u;i++) {	 
-			X[count++] = glm::vec3( ((float(i)/(u-1)) *2-1)* halfsize, fullsize+1, ((float(j)/(v-1) )* fullsize));
-		}
-	}
-
-	//fill in V
-	memset(&(V[0].x),0,total_points*sizeof(glm::vec3));
-
-	//fill in indices
-	GLushort* id=&indices[0];
-	for (i = 0; i < numY; i++) {        
-		for (j = 0; j < numX; j++) {            
-			int i0 = i * (numX+1) + j;            
-			int i1 = i0 + 1;            
-			int i2 = i0 + (numX+1);            
-			int i3 = i2 + 1;            
-			if ((j+i)%2) {                
-				*id++ = i0; *id++ = i2; *id++ = i1;                
-				*id++ = i1; *id++ = i2; *id++ = i3;            
-			} else {                
-				*id++ = i0; *id++ = i2; *id++ = i3;                
-				*id++ = i0; *id++ = i3; *id++ = i1;            
-			}        
-		}    
-	}
-
+	//the cloth: a fullsize x fullsize grid of numX x numY quads, horizontal at
+	//height fullsize+1, held at its two corners on the z = 0 side
+	opencloth::GridDesc grid;
+	grid.nx = numX; grid.ny = numY;
+	grid.size_u = fullsize; grid.size_v = fullsize;
+	grid.origin[0] = -halfsize; grid.origin[1] = fullsize + 1; grid.origin[2] = 0;	//u along x, v along z
+	grid.gsm = FABRIC_GSM;
+	cloth = opencloth::MakeGrid(grid);
+	cloth.Pin(0);
+	cloth.Pin(numX);
+	F_data.resize(total_points);
+	X = opencloth::Positions(cloth.particles);
+	V = opencloth::Velocities(cloth.particles);
+	F = opencloth::View(F_data);
 	glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-	//glPolygonMode(GL_BACK, GL_LINE);
 	glPointSize(5);
-
 	DisableVSync();
 
-	//setup springs
-	// Horizontal
-	for (l1 = 0; l1 < v; l1++)	// v
-		for (l2 = 0; l2 < (u - 1); l2++) {
-			AddSpring((l1 * u) + l2,(l1 * u) + l2 + 1,KsStruct,KdStruct,STRUCTURAL_SPRING);
-		}
-
-	// Vertical
-	for (l1 = 0; l1 < (u); l1++)	
-		for (l2 = 0; l2 < (v - 1); l2++) {
-			AddSpring((l2 * u) + l1,((l2 + 1) * u) + l1,KsStruct,KdStruct,STRUCTURAL_SPRING);
-		}
-
-	
-	// Shearing Springs
-	for (l1 = 0; l1 < (v - 1); l1++)	
-		for (l2 = 0; l2 < (u - 1); l2++) {
-			AddSpring((l1 * u) + l2,((l1 + 1) * u) + l2 + 1,KsShear,KdShear,SHEAR_SPRING);
-			AddSpring(((l1 + 1) * u) + l2,(l1 * u) + l2 + 1,KsShear,KdShear,SHEAR_SPRING);
-		}
-
-	
-	// Bend Springs
-	for (l1 = 0; l1 < (v); l1++) {
-		for (l2 = 0; l2 < (u - 2); l2++) {
-			AddSpring((l1 * u) + l2,(l1 * u) + l2 + 2,KsBend,KdBend,BEND_SPRING);
-		}
-		AddSpring((l1 * u) + (u - 3),(l1 * u) + (u - 1),KsBend,KdBend,BEND_SPRING);
+	//springs: structural and shear along the cloth's edges, bend springs between
+	//particles two apart
+	for (size_t e = 0; e < cloth.num_edges(); e++) {
+		const bool shear = (cloth.edge_kind[e] == opencloth::EdgeKind::Shear);
+		AddSpring(cloth.edges[2*e], cloth.edges[2*e+1], cloth.edge_rest[e],
+			shear ? KsShear : KsStruct, shear ? KdShear : KdStruct, shear ? SHEAR_SPRING : STRUCTURAL_SPRING);
 	}
-	for (l1 = 0; l1 < (u); l1++) {
-		for (l2 = 0; l2 < (v - 2); l2++) {
-			AddSpring((l2 * u) + l1,((l2 + 2) * u) + l1,KsBend,KdBend,BEND_SPRING);
-		}
-		AddSpring(((v - 3) * u) + l1,((v - 1) * u) + l1,KsBend,KdBend,BEND_SPRING);
-	}
+	for (size_t b = 0; b < cloth.num_bending(); b++)
+		AddSpring(cloth.bending[3*b], cloth.bending[3*b+1], cloth.bending_rest[b], KsBend, KdBend, BEND_SPRING);
  
 	//create a basic ellipsoid object
 	ellipsoid = glm::translate(glm::mat4(1),glm::vec3(0,2,0));
@@ -443,10 +375,10 @@ void OnRender() {
 	//draw polygons
 	glColor3f(1,1,1);
 	glBegin(GL_TRIANGLES);
-	for(i=0;i<indices.size();i+=3) {
-		glm::vec3 p1 = X[indices[i]];
-		glm::vec3 p2 = X[indices[i+1]];
-		glm::vec3 p3 = X[indices[i+2]];
+	for(i=0;i<cloth.triangles.size();i+=3) {
+		glm::vec3 p1 = X[cloth.triangles[i]];
+		glm::vec3 p2 = X[cloth.triangles[i+1]];
+		glm::vec3 p3 = X[cloth.triangles[i+2]];
 		glVertex3f(p1.x,p1.y,p1.z);
 		glVertex3f(p2.x,p2.y,p2.z);
 		glVertex3f(p3.x,p3.y,p3.z);
@@ -484,10 +416,6 @@ void OnRender() {
 }
 
 void OnShutdown() {
-	X.clear();
-	V.clear();
-	F.clear(); 
-	indices.clear();
 	springs.clear();
 }
 
@@ -497,7 +425,7 @@ void ComputeForces() {
 		F[i] = glm::vec3(0);
 		 
 		//add gravity force only for non-fixed points
-		if(i!=0 && i!=numX	)		 
+		if(W[i] > 0)		 
 			F[i] += (gravity + wind*bWind) * M[i];
 
 		//add force due to damping of velocity
@@ -518,9 +446,9 @@ void ComputeForces() {
 		float rightTerm = springs[i].Kd * (glm::dot(deltaV, deltaP)/dist);		
 		glm::vec3 springForce = (leftTerm + rightTerm)*glm::normalize(deltaP);
 		
-		if(springs[i].p1 != 0 && springs[i].p1 != numX)
+		if(W[springs[i].p1] > 0)
 			F[springs[i].p1] += springForce; 
-		if(springs[i].p2 != 0 && springs[i].p2 != numX )
+		if(W[springs[i].p2] > 0)
 			F[springs[i].p2] -= springForce;
 	}
 
@@ -550,7 +478,8 @@ void IntegrateMidpointEuler(float deltaTime) {
 	float halfDeltaT = deltaTime / 2.0f;
 
 	size_t i = 0;
-	vector<glm::vec3> X0 = X, V0 = V;
+	opencloth::Vec3Array X0a = opencloth::Snapshot(X), V0a = opencloth::Snapshot(V);
+	opencloth::Vec3Span X0 = opencloth::View(X0a), V0 = opencloth::View(V0a);
 
 	for (i = 0; i < total_points; i++) {
 		X[i] = X0[i] + halfDeltaT * V0[i];
@@ -577,7 +506,8 @@ void IntegrateRK4(float deltaTime) {
 
 	size_t i = 0;
 
-	vector<glm::vec3> X0 = X, V0 = V;
+	opencloth::Vec3Array X0a = opencloth::Snapshot(X), V0a = opencloth::Snapshot(V);
+	opencloth::Vec3Span X0 = opencloth::View(X0a), V0 = opencloth::View(V0a);
 	vector<glm::vec3> kx[4], kv[4];
 	const float c[3] = { 0.5f, 0.5f, 1.0f };
 
@@ -590,10 +520,12 @@ void IntegrateRK4(float deltaTime) {
 			}
 			ComputeForces();
 		}
-		kx[s] = V;
+		kx[s].resize(total_points);
 		kv[s].resize(total_points);
-		for (i = 0; i < total_points; i++)
+		for (i = 0; i < total_points; i++) {
+			kx[s][i] = V[i];
 			kv[s][i] = F[i] / M[i];
+		}
 	}
 
 	for (i = 0; i < total_points; i++) {
@@ -623,11 +555,11 @@ void ApplyProvotDynamicInverse(float dt) {
 			dist /= 2.0f;
 			deltaP = glm::normalize(deltaP);
 			deltaP *= dist;
-			if (springs[i].p1 == 0 || springs[i].p1 == numX) {
+			if (W[springs[i].p1] == 0) {
 				X[springs[i].p2] += 2.0f * deltaP;
 				V[springs[i].p2] += 2.0f * deltaP / dt;
 			}
-			else if (springs[i].p2 == 0 || springs[i].p2 == numX) {
+			else if (W[springs[i].p2] == 0) {
 				X[springs[i].p1] -= 2.0f * deltaP;
 				V[springs[i].p1] -= 2.0f * deltaP / dt;
 			}
@@ -642,7 +574,7 @@ void ApplyProvotDynamicInverse(float dt) {
 }
 void EllipsoidCollision() {
 	for(size_t i=0;i<total_points;i++) {
-		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(X[i],1));
+		glm::vec4 X_0 = (inverse_ellipsoid*glm::vec4(X.get(i),1));
 		glm::vec3 delta0 = glm::vec3(X_0.x, X_0.y, X_0.z) - center;
 		float distance = glm::length(delta0);
 		if (distance < 1.0f) {

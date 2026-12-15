@@ -18,7 +18,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;$(OpenClothRoot)common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\freeglut\include;$(OpenClothRoot)dep\glew\include;$(OpenClothRoot)dep\glm;$(OpenClothRoot)common;$(OpenClothRoot)core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">
@@ -38,5 +38,8 @@ if exist "$(ProjectDir)shaders\" xcopy /y /i "$(ProjectDir)shaders\*" "$(OutDir)
 if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
-  <ItemGroup />
+  <!-- the cloth data shared by the demos (core\), compiled into every demo -->
+  <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
+  </ItemGroup>
 </Project>

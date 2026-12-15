@@ -283,6 +283,17 @@ static void TestRestLengths() {
 	CHECK(near(c.bending_rest[c.num_bending() - 1], 8.0f));	// the last triple runs along u
 }
 
+static void TestVec3Array() {
+	Vec3Array a;
+	a.resize(3);
+	CHECK(a.size() == 3 && a.x.size() == 3 && a.y.size() == 3 && a.z.size() == 3);
+	CHECK(a.x[2] == 0.0f && a.y[2] == 0.0f && a.z[2] == 0.0f);
+	a.set(1, 1.0f, 2.0f, 3.0f);
+	CHECK(a.x[1] == 1.0f && a.y[1] == 2.0f && a.z[1] == 3.0f);
+	a.resize(2);	// resizing clears
+	CHECK(a.size() == 2 && a.x[1] == 0.0f);
+}
+
 static void TestInvalid() {
 	GridDesc d;
 	d.nx = 0;
@@ -307,6 +318,7 @@ int main() {
 	TestUniformDiagonal();
 	TestPin();
 	TestRestLengths();
+	TestVec3Array();
 	TestInvalid();
 
 	std::printf("test_cloth: %d checks, %d failed\n", checks, failures);

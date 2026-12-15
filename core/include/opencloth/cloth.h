@@ -19,6 +19,18 @@
 
 namespace opencloth {
 
+// ---------------------------------------------------------------- arrays
+// n 3D vectors as three arrays, for per-particle quantities a solver keeps
+// besides the particle data: forces, predicted positions, saved states
+struct Vec3Array {
+	std::vector<float> x, y, z;
+
+	std::size_t size() const { return x.size(); }
+	// n zero vectors
+	void resize(std::size_t n) { x.assign(n, 0.0f); y.assign(n, 0.0f); z.assign(n, 0.0f); }
+	void set(std::size_t i, float vx_, float vy_, float vz_) { x[i] = vx_; y[i] = vy_; z[i] = vz_; }
+};
+
 // ---------------------------------------------------------------- particles
 // Particle i is (x[i], y[i], z[i]) with velocity (vx[i], vy[i], vz[i]).
 // inv_mass[i] is 1/mass[i], or 0 for a particle the solver must not move

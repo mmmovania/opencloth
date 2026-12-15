@@ -233,7 +233,7 @@ endif()
 # adds a demo; extra arguments are its source files
 function(opencloth_demo name)
 	add_executable(${name} ${ARGN})
-	target_link_libraries(${name} PRIVATE opencloth_deps)
+	target_link_libraries(${name} PRIVATE opencloth_deps opencloth_core)
 	if(opencloth_dlls)
 		# the DLLs go next to the executable
 		add_custom_command(TARGET ${name} POST_BUILD

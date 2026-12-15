@@ -4,8 +4,9 @@
 beyond the C++14 standard library, so it builds anywhere, including headless machines, and its
 arrays can be handed straight to a GPU buffer.
 
-Nothing in the demos uses it yet. The demos move to it one at a time in later changes, and the
-test makes sure the data it builds is exactly what the demos build today.
+The mass-spring demos keep their particles in it; the other demos follow. Each demo builds its
+cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
+did.
 
 ## What is in it
 
@@ -13,6 +14,7 @@ test makes sure the data it builds is exactly what the demos build today.
 
 | | |
 |---|---|
+| `Vec3Array` | Three float arrays `x, y, z` for other per-particle vectors a solver keeps: forces, predicted positions, saved states. |
 | `ParticleData` | Structure of arrays: `x, y, z` positions, `vx, vy, vz` velocities, `mass` and `inv_mass`, one `std::vector<float>` each. `inv_mass` 0 means the solver must not move the particle. |
 | `Cloth` | The particles plus the mesh. |
 | `Cloth::edges` | Structural and shear links, two indices per edge, with `edge_rest` (rest length) and `edge_kind` (`Structural` or `Shear`). These are the springs of the mass-spring demos and the distance constraints of the PBD demos. |
@@ -43,6 +45,25 @@ for (size_t i = 0; i < p.size(); i++)
     p.vy[i] -= 9.81f * dt * (p.inv_mass[i] > 0);
 ```
 
+## Using it from GLM code
+
+The demos do their maths with GLM. `common/cloth_glm.h` (outside the core, since the core does not
+depend on GLM) lets them index the arrays as if they were `glm::vec3`s:
+
+```cpp
+#include "cloth_glm.h"
+opencloth::Vec3Span X = opencloth::Positions(cloth.particles), V = opencloth::Velocities(cloth.particles);
+X[i] += h * V.get(i);              // reads and writes x[i], y[i], z[i]
+X[i].y = 0;                        // one component
+glm::vec3 d = X[a] - X[b];
+float l = glm::length(X[a] - X[b]);
+```
+
+`X[i]` is a reference to the three floats; it converts to `glm::vec3` wherever one is expected. GLM's
+function templates do not convert their arguments, so they take `X.get(i)` or `X[i].get()`. Every
+operation works on the components as GLM does, so the results are bit for bit those of a
+`std::vector<glm::vec3>`. `Copy()`, `Fill()` and `Snapshot()` copy, fill and save whole arrays.
+
 ## Orders
 
 The particle, edge, triangle and bending orders are the demos' own, so a demo moving to the core
@@ -53,8 +74,10 @@ keeps the same results, including the order a PBD solver visits its constraints:
 - **Triangles:** two per quad, quad by quad, with diagonals alternating like a checkerboard.
 - **Bending:** along `v` column by column, then along `u`.
 
-One difference from the mass-spring demos: they add the last bend spring of every row and column
-twice. The core has each bending triple once.
+One difference from the mass-spring demos' old loops: they added the last bend spring of every row and
+column twice, and in a different order. The core has each bending triple once, so those demos moved
+slightly when they changed to the core: a few millimetres to about 1.5 cm in the first second of the
+hanging cloth, on a 4 m cloth. Everything else is bit for bit the same.
 
 ## Building and testing
 
