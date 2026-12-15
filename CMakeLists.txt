@@ -22,8 +22,10 @@
 #
 # CUDA demo: built only when the CUDA toolkit and OpenCL are found.
 #
-# core/ (opencloth_core): the cloth data with no OpenGL; ctest --test-dir build
-# runs its tests. -DOPENCLOTH_BUILD_TESTS=OFF leaves them out.
+# core/ (opencloth_core): the cloth data and solvers with no OpenGL;
+# ctest --test-dir build runs its tests; -DOPENCLOTH_BUILD_TESTS=OFF leaves them out.
+#
+# standalone_demos/: the 0.1 demos, one program each, built as before.
 
 cmake_minimum_required(VERSION 3.18)
 project(OpenCloth LANGUAGES C CXX)	# C for freeglut and GLEW when they are downloaded
@@ -40,7 +42,7 @@ option(OPENCLOTH_DOWNLOAD_DEPS "Download freeglut, GLEW and GLM when no local co
 option(OPENCLOTH_FORCE_DOWNLOAD "Download freeglut, GLEW and GLM even when a local copy exists" OFF)
 
 # ---------------------------------------------------------------- core
-# opencloth_core: cloth data with no OpenGL (core/README.md); test with ctest
+# opencloth_core: cloth data and solvers with no OpenGL (core/README.md); test with ctest
 option(OPENCLOTH_BUILD_TESTS "Build the core's tests (run them with ctest)" ON)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
@@ -258,7 +260,11 @@ function(opencloth_data name)
 	add_dependencies(${name}_data ${name})
 endfunction()
 
-# ---------------------------------------------------------------- CPU demos
+# ---------------------------------------------------------------- standalone demos
+# The 0.1 demos, each a program of its own, in standalone_demos/
+set(demos ${CMAKE_SOURCE_DIR}/standalone_demos)
+
+# CPU demos
 foreach(demo
 		OpenCloth_ExplicitEuler
 		OpenCloth_ExplicitEuler_TextureMapped_Lit
@@ -270,17 +276,17 @@ foreach(demo
 		OpenCloth_PositionBasedDynamics
 		OpenCloth_CoRotated_Linear_FEM
 		OpenCloth_MeshlessFEM)
-	opencloth_demo(${demo} ${demo}/${demo}/main.cpp)
+	opencloth_demo(${demo} ${demos}/${demo}/${demo}/main.cpp)
 endforeach()
 
 # the self-collision demos have their main.cpp directly in their folder
 foreach(demo OpenCloth_PBD_SelfCollision OpenCloth_PBD_SelfCollision_CCD)
-	opencloth_demo(${demo} ${demo}/main.cpp)
+	opencloth_demo(${demo} ${demos}/${demo}/main.cpp)
 endforeach()
 
-# ---------------------------------------------------------------- GPU demos
+# GPU demos
 # (CMake target names cannot contain brackets, so GLSL(GPGPU) becomes GLSL_GPGPU)
-set(gpgpu "${CMAKE_SOURCE_DIR}/OpenCloth_Verlet_GLSL(GPGPU)/OpenCloth_Verlet_GLSL(GPGPU)")
+set(gpgpu "${demos}/OpenCloth_Verlet_GLSL(GPGPU)/OpenCloth_Verlet_GLSL(GPGPU)")
 opencloth_demo(OpenCloth_Verlet_GLSL_GPGPU ${gpgpu}/main.cpp ${gpgpu}/GLSLShader.cpp)
 opencloth_data(OpenCloth_Verlet_GLSL_GPGPU ${gpgpu}/shaders)
 
@@ -291,7 +297,7 @@ if(OPENCLOTH_CUDA)
 	if(CMAKE_CUDA_COMPILER AND OpenCL_FOUND)
 		enable_language(CUDA)
 		find_package(CUDAToolkit REQUIRED)
-		set(cuda_demo ${CMAKE_SOURCE_DIR}/OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU/OpenCloth_Verlet_CUDA)
+		set(cuda_demo ${demos}/OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU/OpenCloth_Verlet_CUDA)
 		opencloth_demo(OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU
 			${cuda_demo}/main.cpp ${cuda_demo}/GLSLShader.cpp ${cuda_demo}/verlet_cl.cpp
 			${cuda_demo}/verlet.cu ${cuda_demo}/verlet_kernel.cu)

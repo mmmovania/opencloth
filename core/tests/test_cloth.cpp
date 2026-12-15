@@ -25,7 +25,7 @@ static int checks = 0;
 static bool near(float a, float b, float tol = 1e-5f) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(b)); }
 
 // ---------------------------------------------------------------- the demos' loops
-// copied from OpenCloth_PBD_SelfCollision_CCD/main.cpp (InitScene, ComputeMasses)
+// copied from standalone_demos/OpenCloth_PBD_SelfCollision_CCD/main.cpp (InitScene, ComputeMasses)
 struct DemoGrid {
 	std::vector<float> px, py, pz, mass;
 	std::vector<std::pair<int, int>> links;		// distance constraints / springs

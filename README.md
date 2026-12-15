@@ -38,7 +38,7 @@ Currently. this project contains complete implementations of (in alphabetical or
   * Semi-Implicit integration (Symplectic Euler)
   * Verlet integration
   * Verlet integration on CUDA, GLSL (using GPGPU technique) and OpenCL
-  * WebGL port of the mass-spring cloth (semi-implicit Euler) using three.js r187 ES modules: OpenCloth_WebGL/cloth.js is the simulation, app.js the scene and mouse dragging
+  * WebGL port of the mass-spring cloth (semi-implicit Euler) using three.js r187 ES modules: standalone_demos/OpenCloth_WebGL/cloth.js is the simulation, app.js the scene and mouse dragging
 
 # What's new in this release
 
@@ -60,8 +60,8 @@ All demos were reviewed and corrected, and they now share one consistent setup:
 * 
 # Live WebGL Demos
 
-* <a target="_blank" href="https://raw.githack.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL Demo 1</a>
-* <a target="_blank" href="http://raw.githack.com/mmmovania/opencloth/master/OpenCloth_WebGL/WebGLOpenClothTextured.html">Live WebGL Demo 2</a>
+* <a target="_blank" href="https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL Demo 1</a>
+* <a target="_blank" href="http://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothTextured.html">Live WebGL Demo 2</a>
 
 # Demo Videos
 
