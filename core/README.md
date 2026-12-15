@@ -201,6 +201,13 @@ hanging cloth falling onto the ellipsoid) for one second with the core's solvers
 positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. With GCC and Clang they match to
 the last bit; the test allows 1 mm for compilers that round differently or fuse multiply-adds
 (about 0.4 mm at most with GCC's `-ffp-contract=fast`).
+`tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
+falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
+every step all positions and velocities must be finite, no particle below the ground or deep in the
+ellipsoid, and without a pull the energy (kinetic, gravitational and spring) may not grow by more
+than 2 % of the initial energy; at the end the cloth must have settled. It runs with the apps'
+defaults and both ellipsoid contacts. A check that the cloth does not pass through itself comes with
+the collision milestone.
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.

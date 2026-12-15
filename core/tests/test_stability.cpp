@@ -1,0 +1,313 @@
+// Last modified: 15 December 2026
+// test_stability: every method run without a window, checked for NaNs and
+// bounded energy (issue #24).
+//
+// The scene is the apps': the 4 m cloth held at two corners falls onto the
+// ellipsoid and is left to settle. Each method runs 10 simulated seconds in
+// fixed 1/60 s steps:
+//
+//   0 - 2 s     falls onto the ellipsoid
+//   2 - 5 s     its free corner is dragged around and under the ellipsoid
+//   5 - 10 s    let go, settles
+//
+// After every step:
+//   * every position and velocity is finite (no NaN, no infinity)
+//   * no particle is below the ground or inside the ellipsoid
+//   * the energy (kinetic + gravitational + spring) is bounded: while nothing
+//     pulls the cloth it may only lose energy, so it never exceeds the energy
+//     at the start, or at the moment the mouse let go, by more than 2 % of the
+//     initial energy
+// At the end:
+//   * with the default sliding contact, the cloth has settled: its kinetic
+//     energy is below 1 % of the initial energy ('stop' can glue it to the
+//     ellipsoid)
+//
+// Each method runs with both ellipsoid contacts of the apps ('slide' with a
+// margin, and 'stop' as in the 0.1 demos); the midpoint and RK4 options of
+// explicit Euler, which cost two and four times as much, with 'slide' only.
+// The parameters are the apps' defaults. A no-intersection check (the cloth not passing through itself)
+// comes in a later milestone.
+//
+// Prints a table, and each failed check; returns 1 if any failed.
+#include "opencloth/cloth.h"
+#include "opencloth/colliders.h"
+#include "opencloth/interaction.h"
+#include "opencloth/mass_spring.h"
+#include "opencloth/pbd.h"
+#include "opencloth/vec3.h"
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <vector>
+
+using namespace opencloth;
+
+static int failures = 0;
+
+// the limits of the checks
+const double kEnergySlack = 0.02;		// growth allowed without a pull, as a fraction of the initial energy
+const double kSettled = 0.01;			// kinetic energy at the end, as a fraction of the initial energy
+// how far a particle may end up inside the ellipsoid (sphere space, radius 1):
+// strain limiting runs after the collision, as in the 0.1 demos, and can pull a
+// particle back in a little
+const float kMaxPenetration = 0.1f;
+
+// ---------------------------------------------------------------- the scene
+
+const float kStep = 1.0f / 60.0f;
+const int kSteps = 600;					// 10 s
+const int kDragStart = 120, kDragEnd = 300;
+const int kCorner = 420;				// the free corner (20, 20)
+const float kGravity = 9.81f;
+
+static Cloth MakeCloth() {
+	GridDesc g;		// 20 x 20 quads, 4 m, 200 g/m^2, at y = 5
+	Cloth c = MakeGrid(g);
+	c.Pin(0);
+	c.Pin(20);
+	return c;
+}
+
+// the apps' ellipsoid: translate (0, 2, 0), rotate 45 degrees about x, scale (1, 1, 0.5)
+static Ellipsoid MakeEllipsoid(float radius) {
+	const float c = std::cos(3.14159265f / 4), s = std::sin(3.14159265f / 4);
+	Ellipsoid e;
+	const float t[16] = { 1, 0, 0, 0, 0, c, s, 0, 0, -s * 0.5f, c * 0.5f, 0, 0, 2, 0, 1 };
+	const float i[16] = { 1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1 };
+	for (int k = 0; k < 16; k++) { e.transform.m[k] = t[k]; e.inverse.m[k] = i[k]; }
+	e.radius = radius;
+	return e;
+}
+
+// where the mouse pulls the corner at step k of the drag
+static Vec3 DragTarget(int k) {
+	const Vec3 path[4] = { Vec3(1.5f, 1.0f, 2.0f), Vec3(0.5f, 0.3f, 1.2f), Vec3(-0.5f, 0.4f, -0.8f), Vec3(-1.5f, 1.2f, -1.5f) };
+	const int per = (kDragEnd - kDragStart) / 4;
+	return path[(k - kDragStart) / per];
+}
+
+struct Contact {
+	const char* name;
+	bool slide;
+	float margin;
+	float friction;
+};
+const Contact kContacts[2] = { { "slide", true, 0.05f, 0.2f }, { "stop", false, 0.0f, 0.0f } };
+
+// ---------------------------------------------------------------- the methods
+
+// one method in the scene: its step, and the velocity of particle i (Verlet
+// keeps it as x - x_last)
+struct Method {
+	std::string name;
+	Cloth cloth;
+	std::function<void(int k)> step;		// step number k
+	std::function<Vec3(std::size_t)> velocity;
+	const std::vector<Spring>* springs = nullptr;	// for the spring energy, if it has springs
+};
+
+// the mass-spring methods share their set-up; 'integrator' 0 explicit Euler,
+// 1 midpoint, 2 RK4, 3 Verlet, 4 implicit Euler
+struct MassSpringRun {
+	Cloth cloth = MakeCloth();
+	std::vector<Spring> springs;
+	ForceParams forces;
+	MouseDrag mouse;
+	Vec3Array f, v, x_last;
+	ImplicitEuler implicit;
+	Ellipsoid ellipsoid;
+	Ground ground;
+	Contact contact;
+	int integrator, substeps;
+
+	MassSpringRun(int integrator_, const Contact& contact_) : contact(contact_), integrator(integrator_) {
+		SpringStiffness k;		// the apps' defaults per method
+		if (integrator == 3) { k.kd_struct = k.kd_shear = k.kd_bend = -0.25f; }
+		if (integrator == 4) { k.kd_struct = k.kd_shear = k.kd_bend = -2.0f; }
+		springs = MakeSprings(cloth, k);
+		forces.damping = (integrator == 4) ? 0.0f : -1.25f;
+		// implicit Euler: 2 substeps, the apps' default (with one step a frame, as
+		// in the 0.1 demo, the falling cloth lands 0.15 m deep in the ellipsoid
+		// and gains energy when it is pushed out)
+		substeps = (integrator == 4) ? 2 : (integrator == 3) ? 24 : 48;
+		ellipsoid = MakeEllipsoid(1.0f + contact.margin);
+		const ParticleData& p = cloth.particles;
+		x_last.x = p.x; x_last.y = p.y; x_last.z = p.z;
+	}
+
+	void OnHit(std::size_t i) {
+		ParticleData& p = cloth.particles;
+		const Vec3 x(p.x[i], p.y[i], p.z[i]), n = ellipsoid.Normal(x);
+		if (integrator == 3) {		// Verlet: the velocity is x - x_last
+			const Vec3 last(x_last.x[i], x_last.y[i], x_last.z[i]);
+			const Vec3 vel = contact.slide ? ContactVelocity(x - last, n, contact.friction) : Vec3(0, 0, 0);
+			x_last.set(i, x.x - vel.x, x.y - vel.y, x.z - vel.z);
+		} else {
+			const Vec3 vel = contact.slide ? ContactVelocity(Vec3(p.vx[i], p.vy[i], p.vz[i]), n, contact.friction) : Vec3(0, 0, 0);
+			p.set_velocity(i, vel.x, vel.y, vel.z);
+		}
+	}
+
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = 500.0f;	// a hard pull
+		const float h = kStep / float(substeps);
+		auto compute = [&]() { ComputeForces(p, springs, forces, mouse, f); };
+		for (int s = 0; s < substeps; s++) {
+			switch (integrator) {
+			case 0: compute(); IntegrateExplicitEuler(p, f, h); break;
+			case 1: compute(); IntegrateMidpoint(p, f, h, compute); break;
+			case 2: compute(); IntegrateRK4(p, f, h, compute); break;
+			case 3:
+				VerletVelocities(p, x_last, h, v);
+				ComputeForces(p, v, springs, forces, mouse, f);
+				IntegrateVerlet(p, x_last, f, h);
+				break;
+			case 4: compute(); implicit.Step(p, springs, f, mouse, h); break;
+			}
+			CollideGround(ground, p.x.data(), p.y.data(), p.z.data(), nullptr, nullptr, nullptr, p.size(), [](std::size_t) {});
+			CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(), [&](std::size_t i) { OnHit(i); });
+			if (integrator == 3) LimitStrainPositions(p, springs);
+			else LimitStrain(p, springs, h);
+		}
+	}
+
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		if (integrator != 3)
+			return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+		const float h = kStep / float(substeps);
+		return Vec3(p.x[i] - x_last.x[i], p.y[i] - x_last.y[i], p.z[i] - x_last.z[i]) / h;
+	}
+};
+
+struct PbdRun {
+	Cloth cloth = MakeCloth();
+	PbdSolver solver;
+	Ellipsoid ellipsoid;
+	Ground ground;
+	explicit PbdRun(const Contact& contact) {
+		solver.Init(cloth, 1.0f, 0.5f);
+		ellipsoid = MakeEllipsoid(1.0f + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		PbdMouse mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.k_prime = IterationStiffness(0.5f, solver.iterations);
+		solver.Predict(p, kStep);
+		solver.Project(p, mouse, ground);
+		Vec3Array& q = solver.predicted;
+		// velocities come from the positions in Finish(): the contacts slide either way
+		CollideEllipsoid(ellipsoid, q.x.data(), q.y.data(), q.z.data(), q.size(), [](std::size_t) {});
+		solver.Finish(p, kStep);
+	}
+};
+
+// ---------------------------------------------------------------- the checks
+
+struct Energy { double kinetic, gravity, spring; double total() const { return kinetic + gravity + spring; } };
+
+template <class Run>
+static Energy MeasureEnergy(const Run& run, const std::vector<Spring>* springs) {
+	const ParticleData& p = run.cloth.particles;
+	Energy e = { 0, 0, 0 };
+	for (std::size_t i = 0; i < p.size(); i++) {
+		const Vec3 v = run.Velocity(i);
+		e.kinetic += 0.5 * p.mass[i] * Dot(v, v);
+		e.gravity += double(p.mass[i]) * kGravity * p.y[i];
+	}
+	if (springs)
+		for (const Spring& s : *springs) {
+			const double stretch = p.distance(s.a, s.b) - s.rest;
+			e.spring += 0.5 * s.ks * stretch * stretch;
+		}
+	return e;
+}
+
+struct PbdVelocity {		// PbdRun's velocities are the particles' own
+	const PbdRun& run;
+	const Cloth& cloth;
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
+// runs and checks one method
+template <class StepFn, class EnergyFn>
+static void Check(const std::string& name, bool slide, const Cloth& cloth, const Ellipsoid& ellipsoid, StepFn step, EnergyFn energy) {
+	const ParticleData& p = cloth.particles;
+	const double e0 = energy().total();
+	const double slack = kEnergySlack * e0;
+	double bound = e0, e_release = 0, worst_excess = 0;
+	float deepest = 0;		// furthest into the ellipsoid, in sphere space (radius 1)
+	float lowest = 0;		// furthest below the ground (m)
+	int nan_step = -1;
+	for (int k = 0; k < kSteps && nan_step < 0; k++) {
+		step(k);
+		for (std::size_t i = 0; i < p.size(); i++) {
+			if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i]) ||
+			    !std::isfinite(p.vx[i]) || !std::isfinite(p.vy[i]) || !std::isfinite(p.vz[i])) {
+				nan_step = k;
+				break;
+			}
+			const float r = Length(ellipsoid.inverse.Transform(Vec3(p.x[i], p.y[i], p.z[i]), 1.0f));
+			if (ellipsoid.radius - r > deepest) deepest = ellipsoid.radius - r;
+			if (-p.y[i] > lowest) lowest = -p.y[i];
+		}
+		// bounded energy: without a pull it may not grow
+		const double e = energy().total();
+		if (k == kDragEnd - 1)
+			bound = e_release = e;			// the mouse lets go here
+		else if (k < kDragStart || k >= kDragEnd)
+			if (e - bound > worst_excess) worst_excess = e - bound;
+	}
+	const Energy end = energy();
+	bool ok = true;
+	auto fail = [&](const char* what) { std::printf("FAILED %s: %s\n", name.c_str(), what); failures++; ok = false; };
+	if (nan_step >= 0) {
+		char what[80];
+		std::snprintf(what, sizeof(what), "NaN or infinity at step %d", nan_step);
+		fail(what);
+	} else {
+		if (worst_excess > slack) fail("the energy grew while nothing pulled the cloth");
+		// 'stop' can glue the cloth to the ellipsoid (the reason the apps slide),
+		// so only the default contact has to settle
+		if (slide && !(end.kinetic < kSettled * e0)) fail("the cloth has not settled");
+		if (deepest > kMaxPenetration) fail("particles went into the ellipsoid");
+		if (lowest > 1e-4f) fail("particles went below the ground");
+	}
+	std::printf("%-30s %7.1f %8.1f %7.1f %10.5f %9.4f %8.4f  %s\n", name.c_str(), e0, e_release, end.total(), end.kinetic,
+	            worst_excess, deepest, ok ? "ok" : "FAILED");
+}
+
+int main() {
+	std::printf("%d steps of 1/60 s per run; energy = kinetic + gravitational + spring (J); depth into the ellipsoid in its sphere space\n", kSteps);
+	std::printf("%-30s %7s %8s %7s %10s %9s %8s\n", "method, contact", "start", "release", "end", "kinetic", "growth", "depth");
+	const char* names[5] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)", "Verlet", "implicit Euler" };
+	for (const Contact& contact : kContacts) {
+		for (int integrator = 0; integrator < 5; integrator++) {
+			if ((integrator == 1 || integrator == 2) && !contact.slide)
+				continue;
+			MassSpringRun run(integrator, contact);
+			const std::string name = std::string(names[integrator]) + ", contact " + contact.name;
+			Check(name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+			      [&]() { return MeasureEnergy(run, &run.springs); });
+		}
+		PbdRun run(contact);
+		const PbdVelocity pv = { run, run.cloth };
+		Check(std::string("PBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(pv, nullptr); });
+	}
+	if (failures)
+		std::printf("%d check(s) failed\n", failures);
+	else
+		std::printf("all checks passed\n");
+	return failures ? 1 : 0;
+}

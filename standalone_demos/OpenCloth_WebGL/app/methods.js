@@ -207,7 +207,8 @@ export class Verlet extends MassSpringMethod {
 // backward Euler with conjugate gradients (OpenCloth_ImplicitEuler)
 export class ImplicitEuler extends MassSpringMethod {
 	constructor() {
-		super({ substeps: 1, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
+		// 2 substeps, not one step a frame as in the 0.1 demo: see test_stability
+		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.ImplicitEuler();
 	}
 	get name() { return 'Implicit Euler'; }

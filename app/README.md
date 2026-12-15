@@ -12,16 +12,17 @@ in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N`
 method N.
 
 The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
-at two corners, falling onto an ellipsoid) and their default parameters. Only the contact with the
-ellipsoid differs by default: the cloth slides over it and keeps a small margin from it (see Scene
-below). With the contact set to "stop" and the margin to 0, each method gives exactly the positions
-of its standalone demo.
+at two corners, falling onto an ellipsoid) and their default parameters, with two differences: the
+cloth slides over the ellipsoid and keeps a small margin from it (see Scene below), and implicit
+Euler takes 2 substeps a frame instead of 1 (with 1, the falling cloth lands deep in the ellipsoid
+and gains energy when it is pushed out). With the contact set to "stop", the margin to 0 and
+implicit Euler's substeps to 1, each method gives exactly the positions of its standalone demo.
 
 | Method | Solver | Defaults (from the standalone demo) |
 |---|---|---|
 | Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps, ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
 | Verlet | position Verlet, positions-only strain limiting | 24 substeps, kd -0.25, air drag -1.25 /s |
-| Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | one step per 1/60 s, kd -2, no air drag |
+| Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
 
 ## Using it

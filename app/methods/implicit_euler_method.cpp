@@ -53,8 +53,10 @@ protected:
 
 private:
 	// the defaults of OpenCloth_ImplicitEuler: no air drag, the springs' damping
-	// does the work
-	int substeps_ = 1;
+	// does the work. Except: 2 substeps, not one step a frame, which lets the
+	// falling cloth land 0.15 m deep in the ellipsoid and gain energy when it is
+	// pushed out (test_stability)
+	int substeps_ = 2;
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -2.0f;

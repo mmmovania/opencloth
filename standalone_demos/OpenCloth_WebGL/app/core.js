@@ -11,6 +11,9 @@
 
 // ---------------------------------------------------------------- data
 
+// the length of (x, y, z); Math.hypot is much slower in the inner loops
+const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+
 export function makeVecArray(n) {
 	return { x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n) };
 }
@@ -64,7 +67,7 @@ export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200 
 	for (let i = 0; i <= nx; i++) for (let j = 0; j < ny - 1; j++) bending.push(idx(i, j), idx(i, j + 2), idx(i, j + 1));
 	for (let i = 0; i < nx - 1; i++) for (let j = 0; j <= ny; j++) bending.push(idx(i, j), idx(i + 2, j), idx(i + 1, j));
 
-	const dist = (a, b) => Math.hypot(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
+	const dist = (a, b) => len3(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
 	const edgeRest = edgeKind.map((_, e) => dist(edges[2 * e], edges[2 * e + 1]));
 	const bendingRest = [];
 	for (let b = 0; b < bending.length; b += 3) bendingRest.push(dist(bending[b], bending[b + 1]));
@@ -109,7 +112,7 @@ export function makeSprings(cloth, k) {
 // mouse.index towards mouse.target; adds the force to f[i].
 function addMouseForce(mouse, px, py, pz, vx, vy, vz, f, i) {
 	let dx = px - mouse.target[0], dy = py - mouse.target[1], dz = pz - mouse.target[2];
-	const len = Math.hypot(dx, dy, dz);
+	const len = len3(dx, dy, dz);
 	if (len < 1e-6) return;
 	dx /= len; dy /= len; dz /= len;
 	const stretch = Math.min(len, mouse.maxForce / mouse.ks);
@@ -134,7 +137,7 @@ export function computeForces(p, v, springs, forces, mouse, f) {
 		const a = springs.a[s], b = springs.b[s];
 		const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
 		const dvx = v.x[a] - v.x[b], dvy = v.y[a] - v.y[b], dvz = v.z[a] - v.z[b];
-		const dist = Math.hypot(dx, dy, dz);
+		const dist = len3(dx, dy, dz);
 		if (dist === 0) continue;
 		const left = -springs.ks[s] * (dist - springs.rest[s]);
 		const right = springs.kd[s] * ((dvx * dx + dvy * dy + dvz * dz) / dist);
@@ -160,49 +163,69 @@ export function integrateExplicitEuler(p, f, dt) {
 	}
 }
 
+// scratch arrays for midpoint and RK4, reused from substep to substep
+const scratch = new Map();
+function buffers(name, count, n) {
+	let b = scratch.get(name);
+	if (!b || b.length !== count || b[0].length !== n) {
+		b = Array.from({ length: count }, () => new Float32Array(n));
+		scratch.set(name, b);
+	}
+	return b;
+}
+
 // midpoint (RK2): computeForcesFn() refills f for the particles' current state
 export function integrateMidpoint(p, f, dt, computeForcesFn) {
-	const x0 = [p.x.slice(), p.y.slice(), p.z.slice()], v0 = [p.vx.slice(), p.vy.slice(), p.vz.slice()];
+	const n = p.n, [x0, y0, z0, vx0, vy0, vz0] = buffers('mid', 6, n);
+	x0.set(p.x); y0.set(p.y); z0.set(p.z); vx0.set(p.vx); vy0.set(p.vy); vz0.set(p.vz);
 	const half = dt / 2;
-	for (let i = 0; i < p.n; i++) {
+	for (let i = 0; i < n; i++) {
 		const s = half / p.mass[i];
-		p.x[i] = x0[0][i] + half * v0[0][i]; p.y[i] = x0[1][i] + half * v0[1][i]; p.z[i] = x0[2][i] + half * v0[2][i];
-		p.vx[i] = v0[0][i] + f.x[i] * s; p.vy[i] = v0[1][i] + f.y[i] * s; p.vz[i] = v0[2][i] + f.z[i] * s;
+		p.x[i] = x0[i] + half * vx0[i]; p.y[i] = y0[i] + half * vy0[i]; p.z[i] = z0[i] + half * vz0[i];
+		p.vx[i] = vx0[i] + f.x[i] * s; p.vy[i] = vy0[i] + f.y[i] * s; p.vz[i] = vz0[i] + f.z[i] * s;
 	}
 	computeForcesFn();
-	for (let i = 0; i < p.n; i++) {
+	for (let i = 0; i < n; i++) {
 		const s = dt / p.mass[i];
 		const vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];		// the midpoint velocity
-		p.vx[i] = v0[0][i] + f.x[i] * s; p.vy[i] = v0[1][i] + f.y[i] * s; p.vz[i] = v0[2][i] + f.z[i] * s;
-		p.x[i] = x0[0][i] + dt * vx; p.y[i] = x0[1][i] + dt * vy; p.z[i] = x0[2][i] + dt * vz;
+		p.vx[i] = vx0[i] + f.x[i] * s; p.vy[i] = vy0[i] + f.y[i] * s; p.vz[i] = vz0[i] + f.z[i] * s;
+		p.x[i] = x0[i] + dt * vx; p.y[i] = y0[i] + dt * vy; p.z[i] = z0[i] + dt * vz;
 	}
 }
 
-// classic fourth-order Runge-Kutta
+// classic fourth-order Runge-Kutta: k1..k4 for the position (the velocity)
+// and the velocity (the acceleration), then their weighted sum
 export function integrateRK4(p, f, dt, computeForcesFn) {
 	const n = p.n;
-	const x0 = [p.x.slice(), p.y.slice(), p.z.slice()], v0 = [p.vx.slice(), p.vy.slice(), p.vz.slice()];
-	const kx = [], kv = [];
-	const c = [0.5, 0.5, 1.0];
+	const s0 = buffers('rk4-start', 6, n);				// x, y, z, vx, vy, vz at the start
+	const kx = buffers('rk4-kx', 12, n), kv = buffers('rk4-kv', 12, n);	// 4 stages x 3 components
 	const P = [p.x, p.y, p.z], V = [p.vx, p.vy, p.vz], F = [f.x, f.y, f.z];
+	for (let d = 0; d < 3; d++) { s0[d].set(P[d]); s0[3 + d].set(V[d]); }
+	const c = [0.5, 0.5, 1.0];
 	for (let s = 0; s < 4; s++) {
 		if (s > 0) {
 			const h = c[s - 1] * dt;
-			for (let d = 0; d < 3; d++)
-				for (let i = 0; i < n; i++) {
-					P[d][i] = x0[d][i] + h * kx[s - 1][d][i];
-					V[d][i] = v0[d][i] + h * kv[s - 1][d][i];
-				}
+			for (let d = 0; d < 3; d++) {
+				const px = P[d], vx = V[d], x0 = s0[d], v0 = s0[3 + d], kxp = kx[3 * (s - 1) + d], kvp = kv[3 * (s - 1) + d];
+				for (let i = 0; i < n; i++) { px[i] = x0[i] + h * kxp[i]; vx[i] = v0[i] + h * kvp[i]; }
+			}
 			computeForcesFn();
 		}
-		kx.push(V.map((a) => a.slice()));
-		kv.push(F.map((a) => a.map((fi, i) => fi / p.mass[i])));
-	}
-	for (let d = 0; d < 3; d++)
-		for (let i = 0; i < n; i++) {
-			P[d][i] = x0[d][i] + (dt / 6) * (kx[0][d][i] + 2 * kx[1][d][i] + 2 * kx[2][d][i] + kx[3][d][i]);
-			V[d][i] = v0[d][i] + (dt / 6) * (kv[0][d][i] + 2 * kv[1][d][i] + 2 * kv[2][d][i] + kv[3][d][i]);
+		for (let d = 0; d < 3; d++) {
+			const kxs = kx[3 * s + d], kvs = kv[3 * s + d], vd = V[d], fd = F[d];
+			for (let i = 0; i < n; i++) { kxs[i] = vd[i]; kvs[i] = fd[i] / p.mass[i]; }
 		}
+	}
+	const w = dt / 6;
+	for (let d = 0; d < 3; d++) {
+		const x0 = s0[d], v0 = s0[3 + d];
+		const a = kx[d], b = kx[3 + d], cc = kx[6 + d], e = kx[9 + d];
+		const av = kv[d], bv = kv[3 + d], cv = kv[6 + d], ev = kv[9 + d];
+		for (let i = 0; i < n; i++) {
+			P[d][i] = x0[i] + w * (a[i] + 2 * b[i] + 2 * cc[i] + e[i]);
+			V[d][i] = v0[i] + w * (av[i] + 2 * bv[i] + 2 * cv[i] + ev[i]);
+		}
+	}
 }
 
 // position Verlet: x_new = x + (x - x_last) + dt^2/m f, x_last = x
@@ -253,7 +276,7 @@ export class ImplicitEuler {
 		for (let s = 0; s < ns; s++) {
 			const a = springs.a[s], c = springs.b[s];
 			const dx = p.x[a] - p.x[c], dy = p.y[a] - p.y[c], dz = p.z[a] - p.z[c];
-			const len = Math.hypot(dx, dy, dz);
+			const len = len3(dx, dy, dz);
 			const o = 9 * s;
 			if (len < 1e-6) { kx.fill(0, o, o + 9); kv.fill(0, o, o + 9); continue; }
 			const nv = [dx / len, dy / len, dz / len];
@@ -293,7 +316,7 @@ export class ImplicitEuler {
 		if (mouse.index !== -1) {
 			const i = mouse.index;
 			const dx = p.x[i] - mouse.target[0], dy = p.y[i] - mouse.target[1], dz = p.z[i] - mouse.target[2];
-			const len = Math.hypot(dx, dy, dz);
+			const len = len3(dx, dy, dz);
 			const mx = new Float64Array(9), mv = new Float64Array(9);
 			if (len < 1e-6) { mx[0] = mx[4] = mx[8] = -mouse.ks; }
 			else {
@@ -371,7 +394,7 @@ export function limitStrain(p, springs, dt, maxStretch = 1.1, velocities = true)
 	for (let s = 0; s < springs.count; s++) {
 		const a = springs.a[s], b = springs.b[s];
 		let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
-		const dist = Math.hypot(dx, dy, dz);
+		const dist = len3(dx, dy, dz);
 		const maxLength = springs.rest[s] * maxStretch;
 		if (!(dist > maxLength)) continue;
 		const k = (dist - maxLength) / 2 / dist;	// half the excess, along the spring
@@ -419,7 +442,7 @@ export class PbdSolver {
 			const cx = (p.x[a] + p.x[b] + p.x[c]) / 3, cy = (p.y[a] + p.y[b] + p.y[c]) / 3, cz = (p.z[a] + p.z[b] + p.z[c]) / 3;
 			this.bending.push({
 				a, b, c,
-				rest: Math.hypot(p.x[c] - cx, p.y[c] - cy, p.z[c] - cz),
+				rest: len3(p.x[c] - cx, p.y[c] - cy, p.z[c] - cz),
 				w: p.invMass[a] + p.invMass[b] + 2 * p.invMass[c],
 				kPrime: 0,
 			});
@@ -483,7 +506,7 @@ export class PbdSolver {
 		for (let it = 0; it < this.iterations; it++) {
 			for (const c of this.distance) {
 				const dx = q.x[c.a] - q.x[c.b], dy = q.y[c.a] - q.y[c.b], dz = q.z[c.a] - q.z[c.b];
-				const len = Math.hypot(dx, dy, dz);
+				const len = len3(dx, dy, dz);
 				if (len <= eps) continue;
 				const w1 = W[c.a], w2 = W[c.b], sum = w1 + w2;
 				if (sum <= eps) continue;
@@ -494,7 +517,7 @@ export class PbdSolver {
 			for (const c of this.bending) {
 				const cx = (q.x[c.a] + q.x[c.b] + q.x[c.c]) / 3, cy = (q.y[c.a] + q.y[c.b] + q.y[c.c]) / 3, cz = (q.z[c.a] + q.z[c.b] + q.z[c.c]) / 3;
 				const dx = q.x[c.c] - cx, dy = q.y[c.c] - cy, dz = q.z[c.c] - cz;
-				const dist = Math.hypot(dx, dy, dz);
+				const dist = len3(dx, dy, dz);
 				if (dist < eps) continue;
 				const diff = 1 - c.rest / dist;
 				const fx = dx * diff, fy = dy * diff, fz = dz * diff;
@@ -506,7 +529,7 @@ export class PbdSolver {
 			if (mouse.index !== -1 && W[mouse.index] > 0) {
 				const i = mouse.index, t = mouse.target;
 				const dx = q.x[i] - t[0], dy = q.y[i] - t[1], dz = q.z[i] - t[2];
-				const len = Math.hypot(dx, dy, dz);
+				const len = len3(dx, dy, dz);
 				if (len > eps) {
 					const k = mouse.kPrime;		// rest length 0: close the fraction k
 					q.x[i] -= dx * k; q.y[i] -= dy * k; q.z[i] -= dz * k;
@@ -552,7 +575,7 @@ export function collideEllipsoid(transform, inverse, x, n, onHit, radius = 1) {
 		const lx = M[0] * px + M[4] * py + M[8] * pz + M[12];
 		const ly = M[1] * px + M[5] * py + M[9] * pz + M[13];
 		const lz = M[2] * px + M[6] * py + M[10] * pz + M[14];
-		const dist = Math.hypot(lx, ly, lz);
+		const dist = len3(lx, ly, lz);
 		if (dist >= radius || dist === 0) continue;
 		const k = (radius - dist) / dist;	// push in local space, then back to the world
 		const ux = lx * k, uy = ly * k, uz = lz * k;
@@ -561,7 +584,7 @@ export function collideEllipsoid(transform, inverse, x, n, onHit, radius = 1) {
 		x.z[i] += T[2] * ux + T[6] * uy + T[10] * uz;
 		// the normal: the local direction through the inverse transpose
 		let nx = M[0] * lx + M[1] * ly + M[2] * lz, ny = M[4] * lx + M[5] * ly + M[6] * lz, nz = M[8] * lx + M[9] * ly + M[10] * lz;
-		const len = Math.hypot(nx, ny, nz);
+		const len = len3(nx, ny, nz);
 		nx /= len; ny /= len; nz /= len;
 		onHit(i, nx, ny, nz);
 	}
