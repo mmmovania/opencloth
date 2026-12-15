@@ -217,7 +217,7 @@ GLSLShader verletShader, renderShader, strainShader;
 //corrections are halved, because adding them at full strength overshoots
 //and the cloth explodes.
 const int   STRAIN_ITERATIONS = 2;
-const float STRAIN_RELAX = 0.5f;
+const float STRAIN_RELAX = 1.0f;	//the full averaged correction (see shaders/strain.fs)
 
 GLuint fboID[2];
 GLuint attachID[4];
@@ -1114,7 +1114,12 @@ void IntegrateVerlet(float deltaTime) {
 	}
 }
 
-
+// Provot's strain limiting: if a spring is stretched beyond the allowed
+// length, move its end points back together. X_last moves with X, so the
+// velocity (X - X_last)/dt stays as it was: moving X alone turns every
+// correction into a velocity kick, which made the cloth vibrate wherever it
+// stayed stretched (a dragged point, a moved pinned corner). The GPU modes do
+// the same (shaders/strain.fs, verlet_kernel.cu, verlet_kernel.cl).
 void ApplyProvotDynamicInverse() {
 	for(size_t i=0;i<springs.size();i++) {
 		//check the current lengths of all springs
@@ -1129,13 +1134,17 @@ void ApplyProvotDynamicInverse() {
 			deltaP *= dist;
 			if (W[springs[i].p1] == 0) {
 				X[springs[i].p2] += 2.0f * deltaP;
+				X_last[springs[i].p2] += 2.0f * deltaP;	//keep the velocity
 			}
 			else if (W[springs[i].p2] == 0) {
 				X[springs[i].p1] -= 2.0f * deltaP;
+				X_last[springs[i].p1] -= 2.0f * deltaP;	//keep the velocity
 			}
 			else {		
 				X[springs[i].p1] -= deltaP;
+				X_last[springs[i].p1] -= deltaP;	//keep the velocity
 				X[springs[i].p2] += deltaP;
+				X_last[springs[i].p2] += deltaP;	//keep the velocity
 			}
 		}
 	}

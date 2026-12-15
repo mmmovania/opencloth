@@ -247,7 +247,9 @@ __global__ void verlet(	float4 * pos_vbo, float4 * g_pos_in, float4 * g_pos_old_
 //! Provot strain limiting, one Jacobi pass (same as shaders/strain.fs).
 //! Every particle moves towards each structural/shear neighbour whose spring
 //! is longer than its rest length, by half the excess (the whole excess if
-//! the neighbour is pinned). The summed correction is scaled by relax.
+//! the neighbour is pinned). The corrections are averaged over the stretched
+//! springs and scaled by relax, and x_last moves with x, so the velocity
+//! does not change.
 //! Only the position changes; the previous position is passed through.
 ///////////////////////////////////////////////////////////////////////////////
 __device__ int2 strainNeighbor(int n) {
@@ -272,9 +274,11 @@ __global__ void strainLimit(float4* pos_vbo, float4* g_pos_in, float4* g_pos_old
 
 	float4 posData = g_pos_in[index];
 	float3 pos = make_float3(posData.x, posData.y, posData.z);
+	float4 oldData = g_pos_old_in[index];
 
 	if (!isPinned(ix, iy, texsize)) {
 		float3 correction = make_float3(0, 0, 0);
+		int stretched = 0;	//number of stretched springs
 		for (int k = 0; k < 8; k++) {	//structural (0-3) and shear (4-7) neighbours
 			int2 coord = strainNeighbor(k);
 			int nx = ix + coord.x;
@@ -289,15 +293,24 @@ __global__ void strainLimit(float4* pos_vbo, float4* g_pos_in, float4* g_pos_old
 			if (len > rest_length) {
 				float share = isPinned(nx, ny, texsize) ? 1.0f : 0.5f;
 				correction += share * (len - rest_length) * d / len;
+				stretched++;
 			}
 		}
-		pos += relax * correction;
-		if (pos.y < 0)
-			pos.y = 0;
+		if (stretched > 0) {
+			//average over the stretched springs, and move x_last with x so that the
+			//velocity (x - x_last)/dt does not change (see shaders/strain.fs)
+			float3 moved = pos;
+			pos += (relax / stretched) * correction;
+			if (pos.y < 0)
+				pos.y = 0;
+			oldData.x += pos.x - moved.x;
+			oldData.y += pos.y - moved.y;
+			oldData.z += pos.z - moved.z;
+		}
 	}
 
 	float4 out = make_float4(pos.x, pos.y, pos.z, posData.w);
 	pos_vbo[index] = out;
 	g_pos_out[index] = out;
-	g_pos_old_out[index] = g_pos_old_in[index];
+	g_pos_old_out[index] = oldData;
 }

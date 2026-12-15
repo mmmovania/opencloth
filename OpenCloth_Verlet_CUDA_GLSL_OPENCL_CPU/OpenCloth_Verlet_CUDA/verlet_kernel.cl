@@ -204,7 +204,9 @@ __kernel void verlet(__global float4 * pos_vbo,
 //! Provot strain limiting, one Jacobi pass (same as shaders/strain.fs).
 //! Every particle moves towards each structural/shear neighbour whose spring
 //! is longer than its rest length, by half the excess (the whole excess if
-//! the neighbour is pinned). The summed correction is scaled by relax.
+//! the neighbour is pinned). The corrections are averaged over the stretched
+//! springs and scaled by relax, and x_last moves with x, so the velocity
+//! does not change.
 //! Only the position changes; the previous position is passed through.
 ///////////////////////////////////////////////////////////////////////////////
 int2 strainNeighbor(int n) {
@@ -240,9 +242,11 @@ __kernel void strainLimit(__global float4 * pos_vbo,
 	int iy = index / texsizeX;
 
 	float4 pos = g_pos_in[index];
+	float4 old = g_pos_old_in[index];
 
 	if (!isPinned(ix, iy, texsizeX)) {
 		float3 correction = (float3)(0.0f, 0.0f, 0.0f);
+		int stretched = 0;	//number of stretched springs
 		for (int k = 0; k < 8; k++) {
 			int2 coord = strainNeighbor(k);
 			int nx = ix + coord.x;
@@ -256,14 +260,21 @@ __kernel void strainLimit(__global float4 * pos_vbo,
 			if (len > rest_length) {
 				float share = isPinned(nx, ny, texsizeX) ? 1.0f : 0.5f;
 				correction += share * (len - rest_length) * d / len;
+				stretched++;
 			}
 		}
-		pos.xyz += relax * correction;
-		if (pos.y < 0.0f)
-			pos.y = 0.0f;
+		if (stretched > 0) {
+			//average over the stretched springs, and move x_last with x so that the
+			//velocity (x - x_last)/dt does not change (see shaders/strain.fs)
+			float3 moved = pos.xyz;
+			pos.xyz += (relax / stretched) * correction;
+			if (pos.y < 0.0f)
+				pos.y = 0.0f;
+			old.xyz += pos.xyz - moved;
+		}
 	}
 
 	pos_vbo[index] = pos;
 	g_pos_out[index] = pos;
-	g_pos_old_out[index] = g_pos_old_in[index];
+	g_pos_old_out[index] = old;
 }
