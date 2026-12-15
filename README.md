@@ -57,8 +57,8 @@ Currently, this project contains complete implementations of (in alphabetical or
 # What's new in 0.2
 
 * **The OpenCloth app** (`app/`): one window with the explicit Euler, Verlet, implicit Euler and PBD methods. Choose a method, change its parameters while it runs, pause, step or reset it, drag the cloth, and compare the methods' timings in ImPlot plots. Each method implements one small interface (`Init`, `Step`, `Render`, `DrawUI`, `OnMouse`). See [app/README.md](app/README.md).
-* The following is a snapshot from the new OpenCloth app
-* <img width="1281" height="833" alt="image" src="https://github.com/user-attachments/assets/536767c6-5bb0-46f2-9c5c-154db4872714" />
+
+  <img width="800" alt="The OpenCloth app" src="https://github.com/user-attachments/assets/536767c6-5bb0-46f2-9c5c-154db4872714" />
 
 * **Core library** (`core/`, `opencloth_core`): the cloth data as a structure of arrays, and the explicit Euler (with midpoint and RK4), Verlet, implicit Euler and position based dynamics solvers, ported from the demos and tested to give the same results to the last bit. Also picking, the mouse spring, the ground and ellipsoid colliders and fixed time stepping. Every demo now keeps its cloth in it. See [core/README.md](core/README.md).
 * **New layout:** the demos moved to `standalone_demos/`, unchanged.
