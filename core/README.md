@@ -204,3 +204,5 @@ the last bit; the test allows 1 mm for compilers that round differently or fuse 
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
+
+_Last modified: 15 December 2026_

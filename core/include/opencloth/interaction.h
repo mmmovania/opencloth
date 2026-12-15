@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/interaction.h: picking a particle and dragging it with the mouse.
 //
 // The demos turn the mouse position into a point in the world (with

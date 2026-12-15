@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/interaction.cpp: see opencloth/interaction.h
 #include "opencloth/interaction.h"
 

@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/stepping.h: fixed time stepping. The simulation always advances by
 // the same step, however long a frame took: the frame times add up in an
 // accumulator, and the simulation takes as many steps as fit. After a very slow

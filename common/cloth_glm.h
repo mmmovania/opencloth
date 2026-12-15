@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // cloth_glm.h: GLM access to the core's structure-of-arrays data, for the demos.
 //
 // The core (core/include/opencloth/cloth.h) keeps every per-particle vector as

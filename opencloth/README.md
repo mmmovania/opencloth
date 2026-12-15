@@ -7,3 +7,5 @@ The projects share the property sheet opencloth_common.props: the paths to freeg
 The CUDA demo needs a CUDA toolkit with its Visual Studio integration; without one, the solution still loads and the other demos build.
 
 For Linux, macOS, or Windows without Visual Studio, use the CMake build described in the main README.
+
+_Last modified: 15 December 2026_

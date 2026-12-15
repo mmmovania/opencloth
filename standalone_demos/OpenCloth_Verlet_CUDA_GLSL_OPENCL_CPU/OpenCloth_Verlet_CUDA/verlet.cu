@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 #include "cuda_compat.h"	//replaces the legacy cutil_inline.h and cutil_math.h
 #include "cloth_params.h"
 

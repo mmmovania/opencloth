@@ -133,3 +133,5 @@ The demos, their shaders and (on Windows) the DLLs are written to `build/bin` (`
 * **PBD self-collision:** R releases the pinned corners so the cloth falls onto the ellipsoid and folds, C toggles self-collision, W toggles wireframe, Space resets the cloth
 * **PBD self-collision with CCD:** 1 hanging cloth scene (R releases it), 2 ribbon twisted around a cylinder, 3 cloth on a rotating sphere, 4 long falling ribbon, C toggles self-collision, D cycles the broad-phase debug view (hash grid cells, particle boxes, candidate pairs), W toggles wireframe, Space resets the scene
 * **Meshless FEM:** A / D select a particle, F show forces, J show Jacobians, X / S / E choose what is visualised, `,` / `.` decrease or increase Young's modulus, `[` / `]` decrease or increase Poisson's ratio
+
+_Last modified: 15 December 2026_

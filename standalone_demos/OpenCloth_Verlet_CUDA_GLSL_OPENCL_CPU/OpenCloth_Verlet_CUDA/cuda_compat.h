@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // cuda_compat.h
 // Small replacement for the parts of the legacy NVIDIA GPU Computing SDK
 // (cutil_inline.h / cutil_math.h) that this demo used. cutil was removed after

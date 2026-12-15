@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // test_solvers: the core's explicit Euler, Verlet, implicit Euler and PBD
 // solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and

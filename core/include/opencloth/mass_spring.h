@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler, Verlet
 // and implicit Euler demos. Springs along the cloth's edges and bending triples,
 // forces from gravity, air drag, the springs and the mouse, three integrators and

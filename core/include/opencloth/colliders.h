@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/colliders.h: the ground and the ellipsoid the demos' cloth falls
 // onto. Both push particles out after a step (a discrete collision): the
 // solver gets the new positions and decides what happens to the velocity

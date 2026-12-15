@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 //OpenCL variables
 #include "ocl_compat.h"	//replaces the legacy oclUtils.h
 #include "cloth_params.h"

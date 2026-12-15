@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // cloth_params.h
 // The simulation constants, set once in main.cpp and handed to every backend
 // (the CPU code, the GLSL shader as uniforms, the CUDA kernel as an argument

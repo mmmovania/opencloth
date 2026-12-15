@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 
 //A simple cloth using Verlet integration based on the SIGGRAPH course notes
 //"Realtime Physics" http://www.matthiasmueller.info/realtimephysics/coursenotes.pdf

@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 //A simple class for handling GLSL shader compilation
 //Author: Movania Muhammad Mobeen 
 

@@ -9,3 +9,5 @@ The CUDA demo (OpenCloth_Verlet_CUDA) needs a CUDA toolkit to build (the project
 The GLSL GPGPU demo uses shaders\verlet.fs and the CUDA demo uses shaders\verlet_cuda.fs.
 
 Win32 builds still go to opencloth\Release and opencloth\Debug; they need the 32-bit DLLs from dep\.
+
+_Last modified: 15 December 2026_

@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/pbd.h: position based dynamics (Mueller et al. 2007) as in the
 // PositionBasedDynamics demo: distance constraints along the cloth's edges,
 // triangle bending constraints (Kelager et al. 2010) on the bending triples,

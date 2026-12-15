@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // portable.h: the few Windows functions the OpenCloth demos use, so that the
 // same sources build on Windows (Visual Studio or MinGW), Linux and macOS.
 //

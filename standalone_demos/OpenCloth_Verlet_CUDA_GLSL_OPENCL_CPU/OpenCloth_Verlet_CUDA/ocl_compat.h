@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // ocl_compat.h
 // Small replacement for the parts of the legacy NVIDIA OpenCL SDK utilities
 // (oclUtils.h / shrUtils.h) that this demo used. Needs only the standard

@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // app.js: scene, rendering and interaction for the OpenCloth WebGL demos
 // (three.js r187). The physics lives in cloth.js and knows nothing about
 // three.js objects. Each demo page calls run() with its options:

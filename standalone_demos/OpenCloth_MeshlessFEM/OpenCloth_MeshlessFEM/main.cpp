@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 //This is the simplest possible implementation of the paper
 //"Point based animation of elastic, plastic and melting objects" by Matthias Mueller et. al"
 //(http://www.matthiasmueller.info/publications/sca04.pdf) and the detailed chapter on

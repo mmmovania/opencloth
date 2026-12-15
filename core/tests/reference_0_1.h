@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // reference_0_1.h: the 0.1 demos' cloth after one second (60 steps of 1/60 s),
 // for test_solvers. Recorded from the demos themselves, run headless with no
 // mouse: the 20 x 20 quad, 4 m cloth of the demos at y = 5, held at its two

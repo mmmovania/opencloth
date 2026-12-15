@@ -1,5 +1,6 @@
 /*
-Copyright (c) 2011, Movania Muhammad Mobeen
+Copyright (c) 2011-2026, Movania Muhammad Mobeen
+Last modified: 15 December 2026
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without modification,

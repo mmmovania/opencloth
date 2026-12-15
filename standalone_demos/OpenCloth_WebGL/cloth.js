@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // cloth.js: mass-spring cloth (semi-implicit Euler), simulation only, no rendering.
 //
 // Particle i is vertex i of a THREE.PlaneGeometry with numX x numY segments:

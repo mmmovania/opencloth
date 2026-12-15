@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // strain.fs - Provot strain limiting on the GPU (one Jacobi pass).
 // Runs after each Verlet pass. Every particle looks at its structural and
 // shear neighbours; for each spring that is longer than its rest length it

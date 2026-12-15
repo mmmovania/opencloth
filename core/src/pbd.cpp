@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
 // order of the PositionBasedDynamics demo's GLM code.
 #include "opencloth/pbd.h"

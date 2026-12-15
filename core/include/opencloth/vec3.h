@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/vec3.h: a small 3D vector for the core's interfaces (the core does
 // not depend on GLM). The operations are done component by component, in the
 // same order as GLM's, so code moved from GLM to the core gives the same

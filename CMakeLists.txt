@@ -1,3 +1,4 @@
+# Last modified: 15 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build

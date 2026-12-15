@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // opencloth/cloth.h: the cloth data shared by the solvers, with no OpenGL and no
 // other dependency than the C++ standard library.
 //

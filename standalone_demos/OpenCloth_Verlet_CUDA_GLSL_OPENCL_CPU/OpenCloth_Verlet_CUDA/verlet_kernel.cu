@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 #include "cuda_compat.h"	//replaces the legacy cutil_math.h
 #include <math_constants.h>
 #include "cloth_params.h"	//spring constants, gravity, mass etc. come from main.cpp

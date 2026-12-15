@@ -1,3 +1,4 @@
+// Last modified: 15 December 2026
 // test_interaction: the colliders, picking, the mouse spring and fixed time
 // stepping. Run by ctest, or on its own; prints each failed check and returns 1
 // if any failed.
