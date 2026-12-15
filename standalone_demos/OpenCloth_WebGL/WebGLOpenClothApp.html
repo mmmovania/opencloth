@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Last modified: 15 December 2026 -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenCloth app (WebGL)</title>
+		<style>
+			body { margin: 0; overflow: hidden; background: #2e333d; font-family: system-ui, sans-serif; }
+			/* the lil-gui panel on the left, like the C++ app's */
+			.lil-gui.panel { position: absolute; top: 10px; left: 10px; right: auto; width: 360px;
+				--width: 360px; --name-width: 45%; max-height: calc(100vh - 20px); overflow-y: auto; }
+			.lil-gui .description { padding: 4px 8px 6px; color: #ccc; line-height: 1.35; }
+			.lil-gui .note { padding: 4px 8px 6px; color: #999; line-height: 1.45; }
+			#timing { position: absolute; right: 10px; bottom: 10px; width: 420px; padding: 8px;
+				background: rgba(31, 31, 31, 0.92); color: #ddd; font-size: 12px; border-radius: 4px; }
+			#timing h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #eee; }
+			#timing canvas { display: block; width: 100%; margin-top: 6px; background: #1a1a1a; border-radius: 2px; }
+			#timing-plot { height: 160px; }
+			#timing-bars { height: 120px; }
+			#timing button { margin-top: 6px; background: #424242; color: #eee; border: 0; padding: 4px 10px; border-radius: 2px; cursor: pointer; }
+			#timing .hint { color: #888; margin-left: 8px; }
+			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 90px; } }
+		</style>
+		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
+		<script type="importmap">
+		{
+			"imports": {
+				"three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+				"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+			}
+		}
+		</script>
+	</head>
+	<body>
+		<div id="timing">
+			<h3>Timing</h3>
+			<div id="timing-text"></div>
+			<canvas id="timing-plot"></canvas>
+			<canvas id="timing-bars"></canvas>
+			<button id="timing-clear">Clear timings</button><span class="hint">(switch methods to compare them)</span>
+		</div>
+		<script type="module" src="./app/main.js"></script>
+	</body>
+</html>

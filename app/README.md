@@ -5,6 +5,12 @@ pause, step or reset it, drag the cloth with the mouse, and compare how long the
 It uses GLFW for the window, Dear ImGui for the panels, ImPlot for the timing plots and
 OpenGL 3.3 for drawing. All three libraries are in `dep/`, so it builds offline.
 
+The same app runs in the browser: `standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html`
+([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)),
+with the core ported to JavaScript (`OpenCloth_WebGL/app/core.js`), the same methods and defaults
+in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
+method N.
+
 The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
 at two corners, falling onto an ellipsoid) and their default parameters, so each starts out as its
 standalone demo does:

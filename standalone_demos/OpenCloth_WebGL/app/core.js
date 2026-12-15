@@ -1,0 +1,595 @@
+// Last modified: 15 December 2026
+// core.js: a JavaScript port of opencloth_core (core/ in the repository) for
+// the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
+// Euler / midpoint / RK4, Verlet, implicit Euler, Provot's strain limiting,
+// position based dynamics, the ground and ellipsoid colliders, picking along
+// the mouse ray and fixed time stepping. No rendering here.
+//
+// Particles are a structure of arrays, as in the C++ core: p.x, p.y, p.z,
+// p.vx, p.vy, p.vz, p.mass and p.invMass are Float32Arrays of p.n values.
+// A "vec array" is { x, y, z } of Float32Arrays. Units are SI.
+
+// ---------------------------------------------------------------- data
+
+export function makeVecArray(n) {
+	return { x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n) };
+}
+
+// The rectangular cloth of the demos (opencloth::MakeGrid): quads x quads,
+// size x size metres from origin along x (u) and z (v), lumped masses from the
+// fabric weight, structural and shear edges, triangles split along
+// alternating diagonals, and bending triples (a, b, middle) two apart.
+export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200 } = {}) {
+	const nx = quads, ny = quads, u = nx + 1, v = ny + 1, n = u * v;
+	const idx = (i, j) => j * u + i;
+	const p = {
+		n,
+		x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n),
+		vx: new Float32Array(n), vy: new Float32Array(n), vz: new Float32Array(n),
+		mass: new Float32Array(n), invMass: new Float32Array(n),
+	};
+	for (let j = 0; j <= ny; j++)
+		for (let i = 0; i <= nx; i++) {
+			const k = idx(i, j);
+			p.x[k] = origin[0] + (i / nx) * size;
+			p.y[k] = origin[1];
+			p.z[k] = origin[2] + (j / ny) * size;
+		}
+	// every quad gives a quarter of its mass to each corner
+	const quadMass = (gsm / 1000) * (size / nx) * (size / ny);
+	for (let j = 0; j < ny; j++)
+		for (let i = 0; i < nx; i++)
+			for (const k of [idx(i, j), idx(i + 1, j), idx(i, j + 1), idx(i + 1, j + 1)]) p.mass[k] += 0.25 * quadMass;
+	for (let k = 0; k < n; k++) p.invMass[k] = p.mass[k] > 0 ? 1 / p.mass[k] : 0;
+
+	const edges = [], edgeKind = [];		// 0 structural, 1 shear
+	const addEdge = (a, b, kind) => { edges.push(a, b); edgeKind.push(kind); };
+	for (let j = 0; j < v; j++) for (let i = 0; i < u - 1; i++) addEdge(idx(i, j), idx(i + 1, j), 0);
+	for (let i = 0; i < u; i++) for (let j = 0; j < v - 1; j++) addEdge(idx(i, j), idx(i, j + 1), 0);
+	for (let j = 0; j < v - 1; j++)
+		for (let i = 0; i < u - 1; i++) {
+			addEdge(idx(i, j), idx(i + 1, j + 1), 1);
+			addEdge(idx(i, j + 1), idx(i + 1, j), 1);
+		}
+
+	const triangles = [];
+	for (let j = 0; j < ny; j++)
+		for (let i = 0; i < nx; i++) {
+			const i0 = idx(i, j), i1 = i0 + 1, i2 = idx(i, j + 1), i3 = i2 + 1;
+			if ((i + j) % 2 !== 0) triangles.push(i0, i2, i1, i1, i2, i3);	// split along i1-i2
+			else triangles.push(i0, i2, i3, i0, i3, i1);						// split along i0-i3
+		}
+
+	const bending = [];
+	for (let i = 0; i <= nx; i++) for (let j = 0; j < ny - 1; j++) bending.push(idx(i, j), idx(i, j + 2), idx(i, j + 1));
+	for (let i = 0; i < nx - 1; i++) for (let j = 0; j <= ny; j++) bending.push(idx(i, j), idx(i + 2, j), idx(i + 1, j));
+
+	const dist = (a, b) => Math.hypot(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
+	const edgeRest = edgeKind.map((_, e) => dist(edges[2 * e], edges[2 * e + 1]));
+	const bendingRest = [];
+	for (let b = 0; b < bending.length; b += 3) bendingRest.push(dist(bending[b], bending[b + 1]));
+
+	return {
+		particles: p,
+		edges: Uint32Array.from(edges), edgeKind: Uint8Array.from(edgeKind), edgeRest: Float32Array.from(edgeRest),
+		triangles: Uint32Array.from(triangles),
+		bending: Uint32Array.from(bending), bendingRest: Float32Array.from(bendingRest),
+		pinned: [],
+	};
+}
+
+// a pinned particle has inverse mass 0: forces and constraints leave it alone
+export function pin(cloth, i) {
+	if (!cloth.pinned.includes(i)) cloth.pinned.push(i);
+	cloth.particles.invMass[i] = 0;
+}
+
+// ---------------------------------------------------------------- mass-spring
+
+// One spring per edge, then one between the ends of each bending triple.
+// Stiffness k: { ksStruct, kdStruct, ksShear, kdShear, ksBend, kdBend }
+// (kd negative = damping).
+export function makeSprings(cloth, k) {
+	const ne = cloth.edgeKind.length, nb = cloth.bendingRest.length, m = ne + nb;
+	const s = { count: m, a: new Int32Array(m), b: new Int32Array(m), rest: new Float32Array(m), ks: new Float32Array(m), kd: new Float32Array(m) };
+	for (let e = 0; e < ne; e++) {
+		const shear = cloth.edgeKind[e] === 1;
+		s.a[e] = cloth.edges[2 * e]; s.b[e] = cloth.edges[2 * e + 1]; s.rest[e] = cloth.edgeRest[e];
+		s.ks[e] = shear ? k.ksShear : k.ksStruct; s.kd[e] = shear ? k.kdShear : k.kdStruct;
+	}
+	for (let b = 0; b < nb; b++) {
+		const i = ne + b;
+		s.a[i] = cloth.bending[3 * b]; s.b[i] = cloth.bending[3 * b + 1]; s.rest[i] = cloth.bendingRest[b];
+		s.ks[i] = k.ksBend; s.kd[i] = k.kdBend;
+	}
+	return s;
+}
+
+// The mouse spring (rest length 0, force limited to maxForce) on particle
+// mouse.index towards mouse.target; adds the force to f[i].
+function addMouseForce(mouse, px, py, pz, vx, vy, vz, f, i) {
+	let dx = px - mouse.target[0], dy = py - mouse.target[1], dz = pz - mouse.target[2];
+	const len = Math.hypot(dx, dy, dz);
+	if (len < 1e-6) return;
+	dx /= len; dy /= len; dz /= len;
+	const stretch = Math.min(len, mouse.maxForce / mouse.ks);
+	const s = -mouse.ks * stretch + mouse.kd * (vx * dx + vy * dy + vz * dz);
+	f.x[i] += s * dx; f.y[i] += s * dy; f.z[i] += s * dz;
+}
+
+// f = gravity (on particles that can move) + air drag + springs + mouse.
+// v: the velocities as a vec array (the particles' own: { x: p.vx, ... }).
+// forces: { gravity: [x, y, z], damping } (damping per kg, negative = drag).
+// mouse: { index, target: [x, y, z], ks, kd, maxForce } (index -1: none).
+export function computeForces(p, v, springs, forces, mouse, f) {
+	const g = forces.gravity, d = forces.damping;
+	for (let i = 0; i < p.n; i++) {
+		const m = p.mass[i];
+		let fx = 0, fy = 0, fz = 0;
+		if (p.invMass[i] > 0) { fx = g[0] * m; fy = g[1] * m; fz = g[2] * m; }
+		if (d !== 0) { fx += d * m * v.x[i]; fy += d * m * v.y[i]; fz += d * m * v.z[i]; }
+		f.x[i] = fx; f.y[i] = fy; f.z[i] = fz;
+	}
+	for (let s = 0; s < springs.count; s++) {
+		const a = springs.a[s], b = springs.b[s];
+		const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+		const dvx = v.x[a] - v.x[b], dvy = v.y[a] - v.y[b], dvz = v.z[a] - v.z[b];
+		const dist = Math.hypot(dx, dy, dz);
+		if (dist === 0) continue;
+		const left = -springs.ks[s] * (dist - springs.rest[s]);
+		const right = springs.kd[s] * ((dvx * dx + dvy * dy + dvz * dz) / dist);
+		const k = (left + right) / dist;	// along the unit vector
+		const fx = k * dx, fy = k * dy, fz = k * dz;
+		if (p.invMass[a] > 0) { f.x[a] += fx; f.y[a] += fy; f.z[a] += fz; }
+		if (p.invMass[b] > 0) { f.x[b] -= fx; f.y[b] -= fy; f.z[b] -= fz; }
+	}
+	if (mouse.index !== -1) {
+		const i = mouse.index;
+		addMouseForce(mouse, p.x[i], p.y[i], p.z[i], v.x[i], v.y[i], v.z[i], f, i);
+	}
+}
+
+export const velocitiesOf = (p) => ({ x: p.vx, y: p.vy, z: p.vz });
+
+// x += dt v_old, v += dt f/m
+export function integrateExplicitEuler(p, f, dt) {
+	for (let i = 0; i < p.n; i++) {
+		const s = dt / p.mass[i];
+		p.x[i] += dt * p.vx[i]; p.y[i] += dt * p.vy[i]; p.z[i] += dt * p.vz[i];
+		p.vx[i] += f.x[i] * s; p.vy[i] += f.y[i] * s; p.vz[i] += f.z[i] * s;
+	}
+}
+
+// midpoint (RK2): computeForcesFn() refills f for the particles' current state
+export function integrateMidpoint(p, f, dt, computeForcesFn) {
+	const x0 = [p.x.slice(), p.y.slice(), p.z.slice()], v0 = [p.vx.slice(), p.vy.slice(), p.vz.slice()];
+	const half = dt / 2;
+	for (let i = 0; i < p.n; i++) {
+		const s = half / p.mass[i];
+		p.x[i] = x0[0][i] + half * v0[0][i]; p.y[i] = x0[1][i] + half * v0[1][i]; p.z[i] = x0[2][i] + half * v0[2][i];
+		p.vx[i] = v0[0][i] + f.x[i] * s; p.vy[i] = v0[1][i] + f.y[i] * s; p.vz[i] = v0[2][i] + f.z[i] * s;
+	}
+	computeForcesFn();
+	for (let i = 0; i < p.n; i++) {
+		const s = dt / p.mass[i];
+		const vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];		// the midpoint velocity
+		p.vx[i] = v0[0][i] + f.x[i] * s; p.vy[i] = v0[1][i] + f.y[i] * s; p.vz[i] = v0[2][i] + f.z[i] * s;
+		p.x[i] = x0[0][i] + dt * vx; p.y[i] = x0[1][i] + dt * vy; p.z[i] = x0[2][i] + dt * vz;
+	}
+}
+
+// classic fourth-order Runge-Kutta
+export function integrateRK4(p, f, dt, computeForcesFn) {
+	const n = p.n;
+	const x0 = [p.x.slice(), p.y.slice(), p.z.slice()], v0 = [p.vx.slice(), p.vy.slice(), p.vz.slice()];
+	const kx = [], kv = [];
+	const c = [0.5, 0.5, 1.0];
+	const P = [p.x, p.y, p.z], V = [p.vx, p.vy, p.vz], F = [f.x, f.y, f.z];
+	for (let s = 0; s < 4; s++) {
+		if (s > 0) {
+			const h = c[s - 1] * dt;
+			for (let d = 0; d < 3; d++)
+				for (let i = 0; i < n; i++) {
+					P[d][i] = x0[d][i] + h * kx[s - 1][d][i];
+					V[d][i] = v0[d][i] + h * kv[s - 1][d][i];
+				}
+			computeForcesFn();
+		}
+		kx.push(V.map((a) => a.slice()));
+		kv.push(F.map((a) => a.map((fi, i) => fi / p.mass[i])));
+	}
+	for (let d = 0; d < 3; d++)
+		for (let i = 0; i < n; i++) {
+			P[d][i] = x0[d][i] + (dt / 6) * (kx[0][d][i] + 2 * kx[1][d][i] + 2 * kx[2][d][i] + kx[3][d][i]);
+			V[d][i] = v0[d][i] + (dt / 6) * (kv[0][d][i] + 2 * kv[1][d][i] + 2 * kv[2][d][i] + kv[3][d][i]);
+		}
+}
+
+// position Verlet: x_new = x + (x - x_last) + dt^2/m f, x_last = x
+export function integrateVerlet(p, xLast, f, dt) {
+	for (let i = 0; i < p.n; i++) {
+		const s = (dt * dt) / p.mass[i];
+		const x = p.x[i], y = p.y[i], z = p.z[i];
+		p.x[i] = x + (x - xLast.x[i]) + s * f.x[i];
+		p.y[i] = y + (y - xLast.y[i]) + s * f.y[i];
+		p.z[i] = z + (z - xLast.z[i]) + s * f.z[i];
+		xLast.x[i] = x; xLast.y[i] = y; xLast.z[i] = z;
+	}
+}
+
+// v = (x - x_last) / dt
+export function verletVelocities(p, xLast, dt, v) {
+	for (let i = 0; i < p.n; i++) {
+		v.x[i] = (p.x[i] - xLast.x[i]) / dt;
+		v.y[i] = (p.y[i] - xLast.y[i]) / dt;
+		v.z[i] = (p.z[i] - xLast.z[i]) / dt;
+	}
+}
+
+// Backward Euler after Baraff and Witkin, linearised once per step and solved
+// for the new velocities with conjugate gradients, matrix-free:
+//   (M - h D - h^2 K) v_new = M v + h f - h D v
+// K = df/dx and D = df/dv of the springs and the mouse spring, as 3x3 blocks
+// (stored row by row, 9 numbers). Fixed particles keep v = 0.
+export class ImplicitEuler {
+	constructor() {
+		this.tolerance = 0.001;		// stops when |r| < tolerance |b|
+		this.maxIterations = 50;
+		this.iterations = 0;		// used by the last step
+	}
+
+	step(p, springs, f, mouse, h) {
+		const n = p.n, ns = springs.count;
+		if (!this.kx || this.kx.length !== 9 * ns) {
+			this.kx = new Float64Array(9 * ns); this.kv = new Float64Array(9 * ns);
+		}
+		if (!this.diag || this.diag.length !== 9 * n) {
+			this.diag = new Float64Array(9 * n);
+			for (const name of ['b', 'r', 'd', 'q', 'v']) this[name] = new Float64Array(3 * n);
+		}
+		const { kx, kv, diag, b, r, d, q, v } = this;
+
+		// spring Jacobians: K = -ks (n n^T + t (I - n n^T)), t = max(0, 1 - rest/len); D = kd n n^T
+		for (let s = 0; s < ns; s++) {
+			const a = springs.a[s], c = springs.b[s];
+			const dx = p.x[a] - p.x[c], dy = p.y[a] - p.y[c], dz = p.z[a] - p.z[c];
+			const len = Math.hypot(dx, dy, dz);
+			const o = 9 * s;
+			if (len < 1e-6) { kx.fill(0, o, o + 9); kv.fill(0, o, o + 9); continue; }
+			const nv = [dx / len, dy / len, dz / len];
+			const t = Math.max(0, 1 - springs.rest[s] / len);	// no term under compression
+			for (let i = 0; i < 3; i++)
+				for (let j = 0; j < 3; j++) {
+					const nn = nv[i] * nv[j], id = i === j ? 1 : 0;
+					kx[o + 3 * i + j] = -springs.ks[s] * (nn + t * (id - nn));
+					kv[o + 3 * i + j] = springs.kd[s] * nn;
+				}
+		}
+
+		// diagonal blocks and b = M v + h f - h D v
+		for (let i = 0; i < n; i++) {
+			const m = p.mass[i], o = 9 * i;
+			diag.fill(0, o, o + 9);
+			diag[o] = diag[o + 4] = diag[o + 8] = m;
+			b[3 * i] = m * p.vx[i] + h * f.x[i];
+			b[3 * i + 1] = m * p.vy[i] + h * f.y[i];
+			b[3 * i + 2] = m * p.vz[i] + h * f.z[i];
+		}
+		for (let s = 0; s < ns; s++) {
+			const a = springs.a[s], c = springs.b[s], o = 9 * s;
+			for (let k = 0; k < 9; k++) {
+				const blk = h * kv[o + k] + h * h * kx[o + k];
+				diag[9 * a + k] -= blk;
+				diag[9 * c + k] -= blk;
+			}
+			const dvx = p.vx[a] - p.vx[c], dvy = p.vy[a] - p.vy[c], dvz = p.vz[a] - p.vz[c];
+			for (let i = 0; i < 3; i++) {
+				const dv = kv[o + 3 * i] * dvx + kv[o + 3 * i + 1] * dvy + kv[o + 3 * i + 2] * dvz;
+				b[3 * a + i] -= h * dv;
+				b[3 * c + i] += h * dv;
+			}
+		}
+		// the mouse spring, implicit too; its mouse end is not a particle
+		if (mouse.index !== -1) {
+			const i = mouse.index;
+			const dx = p.x[i] - mouse.target[0], dy = p.y[i] - mouse.target[1], dz = p.z[i] - mouse.target[2];
+			const len = Math.hypot(dx, dy, dz);
+			const mx = new Float64Array(9), mv = new Float64Array(9);
+			if (len < 1e-6) { mx[0] = mx[4] = mx[8] = -mouse.ks; }
+			else {
+				const nv = [dx / len, dy / len, dz / len];
+				const limited = len * mouse.ks > mouse.maxForce;
+				for (let r1 = 0; r1 < 3; r1++)
+					for (let c1 = 0; c1 < 3; c1++) {
+						const nn = nv[r1] * nv[c1], id = r1 === c1 ? 1 : 0;
+						mx[3 * r1 + c1] = limited ? -(mouse.maxForce / len) * (id - nn) : -mouse.ks * id;
+						mv[3 * r1 + c1] = mouse.kd * nn;
+					}
+			}
+			for (let k = 0; k < 9; k++) diag[9 * i + k] -= h * mv[k] + h * h * mx[k];
+			const vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+			for (let r1 = 0; r1 < 3; r1++) b[3 * i + r1] -= h * (mv[3 * r1] * vx + mv[3 * r1 + 1] * vy + mv[3 * r1 + 2] * vz);
+		}
+		for (let i = 0; i < n; i++) if (p.invMass[i] === 0) b[3 * i] = b[3 * i + 1] = b[3 * i + 2] = 0;
+
+		// conjugate gradients from the current velocities
+		const multiply = (x, y) => {
+			for (let i = 0; i < n; i++) {
+				const o = 9 * i, x0 = x[3 * i], x1 = x[3 * i + 1], x2 = x[3 * i + 2];
+				y[3 * i] = diag[o] * x0 + diag[o + 1] * x1 + diag[o + 2] * x2;
+				y[3 * i + 1] = diag[o + 3] * x0 + diag[o + 4] * x1 + diag[o + 5] * x2;
+				y[3 * i + 2] = diag[o + 6] * x0 + diag[o + 7] * x1 + diag[o + 8] * x2;
+			}
+			for (let s = 0; s < ns; s++) {
+				const a = springs.a[s], c = springs.b[s], o = 9 * s;
+				for (let i = 0; i < 3; i++) {
+					let ya = 0, yc = 0;
+					for (let j = 0; j < 3; j++) {
+						const off = h * kv[o + 3 * i + j] + h * h * kx[o + 3 * i + j];	// block (a,c) = block (c,a)
+						ya += off * x[3 * c + j];
+						yc += off * x[3 * a + j];
+					}
+					y[3 * a + i] += ya;
+					y[3 * c + i] += yc;
+				}
+			}
+			for (let i = 0; i < n; i++) if (p.invMass[i] === 0) y[3 * i] = y[3 * i + 1] = y[3 * i + 2] = 0;
+		};
+		const dot = (x, y) => { let sum = 0; for (let i = 0; i < x.length; i++) sum += x[i] * y[i]; return sum; };
+
+		for (let i = 0; i < n; i++) {
+			const fixed = p.invMass[i] === 0;
+			v[3 * i] = fixed ? 0 : p.vx[i]; v[3 * i + 1] = fixed ? 0 : p.vy[i]; v[3 * i + 2] = fixed ? 0 : p.vz[i];
+		}
+		multiply(v, q);
+		for (let k = 0; k < 3 * n; k++) { r[k] = b[k] - q[k]; d[k] = r[k]; }
+		let deltaNew = dot(r, r);
+		const delta0 = dot(b, b), tol2 = this.tolerance * this.tolerance;
+		let it = 0;
+		for (; it < this.maxIterations && deltaNew > tol2 * delta0; it++) {
+			multiply(d, q);
+			const alpha = deltaNew / dot(d, q);
+			for (let k = 0; k < 3 * n; k++) { v[k] += alpha * d[k]; r[k] -= alpha * q[k]; }
+			const deltaOld = deltaNew;
+			deltaNew = dot(r, r);
+			const beta = deltaNew / deltaOld;
+			for (let k = 0; k < 3 * n; k++) d[k] = r[k] + beta * d[k];
+		}
+		this.iterations = it;
+
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = v[3 * i]; p.vy[i] = v[3 * i + 1]; p.vz[i] = v[3 * i + 2];
+			p.x[i] += h * p.vx[i]; p.y[i] += h * p.vy[i]; p.z[i] += h * p.vz[i];
+		}
+	}
+}
+
+// Provot's strain limiting: a spring longer than maxStretch times its rest
+// length has its ends moved back (only the free end when the other is fixed);
+// with velocities, they change by the same amount per unit time dt.
+export function limitStrain(p, springs, dt, maxStretch = 1.1, velocities = true) {
+	for (let s = 0; s < springs.count; s++) {
+		const a = springs.a[s], b = springs.b[s];
+		let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+		const dist = Math.hypot(dx, dy, dz);
+		const maxLength = springs.rest[s] * maxStretch;
+		if (!(dist > maxLength)) continue;
+		const k = (dist - maxLength) / 2 / dist;	// half the excess, along the spring
+		dx *= k; dy *= k; dz *= k;
+		const move = (i, sign) => {
+			p.x[i] += sign * dx; p.y[i] += sign * dy; p.z[i] += sign * dz;
+			if (velocities) { p.vx[i] += (sign * dx) / dt; p.vy[i] += (sign * dy) / dt; p.vz[i] += (sign * dz) / dt; }
+		};
+		if (p.invMass[a] === 0) move(b, 2);
+		else if (p.invMass[b] === 0) move(a, -2);
+		else { move(a, -1); move(b, 1); }
+	}
+}
+
+// ---------------------------------------------------------------- position based dynamics
+
+// a stiffness k (0..1) per step as the stiffness per iteration that closes
+// the same fraction after 'iterations' passes
+export function iterationStiffness(k, iterations) {
+	return Math.min(1, 1 - Math.pow(1 - k, 1 / iterations));
+}
+
+// Mueller et al. 2007, as in the PositionBasedDynamics demo: distance
+// constraints on the edges, triangle bending constraints (Kelager et al.) on
+// the bending triples, global and centre-of-mass damping. A step is
+// predict(), project(), the caller's collisions on 'predicted', finish().
+export class PbdSolver {
+	constructor() {
+		this.gravity = [0, -9.81, 0];
+		this.velocityDamping = 0.98;	// every velocity is scaled by this each step
+		this.kDamp = 0.00125;			// pull towards the rigid motion of the cloth (0..1)
+		this.iterations = 10;
+		this.epsilon = 1e-7;
+	}
+
+	init(cloth, kStretch, kBend) {
+		const p = cloth.particles;
+		this.predicted = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+		this.distance = [];
+		for (let e = 0; e < cloth.edgeKind.length; e++)
+			this.distance.push({ a: cloth.edges[2 * e], b: cloth.edges[2 * e + 1], rest: cloth.edgeRest[e], kPrime: 0 });
+		this.bending = [];
+		for (let t = 0; t < cloth.bending.length; t += 3) {
+			const a = cloth.bending[t], b = cloth.bending[t + 1], c = cloth.bending[t + 2];
+			const cx = (p.x[a] + p.x[b] + p.x[c]) / 3, cy = (p.y[a] + p.y[b] + p.y[c]) / 3, cz = (p.z[a] + p.z[b] + p.z[c]) / 3;
+			this.bending.push({
+				a, b, c,
+				rest: Math.hypot(p.x[c] - cx, p.y[c] - cy, p.z[c] - cz),
+				w: p.invMass[a] + p.invMass[b] + 2 * p.invMass[c],
+				kPrime: 0,
+			});
+		}
+		this.setStiffness(kStretch, kBend);
+	}
+
+	// after a change of a stiffness or of the number of iterations
+	setStiffness(kStretch, kBend) {
+		const ks = iterationStiffness(kStretch, this.iterations), kb = iterationStiffness(kBend, this.iterations);
+		for (const c of this.distance) c.kPrime = ks;
+		for (const c of this.bending) c.kPrime = kb;
+	}
+
+	predict(p, dt) {
+		const n = p.n, g = this.gravity;
+		let xcm = [0, 0, 0], vcm = [0, 0, 0], sumM = 0;
+		for (let i = 0; i < n; i++) {
+			const free = p.invMass[i] > 0, m = p.mass[i];
+			p.vx[i] = p.vx[i] * this.velocityDamping + (free ? g[0] * dt : 0);
+			p.vy[i] = p.vy[i] * this.velocityDamping + (free ? g[1] * dt : 0);
+			p.vz[i] = p.vz[i] * this.velocityDamping + (free ? g[2] * dt : 0);
+			xcm[0] += p.x[i] * m; xcm[1] += p.y[i] * m; xcm[2] += p.z[i] * m;
+			vcm[0] += p.vx[i] * m; vcm[1] += p.vy[i] * m; vcm[2] += p.vz[i] * m;
+			sumM += m;
+		}
+		xcm = xcm.map((c) => c / sumM);
+		vcm = vcm.map((c) => c / sumM);
+		// angular momentum L and inertia I about the centre of mass
+		const L = [0, 0, 0], I = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+		const r = this.r && this.r.length === 3 * n ? this.r : (this.r = new Float64Array(3 * n));
+		for (let i = 0; i < n; i++) {
+			const rx = p.x[i] - xcm[0], ry = p.y[i] - xcm[1], rz = p.z[i] - xcm[2], m = p.mass[i];
+			r[3 * i] = rx; r[3 * i + 1] = ry; r[3 * i + 2] = rz;
+			const vx = m * p.vx[i], vy = m * p.vy[i], vz = m * p.vz[i];
+			L[0] += ry * vz - rz * vy; L[1] += rz * vx - rx * vz; L[2] += rx * vy - ry * vx;
+			// (r~)(r~)^T m = (|r|^2 I - r r^T) m
+			const rr = rx * rx + ry * ry + rz * rz, rv = [rx, ry, rz];
+			for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) I[3 * a + b] += ((a === b ? rr : 0) - rv[a] * rv[b]) * m;
+		}
+		const w = solve3(I, L);		// angular velocity
+		for (let i = 0; i < n; i++) {
+			const rx = r[3 * i], ry = r[3 * i + 1], rz = r[3 * i + 2];
+			// v += kDamp (vcm + w x r - v)
+			p.vx[i] += this.kDamp * (vcm[0] + (w[1] * rz - w[2] * ry) - p.vx[i]);
+			p.vy[i] += this.kDamp * (vcm[1] + (w[2] * rx - w[0] * rz) - p.vy[i]);
+			p.vz[i] += this.kDamp * (vcm[2] + (w[0] * ry - w[1] * rx) - p.vz[i]);
+		}
+		const q = this.predicted;
+		for (let i = 0; i < n; i++) {
+			const fixed = p.invMass[i] <= 0;
+			q.x[i] = fixed ? p.x[i] : p.x[i] + p.vx[i] * dt;
+			q.y[i] = fixed ? p.y[i] : p.y[i] + p.vy[i] * dt;
+			q.z[i] = fixed ? p.z[i] : p.z[i] + p.vz[i] * dt;
+		}
+	}
+
+	// mouse: { index, target: [x, y, z], kPrime } (index -1: none); ground: height
+	project(p, mouse, groundHeight = 0) {
+		const q = this.predicted, eps = this.epsilon, W = p.invMass;
+		for (let it = 0; it < this.iterations; it++) {
+			for (const c of this.distance) {
+				const dx = q.x[c.a] - q.x[c.b], dy = q.y[c.a] - q.y[c.b], dz = q.z[c.a] - q.z[c.b];
+				const len = Math.hypot(dx, dy, dz);
+				if (len <= eps) continue;
+				const w1 = W[c.a], w2 = W[c.b], sum = w1 + w2;
+				if (sum <= eps) continue;
+				const k = ((1 / sum) * (len - c.rest) * c.kPrime) / len;
+				if (w1 > 0) { q.x[c.a] -= dx * k * w1; q.y[c.a] -= dy * k * w1; q.z[c.a] -= dz * k * w1; }
+				if (w2 > 0) { q.x[c.b] += dx * k * w2; q.y[c.b] += dy * k * w2; q.z[c.b] += dz * k * w2; }
+			}
+			for (const c of this.bending) {
+				const cx = (q.x[c.a] + q.x[c.b] + q.x[c.c]) / 3, cy = (q.y[c.a] + q.y[c.b] + q.y[c.c]) / 3, cz = (q.z[c.a] + q.z[c.b] + q.z[c.c]) / 3;
+				const dx = q.x[c.c] - cx, dy = q.y[c.c] - cy, dz = q.z[c.c] - cz;
+				const dist = Math.hypot(dx, dy, dz);
+				if (dist < eps) continue;
+				const diff = 1 - c.rest / dist;
+				const fx = dx * diff, fy = dy * diff, fz = dz * diff;
+				const sa = c.kPrime * ((2 * W[c.a]) / c.w), sb = c.kPrime * ((2 * W[c.b]) / c.w), sc = -c.kPrime * ((4 * W[c.c]) / c.w);
+				if (W[c.a] > 0) { q.x[c.a] += sa * fx; q.y[c.a] += sa * fy; q.z[c.a] += sa * fz; }
+				if (W[c.b] > 0) { q.x[c.b] += sb * fx; q.y[c.b] += sb * fy; q.z[c.b] += sb * fz; }
+				if (W[c.c] > 0) { q.x[c.c] += sc * fx; q.y[c.c] += sc * fy; q.z[c.c] += sc * fz; }
+			}
+			if (mouse.index !== -1 && W[mouse.index] > 0) {
+				const i = mouse.index, t = mouse.target;
+				const dx = q.x[i] - t[0], dy = q.y[i] - t[1], dz = q.z[i] - t[2];
+				const len = Math.hypot(dx, dy, dz);
+				if (len > eps) {
+					const k = mouse.kPrime;		// rest length 0: close the fraction k
+					q.x[i] -= dx * k; q.y[i] -= dy * k; q.z[i] -= dz * k;
+				}
+			}
+			collideGround(q, p.n, groundHeight);
+		}
+	}
+
+	finish(p, dt) {
+		const q = this.predicted;
+		for (let i = 0; i < p.n; i++) {
+			p.vx[i] = (q.x[i] - p.x[i]) / dt; p.vy[i] = (q.y[i] - p.y[i]) / dt; p.vz[i] = (q.z[i] - p.z[i]) / dt;
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+		}
+	}
+}
+
+// solves the 3x3 system A x = b (A row by row) by Cramer's rule
+function solve3(A, b) {
+	const det = (m) => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+	const D = det(A);
+	if (Math.abs(D) < 1e-20) return [0, 0, 0];
+	return [0, 1, 2].map((c) => det(A.map((v, k) => (k % 3 === c ? b[Math.floor(k / 3)] : v))) / D);
+}
+
+// ---------------------------------------------------------------- colliders
+
+// positions below the ground are put on it
+export function collideGround(x, n, height = 0) {
+	for (let i = 0; i < n; i++) if (x.y[i] < height) x.y[i] = height;
+}
+
+// A sphere of radius 1 seen through a 4x4 transform (column major, as
+// THREE.Matrix4.elements) and its inverse: a position inside is pushed out to
+// the surface; onHit(i) for each particle moved.
+export function collideEllipsoid(transform, inverse, x, n, onHit) {
+	const T = transform, M = inverse;
+	for (let i = 0; i < n; i++) {
+		const px = x.x[i], py = x.y[i], pz = x.z[i];
+		const lx = M[0] * px + M[4] * py + M[8] * pz + M[12];
+		const ly = M[1] * px + M[5] * py + M[9] * pz + M[13];
+		const lz = M[2] * px + M[6] * py + M[10] * pz + M[14];
+		const dist = Math.hypot(lx, ly, lz);
+		if (dist >= 1 || dist === 0) continue;
+		const k = (1 - dist) / dist;		// push in local space, then back to the world
+		const ux = lx * k, uy = ly * k, uz = lz * k;
+		x.x[i] += T[0] * ux + T[4] * uy + T[8] * uz;
+		x.y[i] += T[1] * ux + T[5] * uy + T[9] * uz;
+		x.z[i] += T[2] * ux + T[6] * uy + T[10] * uz;
+		onHit(i);
+	}
+}
+
+// ---------------------------------------------------------------- picking and stepping
+
+// the particle nearest to the camera within 'radius' of the ray (origin,
+// unit direction), with its distance along the ray, or null
+export function pickOnRay(p, origin, dir, radius) {
+	let best = -1, bestT = 0;
+	for (let i = 0; i < p.n; i++) {
+		const dx = p.x[i] - origin[0], dy = p.y[i] - origin[1], dz = p.z[i] - origin[2];
+		const t = dx * dir[0] + dy * dir[1] + dz * dir[2];
+		if (t <= 0) continue;
+		const ox = dx - t * dir[0], oy = dy - t * dir[1], oz = dz - t * dir[2];
+		if (ox * ox + oy * oy + oz * oz >= radius * radius) continue;
+		if (best === -1 || t < bestT) { best = i; bestT = t; }
+	}
+	return best === -1 ? null : { index: best, depth: bestT };
+}
+
+// fixed steps of 'step' seconds, at most maxSteps after a slow frame
+export class FixedTimeStep {
+	constructor(step = 1 / 60, maxSteps = 5) {
+		this.step = step;
+		this.maxSteps = maxSteps;
+		this.reset();
+	}
+	reset() { this.accumulator = this.step; }
+	addTime(seconds) { this.accumulator = Math.min(this.accumulator + seconds, this.maxSteps * this.step); }
+	takeStep() {
+		if (this.accumulator < this.step) return false;
+		this.accumulator -= this.step;
+		return true;
+	}
+}

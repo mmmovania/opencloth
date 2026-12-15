@@ -1,0 +1,400 @@
+// Last modified: 15 December 2026
+// main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
+// the repository): one page with every method. Pick one, change its
+// parameters, pause, step or reset it, drag the cloth, and compare how long
+// the methods take. three.js draws, lil-gui is the panel, the timing plots
+// are drawn on a canvas. The methods are in methods.js, the solvers in core.js.
+//
+// Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
+// mouse), left drag elsewhere turns the camera, right or middle drag moves it,
+// the wheel zooms. Keys: Space pauses, S steps when paused, R resets.
+// URL: ?method=N starts with method N (0 = the first).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+import { FixedTimeStep } from './core.js';
+import { ClothMethod, makeMethods } from './methods.js';
+
+// ---------------------------------------------------------------- renderer, camera, scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2e333d);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+sun.position.set(3, 10, 6);
+scene.add(sun);
+
+// the orbit camera of the C++ app: target, yaw, pitch and distance
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+const target = new THREE.Vector3(0, 2.2, 0.8);
+{
+	const yaw = THREE.MathUtils.degToRad(55), pitch = THREE.MathUtils.degToRad(18), distance = 10;
+	camera.position.set(
+		target.x + distance * Math.sin(yaw) * Math.cos(pitch),
+		target.y + distance * Math.sin(pitch),
+		target.z + distance * Math.cos(yaw) * Math.cos(pitch));
+}
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(target);
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+controls.update();
+
+// the ground: a grid of 1 m squares
+scene.add(new THREE.GridHelper(20, 20, 0x737373, 0x737373));
+
+// ---------------------------------------------------------------- the view: what a method draws into
+// Built for one cloth topology; rebuilt when the particle count changes.
+class View {
+	constructor() {
+		this.group = new THREE.Group();
+		scene.add(this.group);
+		this.display = { surface: true, edges: true, particles: false };
+		this.ellipsoid = new THREE.Mesh(new THREE.SphereGeometry(1, 30, 30),
+			new THREE.MeshStandardMaterial({ color: 0x8c8c99, roughness: 0.8 }));
+		this.ellipsoid.matrixAutoUpdate = false;
+		scene.add(this.ellipsoid);
+		this.n = -1;
+	}
+
+	build(cloth) {
+		this.group.clear();
+		const p = cloth.particles;
+		this.n = p.n;
+		this.position = new THREE.BufferAttribute(new Float32Array(3 * p.n), 3);
+		this.position.setUsage(THREE.DynamicDrawUsage);
+
+		const surface = new THREE.BufferGeometry();
+		surface.setAttribute('position', this.position);
+		surface.setIndex(new THREE.BufferAttribute(cloth.triangles, 1));
+		this.surfaceGeometry = surface;
+		this.surface = new THREE.Mesh(surface, new THREE.MeshStandardMaterial({
+			color: 0xd97340, side: THREE.DoubleSide, roughness: 0.9,
+			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,	// the edges are drawn over it
+		}));
+
+		const edges = new THREE.BufferGeometry();
+		edges.setAttribute('position', this.position);
+		edges.setIndex(new THREE.BufferAttribute(cloth.edges, 1));
+		this.edges = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x26263a }));
+
+		const points = new THREE.BufferGeometry();
+		points.setAttribute('position', this.position);
+		this.points = new THREE.Points(points, new THREE.PointsMaterial({ color: 0xffffff, size: 4, sizeAttenuation: false }));
+
+		// the dragged particle and the mouse spring
+		this.dragLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+			new THREE.LineBasicMaterial({ color: 0x00ffff }));
+		this.dragPoint = new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
+			new THREE.PointsMaterial({ color: 0x00ffff, size: 8, sizeAttenuation: false }));
+		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint]) {
+			o.frustumCulled = false;
+			this.group.add(o);
+		}
+	}
+
+	// called by ClothMethod.render()
+	drawCloth(cloth, ellipsoidTransform, drag, dragTarget) {
+		const p = cloth.particles;
+		if (p.n !== this.n) this.build(cloth);
+		const a = this.position.array;
+		for (let i = 0; i < p.n; i++) { a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i]; }
+		this.position.needsUpdate = true;
+		this.surface.visible = this.display.surface;
+		this.edges.visible = this.display.edges;
+		this.points.visible = this.display.particles;
+		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
+
+		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
+		this.ellipsoid.matrix.fromArray(ellipsoidTransform);
+
+		const dragging = drag !== -1;
+		this.dragLine.visible = this.dragPoint.visible = dragging;
+		if (dragging) {
+			const line = this.dragLine.geometry.attributes.position;
+			line.setXYZ(0, p.x[drag], p.y[drag], p.z[drag]);
+			line.setXYZ(1, dragTarget[0], dragTarget[1], dragTarget[2]);
+			line.needsUpdate = true;
+			const pt = this.dragPoint.geometry.attributes.position;
+			pt.setXYZ(0, p.x[drag], p.y[drag], p.z[drag]);
+			pt.needsUpdate = true;
+		}
+	}
+}
+const view = new View();
+
+// ---------------------------------------------------------------- the app
+class Timing {
+	constructor() { this.clear(); }
+	clear() {
+		this.frameMs = new Float32Array(Timing.history);	// ring buffer
+		this.head = 0; this.frames = 0; this.totalMs = 0; this.steps = 0;
+	}
+	add(ms, steps) {
+		this.frameMs[this.head] = ms;
+		this.head = (this.head + 1) % Timing.history;
+		this.frames = Math.min(this.frames + 1, Timing.history);
+		this.totalMs += ms; this.steps += steps;
+	}
+	meanPerStep() { return this.steps ? this.totalMs / this.steps : 0; }
+	last() { return this.frames ? this.frameMs[(this.head + Timing.history - 1) % Timing.history] : 0; }
+	// the recorded frames, oldest first
+	values() {
+		const out = [];
+		const start = this.frames === Timing.history ? this.head : 0;
+		for (let k = 0; k < this.frames; k++) out.push(this.frameMs[(start + k) % Timing.history]);
+		return out;
+	}
+}
+Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
+
+const app = {
+	methods: makeMethods(),
+	current: 0,
+	stepper: new FixedTimeStep(1 / 60, 5),
+	paused: false,
+	stepOnce: false,
+	steps: 0,
+	get method() { return this.methods[this.current]; },
+};
+app.timing = app.methods.map(() => new Timing());
+
+function reset() {
+	app.method.init();
+	app.stepper.reset();
+	app.steps = 0;
+	dragging = false;
+	controls.enabled = true;
+}
+
+function select(i) {
+	if (i === app.current) return;
+	app.current = i;
+	reset();
+	buildSolverUI();
+}
+
+// runs the fixed steps for a frame and times them
+function simulate(seconds) {
+	if (!app.paused) app.stepper.addTime(seconds);
+	const start = performance.now();
+	let n = 0;
+	while (app.stepper.takeStep()) { app.method.step(app.stepper.step); n++; }
+	if (app.stepOnce) { app.method.step(app.stepper.step); n++; app.stepOnce = false; }
+	if (n > 0) {
+		app.timing[app.current].add(performance.now() - start, n);
+		app.steps += n;
+	}
+}
+
+// ---------------------------------------------------------------- the panel
+const gui = new GUI({ title: 'OpenCloth' });
+gui.domElement.classList.add('panel');
+const names = app.methods.map((m) => m.name);
+const ui = {
+	method: names[0],
+	run: () => { app.paused = !app.paused; runButton.name(app.paused ? 'Run' : 'Pause'); },
+	step: () => { if (app.paused) app.stepOnce = true; },
+	reset,
+};
+gui.add(ui, 'method', names).onChange((name) => select(names.indexOf(name)));
+const description = document.createElement('div');
+description.className = 'description';
+gui.$children.appendChild(description);
+const runButton = gui.add(ui, 'run').name('Pause');
+gui.add(ui, 'step').name('Step (when paused)');
+gui.add(ui, 'reset').name('Reset');
+const statsLine = document.createElement('div');
+statsLine.className = 'description';
+gui.$children.appendChild(statsLine);
+
+const sceneFolder = gui.addFolder('Scene');
+const sc = ClothMethod.scene;
+sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
+sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
+sceneFolder.add(sc, 'ellipsoid').onChange(reset);
+const note = document.createElement('div');
+note.className = 'note';
+note.textContent = 'Changing the scene restarts the simulation.';
+sceneFolder.$children.appendChild(note);
+
+const displayFolder = gui.addFolder('Display').close();
+displayFolder.add(view.display, 'surface');
+displayFolder.add(view.display, 'edges');
+displayFolder.add(view.display, 'particles');
+
+let solverFolder = null;
+function buildSolverUI() {
+	if (solverFolder) solverFolder.destroy();
+	solverFolder = gui.addFolder('Solver');
+	app.method.drawUI(solverFolder);
+	description.textContent = app.method.description;
+	ui.method = app.method.name;
+	gui.controllersRecursive().forEach((c) => c.updateDisplay());
+	helpFolder.domElement.parentElement.appendChild(helpFolder.domElement);	// keep Help last
+}
+
+const helpFolder = gui.addFolder('Help').close();
+const help = document.createElement('div');
+help.className = 'note';
+help.innerHTML =
+	'Left drag on the cloth: pull a particle (a pinned corner follows the mouse).<br>' +
+	'Left drag elsewhere: turn the camera. Right or middle drag: move it. Wheel: zoom.<br>' +
+	'Space: pause or run. S: one step when paused. R: reset.<br>' +
+	'The simulation advances in fixed steps of 1/60 s; a slow frame catches up by at most 5 steps.';
+helpFolder.$children.appendChild(help);
+
+// ---------------------------------------------------------------- the timing panel
+const timingPanel = document.getElementById('timing');
+const timingText = document.getElementById('timing-text');
+const plot = document.getElementById('timing-plot');
+const bars = document.getElementById('timing-bars');
+document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
+const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a'];
+
+function setupCanvas(canvas) {
+	const r = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+	if (canvas.width !== Math.round(w * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
+	const g = canvas.getContext('2d');
+	g.setTransform(r, 0, 0, r, 0, 0);
+	g.clearRect(0, 0, w, h);
+	g.font = '11px sans-serif';
+	return { g, w, h };
+}
+
+// nice upper limit for an axis: 1, 2 or 5 times a power of ten
+function niceMax(v) {
+	if (!(v > 0)) return 1;
+	const e = Math.pow(10, Math.floor(Math.log10(v))), m = v / e;
+	return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * e;
+}
+
+function drawAxes(g, w, h, left, bottom, ymax, title) {
+	g.strokeStyle = '#555'; g.fillStyle = '#bbb'; g.lineWidth = 1;
+	for (let k = 0; k <= 5; k++) {		// ymax is 1, 2 or 5 times a power of ten: fifths are round
+		const y = 18 + ((h - 18 - bottom) * (5 - k)) / 5;
+		g.beginPath(); g.moveTo(left, y + 0.5); g.lineTo(w - 6, y + 0.5); g.stroke();
+		g.fillText(String(Number(((ymax * k) / 5).toPrecision(3))), 4, y + 4);
+	}
+	g.fillStyle = '#ddd';
+	g.fillText(title, left, 12);
+}
+
+function drawTiming() {
+	const t = app.timing[app.current];
+	timingText.textContent = `${app.method.name}: ${t.meanPerStep().toFixed(2)} ms per 1/60 s step (mean), ${t.last().toFixed(2)} ms last frame`;
+
+	// the simulation time of the current method, frame by frame
+	{
+		const { g, w, h } = setupCanvas(plot), left = 40, bottom = 6;
+		const values = t.values(), ymax = niceMax(Math.max(...values, 0) * 1.1);
+		drawAxes(g, w, h, left, bottom, ymax, 'Simulation time per frame (ms)');
+		const x = (k) => left + ((w - 6 - left) * k) / (Timing.history - 1);
+		const y = (v) => 18 + (h - 18 - bottom) * (1 - v / ymax);
+		if (values.length > 1) {
+			const c = colours[app.current % colours.length];
+			g.beginPath();
+			g.moveTo(x(0), y(0));
+			values.forEach((v, k) => g.lineTo(x(k), y(v)));
+			g.lineTo(x(values.length - 1), y(0));
+			g.closePath();
+			g.fillStyle = c + '40';
+			g.fill();
+			g.beginPath();
+			values.forEach((v, k) => (k ? g.lineTo(x(k), y(v)) : g.moveTo(x(k), y(v))));
+			g.strokeStyle = c; g.lineWidth = 1.5;
+			g.stroke();
+		}
+	}
+
+	// every method side by side (0 for those that have not run yet)
+	{
+		const { g, w, h } = setupCanvas(bars), left = 40, bottom = 18;
+		const means = app.timing.map((tm) => tm.meanPerStep()), ymax = niceMax(Math.max(...means) * 1.1);
+		drawAxes(g, w, h, left, bottom, ymax, 'Mean time per step (ms)');
+		const slot = (w - 6 - left) / means.length;
+		means.forEach((m, k) => {
+			const bh = ((h - 18 - bottom) * m) / ymax;
+			g.fillStyle = colours[k % colours.length];
+			g.fillRect(left + slot * k + slot * 0.2, h - bottom - bh, slot * 0.6, bh);
+			g.fillStyle = k === app.current ? '#fff' : '#bbb';
+			g.textAlign = 'center';
+			g.fillText(app.methods[k].name, left + slot * (k + 0.5), h - 5);
+			g.textAlign = 'left';
+		});
+	}
+}
+
+// ---------------------------------------------------------------- mouse and keys
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let dragging = false;
+
+function ray(event) {
+	const r = renderer.domElement.getBoundingClientRect();
+	pointer.set(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+	raycaster.setFromCamera(pointer, camera);
+	const o = raycaster.ray.origin, d = raycaster.ray.direction;
+	return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
+}
+
+renderer.domElement.addEventListener('pointerdown', (event) => {
+	if (event.button !== 0) return;
+	const [o, d] = ray(event);
+	if (!app.method.onMouse('press', o, d)) return;		// empty space: OrbitControls turns the camera
+	dragging = true;
+	controls.enabled = false;		// this drag belongs to the cloth
+	renderer.domElement.setPointerCapture(event.pointerId);
+}, { capture: true });	// before OrbitControls' own handler
+
+renderer.domElement.addEventListener('pointermove', (event) => {
+	if (!dragging) return;
+	const [o, d] = ray(event);
+	app.method.onMouse('move', o, d);
+});
+
+renderer.domElement.addEventListener('pointerup', (event) => {
+	if (!dragging) return;
+	const [o, d] = ray(event);
+	app.method.onMouse('release', o, d);
+	dragging = false;
+	controls.enabled = true;
+});
+
+window.addEventListener('keydown', (event) => {
+	if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+	if (event.code === 'Space') { ui.run(); event.preventDefault(); }
+	else if (event.code === 'KeyS') ui.step();
+	else if (event.code === 'KeyR') reset();
+});
+
+window.addEventListener('resize', () => {
+	camera.aspect = window.innerWidth / window.innerHeight;
+	camera.updateProjectionMatrix();
+	renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------------------------------------------------------------- start
+const requested = Number(new URLSearchParams(window.location.search).get('method'));
+if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.length) app.current = requested;
+app.method.init();
+buildSolverUI();
+
+const timer = new THREE.Timer();
+timer.connect(document);		// pauses the clock while the tab is hidden
+let frame = 0;
+renderer.setAnimationLoop((timestamp) => {
+	timer.update(timestamp);
+	simulate(timer.getDelta());
+	statsLine.textContent = `${app.method.numParticles()} particles, ${(app.steps * app.stepper.step).toFixed(2)} s simulated`;
+	app.method.render(view);
+	controls.update();
+	renderer.render(scene, camera);
+	if (frame++ % 4 === 0 && timingPanel.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty
+});
+
+// for testing: the app's state
+window.openclothApp = app;

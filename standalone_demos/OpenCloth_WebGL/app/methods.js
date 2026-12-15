@@ -1,0 +1,261 @@
+// Last modified: 15 December 2026
+// methods.js: the simulation methods of the OpenCloth web app, the same as
+// in the C++ app (app/ in the repository). Every method implements one
+// interface:
+//
+//   init()                    builds the scene and the solver (also on Reset)
+//   step(dt)                  advances the simulation by one fixed step dt (s)
+//   render(view)              hands its particles to the view (main.js draws them)
+//   drawUI(folder)            adds its parameter controls to a lil-gui folder
+//   onMouse(type, origin, dir) picking and dragging along the mouse ray;
+//                             type 'press', 'move' or 'release'; true if used
+//
+// The cloth methods share the scene of the 0.1 demos (ClothMethod): a 4 m
+// cloth held at two corners above an ellipsoid and the ground. No rendering
+// or user interface library is imported here.
+import * as core from './core.js';
+
+// ---------------------------------------------------------------- the shared scene
+
+// the demos' ellipsoid: a unit sphere moved to (0, 2, 0), turned 45 degrees
+// about x and flattened to half its depth; column-major 4x4 and its inverse
+function ellipsoidMatrices() {
+	const c = Math.cos(Math.PI / 4), s = Math.sin(Math.PI / 4);
+	// T = translate(0, 2, 0) * rotateX(45) * scale(1, 1, 0.5)
+	const transform = [1, 0, 0, 0, 0, c, s, 0, 0, -s * 0.5, c * 0.5, 0, 0, 2, 0, 1];
+	// T^-1 = scale(1, 1, 2) * rotateX(-45) * translate(0, -2, 0)
+	const inverse = [1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1];
+	return { transform, inverse };
+}
+
+export class ClothMethod {
+	init() {
+		const sc = ClothMethod.scene;
+		this.cloth = core.makeGrid({ quads: sc.quads, size: sc.size, origin: [-sc.size / 2, sc.size + 1, 0], gsm: sc.gsm });
+		core.pin(this.cloth, 0);
+		core.pin(this.cloth, sc.quads);
+		this.ellipsoid = ellipsoidMatrices();
+		this.drag = -1;			// particle being dragged
+		this.dragDepth = 0;		// its distance from the camera along the ray
+		this.dragTarget = [0, 0, 0];
+		this.initSolver();
+	}
+
+	get particles() { return this.cloth.particles; }
+	numParticles() { return this.cloth.particles.n; }
+
+	// the particle the mouse pulls (a free particle being dragged), or -1
+	mouseIndex() { return this.drag !== -1 && this.particles.invMass[this.drag] > 0 ? this.drag : -1; }
+
+	// a pinned particle being dragged follows the mouse directly
+	movePinned(i, t) {
+		const p = this.particles;
+		p.x[i] = t[0]; p.y[i] = t[1]; p.z[i] = t[2];
+		p.vx[i] = p.vy[i] = p.vz[i] = 0;
+	}
+
+	onMouse(type, origin, dir) {
+		if (type === 'press') {
+			const sc = ClothMethod.scene;
+			const hit = core.pickOnRay(this.particles, origin, dir, (0.5 * sc.size) / sc.quads);	// half a grid spacing
+			if (!hit) return false;
+			this.drag = hit.index;
+			this.dragDepth = hit.depth;
+			this.dragTarget = origin.map((o, k) => o + hit.depth * dir[k]);
+			return true;
+		}
+		if (this.drag === -1) return false;
+		if (type === 'move') {
+			// the mouse end moves at the picked particle's distance from the camera
+			this.dragTarget = origin.map((o, k) => o + this.dragDepth * dir[k]);
+			if (this.particles.invMass[this.drag] === 0) this.movePinned(this.drag, this.dragTarget);
+		} else {
+			this.drag = -1;
+		}
+		return true;
+	}
+
+	// the ground, and the ellipsoid if the scene has it; onHit(i) for each
+	// particle pushed out of the ellipsoid
+	collideScene(x, onHit) {
+		const n = this.particles.n;
+		core.collideGround(x, n, 0);
+		if (ClothMethod.scene.ellipsoid) core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, x, n, onHit);
+	}
+
+	render(view) { view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget); }
+}
+
+// shared by all methods, so they can be compared; changing it restarts
+ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true };
+
+// ---------------------------------------------------------------- mass-spring methods
+
+const zeroVelocity = (p) => (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; };
+
+class MassSpringMethod extends ClothMethod {
+	constructor(defaults) {
+		super();
+		this.stiffness = { ksStruct: 500, kdStruct: -1, ksShear: 500, kdShear: -1, ksBend: 600, kdBend: -1, ...defaults.stiffness };
+		this.forces = { gravity: [0, -9.81, 0], damping: defaults.damping };
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.substeps = defaults.substeps;
+		this.strainLimit = true;
+		this.maxStretch = 1.1;
+	}
+	initSolver() {
+		this.springs = core.makeSprings(this.cloth, this.stiffness);
+		this.f = core.makeVecArray(this.particles.n);
+	}
+	mouse() { return { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring }; }
+
+	// the sliders the mass-spring methods share
+	springUI(folder) {
+		const rebuild = () => { this.springs = core.makeSprings(this.cloth, this.stiffness); };
+		const k = this.stiffness;
+		const f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear').onChange(rebuild);
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend').onChange(rebuild);
+		f.add(k, 'kdStruct', -5, 0, 0.01).name('kd structural').onChange(rebuild);
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear').onChange(rebuild);
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend').onChange(rebuild);
+		folder.add(this.forces, 'damping', -5, 0, 0.001).name('air drag (1/s)');
+		folder.add(this.forces.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this, 'strainLimit').name('strain limiting (Provot)');
+		folder.add(this, 'maxStretch', 1, 1.5, 0.01).name('max stretch');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+	}
+}
+
+// explicit Euler, midpoint or RK4 in small substeps (OpenCloth_ExplicitEuler)
+export class ExplicitEuler extends MassSpringMethod {
+	constructor() {
+		super({ substeps: 48, damping: -1.25 });
+		this.integrator = 'explicit Euler';
+	}
+	get name() { return 'Explicit Euler'; }
+	get description() { return 'Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.'; }
+
+	step(dt) {
+		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
+		const v = core.velocitiesOf(p);
+		const forces = () => core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+		for (let s = 0; s < this.substeps; s++) {
+			forces();
+			if (this.integrator === 'midpoint (RK2)') core.integrateMidpoint(p, this.f, h, forces);
+			else if (this.integrator === 'Runge-Kutta (RK4)') core.integrateRK4(p, this.f, h, forces);
+			else core.integrateExplicitEuler(p, this.f, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, zeroVelocity(p));
+			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+		}
+	}
+	drawUI(folder) {
+		folder.add(this, 'integrator', ['explicit Euler', 'midpoint (RK2)', 'Runge-Kutta (RK4)']);
+		folder.add(this, 'substeps', 1, 200, 1);
+		this.springUI(folder);
+	}
+}
+
+// position Verlet, the velocity in x - x_last (OpenCloth_Verlet)
+export class Verlet extends MassSpringMethod {
+	constructor() { super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } }); }
+	get name() { return 'Verlet'; }
+	get description() { return 'Mass-spring cloth, position Verlet: the velocity is in x - x_last.'; }
+
+	initSolver() {
+		super.initSolver();
+		const p = this.particles;
+		this.xLast = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };	// at rest
+		this.v = core.makeVecArray(p.n);
+	}
+	movePinned(i, t) {
+		super.movePinned(i, t);
+		this.xLast.x[i] = t[0]; this.xLast.y[i] = t[1]; this.xLast.z[i] = t[2];
+	}
+	step(dt) {
+		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps, xl = this.xLast;
+		for (let s = 0; s < this.substeps; s++) {
+			core.verletVelocities(p, xl, h, this.v);
+			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
+			core.integrateVerlet(p, xl, this.f, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i) => { xl.x[i] = p.x[i]; xl.y[i] = p.y[i]; xl.z[i] = p.z[i]; });
+			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch, false);
+		}
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 200, 1);
+		this.springUI(folder);
+	}
+}
+
+// backward Euler with conjugate gradients (OpenCloth_ImplicitEuler)
+export class ImplicitEuler extends MassSpringMethod {
+	constructor() {
+		super({ substeps: 1, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
+		this.solver = new core.ImplicitEuler();
+	}
+	get name() { return 'Implicit Euler'; }
+	get description() { return 'Mass-spring cloth, backward Euler (Baraff & Witkin), conjugate gradients; stable at large steps.'; }
+
+	step(dt) {
+		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
+		const v = core.velocitiesOf(p);
+		for (let s = 0; s < this.substeps; s++) {
+			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+			this.solver.step(p, this.springs, this.f, mouse, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, zeroVelocity(p));
+			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+		}
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(this.solver, 'maxIterations', 1, 200, 1).name('CG iterations (max)');
+		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
+		this.springUI(folder);
+	}
+}
+
+// ---------------------------------------------------------------- position based dynamics
+
+export class Pbd extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.PbdSolver();
+		this.substeps = 1;
+		this.kStretch = 1;
+		this.kBend = 0.5;
+		this.kMouse = 0.5;		// fraction of the distance to the mouse closed per step
+	}
+	get name() { return 'PBD'; }
+	get description() { return 'Position based dynamics: distance and triangle bending constraints, solved by projection, iteration after iteration.'; }
+
+	initSolver() { this.solver.init(this.cloth, this.kStretch, this.kBend); }
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, q = () => this.solver.predicted;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, kPrime: core.iterationStiffness(this.kMouse, this.solver.iterations) };
+		for (let s = 0; s < this.substeps; s++) {
+			this.solver.predict(p, h);
+			this.solver.project(p, mouse, 0);
+			if (ClothMethod.scene.ellipsoid)
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n, zeroVelocity(p));
+			this.solver.finish(p, h);
+		}
+	}
+	drawUI(folder) {
+		const update = () => this.solver.setStiffness(this.kStretch, this.kBend);
+		folder.add(this.solver, 'iterations', 1, 100, 1).onChange(update);
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(this, 'kStretch', 0, 1, 0.001).name('stretch stiffness').onChange(update);
+		folder.add(this, 'kBend', 0, 1, 0.001).name('bending stiffness').onChange(update);
+		folder.add(this.solver, 'velocityDamping', 0.9, 1, 0.001).name('velocity damping');
+		folder.add(this.solver, 'kDamp', 0, 0.1, 0.00001).name('rigid-motion damping');
+		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this, 'kMouse', 0, 1, 0.01).name('mouse stiffness');
+	}
+}
+
+export function makeMethods() {
+	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd()];
+}

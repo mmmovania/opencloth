@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenCloth.html">Live WebGL demo</a> ·
+  <a href="https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html">Live WebGL demo</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki">Documentation</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Release-History">Release history</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Roadmap">Roadmap</a>
@@ -35,7 +35,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 - **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
 - **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, Verlet, implicit Euler and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
-- **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings.
+- **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html).
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
 - **GPU versions.** Verlet integration in GLSL, CUDA and OpenCL, and a WebGL port that runs in the browser.
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
@@ -56,10 +56,13 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 | Meshless FEM | `OpenCloth_MeshlessFEM` | |
 | Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |
 | Mass-spring in WebGL (three.js) | `OpenCloth_WebGL` ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothTextured.html)) | |
+| The OpenCloth app in WebGL: the four core methods | `OpenCloth_WebGL/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)) | ✓ |
 
 The wiki explains each method, with the equations and the code: see the [documentation](https://github.com/mmmovania/opencloth/wiki).
 
 ## Quick start
+
+**In the browser:** open the [OpenCloth app in WebGL](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html). Nothing to install.
 
 **Windows, prebuilt:** clone or download the repository and run any executable in `bin/`. The DLLs, shaders and OpenCL kernel it needs are next to it. Start with `OpenCloth_App.exe`.
 
@@ -132,7 +135,7 @@ It builds on its own (`cmake -S core -B build-core`) and is documented in [core/
 ```
 core/               opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
 app/                the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
-standalone_demos/   one program per method, and the WebGL demos
+standalone_demos/   one program per method, and the WebGL demos and app
 common/             helpers shared by the demos
 opencloth/          Visual Studio solution and shared property sheet
 bin/                prebuilt 64-bit Windows executables
@@ -163,7 +166,7 @@ dep/                third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui
 
 ## What's new in 0.2
 
-- **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots.
+- **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots, and the same app in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/standalone_demos/OpenCloth_WebGL/WebGLOpenClothApp.html)).
 - **The core library:** the cloth data and the explicit Euler, Verlet, implicit Euler and PBD solvers, tested against the 0.1 demos; every demo keeps its cloth in it.
 - **New layout:** the 0.1 demos moved, unchanged, to `standalone_demos/`.
 - **CMake** for Windows, Linux and macOS.
