@@ -186,7 +186,15 @@ Has OpenCloth helped your research or project? Please [let me know](https://gith
 
 ## Contributing
 
-Bug reports, questions and pull requests are welcome on the [issue tracker](https://github.com/mmmovania/opencloth/issues). Planned work is on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap). Before opening a pull request that touches the core, run its tests with `ctest --test-dir build`.
+Bug reports, questions and pull requests are welcome on the [issue tracker](https://github.com/mmmovania/opencloth/issues). Planned work is on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
+
+The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy and settling (`core/tests`, and `standalone_demos/OpenCloth_WebGL/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
+
+```sh
+git config core.hooksPath tools/hooks      # once per clone; needs CMake on the PATH
+```
+
+The hook builds the core and runs its tests (about 10 s once built) when a commit changes code, and the web app's test (with Node.js) when it changes the web app; it runs for patches applied with `git am` too. `git commit --no-verify` skips it once.
 
 ## License
 

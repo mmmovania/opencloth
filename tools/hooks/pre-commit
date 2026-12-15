@@ -1,0 +1,5 @@
+#!/bin/sh
+# Last modified: 15 December 2026
+# OpenCloth: runs tools/check.sh before each commit; a failed check stops the
+# commit. Turned on with: git config core.hooksPath tools/hooks
+exec sh "$(git rev-parse --show-toplevel)/tools/check.sh" --staged

@@ -1,0 +1,4 @@
+# Last modified: 15 December 2026
+# the git hooks and the check script are shell scripts: LF line ends on every platform
+tools/hooks/* text eol=lf
+tools/*.sh text eol=lf

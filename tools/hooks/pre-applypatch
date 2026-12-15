@@ -1,0 +1,7 @@
+#!/bin/sh
+# Last modified: 15 December 2026
+# OpenCloth: runs tools/check.sh for each patch applied with git am, before it
+# is committed; a failed check stops git am, with the patch applied but not
+# committed (fix it, or git am --abort). Turned on with:
+# git config core.hooksPath tools/hooks
+exec sh "$(git rev-parse --show-toplevel)/tools/check.sh" --staged
