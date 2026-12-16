@@ -81,6 +81,7 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | `GroundContact()`, `EllipsoidContact()`, `FindObstacleContacts(ground, ellipsoid, friction, stop, x, n, out)`: the scene's obstacles as contacts, with exactly the positions of the colliders. |
 | | `ApplyContactPosition()` (push out; a cloth pair to the thickness, in proportion to the inverse masses), `ApplyContactVelocity()` (no velocity into the contact, friction on the sliding: Coulomb for a cloth pair), `ApplyContactVerlet()` (the same with the velocity in `x - x_last`). |
 | `opencloth/proximity.h` | The narrow phase (#27): `VertexTriangleProximity()` and `EdgeEdgeProximity()` return a `Contact` when a vertex is closer than the thickness to a triangle, or an edge to an edge, from `ClosestOnTriangle()` and `ClosestOnSegments()` (Ericson, "Real-Time Collision Detection"). Moved from the 0.1 CCD demo. |
+| `opencloth/broad_phase.h` | The broad phase (#25, #26): from the particles' boxes (`ParticleBoxes()`: positions at the start and the end of a step, grown by a margin), the vertex–triangle and edge–edge pairs whose boxes overlap (`Candidates`), over a `CollisionMesh` (the triangles and their edges, each once). `BvhBroadPhase`: a bounding volume hierarchy built once and refitted every step (the topology never changes). `HashBroadPhase`: a spatial hash with a counting sort, from the 0.1 CCD demo. Both find exactly the pairs that testing all of them finds (`FindCandidatesBruteForce()`, for the tests). |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
 
 ```cpp
@@ -106,6 +107,35 @@ All demos use these. The only change in behaviour: picking takes the nearest par
 where the demos took the first one they found. That matters only when several particles are in
 range, which happens in the two GPU demos with their finer cloth; everywhere else the demos run
 bit for bit as before.
+
+### Which broad phase
+
+`bench_broad_phase` (built with the tests, not run by ctest; run it in a Release build) times both on
+three cloths at three resolutions, 60 steps each: a cloth draping over the ellipsoid (PBD), one pushed
+into moving folds 0.3 m deep, and one rolled up one and a half turns with its layers 5 cm apart. The
+margin is 1 cm plus a quarter of the particle spacing; the hash's cells are twice the spacing, as in the
+0.1 demo. On one core of the machine these patches were made on (the times depend on it, the pair
+counts do not):
+
+| cloth | quads | particles | BVH, refitted | BVH, rebuilt | spatial hash | vertex-triangle pairs | edge-edge pairs |
+|---|---|---|---|---|---|---|---|
+| draping | 20 | 441 | 0.693 ms | 1.099 ms | 0.631 ms | 1013 | 2461 |
+| draping | 40 | 1681 | 3.963 ms | 4.903 ms | 3.656 ms | 6346 | 16075 |
+| draping | 80 | 6561 | 21.309 ms | 26.613 ms | 14.166 ms | 49290 | 124535 |
+| folded | 20 | 441 | 1.095 ms | 1.292 ms | 1.021 ms | 2254 | 6724 |
+| folded | 40 | 1681 | 5.211 ms | 5.813 ms | 4.588 ms | 9954 | 27020 |
+| folded | 80 | 6561 | 29.047 ms | 30.295 ms | 20.859 ms | 33888 | 89418 |
+| rolled | 20 | 441 | 1.857 ms | 2.094 ms | 1.717 ms | 7045 | 18336 |
+| rolled | 40 | 1681 | 6.522 ms | 6.922 ms | 6.375 ms | 27036 | 72564 |
+| rolled | 80 | 6561 | 31.779 ms | 44.869 ms | 43.793 ms | 124368 | 344633 |
+
+The two are close. The hash is faster on the open cloths at 80 × 80 quads (it has no tree to walk), the
+refitted BVH on the rolled cloth at 80 × 80, where the layers fill the hash's cells. Refitting costs less
+than building again, and the tree stays good because cloth bends but does not tear: its triangles stay
+where their neighbours are. Most pairs at this margin are a vertex and the triangles of its second ring of
+neighbours; the narrow phase rejects them quickly, and a BVH with normal cones could skip whole flat
+regions (the Roadmap). Both stay, behind the same `BroadPhase` interface, so the self-collision of 0.3
+can use either.
 
 ## Solvers
 
@@ -227,6 +257,9 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
+`tests/test_broad_phase.cpp` checks that the BVH (built, refitted and rebuilt) and the spatial hash
+(with large and small cells) find exactly the pairs of testing all pairs, on a flat, a folded and a
+crumpled cloth, and that the tree is balanced.
 `tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
 `ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre
 of mass, friction stops at most the sliding, and the closest points and normals of the narrow phase.

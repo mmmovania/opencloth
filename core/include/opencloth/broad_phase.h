@@ -1,0 +1,190 @@
+// Last modified: 16 December 2026
+// opencloth/broad_phase.h: the broad phase of self-collision (#25, #26). Out
+// of all vertex-triangle and edge-edge pairs of a cloth, it finds the few
+// whose boxes overlap; the narrow phase (opencloth/proximity.h, and the CCD of
+// #28) tests only those.
+//
+// Every particle gets a box: where it is at the start and at the end of the
+// step, grown by a margin (the thickness, and how far a response may move it).
+// A triangle's or an edge's box covers its particles' boxes. Two broad phases
+// find the same pairs from the same boxes:
+//   Bvh / BvhBroadPhase: a bounding volume hierarchy over the triangles and
+//       one over the edges, built once (median split on the longest axis) and
+//       then refitted every step: the cloth's topology never changes, so only
+//       the boxes move (Teschner et al., "Collision Detection for Deformable
+//       Objects", Eurographics STAR 2004)
+//   SpatialHash / HashBroadPhase: every box is entered into the cells of a
+//       uniform grid it overlaps, the cells hashed into a table and sorted by
+//       a counting sort (Teschner et al., "Optimized Spatial Hashing for
+//       Collision Detection of Deformable Objects", VMV 2003); from the 0.1
+//       demo OpenCloth_PBD_SelfCollision_CCD
+// core/tests/bench_broad_phase.cpp compares them.
+#pragma once
+
+#include "opencloth/cloth.h"
+#include "opencloth/contact.h"
+#include "opencloth/vec3.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace opencloth {
+
+// an axis-aligned box
+struct Box {
+	Vec3 lo = Vec3(Real(1e30), Real(1e30), Real(1e30));
+	Vec3 hi = Vec3(-Real(1e30), -Real(1e30), -Real(1e30));
+	void Add(const Vec3& p);
+	void Add(const Box& b);
+	void Grow(Real d) { lo = lo - Vec3(d, d, d); hi = hi + Vec3(d, d, d); }
+	bool Overlaps(const Box& b) const {
+		return lo.x <= b.hi.x && b.lo.x <= hi.x && lo.y <= b.hi.y && b.lo.y <= hi.y && lo.z <= b.hi.z && b.lo.z <= hi.z;
+	}
+	Vec3 Centre() const { return Real(0.5) * (lo + hi); }
+};
+
+// What collides: the cloth's triangles and their edges (each once; the shear
+// links of a grid that are not triangle edges are not part of the surface).
+struct CollisionMesh {
+	std::vector<std::uint32_t> triangles;	// three particles each
+	std::vector<std::uint32_t> edges;		// two particles each
+	std::size_t num_particles = 0;
+	std::size_t num_triangles() const { return triangles.size() / 3; }
+	std::size_t num_edges() const { return edges.size() / 2; }
+};
+CollisionMesh MakeCollisionMesh(const Cloth& cloth);
+
+// The boxes of the particles: their positions in x (and in x_end, if given:
+// the end of the step), grown by 'margin'.
+void ParticleBoxes(const Points& x, const Points* x_end, std::size_t n, Real margin, std::vector<Box>& out);
+
+// The pairs to test, each once: a vertex and a triangle it is not part of
+// (vt[2k] = vertex, vt[2k+1] = triangle), and two edges without a shared
+// particle (ee[2k] < ee[2k+1]).
+struct Candidates {
+	std::vector<int> vt, ee;
+	void clear() { vt.clear(); ee.clear(); }
+};
+
+// ---------------------------------------------------------------- BVH
+class Bvh {
+public:
+	// a tree over the boxes, the primitives' order kept in Leaf()
+	void Build(const std::vector<Box>& boxes);
+	// the same tree, the nodes' boxes from new primitive boxes (same count)
+	void Refit(const std::vector<Box>& boxes);
+	// calls f(primitive) for every primitive whose box overlaps 'box'
+	template <class F>
+	void Query(const Box& box, F f) const {
+		if (nodes_.empty())
+			return;
+		int stack[64], top = 0;
+		stack[top++] = 0;
+		while (top > 0) {
+			const Node& n = nodes_[stack[--top]];
+			if (!n.box.Overlaps(box))
+				continue;
+			if (n.primitive >= 0) {
+				f(n.primitive);
+			} else {
+				stack[top++] = n.left;
+				stack[top++] = n.right;
+			}
+		}
+	}
+	std::size_t num_nodes() const { return nodes_.size(); }
+	int depth() const { return depth_; }
+
+private:
+	struct Node {
+		Box box;
+		int left = -1, right = -1;	// children (inner node)
+		int primitive = -1;			// leaf: the primitive
+	};
+	std::vector<Node> nodes_;		// parents before their children
+	std::vector<int> order_;
+	int depth_ = 0;
+	int BuildRange(const std::vector<Box>& boxes, int begin, int end, int depth);
+};
+
+// ---------------------------------------------------------------- spatial hash
+class SpatialHash {
+public:
+	// enters every box into the cells of size 'cell' it overlaps
+	void Build(const std::vector<Box>& boxes, Real cell);
+	// calls f(primitive) for every primitive sharing a cell with 'box' and
+	// whose box overlaps it, each once (key: a number new for every query)
+	template <class F>
+	void Query(const Box& box, const std::vector<Box>& boxes, int key, F f) {
+		int r[6];
+		CellRange(box, r);
+		for (int z = r[4]; z <= r[5]; z++)
+			for (int y = r[2]; y <= r[3]; y++)
+				for (int x = r[0]; x <= r[1]; x++) {
+					const std::size_t h = Hash(x, y, z);
+					for (int k = start_[h]; k < start_[h + 1]; k++) {
+						const int p = items_[std::size_t(k)];
+						if (stamp_[std::size_t(p)] == key)
+							continue;
+						stamp_[std::size_t(p)] = key;
+						if (boxes[std::size_t(p)].Overlaps(box))
+							f(p);
+					}
+				}
+	}
+	std::size_t num_entries() const { return items_.size(); }
+
+private:
+	Real cell_ = 1;
+	std::vector<int> start_, items_, stamp_;
+	void CellRange(const Box& b, int r[6]) const;
+	std::size_t Hash(int x, int y, int z) const {
+		const unsigned h = (unsigned(x) * 92837111u) ^ (unsigned(y) * 689287499u) ^ (unsigned(z) * 283923481u);
+		return std::size_t(h % unsigned(start_.size() - 1));
+	}
+};
+
+// ---------------------------------------------------------------- the two broad phases
+// Find(): the candidates from the particles' boxes.
+class BroadPhase {
+public:
+	virtual ~BroadPhase() {}
+	virtual const char* Name() const = 0;
+	virtual void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) = 0;
+
+protected:
+	std::vector<Box> triangle_boxes_, edge_boxes_;
+	void PrimitiveBoxes(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes);
+};
+
+// builds its trees the first time (or after Rebuild()), refits them afterwards
+class BvhBroadPhase : public BroadPhase {
+public:
+	const char* Name() const override { return "BVH"; }
+	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) override;
+	void Rebuild() { built_ = false; }
+	const Bvh& triangle_tree() const { return triangles_; }
+
+private:
+	Bvh triangles_, edges_;
+	bool built_ = false;
+};
+
+// cell: the grid's cell size (the 0.1 demo: twice the particle spacing)
+class HashBroadPhase : public BroadPhase {
+public:
+	explicit HashBroadPhase(Real cell) : cell_(cell) {}
+	const char* Name() const override { return "spatial hash"; }
+	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) override;
+	void set_cell(Real cell) { cell_ = cell; }
+
+private:
+	Real cell_;
+	SpatialHash triangles_, edges_;
+};
+
+// every pair whose boxes overlap, by testing all of them: for the tests
+void FindCandidatesBruteForce(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out);
+
+}	// namespace opencloth

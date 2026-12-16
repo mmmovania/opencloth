@@ -26,6 +26,7 @@ option(OPENCLOTH_DOUBLE "The core computes in double precision (OFF: float)" ON)
 # OPENCLOTH_DOUBLE (double by default), and opencloth_core_float always in float,
 # for the 0.1 demos (see include/opencloth/real.h).
 set(opencloth_core_sources
+	include/opencloth/broad_phase.h
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/contact.h
@@ -39,6 +40,7 @@ set(opencloth_core_sources
 	include/opencloth/real.h
 	include/opencloth/stepping.h
 	include/opencloth/vec3.h
+	src/broad_phase.cpp
 	src/cloth.cpp
 	src/contact.cpp
 	src/interaction.cpp
@@ -67,7 +69,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_cloth test_contact test_interaction test_solvers test_stability)
+	foreach(test test_broad_phase test_cloth test_contact test_interaction test_solvers test_stability)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})
@@ -75,4 +77,7 @@ if(OPENCLOTH_BUILD_TESTS)
 		endforeach()
 	endforeach()
 	target_sources(test_solvers PRIVATE tests/reference_0_1.h)
+	# the broad phase benchmark (#26): not a test, run it by hand in a Release build
+	add_executable(bench_broad_phase tests/bench_broad_phase.cpp)
+	target_link_libraries(bench_broad_phase PRIVATE opencloth_core)
 endif()

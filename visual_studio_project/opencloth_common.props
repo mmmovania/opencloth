@@ -34,6 +34,7 @@
   </ItemDefinitionGroup>
   <!-- the core library, compiled into every program -->
   <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />

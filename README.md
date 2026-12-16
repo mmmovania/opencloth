@@ -127,7 +127,7 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
-`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
+`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. `bench_broad_phase` (built with the tests, not run by ctest) times the two broad phases of self-collision; see [core/README.md](core/README.md#which-broad-phase). `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
 
 ### Testing the web app
 
