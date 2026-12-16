@@ -169,13 +169,13 @@ Scene MakeScene(int number) {
 		// a sheet held at its corners; a larger one, turned by 45 degrees, falls
 		// onto it and drapes over its edges
 		s.name = "a cloth on another";
-		const int held = 24;
+		const int held = 16;
 		s.cloth = Sheet(held, Real(1.2), Vec3(0, 1, 0));
 		const int row = held + 1;
 		for (int i : { 0, held, held * row, held * row + held }) s.cloth.Pin(std::uint32_t(i));
 		Paint(s, 0, 0.3f, 0.55f, 0.86f);
 		const std::size_t from = s.cloth.num_particles();
-		s.cloth.Append(Sheet(28, Real(1.4), Vec3(0, Real(1.3), 0), kPi / 4));
+		s.cloth.Append(Sheet(held, Real(0.4), Vec3(0, Real(1.3), 0), kPi / 4));
 		Paint(s, from, 0.93f, 0.72f, 0.25f);
 		s.k_bend = Real(0.2);
 		s.target = Vec3(0, Real(0.75), 0); s.distance = 3.2f; s.pitch = 25;
