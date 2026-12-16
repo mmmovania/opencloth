@@ -63,6 +63,12 @@ protected:
 	// the mouse position in the world
 	int MouseIndex() const { return (drag_ != -1 && cloth_.particles.inv_mass[drag_] > 0) ? drag_ : -1; }
 	const opencloth::Vec3& MouseTarget() const { return drag_target_; }
+	// the particle being dragged, free or pinned, or -1
+	int DragIndex() const { return drag_; }
+
+	// a method can draw its cloth itself (the GPU method, from its textures):
+	// it returns true, and Render() draws only the ground and the ellipsoid
+	virtual bool RenderCloth(Renderer& /*renderer*/, const Camera& /*camera*/) { return false; }
 
 	// the ground and, if the scene has it, the ellipsoid, on positions x, y, z;
 	// on_hit(i) for each particle pushed out of the ellipsoid

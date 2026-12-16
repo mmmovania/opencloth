@@ -1,0 +1,212 @@
+// Last modified: 16 December 2026
+// app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
+// fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
+// from the solver's textures; its positions come back to the CPU only to pick
+// a particle with the mouse.
+//  - GPU PBD: the cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA,
+//    GDC 2003: Thomas Jakobsen's position-based Verlet ("Advanced Character
+//    Physics", GDC 2001), with structural, shear and bending distance
+//    constraints solved per particle (Jacobi). Demo OpenCloth_PBD_GLSL(GPGPU);
+//    opencloth::JacobiVerlet computes the same on the CPU.
+//  - GPU Mass Spring Verlet: the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU):
+//    mass-spring forces on the grid and position Verlet, strain limiting and
+//    contact in a second pass. Demo OpenCloth_MassSpring_Verlet_GLSL(GPGPU);
+//    opencloth::GridSpringVerlet computes the same on the CPU.
+#include "methods.h"
+#include "mass_spring_ui.h"
+#include "real_slider.h"
+#include "../camera.h"
+#include "../cloth_method.h"
+#include "../renderer.h"
+#include "../../demos/common/gpu_cloth.h"
+
+#include "opencloth/grid_spring_verlet.h"
+#include "opencloth/jacobi_verlet.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+// what the two share: the GPU cloth, drawing, picking and the timer
+class GpuMethod : public ClothMethod {
+public:
+	void Step(opencloth::Real dt) override {
+		// the ellipsoid of the scene; radius 0 when it is off
+		opencloth::Ellipsoid e = ellipsoid_;
+		e.radius = scene.ellipsoid ? 1.0f + scene.margin : 0.0f;
+		ReadTimer();
+		const bool timing = !query_pending_;
+		if (timing) glBeginQuery(GL_TIME_ELAPSED, query_);
+		GpuStep(dt, e);
+		if (timing) {
+			glEndQuery(GL_TIME_ELAPSED);
+			query_pending_ = true;
+		}
+	}
+
+	bool OnMouse(const MouseEvent& event) override {
+		if (event.type == MouseEvent::Press)
+			gpu_.Read(cloth_.particles);		// pick from the current positions
+		return ClothMethod::OnMouse(event);
+	}
+
+protected:
+	virtual void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) = 0;
+
+	// a new GPU cloth of the scene's grid
+	void CreateGpu() {
+		if (gpu_.side)
+			gpu_.Release();
+		gpu_.Create(cloth_, scene.quads + 1);
+		if (!query_)
+			glGenQueries(1, &query_);
+	}
+	opencloth::Real Spacing() const { return opencloth::Real(scene.size) / scene.quads; }
+
+	// the GPU moves a dragged pinned particle in its integration pass
+	void MovePinned(int, const opencloth::Vec3&) override {}
+
+	bool RenderCloth(Renderer& renderer, const Camera& camera) override {
+		const glm::mat4 view_projection = camera.Projection() * camera.View();
+		gpu_.Draw(&view_projection[0][0], display.solid, display.wireframe, display.points);
+		const int i = DragIndex();
+		if (i != -1) {		// the dragged particle, and the mouse spring as a cyan line
+			const opencloth::Vec3 x = gpu_.Position(i);
+			const float line[6] = { float(x.x), float(x.y), float(x.z),
+			                        float(MouseTarget().x), float(MouseTarget().y), float(MouseTarget().z) };
+			renderer.Points(line, 1, 8.0f, glm::vec4(0, 1, 1, 1));
+			renderer.Lines(line, 2, glm::vec4(0, 1, 1, 1));
+		}
+		return true;
+	}
+
+	// the GPU time of a step, from a timer query read a frame or more later
+	void ReadTimer() {
+		if (!query_pending_)
+			return;
+		GLint ready = 0;
+		glGetQueryObjectiv(query_, GL_QUERY_RESULT_AVAILABLE, &ready);
+		if (!ready)
+			return;
+		GLuint64 ns = 0;
+		glGetQueryObjectui64v(query_, GL_QUERY_RESULT, &ns);
+		gpu_ms_ = double(ns) * 1e-6;
+		query_pending_ = false;
+	}
+
+	gpu_cloth::GpuCloth gpu_;
+	GLuint query_ = 0;
+	bool query_pending_ = false;
+	double gpu_ms_ = 0;
+};
+
+class GpuPbdMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU PBD (GLSL)"; }
+	const char* Description() const override {
+		return "Position-based Verlet in GLSL fragment shaders (Green, \"Stupid OpenGL Shader Tricks\", GDC 2003; "
+		       "after Jakobsen, GDC 2001): one pass to integrate, one per constraint iteration (Jacobi).";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
+		gpu_.Step(solver_, substeps_, dt, DragIndex(), MouseTarget(), e);
+	}
+	void InitSolver() override {
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		CreateGpu();
+	}
+
+	void DrawSolverUI() override {
+		opencloth::JacobiVerlet& j = solver_;
+		ImGui::SliderInt("substeps", &substeps_, 1, 10);
+		ImGui::SliderInt("iterations (passes)", &j.iterations, 1, 100);
+		SliderReal("relaxation w", &j.relaxation, 1.0, 2.0, "%.2f");
+		SliderReal("damping (kept per step)", &j.damping, 0.9, 1.0, "%.3f");
+		ImGui::TextUnformatted("Constraints: on, stiffness (0 to 1)");
+		const char* names[3] = { "structural", "shear", "bending" };
+		for (int k = 0; k < 3; k++) {
+			ImGui::PushID(k);
+			ImGui::Checkbox("##on", &j.enabled[k]);
+			ImGui::SameLine();
+			SliderReal(names[k], &j.stiffness[k], 0.0, 1.0, "%.2f");
+			ImGui::PopID();
+		}
+		SliderReal("gravity (m/s^2)", &j.gravity.y, -20.0, 0.0, "%.2f");
+		SliderReal("mouse stiffness", &j.mouse_stiffness, 0.0, 1.0, "%.2f");
+		ImGui::TextDisabled("No forces or masses: the fabric weight and the");
+		ImGui::TextDisabled("ellipsoid contact and friction do not apply.");
+		ImGui::TextDisabled("Stiffer cloth: more substeps or iterations.");
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::JacobiVerlet solver_;	// the parameters (and the rest lengths)
+	int substeps_ = 4;
+};
+
+// The springs need small steps on the light particles of a fine grid (see
+// explicit_euler_method.cpp): "auto substeps" raises the substeps to
+// opencloth::VerletStableStep of the springs' largest rates, with a 5 % margin.
+class GpuMassSpringMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU Mass Spring Verlet (GLSL)"; }
+	const char* Description() const override {
+		return "Mass-spring cloth and position Verlet in GLSL fragment shaders (the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU)): "
+		       "one pass for the forces and Verlet, one for strain limiting and contact.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
+		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		gpu_.StepSprings(solver_, Substeps(), dt, DragIndex(), MouseTarget(), e);
+	}
+	void InitSolver() override {
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		UpdateRates();
+		CreateGpu();
+	}
+
+	// the springs' rates (on the CPU springs of the same grid) and the substeps they need
+	void UpdateRates() {
+		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, solver_.stiffness));
+		const double stable = double(opencloth::VerletStableStep(r)) * 0.95;
+		required_ = std::max(1, int(std::ceil((1.0 / 60) / stable)));
+	}
+	int Substeps() const { return auto_substeps_ ? std::max(substeps_, required_) : substeps_; }
+
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 200);
+		ImGui::Checkbox("auto substeps", &auto_substeps_);
+		ImGui::SameLine();
+		if (Substeps() > substeps_)
+			ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%d (stable from %d)", Substeps(), required_);
+		else if (substeps_ < required_)
+			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "unstable below %d", required_);
+		else
+			ImGui::TextDisabled("stable from %d", required_);
+		if (SpringSliders(solver_.stiffness))
+			UpdateRates();
+		ForceSliders(solver_.forces);
+		ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit)
+			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridSpringVerlet solver_;	// the parameters (and the rest lengths)
+	int substeps_ = 24;
+	bool auto_substeps_ = true;
+	int required_ = 1;
+};
+
+}	// namespace
+
+std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
+std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

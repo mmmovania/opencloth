@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 15 December 2026 -->
+<!-- Last modified: 16 December 2026 -->
 <!-- The OpenCloth showcase app (app\): GLFW, Dear ImGui and ImPlot from dep\, compiled
      into the app, with the core from visual_studio_project\opencloth_common.props. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -88,6 +88,7 @@
     <ClCompile Include="methods\verlet_method.cpp" />
     <ClCompile Include="methods\implicit_euler_method.cpp" />
     <ClCompile Include="methods\pbd_method.cpp" />
+    <ClCompile Include="methods\gpu_verlet_method.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="method.h" />
@@ -97,7 +98,9 @@
     <ClInclude Include="timing.h" />
     <ClInclude Include="methods\methods.h" />
     <ClInclude Include="methods\mass_spring_ui.h" />
+    <ClInclude Include="methods\stability_plot.h" />
     <ClInclude Include="methods\real_slider.h" />
+    <ClInclude Include="..\demos\common\gpu_cloth.h" />
   </ItemGroup>
   <!-- Dear ImGui with its GLFW and OpenGL 3 backends, and ImPlot -->
   <ItemGroup>

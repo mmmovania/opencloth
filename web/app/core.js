@@ -108,6 +108,64 @@ export function makeSprings(cloth, k) {
 	return s;
 }
 
+// The springs' largest rates, per kg: power iteration on M^-1 C (damping,
+// C from |kd|) and M^-1 K (stiffness, K from ks) along the springs, as
+// opencloth::MaxSpringRates. kd is per spring, so as the particles get
+// lighter (more quads) the damping rate grows as quads^2: with 48 substeps
+// explicit Euler blows up at 37 quads. Returns { damping (1/s), stiffness (1/s^2) }.
+export function maxSpringRates(p, springs, iterations = 100) {
+	const n = p.n, rates = { damping: 0, stiffness: 0 };
+	for (const which of ['damping', 'stiffness']) {
+		// a fixed start that is not orthogonal to the top mode
+		let v = new Float64Array(3 * n), w = new Float64Array(3 * n);
+		for (let i = 0; i < n; i++) {
+			v[3 * i] = ((i * 7919) % 101) / 101 - 0.5;
+			v[3 * i + 1] = ((i * 104729) % 97) / 97 - 0.5;
+			v[3 * i + 2] = ((i * 1299709) % 89) / 89 - 0.5;
+		}
+		let lambda = 0;
+		for (let it = 0; it < iterations; it++) {
+			w.fill(0);
+			for (let s = 0; s < springs.count; s++) {
+				const a = springs.a[s], b = springs.b[s];
+				let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+				const l = len3(dx, dy, dz);
+				if (l === 0) continue;
+				dx /= l; dy /= l; dz /= l;
+				const c = which === 'damping' ? Math.abs(springs.kd[s]) : springs.ks[s];
+				const t = c * (dx * (v[3 * a] - v[3 * b]) + dy * (v[3 * a + 1] - v[3 * b + 1]) + dz * (v[3 * a + 2] - v[3 * b + 2]));
+				w[3 * a] += t * dx; w[3 * a + 1] += t * dy; w[3 * a + 2] += t * dz;
+				w[3 * b] -= t * dx; w[3 * b + 1] -= t * dy; w[3 * b + 2] -= t * dz;
+			}
+			let norm = 0;
+			for (let i = 0; i < n; i++)
+				for (let c = 0; c < 3; c++) { w[3 * i + c] *= p.invMass[i]; norm += w[3 * i + c] ** 2; }
+			norm = Math.sqrt(norm);
+			if (norm === 0) break;
+			lambda = norm;
+			for (let i = 0; i < 3 * n; i++) v[i] = w[i] / norm;
+		}
+		rates[which] = lambda;
+	}
+	return rates;
+}
+
+// The stiffest mode x'' = -d x' - w^2 x of those rates: lambda^2 + d lambda +
+// w^2 = 0, two real roots (overdamped) or a complex pair: [[re, im], [re, im]].
+export function stiffestMode(r) {
+	const half = r.damping / 2, disc = half * half - r.stiffness;
+	if (disc >= 0) return [[-half - Math.sqrt(disc), 0], [-half + Math.sqrt(disc), 0]];
+	return [[-half, Math.sqrt(-disc)], [-half, -Math.sqrt(-disc)]];
+}
+
+// The largest step explicit Euler is stable at, |1 + h lambda| <= 1:
+// 2 / |lambda| for real roots, d / w^2 for a complex pair.
+export function explicitStableStep(r) {
+	const [[re, im]] = stiffestMode(r);
+	if (im === 0) return re < 0 ? 2 / -re : 1e30;
+	return r.stiffness > 0 ? r.damping / r.stiffness : 1e30;
+}
+
 // The mouse spring (rest length 0, force limited to maxForce) on particle
 // mouse.index towards mouse.target; adds the force to f[i].
 function addMouseForce(mouse, px, py, pz, vx, vy, vz, f, i) {
@@ -705,6 +763,125 @@ export class JacobiVerlet {
 			p.vx[i] = (p.x[i] - prev.x[i]) / h; p.vy[i] = (p.y[i] - prev.y[i]) / h; p.vz[i] = (p.z[i] - prev.z[i]) / h;
 		}
 	}
+}
+
+// ---------------------------------------------------------------- mass-spring Verlet on the grid (GPU)
+// Mass-spring cloth with position Verlet as fragment shaders compute it, after
+// the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU): every particle sums the forces of
+// the springs to its grid neighbours from the positions of the last step and
+// moves on its own. The CPU version of gpu_method.js's GpuMassSpring, operation
+// for operation (opencloth::GridSpringVerlet in C++). A step of h seconds:
+//   1. forces and Verlet: v = (x - x_prev) / h; a free particle gets f =
+//      m (g + damping v) + its 12 springs (GRID_NEIGHBOURS; ks, kd as
+//      computeForces) + the mouse spring, and moves to 2 x - x_prev + f/m h^2.
+//      A pinned particle stays, or follows the mouse when it is dragged.
+//   2. strain limiting (one Jacobi pass over the structural and shear
+//      neighbours longer than maxStretch times their rest length; x_prev moves
+//      with x), then the colliders push it out and the velocity loses its part
+//      into the surface and 'friction' of the rest (contactVelocity).
+export class GridSpringVerlet {
+	constructor() {
+		this.ks = [500, 500, 600];			// structural, shear, bending (N/m)
+		this.kd = [-0.25, -0.25, -0.25];	// N s/m, negative = damping
+		this.gravity = [0, -9.81, 0];
+		this.damping = -1.25;				// air drag per kg (1/s)
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.strainLimit = true;
+		this.maxStretch = 1.1;
+		this.friction = 0.2;
+	}
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		this.prev = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+		this.next = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+		this.nextPrev = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, prev = this.prev, next = this.next, np = this.nextPrev, g = this.gravity;
+		const pinned = (i) => p.invMass[i] === 0;
+		// 1. forces and Verlet
+		for (let i = 0; i < n; i++) {
+			let x = p.x[i], y = p.y[i], z = p.z[i];
+			if (!pinned(i)) {
+				const m = p.mass[i], vx = (x - prev.x[i]) / h, vy = (y - prev.y[i]) / h, vz = (z - prev.z[i]) / h;
+				let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
+				const ci = i % side, cj = Math.floor(i / side);
+				for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+					const ni = ci + di, nj = cj + dj;
+					if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+					const j = nj * side + ni;
+					const dx = x - p.x[j], dy = y - p.y[j], dz = z - p.z[j], l = Math.hypot(dx, dy, dz);
+					if (l === 0) continue;
+					const wx = vx - (p.x[j] - prev.x[j]) / h, wy = vy - (p.y[j] - prev.y[j]) / h, wz = vz - (p.z[j] - prev.z[j]) / h;
+					const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * ((wx * dx + wy * dy + wz * dz) / l);
+					fx += (s / l) * dx; fy += (s / l) * dy; fz += (s / l) * dz;
+				}
+				if (i === drag.index) {
+					const f = { x: [0], y: [0], z: [0] };
+					addMouseForce({ ...this.mouse, target: drag.target }, x, y, z, vx, vy, vz, f, 0);
+					fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+				}
+				const s = (h * h) / m;
+				x += x - prev.x[i] + fx * s; y += y - prev.y[i] + fy * s; z += z - prev.z[i] + fz * s;
+			} else if (i === drag.index) {
+				[x, y, z] = drag.target;
+			}
+			next.x[i] = x; next.y[i] = y; next.z[i] = z;
+		}
+		for (let i = 0; i < n; i++) {
+			prev.x[i] = p.x[i]; prev.y[i] = p.y[i]; prev.z[i] = p.z[i];
+			p.x[i] = next.x[i]; p.y[i] = next.y[i]; p.z[i] = next.z[i];
+		}
+		// 2. strain limiting from the positions of pass 1; x_prev moves with x
+		for (let i = 0; i < n; i++) {
+			let x = p.x[i], y = p.y[i], z = p.z[i], qx = prev.x[i], qy = prev.y[i], qz = prev.z[i];
+			if (this.strainLimit && !pinned(i)) {
+				const ci = i % side, cj = Math.floor(i / side);
+				let cx = 0, cy = 0, cz = 0, stretched = 0;
+				for (let k = 0; k < 8; k++) {
+					const [di, dj, kind] = GRID_NEIGHBOURS[k], ni = ci + di, nj = cj + dj;
+					if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+					const j = nj * side + ni;
+					const dx = p.x[j] - x, dy = p.y[j] - y, dz = p.z[j] - z, l = Math.hypot(dx, dy, dz), limit = this.maxStretch * this.rest[kind];
+					if (l > limit) {
+						const c = ((pinned(j) ? 1 : 0.5) * (l - limit)) / l;
+						cx += c * dx; cy += c * dy; cz += c * dz;
+						stretched++;
+					}
+				}
+				if (stretched) {
+					cx /= stretched; cy /= stretched; cz /= stretched;
+					x += cx; y += cy; z += cz; qx += cx; qy += cy; qz += cz;
+				}
+			}
+			next.x[i] = x; next.y[i] = y; next.z[i] = z;
+			np.x[i] = qx; np.y[i] = qy; np.z[i] = qz;
+		}
+		// the colliders: pushed out, the velocity loses its part into the surface
+		for (let i = 0; i < n; i++) { p.x[i] = next.x[i]; p.y[i] = next.y[i]; p.z[i] = next.z[i]; }
+		collide(p);
+		for (let i = 0; i < n; i++) {
+			const px = p.x[i] - next.x[i], py = p.y[i] - next.y[i], pz = p.z[i] - next.z[i], len = Math.hypot(px, py, pz);
+			if (len > 0) {
+				const v = contactVelocity(next.x[i] - np.x[i], next.y[i] - np.y[i], next.z[i] - np.z[i], px / len, py / len, pz / len, this.friction);
+				np.x[i] = p.x[i] - v[0]; np.y[i] = p.y[i] - v[1]; np.z[i] = p.z[i] - v[2];
+			}
+			prev.x[i] = np.x[i]; prev.y[i] = np.y[i]; prev.z[i] = np.z[i];
+			p.vx[i] = (p.x[i] - prev.x[i]) / h; p.vy[i] = (p.y[i] - prev.y[i]) / h; p.vz[i] = (p.z[i] - prev.z[i]) / h;
+		}
+	}
+}
+
+// The largest step position Verlet with the velocity (x - x_prev) / h is
+// stable at, for maxSpringRates' rates: h^2 w^2 + 2 h d <= 4, so
+// h = (sqrt(d^2 + 4 w^2) - d) / w^2 (opencloth::VerletStableStep).
+export function verletStableStep(r) {
+	const d = r.damping, w2 = r.stiffness;
+	if (w2 <= 0) return d > 0 ? 2 / d : 1e30;
+	return (Math.sqrt(d * d + 4 * w2) - d) / w2;
 }
 
 // ---------------------------------------------------------------- picking and stepping

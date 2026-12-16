@@ -349,7 +349,8 @@ if(OPENCLOTH_APP)
 	add_executable(OpenCloth_App
 		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
 		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp
-		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp)
+		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp
+		${app}/methods/gpu_verlet_method.cpp ${CMAKE_SOURCE_DIR}/demos/common/gpu_cloth.h)
 	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR})
 	target_link_libraries(OpenCloth_App PRIVATE opencloth_imgui opencloth_core ${GLEW_TARGET} OpenGL::GL)
 	if(MSVC)
@@ -370,7 +371,8 @@ if(OPENCLOTH_DEMOS)
 	# demos/<folder> -> target; the GDC 2003 GPU cloth is OpenCloth_PBD_GLSL(GPGPU)
 	# in Visual Studio, but CMake target names cannot contain brackets
 	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler verlet=OpenCloth_Demo_verlet
-		implicit_euler=OpenCloth_Demo_implicit_euler pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU)
+		implicit_euler=OpenCloth_Demo_implicit_euler pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
+		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU)
 	foreach(pair ${demo_targets})
 		string(REPLACE "=" ";" pair ${pair})
 		list(GET pair 0 demo)

@@ -17,12 +17,12 @@
 			#timing h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #eee; }
 			#timing canvas { display: block; width: 100%; margin-top: 6px; background: #1a1a1a; border-radius: 2px; }
 			#timing-plot { height: 160px; }
-			#timing-bars { height: 120px; }
+			#timing-bars { height: 150px; }
 			#timing button { margin-top: 6px; background: #424242; color: #eee; border: 0; padding: 4px 10px; border-radius: 2px; cursor: pointer; }
 			#timing .hint { color: #888; margin-left: 8px; }
 			/* implicit Euler: the colour scale in its panel, and its plots (df/dx, df/dv, stability) */
 			.lil-gui canvas.color-scale { display: block; width: calc(100% - 16px); height: 30px; margin: 4px 8px 0; }
-			#plots { position: absolute; right: 10px; top: 10px; width: 660px; padding: 8px;
+			#plots { position: absolute; right: 10px; top: 10px; width: 780px; padding: 8px;
 				background: rgba(31, 31, 31, 0.92); color: #ddd; font-size: 12px; border-radius: 4px; }
 			#plots[hidden], #plots [hidden] { display: none; }
 			#plots .tabs { display: flex; gap: 4px; margin-bottom: 6px; }
@@ -38,9 +38,10 @@
 			#plots .row button { background: #424242; color: #eee; border: 0; padding: 3px 8px; border-radius: 2px; cursor: pointer; }
 			#plots .methods { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; margin: 4px 0 6px; }
 			#plots .methods .r { color: #888; }
-			#circle { width: 100%; height: 430px; }
-			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 90px; }
-				#plots { width: calc(100vw - 36px); } #plots .maps canvas { width: calc(50vw - 30px); height: calc(45vw - 30px); } #circle { height: 300px; } }
+			#plots .stability-plots { display: flex; gap: 8px; }
+			#circle { width: 330px; height: 330px; flex: none; } #regions { flex: 1; min-width: 0; height: 330px; }
+			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 120px; }
+				#plots { width: calc(100vw - 36px); } #plots .maps canvas { width: calc(50vw - 30px); height: calc(45vw - 30px); } #plots .stability-plots { flex-direction: column; } #circle, #regions { width: 100%; height: 280px; } }
 		</style>
 		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
 		<script type="importmap">
@@ -72,12 +73,13 @@
 				<div class="text" id="plots-hover">Hover over a matrix to read a block.</div>
 			</div>
 			<div id="tab-stability" hidden>
-				<div class="text">x′ = ω (−y, x): the exact solution (yellow) goes round a circle. A step multiplies x by the method's amplification factor R(i h ω): |R| &gt; 1 spirals out (unstable), |R| &lt; 1 spirals in (stable, but damped).</div>
+				<div class="text">z′ = λ z: one step multiplies z by the method's amplification factor R(h λ). |R| &gt; 1 grows (unstable), |R| &lt; 1 shrinks (stable, but damped). The circle test x′ = ω (−y, x) is λ = i ω: the exact solution (yellow) goes round a circle, an unstable method spirals out.</div>
 				<div class="row">h ω (rad per step) <input type="range" id="hw" min="-2" max="0.602" step="0.001"> <span id="hw-value"></span>
 					<button id="hw-cloth">the cloth's</button></div>
 				<div class="row">steps <input type="range" id="circle-steps" min="1" max="200" step="1" value="40"> <span id="steps-value"></span></div>
 				<div class="methods" id="circle-methods"></div>
-				<canvas id="circle"></canvas>
+				<div class="stability-plots"><canvas id="circle"></canvas><canvas id="regions"></canvas></div>
+				<div class="text" id="stability-text"></div>
 			</div>
 		</div>
 		<script type="module" src="./app/main.js"></script>

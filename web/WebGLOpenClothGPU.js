@@ -1,19 +1,23 @@
 // Last modified: 16 December 2026
-// WebGLOpenClothGPU.js: the GPU PBD Verlet demo on its own page. The cloth of
-// Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, Game Developers
-// Conference 2003): Thomas Jakobsen's position-based Verlet ("Advanced
-// Character Physics", GDC 2001) in GLSL fragment shaders, with structural,
-// shear and bending constraints. The solver is the web app's
-// (app/gpu_method.js), so this page and the app's "GPU Verlet (GLSL)" method
-// are the same simulation; this file only sets up the scene, the mouse and a
-// small panel. openclothGpu.check(300) in the console compares the GPU with
-// its CPU version (app/core.js).
+// WebGLOpenClothGPU.js: the GPU demos on their own pages, cloth in GLSL
+// fragment shaders. Loaded as WebGLOpenClothGPU.js it is GPU PBD
+// (WebGLOpenClothGPU.html): the cloth of Simon Green, "Stupid OpenGL Shader
+// Tricks" (NVIDIA, Game Developers Conference 2003), Thomas Jakobsen's
+// position-based Verlet ("Advanced Character Physics", GDC 2001) with
+// structural, shear and bending constraints. Loaded as
+// WebGLOpenClothGPU.js?springs it is GPU Mass Spring Verlet
+// (WebGLOpenClothGPUMassSpring.html), after the 0.1 demo
+// OpenCloth_Verlet_GLSL(GPGPU). The solvers are the web app's
+// (app/gpu_method.js), so these pages and the app's GPU methods are the same
+// simulations; this file only sets up the scene, the mouse and a small panel.
+// openclothGpu.check(300) in the console compares the GPU with its CPU version
+// (app/core.js).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuVerlet } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -41,7 +45,7 @@ controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIG
 controls.update();
 
 // ---------------------------------------------------------------- what the method draws into
-// GpuVerlet.render() calls view.drawGpu(): its own mesh (drawn from its
+// the method's render() calls view.drawGpu(): its own mesh (drawn from its
 // textures), the ellipsoid and the mouse spring
 const view = {
 	display: { surface: true, edges: true, particles: false },
@@ -69,7 +73,8 @@ view.mouseLine.frustumCulled = false;
 scene.add(view.ellipsoid, view.mouseLine);
 
 // ---------------------------------------------------------------- the simulation
-const cloth = new GpuVerlet(renderer);
+const springs = new URL(import.meta.url).searchParams.has('springs');
+const cloth = springs ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
 const state = {
@@ -79,12 +84,17 @@ const state = {
 };
 
 // ---------------------------------------------------------------- the panel
-const gui = new GUI({ title: 'GPU PBD Verlet (GLSL)' });
+const gui = new GUI({ title: cloth.name });
 const pauseButton = gui.add(state, 'pause').name('Pause');
 gui.add(state, 'reset').name('Reset');
 const sceneFolder = gui.addFolder('Scene');
 sceneFolder.add(ClothMethod.scene, 'quads', 4, 60, 1).name('quads per side').onFinishChange(state.reset);
 sceneFolder.add(ClothMethod.scene, 'ellipsoid').onChange(state.reset);
+if (springs) {		// the mass-spring method has masses and contact friction
+	sceneFolder.add(ClothMethod.scene, 'gsm', 50, 1000, 1).name('fabric (g/m²)').onFinishChange(state.reset);
+	sceneFolder.add(ClothMethod.scene, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
+	sceneFolder.add(ClothMethod.scene, 'friction', 0, 1, 0.01).name('contact friction');
+}
 sceneFolder.add(ClothMethod.scene, 'margin', 0, 0.2, 0.005).name('collision margin');
 const displayFolder = gui.addFolder('Display').close();
 displayFolder.add(view.display, 'surface');

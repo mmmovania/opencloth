@@ -32,6 +32,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/interaction.h"
+#include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
@@ -210,7 +211,7 @@ struct PbdRun {
 	}
 };
 
-// GPU Verlet's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
+// GPU PBD's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
 // defaults, 4 substeps of 20 Jacobi passes. Its contacts are positions only, so
 // it runs once.
 struct JacobiVerletRun {
@@ -224,6 +225,30 @@ struct JacobiVerletRun {
 		const Vec3 target = dragging ? DragTarget(k) : Vec3();
 		for (int s = 0; s < 4; s++)
 			solver.Step(cloth.particles, kStep / 4, dragging ? kCorner : -1, target,
+			            [&](Real* x, Real* y, Real* z, std::size_t n) {
+				            CollideGround(ground, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
+				            CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
+			            });
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
+// GPU Mass Spring Verlet's CPU version (opencloth/grid_spring_verlet.h): the
+// apps' defaults, 24 substeps, strain limiting, contact with friction 0.2.
+struct GridSpringVerletRun {
+	Cloth cloth = MakeCloth();
+	GridSpringVerlet solver;
+	Ellipsoid ellipsoid = MakeEllipsoid(Real(1.05));
+	Ground ground;
+	GridSpringVerletRun() { solver.Init(cloth.particles, 20, Real(4.0) / 20); }
+	void Step(int k) {
+		const bool dragging = k >= kDragStart && k < kDragEnd;
+		const Vec3 target = dragging ? DragTarget(k) : Vec3();
+		for (int s = 0; s < 24; s++)
+			solver.Step(cloth.particles, kStep / 24, dragging ? kCorner : -1, target,
 			            [&](Real* x, Real* y, Real* z, std::size_t n) {
 				            CollideGround(ground, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
 				            CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
@@ -333,8 +358,14 @@ int main() {
 	}
 	{
 		JacobiVerletRun run;
-		Check("GPU Verlet (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		Check("GPU PBD (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
 		      [&]() { return MeasureEnergy(run, nullptr); });
+	}
+	{
+		GridSpringVerletRun run;
+		const std::vector<Spring> springs = MakeSprings(run.cloth, run.solver.stiffness);
+		Check("GPU Mass Spring Verlet (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &springs); });
 	}
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);

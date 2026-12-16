@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
@@ -337,6 +337,64 @@ void LimitStrain(ParticleData& p, const std::vector<Spring>& springs, Real dt, R
 
 void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, Real max_stretch) {
 	LimitStrainImpl<false>(p, springs, Real(0.0), max_stretch);
+}
+
+// ---------------------------------------------------------------- stable explicit steps
+
+SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations) {
+	const std::size_t n = p.size();
+	SpringRates rates;
+	for (int which = 0; which < 2; which++) {		// 0 damping, 1 stiffness
+		// a fixed start that is not orthogonal to the top mode
+		std::vector<Vec3> v(n), w(n);
+		for (std::size_t i = 0; i < n; i++)
+			v[i] = Vec3(Real((i * 7919) % 101) / 101 - Real(0.5), Real((i * 104729) % 97) / 97 - Real(0.5),
+			            Real((i * 1299709) % 89) / 89 - Real(0.5));
+		Real lambda = 0;
+		for (int it = 0; it < iterations; it++) {
+			for (Vec3& x : w) x = Vec3();
+			for (const Spring& s : springs) {
+				Vec3 d = Pos(p, s.a) - Pos(p, s.b);
+				const Real l = Length(d);
+				if (l == 0) continue;
+				d = d / l;
+				const Real c = which == 0 ? std::fabs(s.kd) : s.ks;
+				const Vec3 f = (c * Dot(d, v[s.a] - v[s.b])) * d;
+				w[s.a] += f;
+				w[s.b] -= f;
+			}
+			Real norm = 0;
+			for (std::size_t i = 0; i < n; i++) {
+				w[i] = p.inv_mass[i] * w[i];
+				norm += Dot(w[i], w[i]);
+			}
+			norm = std::sqrt(norm);
+			if (norm == 0) break;
+			lambda = norm;
+			for (std::size_t i = 0; i < n; i++) v[i] = w[i] / norm;
+		}
+		(which == 0 ? rates.damping : rates.stiffness) = lambda;
+	}
+	return rates;
+}
+
+void StiffestMode(const SpringRates& r, Real& re0, Real& im0, Real& re1, Real& im1) {
+	const Real half = r.damping / 2, disc = half * half - r.stiffness;
+	if (disc >= 0) {		// overdamped: two real roots
+		re0 = -half - std::sqrt(disc); re1 = -half + std::sqrt(disc);
+		im0 = im1 = 0;
+	} else {				// a complex pair
+		re0 = re1 = -half;
+		im0 = std::sqrt(-disc); im1 = -im0;
+	}
+}
+
+Real ExplicitStableStep(const SpringRates& r) {
+	Real re0, im0, re1, im1;
+	StiffestMode(r, re0, im0, re1, im1);
+	if (im0 == 0)
+		return re0 < 0 ? 2 / -re0 : Real(1e30);
+	return r.stiffness > 0 ? r.damping / r.stiffness : Real(1e30);
 }
 
 }	// namespace opencloth

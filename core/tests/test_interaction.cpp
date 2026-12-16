@@ -1,10 +1,12 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // test_interaction: the colliders, picking, the mouse spring and fixed time
 // stepping. Run by ctest, or on its own; prints each failed check and returns 1
 // if any failed.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/grid_spring_verlet.h"
 #include "opencloth/interaction.h"
+#include "opencloth/mass_spring.h"
 #include "opencloth/stepping.h"
 
 #include <cmath>
@@ -172,6 +174,34 @@ static void TestStepping() {
 	CHECK(n == 1);
 }
 
+// The springs' rates and explicit Euler's stable step: with the apps' explicit
+// Euler (ks 500/500/600, kd -1, 48 substeps of 1/60 s) the cloth of 36 quads
+// is stable and that of 37 is not, as the apps show (it blows up within 4
+// steps). The rates are those of an independent power iteration (4000 steps).
+static void TestStableStep() {
+	SpringStiffness k;
+	auto rates = [&](int quads) {
+		GridDesc g;
+		g.nx = g.ny = quads;
+		Cloth c = MakeGrid(g);
+		c.Pin(0);
+		c.Pin(quads);
+		return MaxSpringRates(c.particles, MakeSprings(c, k));
+	};
+	const SpringRates r20 = rates(20), r36 = rates(36), r37 = rates(37);
+	CHECK(std::fabs(r20.damping / 1920 - 1) < 0.01);
+	CHECK(std::fabs(std::sqrt(r20.stiffness) / 1022 - 1) < 0.01);
+	const Real h = Real(1) / 60 / 48;
+	CHECK(h < ExplicitStableStep(r36));
+	CHECK(h > ExplicitStableStep(r37));
+	// Verlet: 2 / w undamped, 2 / d without stiffness, in between both
+	SpringRates spring = { 0, 100 }, drag = { 50, 0 };
+	CHECK(std::fabs(VerletStableStep(spring) - Real(0.2)) < Real(1e-6));
+	CHECK(std::fabs(VerletStableStep(drag) - Real(0.04)) < Real(1e-6));
+	SpringRates both = { 50, 100 };
+	CHECK(VerletStableStep(both) < VerletStableStep(drag) && VerletStableStep(both) > 0);
+}
+
 int main() {
 	TestMat4();
 	TestGround();
@@ -179,6 +209,7 @@ int main() {
 	TestPick();
 	TestMouse();
 	TestStepping();
+	TestStableStep();
 	std::printf("test_interaction: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -4,7 +4,7 @@
 // Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003: every particle is
 // updated on its own from the positions of the last pass (Jacobi), since a
 // fragment can only write its own texel. This is the CPU version of the
-// demos/pbd_glsl demo and of the web app's GPU Verlet (web/app/core.js has the
+// demos/pbd_glsl demo and of the apps' GPU PBD method (web/app/core.js has the
 // same in JavaScript), operation for operation, to check the GPU against.
 //
 // The cloth is a grid of side x side particles (MakeGrid), particle j * side + i

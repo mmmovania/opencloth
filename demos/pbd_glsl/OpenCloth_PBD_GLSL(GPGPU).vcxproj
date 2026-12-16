@@ -84,6 +84,7 @@
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\common\gpu_cloth.h" />
     <ClInclude Include="..\common\viewer.h" />
   </ItemGroup>
   <!-- GLFW for Windows (its CMake build compiles the same files) -->

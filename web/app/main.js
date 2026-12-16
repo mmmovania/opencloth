@@ -6,7 +6,7 @@
 // are drawn on a canvas. The methods are in methods.js, the solvers in core.js.
 // Implicit Euler also shows its force derivatives (the springs coloured, and
 // heatmaps of df/dx and df/dv) and its stability (the circle test) in a panel
-// of plots. GPU Verlet (gpu_method.js) simulates the cloth in fragment
+// of plots. The GPU methods (gpu_method.js) simulate the cloth in fragment
 // shaders and draws it from its textures (drawGpu).
 //
 // Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
@@ -18,7 +18,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods } from './methods.js';
-import { GpuVerlet } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring } from './gpu_method.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
 const VIRIDIS = [[68, 1, 84], [72, 36, 117], [65, 68, 135], [53, 95, 141], [42, 120, 142], [33, 145, 140],
@@ -145,7 +145,7 @@ class View {
 		}
 	}
 
-	// a method that draws its own cloth (GPU Verlet: from its textures), with
+	// a method that draws its own cloth (the GPU methods: from their textures), with
 	// the dragged particle at dragPosition (or null)
 	drawGpu(method, dragPosition) {
 		this.group.visible = false;
@@ -235,7 +235,7 @@ class Timing {
 Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
-	methods: [...makeMethods(), new GpuVerlet(renderer)],
+	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -398,7 +398,7 @@ function drawTiming() {
 
 	// every method side by side (0 for those that have not run yet)
 	{
-		const { g, w, h } = setupCanvas(bars), left = 40, bottom = 18;
+		const { g, w, h } = setupCanvas(bars), left = 40, bottom = 42;
 		const means = app.timing.map((tm) => tm.meanPerStep()), ymax = niceMax(Math.max(...means) * 1.1);
 		drawAxes(g, w, h, left, bottom, ymax, 'Mean time per step (ms)');
 		const slot = (w - 6 - left) / means.length;
@@ -406,9 +406,15 @@ function drawTiming() {
 			const bh = ((h - 18 - bottom) * m) / ymax;
 			g.fillStyle = colours[k % colours.length];
 			g.fillRect(left + slot * k + slot * 0.2, h - bottom - bh, slot * 0.6, bh);
+			// the name, short: without "(...)", words joined on a line up to 8 characters
+			const lines = [];
+			for (const word of app.methods[k].name.replace(/ \(.*\)$/, '').split(' ')) {
+				if (lines.length && lines[lines.length - 1].length + 1 + word.length <= 8) lines[lines.length - 1] += ' ' + word;
+				else lines.push(word);
+			}
 			g.fillStyle = k === app.current ? '#fff' : '#bbb';
 			g.textAlign = 'center';
-			g.fillText(app.methods[k].name, left + slot * (k + 0.5), h - 5);
+			lines.forEach((line, i) => g.fillText(line, left + slot * (k + 0.5), h - bottom + 12 + 12 * i));
 			g.textAlign = 'left';
 		});
 	}
@@ -429,7 +435,8 @@ for (const b of plotsPanel.querySelectorAll('.tabs button[data-tab]')) {
 	});
 }
 plotsPanel.querySelector('.close').addEventListener('click', () => {
-	app.method.derivatives.plots = false;
+	const flags = plotFlags(app.method);
+	if (flags) flags.plots = false;
 	gui.controllersRecursive().forEach((c) => c.updateDisplay());
 });
 
@@ -518,6 +525,99 @@ const amplification = INTEGRATORS.map((m, k) => {
 	return r;
 });
 
+// The plane of z = h lambda, the stability regions |R(z)| <= 1: each
+// method's boundary |R| = 1 is the z with R(z) = e^(i phi), phi all round.
+// Explicit Euler, implicit Euler and the midpoint method solve it in closed
+// form, RK4 (a quartic) with Durand-Kerner iterations (stability_plot.h).
+const cmul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+const cdiv = (a, b) => { const d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]; };
+const csqrt = ([re, im]) => { const r = Math.hypot(re, im), x = Math.sqrt((r + re) / 2); return [x, im < 0 ? -Math.sqrt((r - re) / 2) : Math.sqrt((r - re) / 2)]; };
+const boundaries = INTEGRATORS.map((m, k) => {
+	const pts = [];
+	let roots = [[0.4, 0.9], [-0.65, 0.72], [-2.2, 0.3], [-1.0, -2.8]];
+	for (let s = 0; s < 360; s++) {
+		const e = [Math.cos((2 * Math.PI * s) / 360), Math.sin((2 * Math.PI * s) / 360)];
+		if (k === 0) pts.push([e[0] - 1, e[1]]);
+		else if (k === 1) { const q = cdiv([1, 0], e); pts.push([1 - q[0], -q[1]]); }
+		else if (k === 2) { const r = csqrt([2 * e[0] - 1, 2 * e[1]]); pts.push([-1 + r[0], r[1]], [-1 - r[0], -r[1]]); }
+		else {
+			// z^4 + 4 z^3 + 12 z^2 + 24 z + 24 (1 - e) = 0, the roots carried over from the last phi
+			const p = (v) => {
+				let q = [v[0] + 4, v[1]];
+				q = cmul(q, v); q[0] += 12;
+				q = cmul(q, v); q[0] += 24;
+				q = cmul(q, v);
+				return [q[0] + 24 * (1 - e[0]), q[1] - 24 * e[1]];
+			};
+			for (let it = 0; it < 50; it++)
+				for (let a = 0; a < 4; a++) {
+					let d = [1, 0];
+					for (let b = 0; b < 4; b++) if (b !== a) d = cmul(d, [roots[a][0] - roots[b][0], roots[a][1] - roots[b][1]]);
+					const step = cdiv(p(roots[a]), d);
+					roots[a] = [roots[a][0] - step[0], roots[a][1] - step[1]];
+				}
+			pts.push(...roots.map((r) => [...r]));
+		}
+	}
+	return pts;
+});
+
+// the regions, the circle test's point i h w (yellow) and the cloth's
+// stiffest mode at one substep (white squares, from the method)
+function drawRegions() {
+	const canvas = document.getElementById('regions');
+	const { g, w, h } = setupCanvas(canvas);
+	const modes = app.method.stabilityModes ? app.method.stabilityModes() : [];
+	let left = -3.2, half = 2.2;
+	const right = 1.2;
+	for (const [re, im] of modes) { left = Math.min(left, re * 1.15 - 0.2); half = Math.max(half, Math.abs(im) * 1.15); }
+	half = Math.max(half, circle.hw * 1.15);
+	const legend = 130, px = 34, py = 18, pw = w - px - legend - 8, ph = h - py - 26;
+	const scale = Math.min(pw / (right - left), ph / (2 * half));
+	const ox = px + (pw - scale * (right - left)) / 2, oy = py + (ph - scale * 2 * half) / 2;
+	const X = (x) => ox + (x - left) * scale, Y = (y) => oy + (half - y) * scale;
+	const x1 = X(right), y1 = Y(-half);
+	g.fillStyle = '#ddd'; g.textAlign = 'center';
+	g.fillText('regions of stability: h λ', (ox + x1) / 2, 12);
+	g.save();
+	g.beginPath(); g.rect(ox, oy, x1 - ox, y1 - oy); g.clip();
+	g.fillStyle = '#202020'; g.fillRect(ox, oy, x1 - ox, y1 - oy);
+	// a grid at "nice" steps
+	const tick = [0.5, 1, 2, 5, 10, 20, 50, 100].find((t) => (right - left) / t <= 8) || 200;
+	g.strokeStyle = '#3a3a3a'; g.lineWidth = 1;
+	g.beginPath();
+	for (let t = Math.ceil(left / tick) * tick; t <= right; t += tick) { g.moveTo(X(t), oy); g.lineTo(X(t), y1); }
+	for (let t = Math.ceil(-half / tick) * tick; t <= half; t += tick) { g.moveTo(ox, Y(t)); g.lineTo(x1, Y(t)); }
+	g.stroke();
+	g.strokeStyle = '#777';
+	g.beginPath(); g.moveTo(X(0), oy); g.lineTo(X(0), y1); g.moveTo(ox, Y(0)); g.lineTo(x1, Y(0)); g.stroke();
+	INTEGRATORS.forEach((m, k) => {
+		if (!circle.shown[k]) return;
+		g.fillStyle = m.color;
+		for (const [x, y] of boundaries[k]) g.fillRect(X(x) - 1, Y(y) - 1, 2, 2);
+	});
+	const diamond = (x, y, r) => { g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); g.fill(); };
+	g.fillStyle = '#fff233'; diamond(X(0), Y(circle.hw), 7);
+	g.fillStyle = '#fff';
+	for (const [re, im] of modes) g.fillRect(X(re) - 5, Y(im) - 5, 10, 10);
+	g.restore();
+	// axes and legend
+	g.fillStyle = '#bbb';
+	for (let t = Math.ceil(left / tick) * tick; t <= right; t += tick) g.fillText(String(Number(t.toPrecision(3))), X(t), y1 + 13);
+	g.fillText('Re', (ox + x1) / 2, y1 + 25);
+	g.textAlign = 'right';
+	for (let t = Math.ceil(-half / tick) * tick; t <= half; t += tick) g.fillText(String(Number(t.toPrecision(3))), ox - 4, Y(t) + 4);
+	g.textAlign = 'left';
+	const items = INTEGRATORS.map((m, k) => (circle.shown[k] ? [m.color, m.name] : null)).filter(Boolean);
+	items.push(['#fff233', 'circle test']);
+	if (modes.length) items.push(['#ffffff', 'cloth (stiffest)']);
+	items.forEach(([color, name], k) => {
+		g.fillStyle = color; g.fillRect(x1 + 10, oy + 2 + 16 * k, 10, 10);
+		g.fillStyle = '#ddd'; g.fillText(name, x1 + 26, oy + 11 + 16 * k);
+	});
+	document.getElementById('stability-text').textContent = app.method.stabilityText ? app.method.stabilityText() : '';
+}
+
 function drawCircleTest() {
 	document.getElementById('hw-value').textContent = circle.hw.toFixed(3);
 	document.getElementById('steps-value').textContent = circle.steps;
@@ -526,7 +626,7 @@ function drawCircleTest() {
 
 	const canvas = document.getElementById('circle');
 	const { g, w, h } = setupCanvas(canvas);
-	const size = Math.min(w - 160, h - 10), cx = 30 + size / 2, cy = 5 + size / 2, scale = size / 4.4;	// -2.2 to 2.2
+	const size = Math.min(w - 36, h - 20), cx = 30 + size / 2, cy = 5 + size / 2, scale = size / 4.4;	// -2.2 to 2.2
 	const X = (x) => cx + x * scale, Y = (y) => cy - y * scale;
 	g.save();
 	g.beginPath(); g.rect(30, 5, size, size); g.clip();
@@ -557,19 +657,23 @@ function drawCircleTest() {
 	g.restore();
 	// axes and legend
 	g.fillStyle = '#bbb';
-	for (let t = -2; t <= 2; t += 1) { g.fillText(String(t), X(t) - 4, 5 + size + 0); g.fillText(String(t), 8, Y(t) + 4); }
-	INTEGRATORS.forEach((m, k) => {
-		if (!circle.shown[k]) return;
-		g.fillStyle = m.color; g.fillRect(40 + size, 10 + 16 * k, 10, 10);
-		g.fillStyle = '#ddd'; g.fillText(m.name, 56 + size, 19 + 16 * k);
-	});
+	for (let t = -2; t <= 2; t += 1) { g.fillText(String(t), X(t) - 4, 5 + size + 13); g.fillText(String(t), 8, Y(t) + 4); }
+	g.fillStyle = '#ddd';
+	g.fillText('circle test: λ = i ω', 36, 18);
 }
 
+// the method's plots flags: implicit Euler's derivatives (both tabs) or
+// explicit Euler's stability (the Stability tab only)
+const plotFlags = (m) => m.derivatives || m.stability;
+
 function drawPlots() {
-	const m = app.method, d = m.derivatives;
+	const m = app.method, d = m.derivatives, flags = plotFlags(m);
 	drawColorScale(m.scaleCanvas, d && d.colorBy !== 'off' ? m.springColors() : null);
-	plotsPanel.hidden = !(d && d.plots);
+	plotsPanel.hidden = !(flags && flags.plots);
 	if (plotsPanel.hidden) return;
+	// the matrices tab only for a method with derivatives
+	plotsPanel.querySelector('button[data-tab=matrices]').hidden = !d;
+	if (!d && plotTab === 'matrices') plotsPanel.querySelector('button[data-tab=stability]').click();
 	if (plotTab === 'matrices') {
 		heatmaps.x = m.heatmap('x');
 		heatmaps.v = m.heatmap('v');
@@ -580,6 +684,7 @@ function drawPlots() {
 		drawHeatmap(mapV, heatmaps.v, 'df/dv (N s/m)');
 	} else {
 		drawCircleTest();
+		drawRegions();
 	}
 }
 
@@ -652,10 +757,11 @@ renderer.setAnimationLoop((timestamp) => {
 	if (frame++ % 4 === 2) drawPlots();
 });
 
-// for testing: the app's state, and GPU Verlet against its CPU version
+// for testing: the app's state, and the GPU methods against their CPU versions:
+// checkGpu(steps) for GPU PBD, checkGpu(steps, 'springs') for GPU Mass Spring Verlet
 window.openclothApp = app;
-app.checkGpu = (steps) => {
-	const gpu = app.methods.find((m) => m instanceof GpuVerlet);
+app.checkGpu = (steps, which = 'pbd') => {
+	const gpu = app.methods.find((m) => m instanceof (which === 'springs' ? GpuMassSpring : GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);
 };

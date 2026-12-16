@@ -29,6 +29,7 @@ set(opencloth_core_sources
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/interaction.h
+	include/opencloth/grid_spring_verlet.h
 	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
 	include/opencloth/pbd.h
@@ -37,6 +38,7 @@ set(opencloth_core_sources
 	include/opencloth/vec3.h
 	src/cloth.cpp
 	src/interaction.cpp
+	src/grid_spring_verlet.cpp
 	src/jacobi_verlet.cpp
 	src/mass_spring.cpp
 	src/pbd.cpp)

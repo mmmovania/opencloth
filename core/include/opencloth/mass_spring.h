@@ -116,6 +116,25 @@ private:
 	               const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
 };
 
+// ---------------------------------------------------------------- stable explicit steps
+// The springs' largest rates per unit mass at the current positions, by power
+// iteration: 'damping' is the largest eigenvalue of M^-1 D, D having |kd| n n^T
+// per spring (1/s); 'stiffness' that of M^-1 K for ks n n^T (1/s^2, omega^2).
+// Both grow as the particles get lighter: with more quads (as quads^2 for the
+// same cloth) or a lighter fabric.
+struct SpringRates {
+	Real damping = 0;
+	Real stiffness = 0;
+};
+SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations = 100);
+
+// The stiffest mode, the roots of lambda^2 + d lambda + w^2 = 0 for d and w^2
+// of MaxSpringRates (real when overdamped, else a complex pair), and the
+// largest step explicit Euler is stable at for it: h |1 + h lambda| <= 1, that
+// is h <= 2 / |lambda| when overdamped, h <= d / w^2 when not.
+void StiffestMode(const SpringRates& r, Real& re0, Real& im0, Real& re1, Real& im1);
+Real ExplicitStableStep(const SpringRates& r);
+
 // ---------------------------------------------------------------- strain limit
 // Provot's strain limiting: a spring longer than max_stretch times its rest
 // length has its ends moved back together (only the free end when the other is

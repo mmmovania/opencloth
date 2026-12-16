@@ -90,7 +90,7 @@ bool ClothMethod::OnMouse(const MouseEvent& event) {
 	return true;
 }
 
-void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
+void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	const opencloth::ParticleData& p = cloth_.particles;
 	const std::size_t n = p.size();
 
@@ -108,6 +108,9 @@ void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
 		              sphere.indices.data(), sphere.indices.size(),
 		              glm::vec4(0.55f, 0.55f, 0.6f, 1), ellipsoid_matrix_);
 	}
+
+	if (RenderCloth(renderer, camera))
+		return;
 
 	// positions as x, y, z triples
 	xyz_.resize(3 * n);

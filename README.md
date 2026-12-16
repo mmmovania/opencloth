@@ -56,9 +56,10 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 | Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | |
 | Meshless FEM | `OpenCloth_MeshlessFEM` | |
 | Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |
-| Position-based Verlet in GLSL fragment shaders (Green, GDC 2003, after Jakobsen, GDC 2001) | | ✓ `demos/pbd_glsl` (`OpenCloth_PBD_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)) and GPU Verlet in the web app |
+| GPU PBD: position-based Verlet in GLSL fragment shaders (Green, GDC 2003, after Jakobsen, GDC 2001) | | ✓ `demos/pbd_glsl` (`OpenCloth_PBD_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)); in both apps |
+| GPU Mass Spring Verlet: mass-spring forces and position Verlet in GLSL fragment shaders (after `OpenCloth_Verlet_GLSL(GPGPU)`) | | ✓ `demos/spring_verlet_glsl` (`OpenCloth_MassSpring_Verlet_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPUMassSpring.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUMassSpring.html)); in both apps |
 | Mass-spring in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | |
-| The OpenCloth app in WebGL: the four core methods and GPU Verlet | `web/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)) | ✓ |
+| The OpenCloth app in WebGL: the four core methods and the two GPU methods | `web/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)) | ✓ |
 
 The wiki explains each method, with the equations and the code: see the [documentation](https://github.com/mmmovania/opencloth/wiki).
 
@@ -144,10 +145,10 @@ python -m http.server 8000        # or: npx serve -l 8000
 
 Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos are in the same folder, e.g. `WebGLOpenCloth.html` and `WebGLOpenClothGPU.html`), and stop the server with Ctrl+C. three.js still comes from the CDN, so an internet connection is needed.
 
-**GPU Verlet against its CPU version.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` (on `WebGLOpenClothGPU.html`: `openclothGpu.check(300)`) runs 300 steps on the GPU and on the CPU from the same start and returns the largest distance between them: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). It restarts the simulation. The C++ demo does the same with `OpenCloth_PBD_GLSL_GPGPU --check 300`.
+**The GPU methods against their CPU versions.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` for GPU PBD and `openclothApp.checkGpu(120, 'springs')` for GPU Mass Spring Verlet (on the GPU pages: `openclothGpu.check(300)`) run the steps on the GPU and on the CPU from the same start and return the largest distance between them. GPU PBD: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). GPU Mass Spring Verlet runs without the ellipsoid, whose slide is chaotic for it: a fraction of a millimetre after 30 steps, a centimetre or two after 120 as the cloth lands, as far apart as the CPU in float and in double. They restart the simulation. The C++ demos do the same with `OpenCloth_PBD_GLSL_GPGPU --check 300` and `OpenCloth_MassSpring_Verlet_GLSL_GPGPU --check 120`.
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
-- `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD.
+- `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD, 4 GPU PBD, 5 GPU Mass Spring Verlet.
 - After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library

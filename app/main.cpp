@@ -44,6 +44,8 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeVerlet());
 	m.push_back(MakeImplicitEuler());
 	m.push_back(MakePbd());
+	m.push_back(MakeGpuPbd());
+	m.push_back(MakeGpuMassSpring());
 	return m;
 }
 
@@ -193,14 +195,32 @@ struct App {
 		}
 
 		// every method side by side (0 for those that have not run yet)
+		// the names as labels, short: without "(...)", wrapped
 		std::vector<double> means, positions;
+		std::vector<std::string> names;
 		std::vector<const char*> labels;
 		for (std::size_t i = 0; i < methods.size(); i++) {
 			positions.push_back(double(i));
-			labels.push_back(methods[i]->Name());
+			std::string name = methods[i]->Name();
+			const std::size_t bracket = name.find(" (");
+			if (bracket != std::string::npos) name.resize(bracket);
+			// words joined on a line up to 8 characters ("GPU Mass\nSpring\nVerlet")
+			std::size_t line = 0;
+			for (std::size_t c = 0; c < name.size(); c++) {
+				if (name[c] != ' ')
+					continue;
+				const std::size_t next = name.find(' ', c + 1);
+				if ((next == std::string::npos ? name.size() : next) - line > 8) {
+					name[c] = '\n';
+					line = c + 1;
+				}
+			}
+			names.push_back(name);
 			means.push_back(timing[i].MeanPerStep());
 		}
-		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, 130), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
+		for (const std::string& n : names)
+			labels.push_back(n.c_str());
+		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, 165), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
 			ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_NoGridLines, ImPlotAxisFlags_AutoFit);
 			ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, double(methods.size()) - 0.5, ImPlotCond_Always);
 			ImPlot::SetupAxisTicks(ImAxis_X1, positions.data(), (int)positions.size(), labels.data());

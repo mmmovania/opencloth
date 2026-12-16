@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/methods/methods.h: the methods the app hosts. Adding a method: write a
 // class that implements Method (cloth methods derive from ClothMethod), add a
 // Make function here and a line in MakeMethods() in main.cpp.
@@ -11,3 +11,5 @@ std::unique_ptr<Method> MakeExplicitEuler();
 std::unique_ptr<Method> MakeVerlet();
 std::unique_ptr<Method> MakeImplicitEuler();
 std::unique_ptr<Method> MakePbd();
+std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
+std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)

@@ -12,6 +12,7 @@
 // spirals in.
 #include "methods.h"
 #include "mass_spring_ui.h"
+#include "stability_plot.h"
 #include "../cloth_method.h"
 
 #include "opencloth/mass_spring.h"
@@ -20,7 +21,6 @@
 #include <implot.h>
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <cstdio>
 #include <vector>
 
@@ -123,24 +123,6 @@ private:
 	}
 };
 
-// ---------------------------------------------------------------- the circle test
-// x' = w (-y, x): the exact solution goes round a circle of constant radius.
-// Written as a complex number z' = i w z, one step of each method multiplies
-// z by its amplification factor R(i h w); |R| > 1 spirals out (unstable),
-// |R| < 1 spirals in (stable, but losing energy), |R| = 1 is a circle.
-struct Integrator {
-	const char* name;
-	ImVec4 color;
-	std::complex<double> (*R)(std::complex<double> z);
-};
-const Integrator kIntegrators[] = {
-	{ "explicit Euler", ImVec4(0.9f, 0.2f, 0.15f, 1), [](std::complex<double> z) { return 1.0 + z; } },
-	{ "implicit Euler", ImVec4(0.3f, 0.75f, 1.0f, 1), [](std::complex<double> z) { return 1.0 / (1.0 - z); } },
-	{ "midpoint (RK2)", ImVec4(0.95f, 0.6f, 0.2f, 1), [](std::complex<double> z) { return 1.0 + z + z * z / 2.0; } },
-	{ "Runge-Kutta (RK4)", ImVec4(0.5f, 0.85f, 0.45f, 1),
-	  [](std::complex<double> z) { return 1.0 + z + z * z / 2.0 + z * z * z / 6.0 + z * z * z * z / 24.0; } },
-};
-
 class ImplicitEulerMethod : public ClothMethod {
 public:
 	const char* Name() const override { return "Implicit Euler"; }
@@ -188,6 +170,7 @@ public:
 protected:
 	void InitSolver() override {
 		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
 		f_.resize(cloth_.particles.size());
 		// a new solver: no derivatives until the first step; the settings stay
 		opencloth::ImplicitEuler solver;
@@ -200,8 +183,10 @@ protected:
 		ImGui::SliderInt("substeps", &substeps_, 1, 20);
 		ImGui::SliderInt("CG iterations (max)", &solver_.max_iterations, 1, 200);
 		SliderReal("CG tolerance", &solver_.tolerance, 1e-5f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
-		if (SpringSliders(stiffness_))
+		if (SpringSliders(stiffness_)) {
 			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+			rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
+		}
 		ForceSliders(forces_);
 		StrainSliders(strain_limit_, max_stretch_);
 		MouseSliders(mouse_spring_);
@@ -279,9 +264,8 @@ private:
 	float range_[2] = { 0.0f, 1000.0f };
 	float shown_range_[2] = { 0.0f, 0.0f };
 	bool show_plots_ = false;		// the window with the matrices and the circle test
-	float hw_ = 0.3f;				// circle test: h w, the angle of one step (rad)
-	int circle_steps_ = 40;
-	bool circle_shown_[4] = { true, true, false, false };
+	stability::StabilityPlot stability_;
+	opencloth::SpringRates rates_;		// the springs' largest rates, for the stability tab
 	std::vector<float> values_, sorted_;
 	Heatmap dfdx_, dfdv_;
 
@@ -342,69 +326,13 @@ private:
 	}
 
 	void DrawStability() {
-		ImGui::TextWrapped("x' = w (-y, x): the exact solution (yellow) goes round a circle. A step multiplies "
-		                   "x by the method's amplification factor R(i h w): |R| > 1 spirals out (unstable), "
-		                   "|R| < 1 spirals in (stable, but damped).");
-		ImGui::SetNextItemWidth(220);
-		ImGui::SliderFloat("h w (rad per step)", &hw_, 0.01f, 4.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-		ImGui::SameLine();
-		const float cloth_hw = ClothHw();
-		if (ImGui::Button("the cloth's"))
-			hw_ = cloth_hw;
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("A structural spring of this cloth, one substep: h w = %.3f", cloth_hw);
-		ImGui::SetNextItemWidth(220);
-		ImGui::SliderInt("steps", &circle_steps_, 1, 200);
-		const std::complex<double> z(0.0, hw_);
-		for (int k = 0; k < 4; k++) {
-			if (k % 2)
-				ImGui::SameLine(260);
-			ImGui::Checkbox(kIntegrators[k].name, &circle_shown_[k]);
-			ImGui::SameLine();
-			ImGui::TextDisabled("|R| = %.4f", std::abs(kIntegrators[k].R(z)));
-		}
-
-		const ImVec2 avail = ImGui::GetContentRegionAvail();
-		const float size = std::max(150.0f, std::min(avail.x - 150.0f, avail.y));	// room for the legend
-		if (ImPlot::BeginPlot("##circle", ImVec2(size + 150.0f, size), ImPlotFlags_Equal)) {
-			ImPlot::SetupAxesLimits(-2.2, 2.2, -2.2, 2.2, ImPlotCond_Once);
-			ImPlot::SetupLegend(ImPlotLocation_NorthEast, ImPlotLegendFlags_Outside);
-			// the exact solutions: circles round the origin
-			std::vector<double> cx(65), cy(65);
-			ImPlotSpec circle;
-			circle.LineColor = ImVec4(1.0f, 0.95f, 0.2f, 0.6f);
-			circle.Flags = ImPlotItemFlags_NoLegend;
-			for (int r = 1; r <= 10; r++) {
-				for (int k = 0; k <= 64; k++) {
-					cx[k] = 0.2 * r * std::cos(2 * 3.14159265358979 * k / 64);
-					cy[k] = 0.2 * r * std::sin(2 * 3.14159265358979 * k / 64);
-				}
-				ImPlot::PlotLine("##exact", cx.data(), cy.data(), 65, circle);
-			}
-			// each method from (1, 0); a point that leaves the plot far behind
-			// (an unstable method) ends the line
-			std::vector<double> x, y;
-			for (int k = 0; k < 4; k++) {
-				if (!circle_shown_[k])
-					continue;
-				const std::complex<double> R = kIntegrators[k].R(z);
-				std::complex<double> c(1.0, 0.0);
-				x.assign(1, 1.0);
-				y.assign(1, 0.0);
-				for (int i = 0; i < circle_steps_ && std::abs(c) < 1e6; i++) {
-					c *= R;
-					x.push_back(c.real());
-					y.push_back(c.imag());
-				}
-				ImPlotSpec spec;
-				spec.LineColor = kIntegrators[k].color;
-				spec.LineWeight = 2.0f;
-				spec.Marker = ImPlotMarker_Circle;
-				spec.MarkerSize = 2.5f;
-				ImPlot::PlotLine(kIntegrators[k].name, x.data(), y.data(), (int)x.size(), spec);
-			}
-			ImPlot::EndPlot();
-		}
+		// the cloth's stiffest mode at one substep (stable anywhere for implicit Euler)
+		opencloth::Real re0, im0, re1, im1;
+		opencloth::StiffestMode(rates_, re0, im0, re1, im1);
+		const double h = 1.0 / 60 / substeps_;
+		stability_.Draw(ClothHw(), stability::ModePoints(h, re0, im0, re1, im1), "cloth (stiffest)");
+		ImGui::TextDisabled("Its springs' rates: damping %.0f 1/s, stiffness w = %.0f rad/s; h = 1/60 s / %d substeps.",
+		                    double(rates_.damping), std::sqrt(double(rates_.stiffness)), substeps_);
 	}
 };
 

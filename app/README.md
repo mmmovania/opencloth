@@ -9,13 +9,10 @@ The same app runs in the browser: `web/WebGLOpenClothApp.html`
 ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)),
 with the core ported to JavaScript (`web/app/core.js`), the same methods and defaults
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
-method N. The web app has a fifth method, **GPU Verlet (GLSL)** (`web/app/gpu_method.js`): the
-cloth of Simon Green's "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003), Jakobsen's position-based
-Verlet in fragment shaders, simulated and drawn on the GPU; it also has a page of its own,
-`web/WebGLOpenClothGPU.html`, and the C++ version is the demo `demos/pbd_glsl`
-(`OpenCloth_PBD_GLSL(GPGPU)`).
+method N. Its methods include the two GPU methods (`web/app/gpu_method.js`), as in the C++ app;
+each also has a page of its own, `web/WebGLOpenClothGPU.html` and `web/WebGLOpenClothGPUMassSpring.html`.
 
-The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
+The methods are the four solvers of the core library and two in GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
 at two corners, falling onto an ellipsoid) and their default parameters, with two differences: the
 cloth slides over the ellipsoid and keeps a small margin from it (see Scene below), and implicit
 Euler takes 2 substeps a frame instead of 1 (with 1, the falling cloth lands deep in the ellipsoid
@@ -24,10 +21,12 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 
 | Method | Solver | Defaults (from the standalone demo) |
 |---|---|---|
-| Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps, ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
+| Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps (more if the cloth needs them, see below), ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
 | Verlet | position Verlet, positions-only strain limiting | 24 substeps, kd -0.25, air drag -1.25 /s |
 | Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
+| GPU PBD (GLSL) | Jakobsen's position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003): distance constraints to the structural, shear and bending neighbours, Jacobi passes, drawn from the GPU's textures | 4 substeps of 20 passes, relaxation 1.5, damping 0.99, no masses |
+| GPU Mass Spring Verlet (GLSL) | mass-spring forces on the grid's structural, shear and bending neighbours and position Verlet in GLSL fragment shaders, after the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`: one pass for the forces and Verlet, one for strain limiting and contact (two render targets), drawn from the GPU's textures | as Verlet: 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 
 ## Using it
 
@@ -54,6 +53,18 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     and Baraff's course notes: on x' = w (-y, x) the exact solution goes round a circle, explicit
     Euler spirals out and implicit Euler spirals in (midpoint and RK4 for comparison), for a step
     of h w radians; "the cloth's" sets h w to a structural spring of the current cloth.
+* **Auto substeps** (explicit Euler and GPU Mass Spring Verlet, on by default). The spring
+  damping kd is per spring, so per kilogram it grows as the particles get lighter, as quads^2.
+  A strongly damped mode lambda needs h |lambda| <= 2: with 48 substeps, explicit Euler blows up
+  from 37 quads per side. The app finds the springs' largest damping and stiffness rates
+  (`opencloth::MaxSpringRates`, power iteration) and raises the substeps to the stable step
+  (`ExplicitStableStep`, `VerletStableStep`) with a 5 % margin; the note beside the checkbox
+  says from how many substeps the cloth is stable.
+* **Explicit Euler: stability.** "plots: stability" opens the stability tab for explicit Euler.
+  Both it and implicit Euler's show the plane of h lambda with each integrator's region of
+  stability (|R(h lambda)| <= 1: explicit Euler the disk round -1, implicit Euler everything
+  outside the disk round 1), the circle test's point i h w, and the cloth's stiffest mode at one
+  substep (white squares): inside the region, the step is stable.
 * **Mouse**: left drag on the cloth pulls a particle (a mouse spring for the force-based methods,
   a constraint for PBD; a pinned corner follows the mouse directly). Left drag elsewhere turns the
   camera, right or middle drag moves it, the wheel zooms.
