@@ -1,0 +1,351 @@
+// Last modified: 16 December 2026
+// src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
+// OpenCloth_PBD_SelfCollision_CCD, in double.
+#include "opencloth/ccd.h"
+
+#include "opencloth/proximity.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace opencloth {
+
+namespace {
+
+// a vector of doubles, whatever Real is
+struct D3 {
+	double x = 0, y = 0, z = 0;
+	D3() = default;
+	D3(double x_, double y_, double z_) : x(x_), y(y_), z(z_) {}
+	explicit D3(const Vec3& v) : x(double(v.x)), y(double(v.y)), z(double(v.z)) {}
+	D3 operator+(const D3& b) const { return D3(x + b.x, y + b.y, z + b.z); }
+	D3 operator-(const D3& b) const { return D3(x - b.x, y - b.y, z - b.z); }
+	D3 operator*(double s) const { return D3(x * s, y * s, z * s); }
+};
+inline double Dot(const D3& a, const D3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline D3 Cross(const D3& a, const D3& b) { return D3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+inline double Length(const D3& a) { return std::sqrt(Dot(a, a)); }
+inline D3 Lerp(const D3& a, const D3& b, double t) { return a + (b - a) * t; }
+inline double Clamp01(double v) { return v < 0 ? 0.0 : (v > 1 ? 1.0 : v); }
+
+// closest point on a triangle, as opencloth::ClosestOnTriangle, in double
+D3 Closest(const D3& p, const D3& a, const D3& b, const D3& c) {
+	const D3 ab = b - a, ac = c - a, ap = p - a;
+	const double d1 = Dot(ab, ap), d2 = Dot(ac, ap);
+	if (d1 <= 0 && d2 <= 0) return D3(1, 0, 0);
+	const D3 bp = p - b;
+	const double d3 = Dot(ab, bp), d4 = Dot(ac, bp);
+	if (d3 >= 0 && d4 <= d3) return D3(0, 1, 0);
+	const double vc = d1 * d4 - d3 * d2;
+	if (vc <= 0 && d1 >= 0 && d3 <= 0) { const double v = d1 / (d1 - d3); return D3(1 - v, v, 0); }
+	const D3 cp = p - c;
+	const double d5 = Dot(ab, cp), d6 = Dot(ac, cp);
+	if (d6 >= 0 && d5 <= d6) return D3(0, 0, 1);
+	const double vb = d5 * d2 - d1 * d6;
+	if (vb <= 0 && d2 >= 0 && d6 <= 0) { const double w = d2 / (d2 - d6); return D3(1 - w, 0, w); }
+	const double va = d3 * d6 - d5 * d4;
+	if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) { const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return D3(0, 1 - w, w); }
+	const double denom = 1 / (va + vb + vc);
+	const double v = vb * denom, w = vc * denom;
+	return D3(1 - v - w, v, w);
+}
+
+// closest points of two segments, as opencloth::ClosestOnSegments, in double
+void Segments(const D3& p1, const D3& p2, const D3& q1, const D3& q2, double& s, double& t) {
+	const D3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
+	const double a = Dot(d1, d1), e = Dot(d2, d2), f = Dot(d2, r);
+	if (a <= 1e-20 && e <= 1e-20) { s = t = 0; return; }
+	if (a <= 1e-20) { s = 0; t = Clamp01(f / e); return; }
+	const double c = Dot(d1, r);
+	if (e <= 1e-20) { t = 0; s = Clamp01(-c / a); return; }
+	const double b = Dot(d1, d2), denom = a * e - b * b;
+	s = denom > 1e-20 ? Clamp01((b * f - c * e) / denom) : 0.0;
+	t = (b * s + f) / e;
+	if (t < 0) { t = 0; s = Clamp01(-c / a); }
+	else if (t > 1) { t = 1; s = Clamp01((b - c) / a); }
+}
+
+// the coefficients of dot(cross(b - a, c - a), d - a) as a cubic in t, for linear motions
+void CoplanarityCubic(const D3& a0, const D3& va, const D3& b0, const D3& vb, const D3& c0, const D3& vc, const D3& d0,
+                      const D3& vd, double coef[4]) {
+	const D3 B0 = b0 - a0, Bv = vb - va, C0 = c0 - a0, Cv = vc - va, D0 = d0 - a0, Dv = vd - va;
+	const D3 X0 = Cross(B0, C0), X1 = Cross(B0, Cv) + Cross(Bv, C0), X2 = Cross(Bv, Cv);
+	coef[0] = Dot(X0, D0);
+	coef[1] = Dot(X1, D0) + Dot(X0, Dv);
+	coef[2] = Dot(X2, D0) + Dot(X1, Dv);
+	coef[3] = Dot(X2, Dv);
+}
+
+// the contact's normal from a direction (or the fallback), turned to the side
+// the pair started on
+void Orient(Contact& c, const D3& direction, const D3& fallback, const Points& x0) {
+	double len = Length(direction);
+	D3 n = len > 1e-12 ? direction * (1 / len) : fallback;
+	len = Length(n);
+	n = len < 1e-12 ? D3(0, 1, 0) : n * (1 / len);
+	D3 s0;
+	for (int k = 0; k < c.count; k++) s0 = s0 + D3(x0(c.i[k])) * double(c.w[k]);
+	if (Dot(n, s0) < 0) n = n * -1.0;
+	c.n = Vec3(Real(n.x), Real(n.y), Real(n.z));
+}
+
+void SetVertexTriangle(Contact& c, int p, int a, int b, int t, const D3& bc) {
+	c = Contact();
+	c.count = 4;
+	c.i[0] = p; c.i[1] = a; c.i[2] = b; c.i[3] = t;
+	c.w[0] = 1; c.w[1] = Real(-bc.x); c.w[2] = Real(-bc.y); c.w[3] = Real(-bc.z);
+}
+void SetEdgeEdge(Contact& c, int p1, int p2, int q1, int q2, double s, double t) {
+	c = Contact();
+	c.count = 4;
+	c.i[0] = p1; c.i[1] = p2; c.i[2] = q1; c.i[3] = q2;
+	c.w[0] = Real(-(1 - s)); c.w[1] = Real(-s); c.w[2] = Real(1 - t); c.w[3] = Real(t);
+}
+
+}	// namespace
+
+int CubicRoots(double c3, double c2, double c1, double c0, double roots[3]) {
+	const double scale = std::max(std::max(std::fabs(c3), std::fabs(c2)), std::max(std::fabs(c1), std::fabs(c0)));
+	if (scale < 1e-30) {		// the four points stay coplanar: test a few times instead
+		roots[0] = 0; roots[1] = 0.5; roots[2] = 1;
+		return 3;
+	}
+	c3 /= scale; c2 /= scale; c1 /= scale; c0 /= scale;
+	// on [0, 1] the cubic lies in the convex hull of its Bernstein coefficients:
+	// all of one sign, no root. This rejects most pairs before any root finding.
+	const double b0 = c0, b1 = c0 + c1 / 3, b2 = c0 + (2 * c1 + c2) / 3, b3 = c0 + c1 + c2 + c3;
+	if ((b0 > 0 && b1 > 0 && b2 > 0 && b3 > 0) || (b0 < 0 && b1 < 0 && b2 < 0 && b3 < 0))
+		return 0;
+	// split [0, 1] at the extrema, so that each piece is monotonic
+	double ts[4] = { 0, 1, 1, 1 };
+	int nt = 1;
+	const double A = 3 * c3, B = 2 * c2, C = c1;
+	if (std::fabs(A) > 1e-12) {
+		const double disc = B * B - 4 * A * C;
+		if (disc >= 0) {
+			const double s = std::sqrt(disc);
+			double r1 = (-B - s) / (2 * A), r2 = (-B + s) / (2 * A);
+			if (r1 > r2) std::swap(r1, r2);
+			if (r1 > 0 && r1 < 1) ts[nt++] = r1;
+			if (r2 > 0 && r2 < 1) ts[nt++] = r2;
+		}
+	} else if (std::fabs(B) > 1e-12) {
+		const double r = -C / B;
+		if (r > 0 && r < 1) ts[nt++] = r;
+	}
+	ts[nt++] = 1;
+	int count = 0;
+	for (int k = 0; k + 1 < nt; k++) {
+		double lo = ts[k], hi = ts[k + 1];
+		double flo = ((c3 * lo + c2) * lo + c1) * lo + c0;
+		const double fhi = ((c3 * hi + c2) * hi + c1) * hi + c0;
+		if (flo == 0) {
+			if (count == 0 || roots[count - 1] != lo) roots[count++] = lo;
+			continue;
+		}
+		if (flo * fhi > 0)
+			continue;
+		for (int it = 0; it < 50; it++) {		// bisection
+			const double mid = 0.5 * (lo + hi);
+			const double fm = ((c3 * mid + c2) * mid + c1) * mid + c0;
+			if (flo * fm <= 0) hi = mid;
+			else { lo = mid; flo = fm; }
+		}
+		roots[count++] = 0.5 * (lo + hi);
+	}
+	return count;
+}
+
+bool VertexTriangleCcd(int p, int a, int b, int c, const Points& x0, const Points& x1, Real thickness_, bool proximity,
+                       Contact& out) {
+	const double thickness = double(thickness_);
+	const D3 p0(x0(p)), a0(x0(a)), b0(x0(b)), c0(x0(c));
+	const D3 p1(x1(p)), a1(x1(a)), b1(x1(b)), c1(x1(c));
+	if (proximity && VertexTriangleProximity(p, a, b, c, x1, thickness_, out, &x0))
+		return true;
+	double coef[4], roots[3];
+	CoplanarityCubic(a0, a1 - a0, b0, b1 - b0, c0, c1 - c0, p0, p1 - p0, coef);
+	const int n = CubicRoots(coef[3], coef[2], coef[1], coef[0], roots);
+	for (int k = 0; k < n; k++) {
+		const double t = roots[k];
+		const D3 pt = Lerp(p0, p1, t), at = Lerp(a0, a1, t), bt = Lerp(b0, b1, t), ct = Lerp(c0, c1, t);
+		const D3 bc = Closest(pt, at, bt, ct);
+		const D3 q = at * bc.x + bt * bc.y + ct * bc.z;
+		if (Length(pt - q) < 1e-6 + 1e-3 * thickness) {
+			SetVertexTriangle(out, p, a, b, c, bc);
+			Orient(out, D3(), Cross(bt - at, ct - at), x0);		// touching: the triangle's normal
+			return true;
+		}
+	}
+	// the backup for nearly coplanar motion: the vertex changed sides while
+	// close to the triangle and over it
+	const D3 n0 = Cross(b0 - a0, c0 - a0), n1 = Cross(b1 - a1, c1 - a1);
+	const double l0 = Length(n0), l1 = Length(n1);
+	if (l0 > 1e-20 && l1 > 1e-20) {
+		const double s0 = Dot(n0 * (1 / l0), p0 - a0), s1 = Dot(n1 * (1 / l1), p1 - a1);
+		if (s0 * s1 <= 0 && std::fabs(s0) < thickness && std::fabs(s1) < thickness) {
+			const D3 bc0 = Closest(p0, a0, b0, c0), bc1 = Closest(p1, a1, b1, c1);
+			const D3 q0 = a0 * bc0.x + b0 * bc0.y + c0 * bc0.z, q1 = a1 * bc1.x + b1 * bc1.y + c1 * bc1.z;
+			const bool over0 = Length(p0 - q0) < std::fabs(s0) + 1e-3 * thickness;
+			const bool over1 = Length(p1 - q1) < std::fabs(s1) + 1e-3 * thickness;
+			if (over0 || over1) {
+				SetVertexTriangle(out, p, a, b, c, over1 ? bc1 : bc0);
+				Orient(out, D3(), n1, x0);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool EdgeEdgeCcd(int e1, int e2, int f1, int f2, const Points& x0, const Points& x1, Real thickness_, bool proximity,
+                 Contact& out) {
+	const double thickness = double(thickness_);
+	const D3 p10(x0(e1)), p20(x0(e2)), q10(x0(f1)), q20(x0(f2));
+	const D3 p11(x1(e1)), p21(x1(e2)), q11(x1(f1)), q21(x1(f2));
+	if (proximity && EdgeEdgeProximity(e1, e2, f1, f2, x1, thickness_, out, &x0))
+		return true;
+	double coef[4], roots[3];
+	CoplanarityCubic(p10, p11 - p10, p20, p21 - p20, q10, q11 - q10, q20, q21 - q20, coef);
+	const int n = CubicRoots(coef[3], coef[2], coef[1], coef[0], roots);
+	for (int k = 0; k < n; k++) {
+		const double tt = roots[k];
+		const D3 p1t = Lerp(p10, p11, tt), p2t = Lerp(p20, p21, tt), q1t = Lerp(q10, q11, tt), q2t = Lerp(q20, q21, tt);
+		double s, t;
+		Segments(p1t, p2t, q1t, q2t, s, t);
+		const D3 P = Lerp(p1t, p2t, s), Q = Lerp(q1t, q2t, t);
+		if (Length(Q - P) < 1e-6 + 1e-3 * thickness) {
+			SetEdgeEdge(out, e1, e2, f1, f2, s, t);
+			Orient(out, D3(), Cross(p2t - p1t, q2t - q1t), x0);
+			return true;
+		}
+	}
+	// the backup: the side of edge f that edge e is on changed while the closest
+	// points were close and inside both edges
+	const D3 m0 = Cross(p20 - p10, q20 - q10), m1 = Cross(p21 - p11, q21 - q11);
+	const double k0 = Length(m0), k1 = Length(m1);
+	if (k0 > 1e-20 && k1 > 1e-20) {
+		const double s0 = Dot(m0 * (1 / k0), q10 - p10), s1 = Dot(m1 * (1 / k1), q11 - p11);
+		if (s0 * s1 <= 0 && std::fabs(s0) < thickness && std::fabs(s1) < thickness) {
+			double a0, b0, a1, b1;
+			Segments(p10, p20, q10, q20, a0, b0);
+			Segments(p11, p21, q11, q21, a1, b1);
+			const bool inner0 = a0 > 0 && a0 < 1 && b0 > 0 && b0 < 1;
+			const bool inner1 = a1 > 0 && a1 < 1 && b1 > 0 && b1 < 1;
+			if (inner0 || inner1) {
+				SetEdgeEdge(out, e1, e2, f1, f2, inner1 ? a1 : a0, inner1 ? b1 : b0);
+				Orient(out, D3(), m1, x0);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x) {
+	// a tree over the triangles' boxes, queried with each edge's box
+	std::vector<Box> tri(mesh.num_triangles());
+	for (std::size_t t = 0; t < tri.size(); t++)
+		for (int k = 0; k < 3; k++) tri[t].Add(x(int(mesh.triangles[3 * t + std::size_t(k)])));
+	Bvh tree;
+	tree.Build(tri);
+	std::size_t count = 0;
+	for (std::size_t e = 0; e < mesh.num_edges(); e++) {
+		const int ia = int(mesh.edges[2 * e]), ib = int(mesh.edges[2 * e + 1]);
+		const D3 A(x(ia)), B(x(ib));
+		Box eb;
+		eb.Add(x(ia));
+		eb.Add(x(ib));
+		tree.Query(eb, [&](int t) {
+			const int i0 = int(mesh.triangles[3 * std::size_t(t)]), i1 = int(mesh.triangles[3 * std::size_t(t) + 1]),
+			          i2 = int(mesh.triangles[3 * std::size_t(t) + 2]);
+			if (ia == i0 || ia == i1 || ia == i2 || ib == i0 || ib == i1 || ib == i2)
+				return;
+			// a proper crossing: the ends on opposite sides of the triangle's plane,
+			// the crossing point inside the triangle (signed areas of one sign)
+			const D3 P0(x(i0)), P1(x(i1)), P2(x(i2));
+			const D3 nrm = Cross(P1 - P0, P2 - P0);
+			const double da = Dot(nrm, A - P0), db = Dot(nrm, B - P0);
+			if (da * db >= 0)
+				return;
+			const D3 X = A + (B - A) * (da / (da - db));
+			const double w0 = Dot(Cross(P1 - X, P2 - X), nrm), w1 = Dot(Cross(P2 - X, P0 - X), nrm),
+			             w2 = Dot(Cross(P0 - X, P1 - X), nrm);
+			if ((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))
+				count++;
+		});
+	}
+	return count;
+}
+
+void SelfCollision::Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad) {
+	mesh_ = MakeCollisionMesh(cloth);
+	broad_ = broad ? std::move(broad) : std::unique_ptr<BroadPhase>(new BvhBroadPhase());
+}
+
+void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, std::vector<Contact>& out) {
+	out.clear();
+	// boxes over the motion, grown by the thickness and what a pass may move a particle
+	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness + max_correction, boxes_);
+	broad_->Find(mesh_, boxes_, candidates_);
+	Contact c;
+	const std::vector<int>& vt = candidates_.vt;
+	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
+		const std::size_t t = std::size_t(vt[k + 1]);
+		if (VertexTriangleCcd(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]),
+		                      x0, x1, thickness, proximity, c))
+			out.push_back(c);
+	}
+	const std::vector<int>& ee = candidates_.ee;
+	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
+		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		if (EdgeEdgeCcd(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
+		                x0, x1, thickness, proximity, c))
+			out.push_back(c);
+	}
+}
+
+SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass,
+                                          std::vector<char>* frozen) {
+	SelfCollisionStats stats;
+	const Points x1{ x, y, z };
+	// 1. resolve: push the pairs apart, a few passes
+	for (int pass = 0; pass < passes; pass++) {
+		Detect(x0, x1, true, contacts_);
+		if (pass == 0)
+			stats.contacts = contacts_.size();
+		if (contacts_.empty())
+			break;
+		stats.passes = pass + 1;
+		for (const Contact& c : contacts_)
+			ApplyContactPosition(c, x, y, z, inv_mass, thickness, max_correction);
+	}
+	// 2. the fail-safe: whatever still passes through the cloth goes back to its
+	// start, which is free of intersections; that can make new crossings with
+	// moving neighbours, so again until none is left
+	if (frozen)
+		frozen->assign(mesh_.num_particles, 0);
+	std::vector<char> back(mesh_.num_particles, 0);
+	for (;;) {
+		Detect(x0, x1, false, contacts_);
+		bool changed = false;
+		for (const Contact& c : contacts_)
+			for (int k = 0; k < c.count; k++) {
+				const std::size_t i = std::size_t(c.i[k]);
+				if (back[i])
+					continue;
+				back[i] = 1;
+				x[i] = x0.x[i]; y[i] = x0.y[i]; z[i] = x0.z[i];
+				stats.frozen++;
+				changed = true;
+			}
+		if (!changed)
+			break;
+	}
+	if (frozen)
+		*frozen = back;
+	return stats;
+}
+
+}	// namespace opencloth

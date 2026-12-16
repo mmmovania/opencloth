@@ -82,6 +82,9 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | `ApplyContactPosition()` (push out; a cloth pair to the thickness, in proportion to the inverse masses), `ApplyContactVelocity()` (no velocity into the contact, friction on the sliding: Coulomb for a cloth pair), `ApplyContactVerlet()` (the same with the velocity in `x - x_last`). |
 | `opencloth/proximity.h` | The narrow phase (#27): `VertexTriangleProximity()` and `EdgeEdgeProximity()` return a `Contact` when a vertex is closer than the thickness to a triangle, or an edge to an edge, from `ClosestOnTriangle()` and `ClosestOnSegments()` (Ericson, "Real-Time Collision Detection"). Moved from the 0.1 CCD demo. |
 | `opencloth/broad_phase.h` | The broad phase (#25, #26): from the particles' boxes (`ParticleBoxes()`: positions at the start and the end of a step, grown by a margin), the vertex–triangle and edge–edge pairs whose boxes overlap (`Candidates`), over a `CollisionMesh` (the triangles and their edges, each once). `BvhBroadPhase`: a bounding volume hierarchy built once and refitted every step (the topology never changes). `HashBroadPhase`: a spatial hash with a counting sort, from the 0.1 CCD demo. Both find exactly the pairs that testing all of them finds (`FindCandidatesBruteForce()`, for the tests). |
+| `opencloth/ccd.h` | Continuous collision detection (#28), moved from the 0.1 CCD demo. `VertexTriangleCcd()` and `EdgeEdgeCcd()`: over a step in which every particle moves on a straight line, the times the four points are coplanar (`CubicRoots()`, the coplanarity cubic), the closest points then, and a backup for nearly coplanar motion; in double whatever `Real` is. With `proximity`, a pair ending closer than the thickness also counts. The contact's normal points to the side the pair started on. |
+| | `SelfCollision`: one step of self-collision. `Init(cloth)` (a refitted BVH, or another `BroadPhase`), then `Resolve(x0, x1...)` moves the end positions in a few passes of `ApplyContactPosition` until no pair crosses or ends closer than `thickness`; what still crosses goes back to its start (the fail-safe), and `frozen` says which particles did. |
+| | `CountIntersections(mesh, x)`: the edges that properly cross a triangle; none for a cloth free of self-intersection. |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
 
 ```cpp
@@ -257,6 +260,10 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
+`tests/test_ccd.cpp` checks the cubic's roots; a vertex falling through a triangle, a triangle rising
+through a vertex, an edge through an edge, a pair passing beside each other, a pair ending close, and a
+tiny motion through the plane (the backup); and `SelfCollision` on a sheet tilting through another (free
+or pinned) and a cloth folded onto itself for 40 steps, with no intersection left.
 `tests/test_broad_phase.cpp` checks that the BVH (built, refitted and rebuilt) and the spatial hash
 (with large and small cells) find exactly the pairs of testing all pairs, on a flat, a folded and a
 crumpled cloth, and that the tree is balanced.

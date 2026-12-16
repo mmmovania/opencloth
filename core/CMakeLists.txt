@@ -27,6 +27,7 @@ option(OPENCLOTH_DOUBLE "The core computes in double precision (OFF: float)" ON)
 # for the 0.1 demos (see include/opencloth/real.h).
 set(opencloth_core_sources
 	include/opencloth/broad_phase.h
+	include/opencloth/ccd.h
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/contact.h
@@ -41,6 +42,7 @@ set(opencloth_core_sources
 	include/opencloth/stepping.h
 	include/opencloth/vec3.h
 	src/broad_phase.cpp
+	src/ccd.cpp
 	src/cloth.cpp
 	src/contact.cpp
 	src/interaction.cpp
@@ -69,7 +71,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_broad_phase test_cloth test_contact test_interaction test_solvers test_stability)
+	foreach(test test_broad_phase test_ccd test_cloth test_contact test_interaction test_solvers test_stability)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

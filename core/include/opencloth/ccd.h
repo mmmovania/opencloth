@@ -1,0 +1,88 @@
+// Last modified: 16 December 2026
+// opencloth/ccd.h: continuous collision detection for self-collision (#28),
+// moved from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD.
+//
+// Within a step every particle moves on a straight line from its start x0 to
+// its end x1, x(t) = x0 + t (x1 - x0), t in [0, 1]. A vertex can only pass
+// through a triangle, or an edge through another edge, at a time when the four
+// points are coplanar: a root of a cubic in t (Provot, "Collision and
+// self-collision handling in cloth model dedicated to design garments",
+// 1997; Bridson, Fedkiw and Anderson, "Robust Treatment of Collisions,
+// Contact and Friction for Cloth Animation", SIGGRAPH 2002). At each root the
+// closest points tell whether they really touch. When the motion is tiny and
+// the points nearly coplanar, the cubic is all rounding, so a backup compares
+// the side of the triangle (or edge) at the start and at the end. The tests
+// compute in double, whatever opencloth::Real is.
+//
+// SelfCollision resolves a step: it moves the end positions until no pair
+// crosses or ends closer than the thickness, in a few passes of
+// ApplyContactPosition; whatever still crosses afterwards is put back at its
+// start position (the fail-safe; the start is free of intersections, so this
+// always ends, at worst with everything involved where it started).
+#pragma once
+
+#include "opencloth/broad_phase.h"
+#include "opencloth/contact.h"
+#include "opencloth/vec3.h"
+
+#include <memory>
+#include <vector>
+
+namespace opencloth {
+
+// the roots in [0, 1] of c3 t^3 + c2 t^2 + c1 t + c0, in increasing order;
+// three samples (0, 0.5, 1) when all coefficients vanish
+int CubicRoots(double c3, double c2, double c1, double c0, double roots[3]);
+
+// Vertex p and triangle (a, b, c) moving from x0 to x1: true if the vertex
+// passes through the triangle, or ('proximity') ends closer than 'thickness'.
+// The contact's weights are those of the closest points then; its normal
+// points to the side the vertex started on.
+bool VertexTriangleCcd(int p, int a, int b, int c, const Points& x0, const Points& x1, Real thickness, bool proximity,
+                       Contact& out);
+// Edge (p1, p2) and edge (q1, q2): the same; the normal points from the first
+// edge to the second at the start.
+bool EdgeEdgeCcd(int p1, int p2, int q1, int q2, const Points& x0, const Points& x1, Real thickness, bool proximity,
+                 Contact& out);
+
+// The edge-triangle pairs (sharing no particle) where the edge properly
+// crosses the triangle: a cloth without self-intersection has none. A BVH over
+// the triangles keeps it fast enough to run after every frame (#48).
+std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x);
+
+struct SelfCollisionStats {
+	std::size_t contacts = 0;		// found in the first pass
+	int passes = 0;					// resolve passes used
+	std::size_t frozen = 0;			// particles put back at their start by the fail-safe
+};
+
+class SelfCollision {
+public:
+	Real thickness = Real(0.01);	// the distance kept between pieces of cloth (m)
+	int passes = 4;					// resolve passes before the fail-safe
+	Real max_correction = Real(0.1);	// the furthest a contact moves a particle in one pass (m)
+
+	// the cloth's triangles and edges; the broad phase is a refitted BVH
+	// unless another is given
+	void Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad = nullptr);
+
+	// x0: the positions at the start of the step, free of intersections; x1:
+	// the end, moved in place. frozen (optional, one per particle): 1 for the
+	// particles the fail-safe put back at x0, whose velocity the solver may
+	// want to reset.
+	SelfCollisionStats Resolve(const Points& x0, Real* x1, Real* y1, Real* z1, const Real* inv_mass,
+	                           std::vector<char>* frozen = nullptr);
+
+	const CollisionMesh& mesh() const { return mesh_; }
+	BroadPhase& broad_phase() { return *broad_; }
+
+private:
+	CollisionMesh mesh_;
+	std::unique_ptr<BroadPhase> broad_;
+	std::vector<Box> boxes_;
+	Candidates candidates_;
+	std::vector<Contact> contacts_;
+	void Detect(const Points& x0, const Points& x1, bool proximity, std::vector<Contact>& out);
+};
+
+}	// namespace opencloth
