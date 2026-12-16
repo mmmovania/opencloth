@@ -115,6 +115,43 @@ where the demos took the first one they found. That matters only when several pa
 range, which happens in the two GPU demos with their finer cloth; everywhere else the demos run
 bit for bit as before.
 
+### Collision in a PBD step
+
+The pipeline (broad phase, candidate pairs, narrow phase and CCD, contacts, the solver's response)
+is described on the wiki's [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
+A position solver uses it like this: a cloth falling onto a table (a triangle mesh) without passing
+through it or through itself (`cloth` the cloth, `solver` its `PbdSolver`, `p` its particles, `q` the
+solver's predicted positions, `h` the step):
+
+```cpp
+using namespace opencloth;
+SelfCollision self;
+self.Init(cloth);                    // a refitted BVH over the cloth's triangles and edges
+self.thickness = 0.01f;              // the cloth keeps 1 cm from itself
+MeshCollider table;
+table.Build(BoxMesh(Vec3(-1, 0.7f, -1), Vec3(1, 0.75f, 1)));
+std::vector<Contact> contacts;
+
+// one PBD step
+solver.Predict(p, h);
+solver.Project(p, mouse, ground);
+const Points x0{ p.x.data(), p.y.data(), p.z.data() }, x1{ q.x.data(), q.y.data(), q.z.data() };
+contacts.clear();                    // the table: from where each particle was to where PBD put it
+table.FindContacts(x0, x1, p.size(), 0.02f, 0.5f, contacts);
+for (const Contact& c : contacts) {
+    ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+    ApplyContactPositionFriction(c, x0, h, q.x.data(), q.y.data(), q.z.data());
+}
+SelfCollisionStats stats = self.Resolve(x0, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+solver.Finish(p, h);                 // v = (q - x) / h, x = q
+```
+
+The table's contacts are applied to the predicted positions with Coulomb friction; `Resolve()` then
+checks every particle's motion from `x0` to the predicted positions against the rest of the cloth.
+A force-based solver takes the same contacts with `ApplyContactVelocity()` (or `ApplyContactVerlet()`)
+after its step, as in the example above. For stacks of cloth, `demos/self_collision` also keeps the
+gathered pairs apart inside the iterations (`Gather()`, `ApplyGathered()`, `ApplyGatheredFriction()`).
+
 ### Which broad phase
 
 `bench_broad_phase` (built with the tests, not run by ctest; run it in a Release build) times both on
