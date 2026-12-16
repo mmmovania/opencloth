@@ -202,7 +202,7 @@ Scene MakeScene(int number) {
 		// a ribbon held at both ends, in place: the top still, the bottom turned
 		// round and round about the vertical, until the ribbon twists up
 		s.name = "a twisting ribbon";
-		const int across = 6, along = 79;
+		const int across = 3, along = 39;
 		s.cloth = Ribbon(across, along, Real(0.18), Real(2.37), Vec3(0, Real(2.55), 0));
 		const int row = across + 1;
 		std::vector<int> turned;
@@ -229,8 +229,8 @@ Scene MakeScene(int number) {
 		// ends held on them; the cylinders turn the opposite ways about the
 		// vertical and wind the ribbon into a tight braid between them
 		s.name = "a ribbon twisted between two cylinders";
-		const int across = 13, along = 89;
-		const Real top = Real(1.95), bottom = Real(0.35), width = Real(0.39);
+		const int across = 13, along = 39;
+		const Real top = Real(1.95), bottom = Real(0.35), width = Real(0.2);
 		s.cloth = Ribbon(across, along, width, top - bottom, Vec3(0, top, 0));
 		const int row = across + 1;
 		std::vector<int> held;
