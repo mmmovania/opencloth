@@ -78,6 +78,17 @@ void ApplyContactPosition(const Contact& c, Real* x, Real* y, Real* z, const Rea
 	}
 }
 
+void ApplyContactPositionFriction(const Contact& c, const Points& start, Real h, Real* x, Real* y, Real* z) {
+	if (c.count != 1 || c.friction <= 0)
+		return;
+	const int i = c.i[0];
+	const Vec3 d = Vec3(x[i], y[i], z[i]) - start(i) - h * c.velocity;		// the motion relative to the surface
+	const Vec3 slide = d - Dot(d, c.n) * c.n;
+	const Real length = Length(slide), most = c.friction * (c.distance < 0 ? -c.distance : 0);
+	const Real f = length <= most ? Real(1) : most / length;		// sticks, or slides on less far
+	x[i] -= f * slide.x; y[i] -= f * slide.y; z[i] -= f * slide.z;
+}
+
 namespace {
 // the velocity response on the contact's particles' velocities v[k]
 void Respond(const Contact& c, Vec3 v[4], const Real* inv_mass) {

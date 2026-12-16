@@ -9,15 +9,6 @@
 
 namespace opencloth {
 
-void Box::Add(const Vec3& p) {
-	lo = Vec3(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z));
-	hi = Vec3(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z));
-}
-void Box::Add(const Box& b) {
-	Add(b.lo);
-	Add(b.hi);
-}
-
 CollisionMesh MakeCollisionMesh(const Cloth& cloth) {
 	CollisionMesh m;
 	m.triangles = cloth.triangles;
@@ -86,6 +77,7 @@ int Bvh::BuildRange(const std::vector<Box>& boxes, int begin, int end, int depth
 	const int right = BuildRange(boxes, mid, end, depth + 1);
 	nodes_[std::size_t(index)].left = left;
 	nodes_[std::size_t(index)].right = right;
+	nodes_[std::size_t(index)].count = end - begin;
 	return index;
 }
 
@@ -199,10 +191,9 @@ void BvhBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& part
 		triangles_.Query(particle_boxes[v], [&](int t) {
 			if (!InTriangle(mesh, int(v), t)) { out.vt.push_back(int(v)); out.vt.push_back(t); }
 		});
-	for (std::size_t e = 0; e < mesh.num_edges(); e++)
-		edges_.Query(edge_boxes_[e], [&](int f) {
-			if (f > int(e) && !ShareParticle(mesh, int(e), f)) { out.ee.push_back(int(e)); out.ee.push_back(f); }
-		});
+	edges_.SelfPairs([&](int e, int f) {
+		if (!ShareParticle(mesh, e, f)) { out.ee.push_back(e < f ? e : f); out.ee.push_back(e < f ? f : e); }
+	});
 }
 
 void HashBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {

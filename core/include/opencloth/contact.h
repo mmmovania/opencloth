@@ -77,6 +77,14 @@ void FindObstacleContacts(const Ground& ground, const Ellipsoid* ellipsoid, Real
 void ApplyContactPosition(const Contact& c, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness = 0,
                           Real max_correction = Real(1e30));
 
+// Coulomb friction for the position-based solvers, after ApplyContactPosition
+// on an obstacle's contact: how far the particle slid over the surface in a
+// step of h seconds (from 'start', relative to the obstacle moving at
+// 'velocity') shrinks by up to 'friction' times how far the contact pushed it
+// out (-distance): all of it while it is short of that (sticking), so cloth
+// rests on a slope and a spinning obstacle drags the cloth along with it.
+void ApplyContactPositionFriction(const Contact& c, const Points& start, Real h, Real* x, Real* y, Real* z);
+
 // Velocities: the relative velocity into the contact is removed (an
 // inelastic impulse), and the relative sliding is reduced by 'friction', at
 // most to zero (Coulomb's law for a cloth-cloth contact, a fraction of the

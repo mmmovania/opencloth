@@ -91,6 +91,31 @@ static void TestObstacles() {
 	CHECK(near(Vec3(lx[0], ly[0], lz[0]), p.X(0) - d));
 }
 
+// position friction: a particle on a spinning obstacle is carried along
+static void TestPositionFriction() {
+	const Ellipsoid e = UnitSphereAt(Vec3(0, 0, 0), 1);
+	// pushed out by 1 cm, it slid 5 mm against the surface (moving along z at
+	// 0.2 m/s): less than friction x 1 cm, so it sticks and moves with the surface
+	Particles p;
+	p.Add(Vec3(0, Real(0.99), 0));
+	std::vector<Real> sx = { Real(0.005) }, sy = { Real(1.0) }, sz = { 0 };
+	Contact c;
+	CHECK(EllipsoidContact(e, 0, p.X(0), Real(1), false, c));
+	CHECK(near(c.distance, -Real(0.01), Real(1e-6)));
+	c.velocity = Vec3(0, 0, Real(0.2));
+	ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+	ApplyContactPositionFriction(c, Points{ sx.data(), sy.data(), sz.data() }, Real(0.01), p.x.data(), p.y.data(), p.z.data());
+	CHECK(near(p.X(0), Vec3(Real(0.005), 1, Real(0.002)), Real(1e-6)));
+	// it slid 10 cm: friction 0.5 takes back 0.5 x 1 cm of it
+	Particles q;
+	q.Add(Vec3(0, Real(0.99), 0));
+	sx[0] = Real(0.1);
+	CHECK(EllipsoidContact(e, 0, q.X(0), Real(0.5), false, c));
+	ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
+	ApplyContactPositionFriction(c, Points{ sx.data(), sy.data(), sz.data() }, Real(0.01), q.x.data(), q.y.data(), q.z.data());
+	CHECK(near(q.X(0), Vec3(Real(0.005), 1, 0), Real(1e-6)));
+}
+
 // vertex - triangle: weights, normal, separation; the response separates
 // the pair to the thickness and keeps the momentum
 static void TestVertexTriangle() {
@@ -184,6 +209,7 @@ static void TestClosest() {
 
 int main() {
 	TestObstacles();
+	TestPositionFriction();
 	TestVertexTriangle();
 	TestEdgeEdge();
 	TestClosest();

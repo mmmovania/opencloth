@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // opencloth/cloth.h: the cloth data shared by the solvers, with no OpenGL and no
 // other dependency than the C++ standard library.
 //
@@ -99,6 +99,11 @@ struct Cloth {
 
 	// recomputes edge_rest and bending_rest from the current positions
 	void ComputeRestLengths();
+
+	// adds another cloth's particles, links, triangles, bending triples and
+	// pins after this one's (its indices shifted by num_particles()): several
+	// pieces of cloth in one, for scenes where they collide with each other
+	void Append(const Cloth& other);
 };
 
 // the unique edges of a triangle list, each as (lower index, higher index), in

@@ -97,6 +97,10 @@ public:
 	~Viewer() {
 		if (window_) {
 			glDeleteProgram(program_);
+			glDeleteProgram(surface_program_);
+			glDeleteBuffers(1, &surface_vbo_);
+			glDeleteBuffers(1, &surface_ebo_);
+			glDeleteVertexArrays(1, &surface_vao_);
 			glDeleteBuffers(1, &vbo_);
 			glDeleteVertexArrays(1, &vao_);
 			glfwDestroyWindow(window_);
@@ -218,6 +222,50 @@ public:
 		DrawLines(0, 1, 1);
 	}
 
+	// the cloth's triangles, lit from above and in front, both sides: one
+	// colour (r, g, b) per particle; the back faces darker, or in 'back' if
+	// given (three floats)
+	void DrawSurface(const opencloth::Cloth& cloth, const std::vector<float>& colors, const float* back = nullptr) {
+		const opencloth::ParticleData& p = cloth.particles;
+		const std::size_t n = p.size();
+		std::vector<opencloth::Vec3> normals(n, opencloth::Vec3(0, 0, 0));
+		for (std::size_t t = 0; t < cloth.num_triangles(); t++) {
+			const std::uint32_t a = cloth.triangles[3 * t], b = cloth.triangles[3 * t + 1], c = cloth.triangles[3 * t + 2];
+			const opencloth::Vec3 pa(p.x[a], p.y[a], p.z[a]), pb(p.x[b], p.y[b], p.z[b]), pc(p.x[c], p.y[c], p.z[c]);
+			const opencloth::Vec3 nrm = opencloth::Cross(pb - pa, pc - pa);
+			normals[a] += nrm; normals[b] += nrm; normals[c] += nrm;
+		}
+		surface_.clear();
+		for (std::size_t i = 0; i < n; i++) {
+			const opencloth::Real len = opencloth::Length(normals[i]);
+			const opencloth::Vec3 nrm = len > 0 ? normals[i] / len : opencloth::Vec3(0, 1, 0);
+			surface_.insert(surface_.end(), { float(p.x[i]), float(p.y[i]), float(p.z[i]), float(nrm.x), float(nrm.y), float(nrm.z),
+			                                  colors[3 * i], colors[3 * i + 1], colors[3 * i + 2] });
+		}
+		glUseProgram(surface_program_);
+		glUniformMatrix4fv(surface_mvp_, 1, GL_FALSE, view_projection_);
+		glUniform3f(surface_back_, back ? back[0] : -1.0f, back ? back[1] : 0.0f, back ? back[2] : 0.0f);
+		glBindVertexArray(surface_vao_);
+		glBindBuffer(GL_ARRAY_BUFFER, surface_vbo_);
+		glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(surface_.size() * sizeof(float)), surface_.data(), GL_STREAM_DRAW);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, surface_ebo_);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(cloth.triangles.size() * sizeof(std::uint32_t)), cloth.triangles.data(),
+		             GL_STREAM_DRAW);
+		glDrawElements(GL_TRIANGLES, GLsizei(cloth.triangles.size()), GL_UNSIGNED_INT, nullptr);
+		glBindVertexArray(vao_);
+	}
+
+	// the camera: it looks at 'target' from 'distance' metres, turned by yaw
+	// and pitch (degrees)
+	void SetTitle(const char* title) { glfwSetWindowTitle(window_, title); }
+
+	void SetView(const opencloth::Vec3& target, float distance, float yaw, float pitch) {
+		target_ = target;
+		distance_ = distance;
+		yaw_ = yaw;
+		pitch_ = pitch;
+	}
+
 	// lines: pairs of points (x, y, z each), in one colour
 	void DrawLineList(const std::vector<float>& xyz, float r, float g, float b) {
 		lines_ = xyz;
@@ -248,6 +296,9 @@ private:
 	float mouse_dx_ = 0, mouse_dy_ = 0;
 	bool was_down_ = false, dragging_ = false, turning_ = false;
 	std::map<int, bool> keys_;		// KeyPressed(): which keys were down
+	GLuint surface_program_ = 0, surface_vao_ = 0, surface_vbo_ = 0, surface_ebo_ = 0;	// DrawSurface()
+	GLint surface_mvp_ = -1, surface_back_ = -1;
+	std::vector<float> surface_;
 	Drag drag_;
 	opencloth::Real drag_depth_ = 0;
 
@@ -335,6 +386,43 @@ private:
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_);
 		glEnableVertexAttribArray(0);
 		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+		return CreateSurfaceShader();
+	}
+
+	// DrawSurface(): position, normal and colour per vertex; two-sided light
+	bool CreateSurfaceShader() {
+		const char* vs = "#version 330 core\nlayout(location = 0) in vec3 p;\nlayout(location = 1) in vec3 n;\n"
+		                 "layout(location = 2) in vec3 c;\nuniform mat4 mvp;\nout vec3 normal, color;\n"
+		                 "void main() { normal = n; color = c; gl_Position = mvp * vec4(p, 1.0); }\n";
+		const char* fs = "#version 330 core\nin vec3 normal, color;\nuniform vec3 back;\nout vec4 frag;\n"
+		                 "void main() {\n"
+		                 "  vec3 n = normalize(normal);\n"
+		                 "  if (!gl_FrontFacing) n = -n;\n"
+		                 "  vec3 base = gl_FrontFacing ? color : (back.r >= 0.0 ? back : 0.7 * color);\n"
+		                 "  float d = max(dot(n, normalize(vec3(0.3, 1.0, 0.6))), 0.0) + 0.3 * max(dot(n, normalize(vec3(-0.5, 0.2, -0.8))), 0.0);\n"
+		                 "  frag = vec4(base * (0.3 + 0.7 * d), 1.0);\n}\n";
+		GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
+		glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
+		glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
+		surface_program_ = glCreateProgram();
+		glAttachShader(surface_program_, v); glAttachShader(surface_program_, f);
+		glLinkProgram(surface_program_);
+		glDeleteShader(v); glDeleteShader(f);
+		GLint ok = 0;
+		glGetProgramiv(surface_program_, GL_LINK_STATUS, &ok);
+		if (!ok) { std::fprintf(stderr, "The surface shaders did not compile.\n"); return false; }
+		surface_mvp_ = glGetUniformLocation(surface_program_, "mvp");
+		surface_back_ = glGetUniformLocation(surface_program_, "back");
+		glGenVertexArrays(1, &surface_vao_);
+		glGenBuffers(1, &surface_vbo_);
+		glGenBuffers(1, &surface_ebo_);
+		glBindVertexArray(surface_vao_);
+		glBindBuffer(GL_ARRAY_BUFFER, surface_vbo_);
+		for (GLuint k = 0; k < 3; k++) {
+			glEnableVertexAttribArray(k);
+			glVertexAttribPointer(k, 3, GL_FLOAT, GL_FALSE, 9 * sizeof(float), reinterpret_cast<const void*>(std::size_t(3 * k) * sizeof(float)));
+		}
+		glBindVertexArray(vao_);
 		return true;
 	}
 

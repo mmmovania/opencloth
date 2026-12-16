@@ -157,11 +157,28 @@ int CubicRoots(double c3, double c2, double c1, double c0, double roots[3]) {
 	return count;
 }
 
+// A quick rejection: along the axis n, the first points (start and end of
+// their motion) are more than 'gap' away from the second points. Every point
+// moves on a straight line, so between start and end it stays inside its
+// interval: the two never come closer than 'gap' along n, nor anywhere.
+static bool Separated(const D3& n, const D3* a, int na, const D3* b, int nb, double gap) {
+	const double len = Length(n);
+	if (len < 1e-30)
+		return false;
+	double alo = 1e300, ahi = -1e300, blo = 1e300, bhi = -1e300;
+	for (int k = 0; k < na; k++) { const double d = Dot(n, a[k]); alo = std::min(alo, d); ahi = std::max(ahi, d); }
+	for (int k = 0; k < nb; k++) { const double d = Dot(n, b[k]); blo = std::min(blo, d); bhi = std::max(bhi, d); }
+	return blo - ahi > gap * len || alo - bhi > gap * len;
+}
+
 bool VertexTriangleCcd(int p, int a, int b, int c, const Points& x0, const Points& x1, Real thickness_, bool proximity,
                        Contact& out) {
 	const double thickness = double(thickness_);
 	const D3 p0(x0(p)), a0(x0(a)), b0(x0(b)), c0(x0(c));
 	const D3 p1(x1(p)), a1(x1(a)), b1(x1(b)), c1(x1(c));
+	const D3 vertex[2] = { p0, p1 }, triangle[6] = { a0, b0, c0, a1, b1, c1 };
+	if (Separated(Cross(b0 - a0, c0 - a0), vertex, 2, triangle, 6, thickness))
+		return false;
 	if (proximity && VertexTriangleProximity(p, a, b, c, x1, thickness_, out, &x0))
 		return true;
 	double coef[4], roots[3];
@@ -204,6 +221,9 @@ bool EdgeEdgeCcd(int e1, int e2, int f1, int f2, const Points& x0, const Points&
 	const double thickness = double(thickness_);
 	const D3 p10(x0(e1)), p20(x0(e2)), q10(x0(f1)), q20(x0(f2));
 	const D3 p11(x1(e1)), p21(x1(e2)), q11(x1(f1)), q21(x1(f2));
+	const D3 edge_e[4] = { p10, p20, p11, p21 }, edge_f[4] = { q10, q20, q11, q21 };
+	if (Separated(Cross(p20 - p10, q20 - q10), edge_e, 4, edge_f, 4, thickness))
+		return false;
 	if (proximity && EdgeEdgeProximity(e1, e2, f1, f2, x1, thickness_, out, &x0))
 		return true;
 	double coef[4], roots[3];
@@ -223,9 +243,12 @@ bool EdgeEdgeCcd(int e1, int e2, int f1, int f2, const Points& x0, const Points&
 	}
 	// the backup: the side of edge f that edge e is on changed while the closest
 	// points were close and inside both edges
+	// (nearly parallel edges have no side: their cross product turns at random,
+	// and a vertex-triangle test sees them pass through each other anyway)
 	const D3 m0 = Cross(p20 - p10, q20 - q10), m1 = Cross(p21 - p11, q21 - q11);
 	const double k0 = Length(m0), k1 = Length(m1);
-	if (k0 > 1e-20 && k1 > 1e-20) {
+	const double parallel0 = 0.05 * Length(p20 - p10) * Length(q20 - q10), parallel1 = 0.05 * Length(p21 - p11) * Length(q21 - q11);
+	if (k0 > 1e-20 && k1 > 1e-20 && k0 > parallel0 && k1 > parallel1) {
 		const double s0 = Dot(m0 * (1 / k0), q10 - p10), s1 = Dot(m1 * (1 / k1), q11 - p11);
 		if (s0 * s1 <= 0 && std::fabs(s0) < thickness && std::fabs(s1) < thickness) {
 			double a0, b0, a1, b1;
@@ -284,15 +307,36 @@ void SelfCollision::Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad) 
 	broad_ = broad ? std::move(broad) : std::unique_ptr<BroadPhase>(new BvhBroadPhase());
 }
 
-void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, std::vector<Contact>& out) {
+void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin,
+                           std::vector<Contact>& out) {
 	out.clear();
-	// boxes over the motion, grown by the thickness and what a pass may move a particle
-	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness + max_correction, boxes_);
-	broad_->Find(mesh_, boxes_, candidates_);
+	if (candidates) {
+		ParticleBoxes(x0, &x1, mesh_.num_particles, margin, boxes_);
+		broad_->Find(mesh_, boxes_, candidates_);
+	}
+	// the motion now, grown by the thickness: a pair whose boxes are apart
+	// cannot meet, so it skips the narrow phase
+	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness, tight_);
+	const std::vector<Box>& b = tight_;
+	tight_triangles_.resize(mesh_.num_triangles());
+	for (std::size_t t = 0; t < tight_triangles_.size(); t++) {
+		Box box = b[mesh_.triangles[3 * t]];
+		box.Add(b[mesh_.triangles[3 * t + 1]]);
+		box.Add(b[mesh_.triangles[3 * t + 2]]);
+		tight_triangles_[t] = box;
+	}
+	tight_edges_.resize(mesh_.num_edges());
+	for (std::size_t e = 0; e < tight_edges_.size(); e++) {
+		Box box = b[mesh_.edges[2 * e]];
+		box.Add(b[mesh_.edges[2 * e + 1]]);
+		tight_edges_[e] = box;
+	}
 	Contact c;
 	const std::vector<int>& vt = candidates_.vt;
 	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
 		const std::size_t t = std::size_t(vt[k + 1]);
+		if (!tight_triangles_[t].Overlaps(b[std::size_t(vt[k])]))
+			continue;
 		if (VertexTriangleCcd(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]),
 		                      x0, x1, thickness, proximity, c))
 			out.push_back(c);
@@ -300,26 +344,108 @@ void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, s
 	const std::vector<int>& ee = candidates_.ee;
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
 		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		if (!tight_edges_[e].Overlaps(tight_edges_[f]))
+			continue;
 		if (EdgeEdgeCcd(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
 		                x0, x1, thickness, proximity, c))
 			out.push_back(c);
 	}
 }
 
+std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margin) {
+	gathered_.clear();
+	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness + margin, boxes_);
+	broad_->Find(mesh_, boxes_, candidates_);
+	const Real reach = thickness + margin;
+	Contact c;
+	const std::vector<int>& vt = candidates_.vt;
+	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
+		const std::size_t t = std::size_t(vt[k + 1]);
+		if (VertexTriangleProximity(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]),
+		                            x1, reach, c, &x0))
+			gathered_.push_back(c);
+	}
+	const std::vector<int>& ee = candidates_.ee;
+	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
+		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		if (EdgeEdgeProximity(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
+		                      x1, reach, c, &x0))
+			gathered_.push_back(c);
+	}
+	// how far each pair is inside the thickness at x1: what the iterations
+	// will push it apart by, the "normal force" its friction goes with
+	pushed_.resize(gathered_.size());
+	for (std::size_t k = 0; k < gathered_.size(); k++)
+		pushed_[k] = gathered_[k].distance < thickness ? thickness - gathered_[k].distance : 0;
+	return gathered_.size();
+}
+
+void SelfCollision::ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mass) {
+	const std::size_t n = gathered_.size();
+	for (std::size_t j = 0; j < n; j++) {
+		const std::size_t k = backwards_ ? n - 1 - j : j;
+		ApplyContactPosition(gathered_[k], x, y, z, inv_mass, thickness, max_correction);
+	}
+	backwards_ = !backwards_;
+}
+
+void SelfCollision::ApplyGatheredFriction(const Points& x0, Real friction, Real* x, Real* y, Real* z,
+                                          const Real* inv_mass) {
+	if (friction <= 0)
+		return;
+	// a few sweeps (the pairs share particles); each pair takes back no more
+	// than friction x its push over all of them
+	used_.assign(gathered_.size(), 0);
+	for (int sweep = 0; sweep < (sweeps > 1 ? sweeps : 1); sweep++)
+		for (std::size_t k = 0; k < gathered_.size(); k++) {
+			const Contact& c = gathered_[k];
+			const Real most = friction * pushed_[k] - used_[k];
+			if (most <= 0)
+				continue;		// not touching, or used up
+			Real denom = 0;
+			Vec3 slide(0, 0, 0);
+			for (int m = 0; m < c.count; m++) {
+				const int i = c.i[m];
+				slide += c.w[m] * (Vec3(x[i], y[i], z[i]) - x0(i));
+				denom += c.w[m] * c.w[m] * inv_mass[i];
+			}
+			if (denom <= Real(1e-12))
+				continue;
+			slide -= Dot(slide, c.n) * c.n;		// the relative motion along the contact
+			const Real length = Length(slide), take = length < most ? length : most;
+			if (take <= 0)
+				continue;
+			used_[k] += take;
+			const Vec3 d = (-take / (length * denom)) * slide;
+			for (int m = 0; m < c.count; m++) {
+				const int i = c.i[m];
+				const Real s = c.w[m] * inv_mass[i];
+				x[i] += s * d.x; y[i] += s * d.y; z[i] += s * d.z;
+			}
+		}
+}
+
 SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass,
                                           std::vector<char>* frozen) {
 	SelfCollisionStats stats;
 	const Points x1{ x, y, z };
-	// 1. resolve: push the pairs apart, a few passes
+	// 1. resolve: push the pairs apart, a few passes. The broad phase runs
+	// once, its boxes grown by what a pass may move a particle; the later
+	// passes check the same pairs (the fail-safe looks at all of them again)
 	for (int pass = 0; pass < passes; pass++) {
-		Detect(x0, x1, true, contacts_);
+		Detect(x0, x1, true, pass == 0, thickness, contacts_);
 		if (pass == 0)
 			stats.contacts = contacts_.size();
 		if (contacts_.empty())
 			break;
 		stats.passes = pass + 1;
-		for (const Contact& c : contacts_)
-			ApplyContactPosition(c, x, y, z, inv_mass, thickness, max_correction);
+		// the contacts keep their particles, weights and normal; every sweep
+		// pushes apart the pairs still closer than the thickness, so that a
+		// stack of layers settles without detecting again
+		const std::size_t n = contacts_.size();
+		for (int sweep = 0; sweep < (sweeps > 1 ? sweeps : 1); sweep++)		// forwards, backwards, ...
+			for (std::size_t k = 0; k < n; k++)
+				ApplyContactPosition(contacts_[sweep % 2 ? n - 1 - k : k], x, y, z, inv_mass, thickness, max_correction);
 	}
 	// 2. the fail-safe: whatever still passes through the cloth goes back to its
 	// start, which is free of intersections; that can make new crossings with
@@ -327,8 +453,9 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
 	if (frozen)
 		frozen->assign(mesh_.num_particles, 0);
 	std::vector<char> back(mesh_.num_particles, 0);
-	for (;;) {
-		Detect(x0, x1, false, contacts_);
+	// (putting particles back only shrinks their motion: the first broad phase covers the rest)
+	for (bool first = true;; first = false) {
+		Detect(x0, x1, false, first, thickness, contacts_);
 		bool changed = false;
 		for (const Contact& c : contacts_)
 			for (int k = 0; k < c.count; k++) {

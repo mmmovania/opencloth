@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // test_cloth: checks MakeGrid() and the Cloth helpers. Run by ctest, or on its
 // own; it prints each failed check and returns 1 if any failed.
 //
@@ -295,6 +295,23 @@ static void TestVec3Array() {
 	CHECK(a.size() == 2 && a.x[1] == Real(0.0));
 }
 
+static void TestAppend() {
+	GridDesc g;
+	g.nx = 3; g.ny = 2;
+	Cloth a = MakeGrid(g);
+	a.Pin(0);
+	g.nx = g.ny = 2;
+	Cloth b = MakeGrid(g);
+	b.Pin(4);
+	const std::size_t na = a.num_particles(), ea = a.num_edges(), ta = a.num_triangles(), ba = a.num_bending();
+	a.Append(b);
+	CHECK(a.num_particles() == na + b.num_particles());
+	CHECK(a.num_edges() == ea + b.num_edges() && a.num_triangles() == ta + b.num_triangles() && a.num_bending() == ba + b.num_bending());
+	CHECK(a.edges[2 * ea] == b.edges[0] + na && a.triangles[3 * ta + 2] == b.triangles[2] + na && a.bending[3 * ba] == b.bending[0] + na);
+	CHECK(a.IsPinned(0) && a.IsPinned(std::uint32_t(na + 4)) && !a.IsPinned(std::uint32_t(na)));
+	CHECK(a.particles.inv_mass[na + 4] == 0 && a.particles.x[na + 1] == b.particles.x[1]);
+}
+
 static void TestInvalid() {
 	GridDesc d;
 	d.nx = 0;
@@ -320,6 +337,7 @@ int main() {
 	TestPin();
 	TestRestLengths();
 	TestVec3Array();
+	TestAppend();
 	TestInvalid();
 
 	std::printf("test_cloth: %d checks, %d failed\n", checks, failures);

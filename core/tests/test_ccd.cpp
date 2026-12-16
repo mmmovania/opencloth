@@ -170,11 +170,53 @@ static void TestSelfCollision() {
 	CHECK(touched > 0);
 }
 
+// two level sheets, 6 mm apart (thickness 1 cm): Gather() finds the pairs,
+// ApplyGathered() moves the sheets apart to the thickness keeping their centre
+// of mass, and ApplyGatheredFriction() takes back most of the upper sheet's sliding
+static void TestGathered() {
+	GridDesc g;
+	g.nx = g.ny = 4;
+	g.size_u = g.size_v = 1;
+	g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;		// level, in x and z
+	g.axis_v[0] = 0; g.axis_v[1] = 0; g.axis_v[2] = 1;
+	g.origin[0] = 0; g.origin[1] = 0; g.origin[2] = 0;
+	Cloth cloth = MakeGrid(g);
+	g.origin[1] = Real(0.006);
+	cloth.Append(MakeGrid(g));
+	ParticleData& p = cloth.particles;
+	const std::size_t half = p.size() / 2;
+	std::vector<Real> x0(p.x.begin(), p.x.end()), y0(p.y.begin(), p.y.end()), z0(p.z.begin(), p.z.end());
+	const Points start{ x0.data(), y0.data(), z0.data() };
+	for (std::size_t i = half; i < p.size(); i++) p.x[i] += Real(0.001);		// the upper sheet slid 1 mm
+	SelfCollision self;
+	self.Init(cloth);
+	self.thickness = Real(0.01);
+	CHECK(self.Gather(start, Points{ p.x.data(), p.y.data(), p.z.data() }, 0) > 0);
+	for (const Contact& c : self.gathered()) {
+		bool lower = false, upper = false;		// every pair: one sheet against the other
+		for (int k = 0; k < c.count; k++) (std::size_t(c.i[k]) < half ? lower : upper) = true;
+		CHECK(lower && upper);
+	}
+	auto mean_y = [&](std::size_t from, std::size_t to) { Real m = 0; for (std::size_t i = from; i < to; i++) m += p.y[i]; return m / Real(to - from); };
+	const Real centre = mean_y(0, p.size());
+	for (int it = 0; it < 20; it++)
+		self.ApplyGathered(p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+	CHECK(mean_y(half, p.size()) - mean_y(0, half) > Real(0.0099));
+	CHECK(near(mean_y(0, p.size()), centre, Real(1e-6)));
+	// 4 mm inside the thickness, friction 1 could take back more than the 1 mm
+	// slide: the sheets (nearly) stick; a few sweeps, so not quite all of it
+	self.ApplyGatheredFriction(start, 1, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+	Real slide = 0;
+	for (std::size_t i = 0; i < half; i++) slide += (p.x[half + i] - x0[half + i]) - (p.x[i] - x0[i]);
+	CHECK(std::fabs(slide / Real(half)) < Real(2e-4));
+}
+
 int main() {
 	TestCubic();
 	TestVertexTriangle();
 	TestEdgeEdge();
 	TestSelfCollision();
+	TestGathered();
 	std::printf("test_ccd: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

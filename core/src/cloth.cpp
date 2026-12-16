@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // opencloth/cloth.cpp: see opencloth/cloth.h
 #include "opencloth/cloth.h"
 
@@ -74,6 +74,27 @@ std::vector<std::uint32_t> UniqueTriangleEdges(const std::vector<std::uint32_t>&
 }
 
 // ---------------------------------------------------------------- grid
+void Cloth::Append(const Cloth& other) {
+	const std::uint32_t offset = std::uint32_t(num_particles());
+	const ParticleData& q = other.particles;
+	ParticleData& p = particles;
+	p.x.insert(p.x.end(), q.x.begin(), q.x.end());
+	p.y.insert(p.y.end(), q.y.begin(), q.y.end());
+	p.z.insert(p.z.end(), q.z.begin(), q.z.end());
+	p.vx.insert(p.vx.end(), q.vx.begin(), q.vx.end());
+	p.vy.insert(p.vy.end(), q.vy.begin(), q.vy.end());
+	p.vz.insert(p.vz.end(), q.vz.begin(), q.vz.end());
+	p.mass.insert(p.mass.end(), q.mass.begin(), q.mass.end());
+	p.inv_mass.insert(p.inv_mass.end(), q.inv_mass.begin(), q.inv_mass.end());
+	for (std::uint32_t i : other.edges) edges.push_back(i + offset);
+	edge_rest.insert(edge_rest.end(), other.edge_rest.begin(), other.edge_rest.end());
+	edge_kind.insert(edge_kind.end(), other.edge_kind.begin(), other.edge_kind.end());
+	for (std::uint32_t i : other.triangles) triangles.push_back(i + offset);
+	for (std::uint32_t i : other.bending) bending.push_back(i + offset);
+	bending_rest.insert(bending_rest.end(), other.bending_rest.begin(), other.bending_rest.end());
+	for (std::uint32_t i : other.pinned) pinned.push_back(i + offset);
+}
+
 Cloth MakeGrid(const GridDesc& d) {
 	if (d.nx < 1 || d.ny < 1)
 		throw std::invalid_argument("opencloth::MakeGrid: nx and ny must be at least 1");

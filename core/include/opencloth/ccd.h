@@ -59,7 +59,8 @@ struct SelfCollisionStats {
 class SelfCollision {
 public:
 	Real thickness = Real(0.01);	// the distance kept between pieces of cloth (m)
-	int passes = 4;					// resolve passes before the fail-safe
+	int passes = 2;					// resolve passes (detection, then sweeps) before the fail-safe
+	int sweeps = 4;					// times a pass applies its contacts (Gauss-Seidel)
 	Real max_correction = Real(0.1);	// the furthest a contact moves a particle in one pass (m)
 
 	// the cloth's triangles and edges; the broad phase is a refitted BVH
@@ -73,16 +74,35 @@ public:
 	SelfCollisionStats Resolve(const Points& x0, Real* x1, Real* y1, Real* z1, const Real* inv_mass,
 	                           std::vector<char>* frozen = nullptr);
 
+	// For solvers that iterate (PBD): the pairs closer than thickness + margin
+	// at x1 (their normals from x0), to keep apart inside the solver's
+	// iterations with ApplyGathered(), together with its other constraints, so
+	// that stacks of cloth settle; Resolve() afterwards still checks the motion.
+	std::size_t Gather(const Points& x0, const Points& x1, Real margin);
+	// (each call runs through the pairs the other way round from the last, so
+	// that their order does not push the cloth one way)
+	void ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mass);
+	// Coulomb friction between the gathered pairs (once, after the
+	// iterations): their sliding since x0 shrinks by up to 'friction' times
+	// how far inside the thickness they were at x1; all of it while shorter
+	void ApplyGatheredFriction(const Points& x0, Real friction, Real* x, Real* y, Real* z, const Real* inv_mass);
+	const std::vector<Contact>& gathered() const { return gathered_; }
+
 	const CollisionMesh& mesh() const { return mesh_; }
 	BroadPhase& broad_phase() { return *broad_; }
 
 private:
 	CollisionMesh mesh_;
 	std::unique_ptr<BroadPhase> broad_;
-	std::vector<Box> boxes_;
+	std::vector<Box> boxes_, tight_, tight_triangles_, tight_edges_;
 	Candidates candidates_;
-	std::vector<Contact> contacts_;
-	void Detect(const Points& x0, const Points& x1, bool proximity, std::vector<Contact>& out);
+	std::vector<Contact> contacts_, gathered_;
+	std::vector<Real> pushed_, used_;		// per gathered pair: how far inside the thickness it was, and
+											// how much of its sliding friction took back
+	bool backwards_ = false;
+	// candidates: true to run the broad phase again (boxes grown by 'margin'),
+	// false to keep its last pairs
+	void Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin, std::vector<Contact>& out);
 };
 
 }	// namespace opencloth

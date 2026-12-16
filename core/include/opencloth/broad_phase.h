@@ -36,8 +36,14 @@ namespace opencloth {
 struct Box {
 	Vec3 lo = Vec3(Real(1e30), Real(1e30), Real(1e30));
 	Vec3 hi = Vec3(-Real(1e30), -Real(1e30), -Real(1e30));
-	void Add(const Vec3& p);
-	void Add(const Box& b);
+	void Add(const Vec3& p) {
+		lo = Vec3(p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z);
+		hi = Vec3(p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z);
+	}
+	void Add(const Box& b) {
+		Add(b.lo);
+		Add(b.hi);
+	}
 	void Grow(Real d) { lo = lo - Vec3(d, d, d); hi = hi + Vec3(d, d, d); }
 	bool Overlaps(const Box& b) const {
 		return lo.x <= b.hi.x && b.lo.x <= hi.x && lo.y <= b.hi.y && b.lo.y <= hi.y && lo.z <= b.hi.z && b.lo.z <= hi.z;
@@ -98,6 +104,41 @@ public:
 			}
 		}
 	}
+	// calls f(a, b) once for every two primitives whose boxes overlap (a != b):
+	// the tree against itself, each pair found once
+	template <class F>
+	void SelfPairs(F f) const {
+		if (nodes_.empty())
+			return;
+		std::vector<std::pair<int, int>>& stack = pair_stack_;
+		stack.clear();
+		stack.emplace_back(0, 0);
+		while (!stack.empty()) {
+			const std::pair<int, int> top = stack.back();
+			stack.pop_back();
+			const Node& a = nodes_[std::size_t(top.first)];
+			if (top.first == top.second) {		// a node against itself
+				if (a.primitive < 0) {
+					stack.emplace_back(a.left, a.left);
+					stack.emplace_back(a.right, a.right);
+					stack.emplace_back(a.left, a.right);
+				}
+				continue;
+			}
+			const Node& b = nodes_[std::size_t(top.second)];
+			if (!a.box.Overlaps(b.box))
+				continue;
+			if (a.primitive >= 0 && b.primitive >= 0) {
+				f(a.primitive, b.primitive);
+			} else if (b.primitive >= 0 || (a.primitive < 0 && a.count >= b.count)) {
+				stack.emplace_back(a.left, top.second);
+				stack.emplace_back(a.right, top.second);
+			} else {
+				stack.emplace_back(top.first, b.left);
+				stack.emplace_back(top.first, b.right);
+			}
+		}
+	}
 	std::size_t num_nodes() const { return nodes_.size(); }
 	int depth() const { return depth_; }
 	// for drawing the tree: f(box, depth, leaf) for every node, the root at depth 0
@@ -124,7 +165,9 @@ private:
 		Box box;
 		int left = -1, right = -1;	// children (inner node)
 		int primitive = -1;			// leaf: the primitive
+		int count = 1;		// primitives under the node (SelfPairs splits the larger)
 	};
+	mutable std::vector<std::pair<int, int>> pair_stack_;
 	std::vector<Node> nodes_;		// parents before their children
 	std::vector<int> order_;
 	int depth_ = 0;

@@ -39,6 +39,7 @@ core's numbers to OpenGL converts them to `float` itself.
 | `Cloth::bending` | Particles two apart along a row or a column plus the one between them: `(end a, end b, middle)`, with `bending_rest`, the distance between the ends. Mass-spring demos use the two ends as a bend spring, PBD demos all three for triangle bending. |
 | `Cloth::pinned` | Particles held still. `Pin(i)` and `Unpin(i)` keep the list and `inv_mass` in step. |
 | `Cloth::ComputeRestLengths()` | Takes the rest lengths from the current positions. |
+| `Cloth::Append(other)` | Adds another cloth's particles and mesh (its indices moved past this one's): several pieces of cloth as one, so that self-collision keeps them apart from each other too. |
 | `UniqueTriangleEdges()` | The mesh edges of a triangle list (one diagonal per quad), for collision detection. |
 | `MakeGrid(GridDesc)` | A rectangular cloth of `nx` x `ny` quads in any plane. |
 
@@ -79,11 +80,12 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | `CollideGround()` and `CollideEllipsoid()` do all particles and call `on_hit(i)` for each one they move, where a solver sets the velocity to zero or resets the Verlet previous position. The 0.1 reproductions (`test_solvers`) use these; everything else goes through the contacts below. |
 | `opencloth/contact.h` | `Contact`: one contact representation for every solver (#29). Up to four particles `i[k]` with weights `w[k]` and a unit normal `n`, so that the separation is `n . sum w[k] x[i[k]]`: one particle against an obstacle (with the `target` the obstacle puts it at, the obstacle's `velocity`), or a vertex–triangle or edge–edge pair of the cloth. Also `distance`, `friction` and `stop` (the 0.1 demos' contact). |
 | | `GroundContact()`, `EllipsoidContact()`, `FindObstacleContacts(ground, ellipsoid, friction, stop, x, n, out)`: the scene's obstacles as contacts, with exactly the positions of the colliders. |
-| | `ApplyContactPosition()` (push out; a cloth pair to the thickness, in proportion to the inverse masses), `ApplyContactVelocity()` (no velocity into the contact, friction on the sliding: Coulomb for a cloth pair), `ApplyContactVerlet()` (the same with the velocity in `x - x_last`). |
+| | `ApplyContactPosition()` (push out; a cloth pair to the thickness, in proportion to the inverse masses), `ApplyContactVelocity()` (no velocity into the contact, friction on the sliding: Coulomb for a cloth pair), `ApplyContactVerlet()` (the same with the velocity in `x - x_last`), `ApplyContactPositionFriction()` (for position-based solvers: an obstacle contact takes back part of the sliding along its surface since `start`, relative to the obstacle's `velocity`, so a spinning sphere carries the cloth along). |
 | `opencloth/proximity.h` | The narrow phase (#27): `VertexTriangleProximity()` and `EdgeEdgeProximity()` return a `Contact` when a vertex is closer than the thickness to a triangle, or an edge to an edge, from `ClosestOnTriangle()` and `ClosestOnSegments()` (Ericson, "Real-Time Collision Detection"). Moved from the 0.1 CCD demo. |
-| `opencloth/broad_phase.h` | The broad phase (#25, #26): from the particles' boxes (`ParticleBoxes()`: positions at the start and the end of a step, grown by a margin), the vertex–triangle and edge–edge pairs whose boxes overlap (`Candidates`), over a `CollisionMesh` (the triangles and their edges, each once). `BvhBroadPhase`: a bounding volume hierarchy built once and refitted every step (the topology never changes). `HashBroadPhase`: a spatial hash with a counting sort, from the 0.1 CCD demo. Both find exactly the pairs that testing all of them finds (`FindCandidatesBruteForce()`, for the tests). |
+| `opencloth/broad_phase.h` | The broad phase (#25, #26): from the particles' boxes (`ParticleBoxes()`: positions at the start and the end of a step, grown by a margin), the vertex–triangle and edge–edge pairs whose boxes overlap (`Candidates`), over a `CollisionMesh` (the triangles and their edges, each once). `BvhBroadPhase`: a bounding volume hierarchy built once and refitted every step (the topology never changes); the vertex–triangle pairs from each particle's box against the triangles' tree, the edge–edge pairs from the edges' tree against itself (`Bvh::SelfPairs()`). `HashBroadPhase`: a spatial hash with a counting sort, from the 0.1 CCD demo. Both find exactly the pairs that testing all of them finds (`FindCandidatesBruteForce()`, for the tests). |
 | `opencloth/ccd.h` | Continuous collision detection (#28), moved from the 0.1 CCD demo. `VertexTriangleCcd()` and `EdgeEdgeCcd()`: over a step in which every particle moves on a straight line, the times the four points are coplanar (`CubicRoots()`, the coplanarity cubic), the closest points then, and a backup for nearly coplanar motion; in double whatever `Real` is. With `proximity`, a pair ending closer than the thickness also counts. The contact's normal points to the side the pair started on. |
-| | `SelfCollision`: one step of self-collision. `Init(cloth)` (a refitted BVH, or another `BroadPhase`), then `Resolve(x0, x1...)` moves the end positions in a few passes of `ApplyContactPosition` until no pair crosses or ends closer than `thickness`; what still crosses goes back to its start (the fail-safe), and `frozen` says which particles did. |
+| | `SelfCollision`: one step of self-collision. `Init(cloth)` (a refitted BVH, or another `BroadPhase`), then `Resolve(x0, x1...)` moves the end positions in `passes` passes (each detects the pairs, then applies them `sweeps` times, forwards and backwards) until no pair crosses or ends closer than `thickness`; what still crosses goes back to its start (the fail-safe), and `frozen` says which particles did. The broad phase runs once for the passes and once for the fail-safe; a pair whose motion boxes, or whose intervals along the triangle's (or the two edges') normal, stay more than `thickness` apart skips the narrow phase. |
+| | For solvers that iterate, such as PBD: `Gather(x0, x1, margin)` finds the pairs closer than `thickness + margin` at the predicted positions, `ApplyGathered()` keeps them apart inside the solver's iterations (with its constraints and colliders, so that layers of cloth stack up instead of sinking into each other), and `ApplyGatheredFriction()` adds Coulomb friction between them; `Resolve()` afterwards still checks the motion. `demos/self_collision` steps this way. |
 | | `CountIntersections(mesh, x)`: the edges that properly cross a triangle; none for a cloth free of self-intersection. |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
 
@@ -122,18 +124,19 @@ counts do not):
 
 | cloth | quads | particles | BVH, refitted | BVH, rebuilt | spatial hash | vertex-triangle pairs | edge-edge pairs |
 |---|---|---|---|---|---|---|---|
-| draping | 20 | 441 | 0.693 ms | 1.099 ms | 0.631 ms | 1013 | 2461 |
-| draping | 40 | 1681 | 3.963 ms | 4.903 ms | 3.656 ms | 6346 | 16075 |
-| draping | 80 | 6561 | 21.309 ms | 26.613 ms | 14.166 ms | 49290 | 124535 |
-| folded | 20 | 441 | 1.095 ms | 1.292 ms | 1.021 ms | 2254 | 6724 |
-| folded | 40 | 1681 | 5.211 ms | 5.813 ms | 4.588 ms | 9954 | 27020 |
-| folded | 80 | 6561 | 29.047 ms | 30.295 ms | 20.859 ms | 33888 | 89418 |
-| rolled | 20 | 441 | 1.857 ms | 2.094 ms | 1.717 ms | 7045 | 18336 |
-| rolled | 40 | 1681 | 6.522 ms | 6.922 ms | 6.375 ms | 27036 | 72564 |
-| rolled | 80 | 6561 | 31.779 ms | 44.869 ms | 43.793 ms | 124368 | 344633 |
+| draping | 20 | 441 | 0.676 ms | 1.052 ms | 0.924 ms | 1013 | 2461 |
+| draping | 40 | 1681 | 3.443 ms | 5.195 ms | 3.548 ms | 6346 | 16075 |
+| draping | 80 | 6561 | 16.585 ms | 22.737 ms | 16.558 ms | 49290 | 124535 |
+| folded | 20 | 441 | 1.121 ms | 1.267 ms | 1.020 ms | 2254 | 6724 |
+| folded | 40 | 1681 | 5.152 ms | 5.936 ms | 5.872 ms | 9954 | 27020 |
+| folded | 80 | 6561 | 28.383 ms | 26.411 ms | 23.704 ms | 33888 | 89418 |
+| rolled | 20 | 441 | 1.519 ms | 1.987 ms | 2.016 ms | 7045 | 18336 |
+| rolled | 40 | 1681 | 5.907 ms | 7.905 ms | 8.034 ms | 27036 | 72564 |
+| rolled | 80 | 6561 | 31.251 ms | 37.957 ms | 41.760 ms | 124368 | 344633 |
 
-The two are close. The hash is faster on the open cloths at 80 × 80 quads (it has no tree to walk), the
-refitted BVH on the rolled cloth at 80 × 80, where the layers fill the hash's cells. Refitting costs less
+The two are close. The hash is faster on the folded cloth at 80 × 80 quads (it has no tree to walk), the
+refitted BVH on the rolled cloth, where the layers fill the hash's cells. The BVH finds the edge-edge
+pairs by walking the edges' tree against itself, so each pair is found once. Refitting costs less
 than building again, and the tree stays good because cloth bends but does not tear: its triangles stay
 where their neighbours are. Most pairs at this margin are a vertex and the triangles of its second ring of
 neighbours; the narrow phase rejects them quickly, and a BVH with normal cones could skip whole flat

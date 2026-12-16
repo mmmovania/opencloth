@@ -181,7 +181,7 @@ private:
 	opencloth::SelfCollisionStats stats_;
 	bool enabled_ = true;
 	float thickness_ = 0.01f;
-	int passes_ = 4;
+	int passes_ = 2;
 	int broad_phase_ = 0;
 	double ms_ = 0;
 	bool show_bvh_ = false;
