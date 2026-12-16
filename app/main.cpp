@@ -12,6 +12,7 @@
 //   --method N           start with method N (0 = the first)
 //   --frames N           quit after N frames, stepping exactly 1/60 s per frame
 //   --screenshot FILE    save the last frame as a PPM image
+//   --shape N            the still shape: 0 none, 1 the table (a mesh), 2 the torus (a distance field)
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -21,6 +22,7 @@
 #include <implot.h>
 
 #include "camera.h"
+#include "cloth_method.h"
 #include "method.h"
 #include "methods/methods.h"
 #include "renderer.h"
@@ -298,8 +300,9 @@ int main(int argc, char** argv) {
 		if (!std::strcmp(argv[i], "--method") && i + 1 < argc) start_method = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
+		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N]\n", argv[0]);
 			return 1;
 		}
 	}

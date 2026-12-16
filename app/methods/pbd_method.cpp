@@ -42,11 +42,12 @@ public:
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h);
 			solver_.Project(p, mouse, ground_);
-			// the ellipsoid's contacts, positions only: PBD takes the velocities from
+			// the ellipsoid's (and the still shape's) contacts, positions only: PBD takes the velocities from
 			// the positions in Finish(), so a particle pushed out slides along the
 			// surface ("stop" and the friction do not apply). The ground is one of
 			// Project()'s constraints, so its contacts are already met.
-			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }))
+			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start))
 				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 			AfterProject();
 			solver_.Finish(p, h);

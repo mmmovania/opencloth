@@ -84,6 +84,24 @@ export class ClothMethod {
 		if (sc.ellipsoid) core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, x, n, onHit, 1 + sc.margin);
 	}
 
+	// the still shape (#30), as the C++ app: the particles at x pushed out of the
+	// table (a triangle mesh; 'start' where they began the step, so a path
+	// through it is caught too) or the torus (a distance field), 'margin'
+	// metres off it; onHit(i, nx, ny, nz) as for the ellipsoid. The GPU methods
+	// (and their CPU versions) collide with the ellipsoid only.
+	collideShape(x, onHit, start = null) {
+		const sc = ClothMethod.scene;
+		if (sc.shape === 'none') return;
+		const shapes = sceneShapes(), p = this.particles, keepOff = Math.max(sc.margin, 0.01), out = [];
+		if (sc.shape === shapes.names[1]) shapes.table.findContacts(start || x, x, p.n, keepOff, sc.friction, out, p.invMass);
+		else shapes.torus.findContacts(x, p.n, keepOff, sc.friction, out, p.invMass);
+		for (const c of out) {
+			const i = c.i[0];
+			x.x[i] = c.target[0]; x.y[i] = c.target[1]; x.z[i] = c.target[2];
+			onHit(i, ...c.n);
+		}
+	}
+
 	// what happens to the velocity of a particle that hit the ellipsoid:
 	// 'slide' removes the part into the surface and reduces the rest by the
 	// friction; 'stop' sets it to zero, as the 0.1 demos did
@@ -99,7 +117,24 @@ export class ClothMethod {
 // shared by all methods, so they can be compared; changing quads or gsm restarts.
 // margin: the cloth keeps this fraction of the radius away from the ellipsoid,
 // so its triangles do not cut into it between the particles.
-ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05 };
+ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none' };
+
+// The still shapes (#30), built once, as the C++ app's: a table under the
+// cloth's free side, as boxes (a triangle mesh collider), and a torus lying
+// there (a signed distance field built from its mesh)
+let shapes = null;
+export function sceneShapes() {
+	if (shapes) return shapes;
+	const top = 2.5;
+	let table = collision.boxMesh([-1.2, top - 0.08, 0.8], [1.2, top, 3.2]);
+	for (const x of [-1.1, 0.98]) for (const z of [0.9, 2.98]) table = collision.appendMesh(table, collision.boxMesh([x, 0, z], [x + 0.12, top - 0.08, z + 0.12]));
+	const torus = collision.torusMesh([0, 1.4, 2], 1, 0.35, 64, 32);
+	shapes = { names: ['none', 'table (triangle mesh)', 'torus (distance field)'], tableMesh: table, torusMesh: torus,
+		table: new collision.MeshCollider(), torus: new collision.SdfCollider() };
+	shapes.table.build(table);
+	shapes.torus.buildFromMesh(torus, 0.04, 0.2);
+	return shapes;
+}
 
 // ---------------------------------------------------------------- mass-spring methods
 
@@ -211,6 +246,7 @@ export class ExplicitEuler extends MassSpringMethod {
 			else if (this.integrator === 'Runge-Kutta (RK4)') core.integrateRK4(p, this.f, h, forces);
 			else core.integrateExplicitEuler(p, this.f, h);
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
 		}
 	}
@@ -249,11 +285,13 @@ export class Verlet extends MassSpringMethod {
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
 			core.integrateVerlet(p, xl, this.f, h);
 			// Verlet keeps the velocity as x - x_last: the contact acts on that
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => {
+			const hit = (i, nx, ny, nz) => {
 				if (ClothMethod.scene.contact === 'stop (0.1 demos)') { xl.x[i] = p.x[i]; xl.y[i] = p.y[i]; xl.z[i] = p.z[i]; return; }
 				const v = core.contactVelocity(p.x[i] - xl.x[i], p.y[i] - xl.y[i], p.z[i] - xl.z[i], nx, ny, nz, ClothMethod.scene.friction);
 				xl.x[i] = p.x[i] - v[0]; xl.y[i] = p.y[i] - v[1]; xl.z[i] = p.z[i] - v[2];
-			});
+			};
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, hit);
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, hit);
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch, false);
 		}
 	}
@@ -369,6 +407,7 @@ export class ImplicitEuler extends MassSpringMethod {
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.springs, this.f, mouse, h);
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
 		}
 	}
@@ -424,6 +463,7 @@ export class Pbd extends ClothMethod {
 			if (ClothMethod.scene.ellipsoid)
 				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n,
 				                      (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; }, 1 + ClothMethod.scene.margin);
+			this.collideShape(q(), () => {}, { x: p.x, y: p.y, z: p.z });
 			this.afterProject();
 			this.solver.finish(p, h);
 		}

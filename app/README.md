@@ -43,6 +43,10 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     the whole velocity to zero, as the 0.1 demos do, which makes the cloth stick to the ellipsoid.
   * **collision margin**: the particles keep this fraction of the radius off the ellipsoid (0.05
     by default), so that the triangles between them do not cut into it.
+  * **still shape** (#30): a table under the cloth's free side, a triangle mesh collider (a
+    particle cannot pass through its top in one step), or a torus, a signed distance field built
+    from its mesh (`opencloth/mesh_collider.h`). The cloth keeps the margin, in metres, off it,
+    with the same contact and friction. The GPU methods collide with the ellipsoid only.
 * **Display**: the cloth's surface, its edges and its particles.
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**: the simulation time of every frame for the current method, and the mean time per
@@ -78,7 +82,8 @@ The simulation advances in fixed steps of 1/60 s, independent of the frame rate,
 by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
 
 For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
-(stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame.
+(stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--shape N`
+starts with still shape N (1 the table, 2 the torus).
 
 ## The code
 

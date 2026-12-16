@@ -1,10 +1,10 @@
 // Last modified: 16 December 2026
 // WebGLOpenClothSelfCollision.js: the C++ demo demos/self_collision on a web
 // page (#50): PBD with self-collision, the cloth never passing through
-// itself, in eight scenes. The simulation is app/self_collision_scenes.js on
+// itself, in ten scenes. The simulation is app/self_collision_scenes.js on
 // app/collision.js (the core's collision code in JavaScript); this file draws
 // it with three.js and handles the mouse, the keys and a small panel.
-//   1-8      the scenes (also ?scene=N in the address)
+//   1-9, 0   the scenes (0: the tenth; also ?scene=N in the address)
 //   B        the BVH over the triangles; V its level (the boxes of one level
 //            of the tree, from the root to the leaves)
 //   R        restarts the scene; Space pauses
@@ -91,6 +91,14 @@ function build(d) {
 		e.matrix.fromArray(s.ellipsoid.transform);
 		world.add(e);
 	}
+	if (s.shape) {		// the table drawn flat (sharp box edges), the torus smooth
+		const g = new THREE.BufferGeometry();
+		g.setAttribute('position', new THREE.Float32BufferAttribute(s.shape.vertices.flat(), 3));
+		g.setIndex(s.shape.triangles);
+		const shape = s.meshCollider ? g.toNonIndexed() : g;
+		shape.computeVertexNormals();
+		world.add(new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(0.62, 0.6, 0.58, THREE.SRGBColorSpace), roughness: 0.8, side: THREE.DoubleSide })));
+	}
 	for (const r of s.rollers) {
 		const length = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1], r.b[2] - r.a[2]);
 		const mesh = new THREE.Mesh(stripe(new THREE.CapsuleGeometry(r.radius, length, 8, 24), 0.78, 0.62, 4), solidMaterial);
@@ -147,7 +155,7 @@ const state = {
 	restart() { select(SCENES.indexOf(this.scene) + 1); },
 };
 const gui = new GUI({ title: 'OpenCloth: PBD with self-collision' });
-gui.add(state, 'scene', SCENES).name('scene (1-8)').onChange((name) => select(SCENES.indexOf(name) + 1));
+gui.add(state, 'scene', SCENES).name('scene (1-9, 0)').onChange((name) => select(SCENES.indexOf(name) + 1));
 gui.add(state, 'pause').name('Pause (Space)');
 gui.add(state, 'restart').name('Restart (R)');
 gui.add(state, 'showBvh').name('show BVH (B)').listen();
@@ -202,8 +210,8 @@ renderer.domElement.addEventListener('pointerup', () => {
 });
 window.addEventListener('keydown', (event) => {
 	if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-	const digit = Number(event.key);
-	if (Number.isInteger(digit) && digit >= 1 && digit <= SCENES.length) select(digit);
+	const digit = event.key.length === 1 ? Number(event.key) : NaN;
+	if (Number.isInteger(digit)) select(digit === 0 ? 10 : digit);
 	else if (event.code === 'Space') { state.pause(); event.preventDefault(); }
 	else if (event.code === 'KeyR') state.restart();
 	else if (event.code === 'KeyB') state.showBvh = !state.showBvh;

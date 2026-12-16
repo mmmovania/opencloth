@@ -83,7 +83,8 @@ More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery
 | Implicit-explicit, IMEX (Desbrun et al.) | `OpenCloth_IMEX` | |
 | Position based dynamics | `OpenCloth_PositionBasedDynamics` | ✓ |
 | PBD with self-collision (spatial hashing) | `OpenCloth_PBD_SelfCollision` | |
-| PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | ✓ `demos/self_collision` (`OpenCloth_Demo_self_collision`) and "PBD + self-collision" in the C++ and web apps, on the core (`web/app/collision.js` in the web app): CCD, a refitted BVH or a spatial hash; the demo's eight scenes in WebGL: `web/WebGLOpenClothSelfCollision.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) |
+| PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | ✓ `demos/self_collision` (`OpenCloth_Demo_self_collision`) and "PBD + self-collision" in the C++ and web apps, on the core (`web/app/collision.js` in the web app): CCD, a refitted BVH or a spatial hash; the demo's ten scenes in WebGL: `web/WebGLOpenClothSelfCollision.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) |
+| Colliders: triangle meshes (OBJ, with paths through a triangle caught) and signed distance fields | | ✓ `opencloth/mesh_collider.h`; a table and a torus in `demos/self_collision` (scenes 9 and 0) and as the "still shape" in both apps |
 | Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | |
 | Meshless FEM | `OpenCloth_MeshlessFEM` | |
 | Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |
@@ -181,7 +182,7 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 **The GPU methods against their CPU versions.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` for GPU PBD and `openclothApp.checkGpu(120, 'springs')` for GPU Mass Spring Verlet and `openclothApp.checkGpu(120, 'implicit')` for GPU Implicit Euler (on the GPU pages: `openclothGpu.check(300)`) run the steps on the GPU and on the CPU from the same start and return the largest distance between them. GPU PBD: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). GPU Mass Spring Verlet runs without the ellipsoid, whose slide is chaotic for it: a fraction of a millimetre after 30 steps, a centimetre or two after 120 as the cloth lands, as far apart as the CPU in float and in double. GPU Implicit Euler: under a micrometre after a step, 2 mm after 120. They restart the simulation. The C++ demos do the same with `OpenCloth_PBD_GLSL_GPGPU --check 300` `OpenCloth_MassSpring_Verlet_GLSL_GPGPU --check 120` and `OpenCloth_ImplicitEuler_GLSL_GPGPU --check 120`.
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
-- `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD, 4 PBD + self-collision, 5 GPU PBD, 6 GPU Mass Spring Verlet, 7 GPU Implicit Euler.
+- `?method=N` in the address starts with method N: 0 explicit Euler, 1 Verlet, 2 implicit Euler, 3 PBD, 4 PBD + self-collision, 5 GPU PBD, 6 GPU Mass Spring Verlet, 7 GPU Implicit Euler; `?shape=N` with still shape N (1 the table, 2 the torus).
 - After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library

@@ -149,10 +149,38 @@ const level = (quads, size, y, turn = 0) => {
 	check(mean / (n - n0) > 0.0099, 'applyGathered(): apart by the thickness');
 }
 
+// ---------------------------------------------------------------- still shapes (#30), as test_mesh_collider.cpp
+{
+	const m = col.readObj('# a square and a triangle\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nvt 0 0\nf 1/1 2/1 3/1 4/1\nv 0 1 0\nf -1 1 2\n');
+	check(m && m.vertices.length === 5 && m.triangles.join() === '0,1,2,0,2,3,4,0,1', 'OBJ: a quad as two triangles, a/t/n and negative indices');
+	check(col.readObj('v 0 0 0\nf 1 2 3\n') === null, 'OBJ: an index out of range');
+	const table = new col.MeshCollider();
+	table.build(col.boxMesh([-1, 0.7, -1], [1, 0.75, 1]));
+	let c = table.collide(3, [0.2, 0.76, 0], [0.2, 0.755, 0], 0.01, 0.5);
+	check(c && c.i[0] === 3 && nearV(c.n, [0, 1, 0]) && nearV(c.target, [0.2, 0.76, 0]) && near(c.distance, -0.005), 'mesh: resting 5 mm above, pushed to 1 cm');
+	c = table.collide(0, [0.3, 0.9, 0.1], [0.3, 0.6, 0.1], 0.01, 0);
+	check(c && nearV(c.n, [0, 1, 0]) && c.target[1] > 0.75, 'mesh: through the top in one step, back on top');
+	c = table.collide(0, [0, 0.6, 0], [0, 0.9, 0], 0.01, 0);
+	check(c && nearV(c.n, [0, -1, 0]) && c.target[1] < 0.7, 'mesh: through it from below, back under it');
+	c = table.collide(0, [1.005, 0.72, 0], [1.005, 0.72, 0], 0.01, 0);
+	check(c && nearV(c.n, [1, 0, 0], 1e-5) && near(c.target[0], 1.01, 1e-5), 'mesh: beside the edge, out sideways');
+	check(!table.collide(0, [0, 2, 0], [0, 1.9, 0], 0.01, 0), 'mesh: far above, nothing');
+	const centre = [0, 0.3, 0], exact = new col.SdfCollider(), meshed = new col.SdfCollider();
+	exact.build((p) => col.torusSdf(p, centre, 0.5, 0.2), { lo: [-1, 0, -1], hi: [1, 0.6, 1] }, 0.02);
+	meshed.buildFromMesh(col.torusMesh(centre, 0.5, 0.2, 96, 48), 0.02, 0.1);
+	for (const p of [[0, 0.3, 0], [0.5, 0.3, 0], [0, 0.55, 0.5], [0.3, 0.4, -0.3], [-0.75, 0.3, 0], [0.1, 0.1, 0.6]]) {
+		const d = col.torusSdf(p, centre, 0.5, 0.2);
+		check(Math.abs(exact.distance(p) - d) < 0.003 && Math.abs(meshed.distance(p) - d) < 0.01, `SDF at ${p}: ${d.toFixed(3)}`);
+	}
+	c = exact.collide(2, [0.5, 0.505, 0], 0.01, 0.3);
+	check(c && c.i[0] === 2 && nearV(c.n, [0, 1, 0], 0.02) && Math.abs(c.target[1] - 0.51) < 0.002, 'SDF: 5 mm above the tube, pushed to 1 cm');
+	check(Math.abs(col.boxSdf([0, 0.5, 0], [0, 0, 0], [0.5, 0.25, 0.5]) - 0.25) < 1e-9 && Math.abs(col.boxSdf([0, 0, 0], [0, 0, 0], [0.5, 0.25, 0.5]) + 0.25) < 1e-9, 'box SDF');
+}
+
 // ---------------------------------------------------------------- the demo's scenes
 // (WebGLOpenClothSelfCollision.html): a second of each light one, finite and
 // free of crossings
-for (const number of [4, 5, 8]) {
+for (const number of [4, 5, 8, 10]) {
 	const d = new SelfCollisionDemo(number);
 	for (let k = 0; k < 60; k++) d.step();
 	const p = d.scene.cloth.particles;

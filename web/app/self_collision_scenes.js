@@ -19,6 +19,7 @@ import * as collision from './collision.js';
 export const SCENES = [
 	'a falling ribbon', 'a cloth on a spinning sphere', 'ten sheets', 'a cloth on another', 'a twisting ribbon',
 	'a ribbon twisted between two cylinders', 'a cylinder winds up a ribbon sling', 'the cloth on the ellipsoid (drag it)',
+	'a cloth on a table (triangle mesh)', 'a cloth on a torus (signed distance field)',
 ];
 
 // v turned by a about the vertical through the origin
@@ -54,11 +55,12 @@ function demoEllipsoid() {
 		inverse: [1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1] };
 }
 
-// scene 1 to 8, as in demos/self_collision/main.cpp
+// scene 1 to 10, as in demos/self_collision/main.cpp
 export function makeScene(number) {
 	const s = {
 		number, name: SCENES[number - 1], twoTone: false, back: [0.9, 0.5, 0.2], substeps: 2, kBend: 0.5, friction: 0, selfFriction: 0.3,
 		obstacle: 0, centre: [0, 0, 0], radius: 1, spin: 0, rollers: [], animate: null,
+		shape: null, meshCollider: null, sdf: null, shapeMargin: 0.01,		// a still shape (#30), and how far the cloth keeps off it
 		target: [0, 1, 0], distance: 7, yaw: 30, pitch: 20,
 	};
 	if (number === 1) {
@@ -204,6 +206,26 @@ export function makeScene(number) {
 		};
 		paint(s, 0, 0.92, 0.42, 0.4);
 		Object.assign(s, { twoTone: true, back: [0.7, 0.22, 0.22], friction: 0.9, selfFriction: 0.4, target: [0, 1.3, 0], distance: 2.8, pitch: 12 });
+	} else if (number === 9) {
+		// a cloth falls onto a table, a triangle mesh (its top and legs are boxes)
+		const top = 0.75, w = 0.6, d = 0.4, leg = 0.03;
+		let shape = collision.boxMesh([-w, top - 0.04, -d], [w, top, d]);
+		for (const x of [-w + 0.05, w - 0.05 - 2 * leg])
+			for (const z of [-d + 0.05, d - 0.05 - 2 * leg]) shape = collision.appendMesh(shape, collision.boxMesh([x, 0, z], [x + 2 * leg, top - 0.04, z + 2 * leg]));
+		s.shape = shape;
+		s.meshCollider = new collision.MeshCollider();
+		s.meshCollider.build(shape);
+		s.cloth = sheet(40, 2, [0, 1.1, 0], 0.35);
+		paint(s, 0, 0.35, 0.62, 0.5);
+		Object.assign(s, { shapeMargin: 0.025, friction: 0.5, target: [0, 0.55, 0], distance: 3.2, yaw: 35, pitch: 28 });
+	} else if (number === 10) {
+		// a cloth falls onto a torus, a signed distance field built from its mesh
+		s.shape = collision.torusMesh([0, 0.25, 0], 0.45, 0.2, 64, 32);
+		s.sdf = new collision.SdfCollider();
+		s.sdf.buildFromMesh(s.shape, 0.02, 0.1);
+		s.cloth = sheet(30, 1.2, [0, 0.8, 0], 0.2);
+		paint(s, 0, 0.62, 0.45, 0.85);
+		Object.assign(s, { shapeMargin: 0.015, friction: 0.4, target: [0, 0.3, 0], distance: 2.6, yaw: 30, pitch: 35 });
 	} else {
 		// the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
 		s.cloth = core.makeGrid({ quads: 20, size: 4, origin: [-2, 5, 0] });
@@ -249,9 +271,12 @@ export class SelfCollisionDemo {
 		this.resolveMs = 0;
 	}
 
-	// the obstacles' contacts of the particles at q (not the held ones)
-	obstacleContacts(q, invMass) {
+	// the obstacles' contacts of the particles at q (not the held ones); x0:
+	// where they started the step (the table's mesh catches a path through it)
+	obstacleContacts(q, invMass, x0) {
 		const s = this.scene, out = [];
+		if (s.meshCollider) s.meshCollider.findContacts(x0, q, q.x.length, s.shapeMargin, s.friction, out, invMass);
+		if (s.sdf) s.sdf.findContacts(q, q.x.length, s.shapeMargin, s.friction, out, invMass);
 		for (let i = 0; i < q.x.length; i++) {
 			if (invMass[i] <= 0) continue;
 			const x = [q.x[i], q.y[i], q.z[i]];
@@ -292,7 +317,7 @@ export class SelfCollisionDemo {
 			const touching = new Map();
 			for (let it = 0; it < this.iterations; it++) {
 				this.solver.project(p, this.mouse, -1e30);
-				for (const c of this.obstacleContacts(q, p.invMass)) {
+				for (const c of this.obstacleContacts(q, p.invMass, xs)) {
 					collision.applyContactPosition(c, q, p.invMass);
 					const key = 2 * c.i[0] + (c.ground ? 0 : 1), t = touching.get(key);
 					if (t) c.distance += t.distance;

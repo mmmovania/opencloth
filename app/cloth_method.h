@@ -10,6 +10,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
 
 #include <glm/glm.hpp>
@@ -31,6 +32,11 @@ public:
 		// the cloth keeps this fraction of the radius off the ellipsoid, so its
 		// triangles do not cut into it between the particles (0: the 0.1 demos)
 		float margin = 0.05f;
+		// a still shape under the cloth's free side (#30): 0 none, 1 a table (a
+		// triangle mesh collider), 2 a torus (a signed distance field built from
+		// its mesh). The cloth keeps 'margin' metres off it. The GPU methods
+		// collide with the ellipsoid only.
+		int shape = 0;
 	};
 	static Scene scene;				// changing it resets the method
 
@@ -71,17 +77,12 @@ protected:
 	// it returns true, and Render() draws only the ground and the ellipsoid
 	virtual bool RenderCloth(Renderer& /*renderer*/, const Camera& /*camera*/) { return false; }
 
-	// The ground and, if the scene has it, the ellipsoid as contacts
-	// (opencloth/contact.h): with the scene's contact ("slide" with its
-	// friction, or "stop") and margin.
-	const std::vector<opencloth::Contact>& SceneContacts(const opencloth::Points& x) {
-		contacts_.clear();
-		opencloth::Ellipsoid e = ellipsoid_;
-		e.radius = 1.0f + scene.margin;
-		opencloth::FindObstacleContacts(ground_, scene.ellipsoid ? &e : nullptr, scene.friction, scene.contact == 1, x,
-		                                cloth_.particles.size(), contacts_);
-		return contacts_;
-	}
+	// The ground and, if the scene has them, the ellipsoid and the still shape
+	// as contacts (opencloth/contact.h): with the scene's contact ("slide" with
+	// its friction, or "stop") and margin. 'start': where the particles were at
+	// the start of the step (PBD), so that the table's mesh also catches a
+	// particle that crossed it; without it, only where they are counts.
+	const std::vector<opencloth::Contact>& SceneContacts(const opencloth::Points& x, const opencloth::Points* start = nullptr);
 	// after a step of the velocity methods: pushed out, then the velocity
 	// slides or stops
 	void CollideScene() {
@@ -108,6 +109,8 @@ protected:
 
 private:
 	glm::mat4 ellipsoid_matrix_ = glm::mat4(1.0f);
+	std::vector<float> shape_xyz_, shape_normals_;		// the still shape, drawn
+	std::vector<std::uint32_t> shape_indices_;
 	int drag_ = -1;						// particle being dragged
 	opencloth::Real drag_depth_ = 0;				// its distance from the camera along the ray
 	opencloth::Vec3 drag_target_;

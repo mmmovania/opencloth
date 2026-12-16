@@ -13,6 +13,10 @@
 //   SelfCollision Resolve(): pushes the pairs apart and puts back what still
 //                 crosses; Gather() / applyGathered() / applyGatheredFriction()
 //                 for keeping pairs apart inside a solver's iterations
+//   still shapes  (opencloth/mesh_collider.h, #30) triangle meshes (OBJ,
+//                 boxes, tori), MeshCollider (a BVH over them: contacts, and
+//                 paths through a triangle) and SdfCollider (signed distances
+//                 on a grid, from a function or a closed mesh)
 // Positions are "vec arrays" { x, y, z } (core.js); the arithmetic is in
 // JavaScript's doubles, as the C++ CCD is. Same results as the C++ code up to
 // the rounding of the Float32Array positions.
@@ -870,5 +874,237 @@ export class SelfCollision {
 					X.x[i] += s * sx; X.y[i] += s * sy; X.z[i] += s * sz;
 				}
 			}
+	}
+}
+
+// ---------------------------------------------------------------- still shapes (#30)
+// opencloth/mesh_collider.h: triangle meshes { vertices: [[x, y, z], ...],
+// triangles: [a, b, c, ...] } and the two colliders made from them.
+
+// Wavefront OBJ text: 'v' and 'f' lines ('a/t/n' forms, negative indices,
+// polygons as fans); null if there are no triangles or an index is out of range
+export function readObj(text) {
+	const vertices = [], triangles = [];
+	for (const line of text.split(/\r?\n/)) {
+		const parts = line.trim().split(/\s+/);
+		if (parts[0] === 'v') vertices.push([Number(parts[1]), Number(parts[2]), Number(parts[3])]);
+		else if (parts[0] === 'f') {
+			const face = parts.slice(1).map((item) => { const k = parseInt(item, 10); return k < 0 ? vertices.length + k : k - 1; });
+			if (face.some((k) => !(k >= 0 && k < vertices.length))) return null;
+			for (let k = 1; k + 1 < face.length; k++) triangles.push(face[0], face[k], face[k + 1]);
+		}
+	}
+	return triangles.length ? { vertices, triangles } : null;
+}
+// a box from corner lo to corner hi, 12 triangles counter-clockwise from outside
+export function boxMesh(lo, hi) {
+	const vertices = [];
+	for (let k = 0; k < 8; k++) vertices.push([k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]]);
+	const triangles = [];
+	for (const f of [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]]) triangles.push(f[0], f[1], f[2], f[0], f[2], f[3]);
+	return { vertices, triangles };
+}
+// a torus round the vertical through 'centre'
+export function torusMesh(centre, R, r, around = 48, tube = 24) {
+	const vertices = [], triangles = [];
+	for (let i = 0; i < around; i++)
+		for (let j = 0; j < tube; j++) {
+			const a = (2 * Math.PI * i) / around, b = (2 * Math.PI * j) / tube, rho = R + r * Math.cos(b);
+			vertices.push([centre[0] + rho * Math.cos(a), centre[1] + r * Math.sin(b), centre[2] + rho * Math.sin(a)]);
+		}
+	const at = (i, j) => (i % around) * tube + (j % tube);
+	for (let i = 0; i < around; i++)
+		for (let j = 0; j < tube; j++) triangles.push(at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i + 1, j));
+	return { vertices, triangles };
+}
+export function appendMesh(a, b) {
+	const off = a.vertices.length;
+	return { vertices: [...a.vertices, ...b.vertices], triangles: [...a.triangles, ...b.triangles.map((v) => v + off)] };
+}
+// the point of triangle (a, b, c) closest to p
+export function closestPointOnTriangle(p, a, b, c) {
+	const w = closestOnTriangle(p, a, b, c);
+	return [w[0] * a[0] + w[1] * b[0] + w[2] * c[0], w[0] * a[1] + w[1] * b[1] + w[2] * c[1], w[0] * a[2] + w[1] * b[2] + w[2] * c[2]];
+}
+// t in [0, 1] where the segment p-q crosses triangle (a, b, c), or -1 (Moller and Trumbore)
+export function segmentTriangle(p, q, a, b, c) {
+	const d = sub(q, p), e1 = sub(b, a), e2 = sub(c, a), h = cross(d, e2), det = dot(e1, h);
+	if (Math.abs(det) < 1e-20) return -1;
+	const f = 1 / det, s = sub(p, a), u = f * dot(s, h);
+	if (u < 0 || u > 1) return -1;
+	const qv = cross(s, e1), v = f * dot(d, qv);
+	if (v < 0 || u + v > 1) return -1;
+	const t = f * dot(e2, qv);
+	return t >= 0 && t <= 1 ? t : -1;
+}
+const boxDistance = (B, o, p) => {
+	const dx = p[0] < B[o] ? B[o] - p[0] : p[0] > B[o + 3] ? p[0] - B[o + 3] : 0;
+	const dy = p[1] < B[o + 1] ? B[o + 1] - p[1] : p[1] > B[o + 4] ? p[1] - B[o + 4] : 0;
+	const dz = p[2] < B[o + 2] ? B[o + 2] - p[2] : p[2] > B[o + 5] ? p[2] - B[o + 5] : 0;
+	return Math.sqrt(dx * dx + dy * dy + dz * dz);
+};
+// the nearest primitive to p (Bvh.nearest): distance(primitive) its distance;
+// returns { primitive, distance } (primitive -1 if none nearer than 'best')
+Bvh.prototype.nearest = function (p, distance, best = Infinity) {
+	let found = -1;
+	if (!this.count) return { primitive: -1, distance: best };
+	const stack = [0];
+	while (stack.length) {
+		const k = stack.pop();
+		if (boxDistance(this.box, 6 * k, p) >= best) continue;
+		if (this.primitive[k] >= 0) {
+			const d = distance(this.primitive[k]);
+			if (d < best) { best = d; found = this.primitive[k]; }
+			continue;
+		}
+		const l = this.left[k], r = this.right[k];
+		if (boxDistance(this.box, 6 * l, p) < boxDistance(this.box, 6 * r, p)) stack.push(r, l); else stack.push(l, r);
+	}
+	return { primitive: found, distance: best };
+};
+
+function obstacleContact(i, n, q, thickness, distance, friction) {
+	const c = makeContact();
+	c.count = 1; c.i[0] = i; c.w[0] = 1;
+	c.n = n;
+	c.target = [q[0] + thickness * n[0], q[1] + thickness * n[1], q[2] + thickness * n[2]];
+	c.distance = distance;
+	c.friction = friction;
+	return c;
+}
+
+// A BVH over a mesh's triangles. collide(i, x0, x1, ...): the particle moving
+// from x0 to x1 gets a contact if it ends closer than the thickness or its
+// path crossed a triangle (the normal to the side it came from); open meshes too.
+export class MeshCollider {
+	build(mesh) {
+		this.mesh = mesh;
+		const V = mesh.vertices, T = mesh.triangles, nt = T.length / 3;
+		const boxes = new Float64Array(6 * nt);
+		this.normals = [];
+		for (let t = 0; t < nt; t++) {
+			const a = V[T[3 * t]], b = V[T[3 * t + 1]], c = V[T[3 * t + 2]];
+			emptyBox(boxes, 6 * t);
+			for (const v of [a, b, c]) addPoint(boxes, 6 * t, v[0], v[1], v[2]);
+			const n = cross(sub(b, a), sub(c, a)), l = length(n);
+			this.normals.push(l > 0 ? scale(n, 1 / l) : [0, 1, 0]);
+		}
+		this.tree = new Bvh();
+		this.tree.build(boxes, nt);
+		this.query = new Float64Array(6);
+	}
+	corners(t) { const V = this.mesh.vertices, T = this.mesh.triangles; return [V[T[3 * t]], V[T[3 * t + 1]], V[T[3 * t + 2]]]; }
+	collide(i, x0, x1, thickness, friction) {
+		const Q = this.query;
+		emptyBox(Q, 0);
+		addPoint(Q, 0, ...x0);
+		addPoint(Q, 0, ...x1);
+		for (let k = 0; k < 3; k++) { Q[k] -= thickness; Q[k + 3] += thickness; }
+		let first = 2, crossed = -1, nearest = thickness, nearT = -1, nearQ = null;
+		this.tree.query(Q, 0, (t) => {
+			const [a, b, c] = this.corners(t);
+			const s = segmentTriangle(x0, x1, a, b, c);
+			if (s >= 0 && s < first) { first = s; crossed = t; }
+			const q = closestPointOnTriangle(x1, a, b, c), d = length(sub(x1, q));
+			if (d < nearest) { nearest = d; nearT = t; nearQ = q; }
+		});
+		if (crossed < 0 && nearT < 0) return null;
+		if (crossed >= 0) {		// through the surface: back to the side it came from
+			const [a, b, c] = this.corners(crossed);
+			let n = this.normals[crossed];
+			if (dot(n, sub(x0, a)) < 0) n = scale(n, -1);
+			const q = closestPointOnTriangle(x1, a, b, c);
+			return obstacleContact(i, n, q, thickness, -length(sub(x1, q)) - thickness, friction);
+		}
+		const d = sub(x1, nearQ);
+		let n;
+		if (nearest > 1e-6 * thickness) n = scale(d, 1 / nearest);
+		else { n = this.normals[nearT]; if (dot(n, sub(x0, nearQ)) < 0) n = scale(n, -1); }
+		return obstacleContact(i, n, nearQ, thickness, nearest - thickness, friction);
+	}
+	// every particle's contact (X0, X1: vec arrays; skip: inverse masses, held particles skipped)
+	findContacts(X0, X1, n, thickness, friction, out, invMass = null) {
+		for (let i = 0; i < n; i++) {
+			if (invMass && invMass[i] <= 0) continue;
+			const c = this.collide(i, at(X0, i), at(X1, i), thickness, friction);
+			if (c) out.push(c);
+		}
+		return out;
+	}
+}
+
+// distance functions, negative inside
+export const boxSdf = (p, centre, half) => {
+	const d = [0, 1, 2].map((k) => Math.abs(p[k] - centre[k]) - half[k]);
+	return Math.hypot(Math.max(d[0], 0), Math.max(d[1], 0), Math.max(d[2], 0)) + Math.min(Math.max(d[0], d[1], d[2]), 0);
+};
+export const torusSdf = (p, centre, R, r) => {
+	const x = p[0] - centre[0], y = p[1] - centre[1], z = p[2] - centre[2], ring = Math.sqrt(x * x + z * z) - R;
+	return Math.sqrt(ring * ring + y * y) - r;
+};
+export const sphereSdf = (p, centre, radius) => length(sub(p, centre)) - radius;
+
+// signed distances on a grid, trilinear in between: from a distance function
+// over bounds { lo, hi }, or from a closed mesh (nearest triangle, sign from a
+// ray's crossings)
+export class SdfCollider {
+	build(distance, bounds, cell) {
+		this.cell = cell;
+		this.origin = bounds.lo.slice();
+		const size = sub(bounds.hi, bounds.lo);
+		this.nx = Math.max(2, Math.ceil(size[0] / cell) + 1);
+		this.ny = Math.max(2, Math.ceil(size[1] / cell) + 1);
+		this.nz = Math.max(2, Math.ceil(size[2] / cell) + 1);
+		this.values = new Float64Array(this.nx * this.ny * this.nz);
+		let k = 0;
+		for (let z = 0; z < this.nz; z++)
+			for (let y = 0; y < this.ny; y++)
+				for (let x = 0; x < this.nx; x++) this.values[k++] = distance([this.origin[0] + cell * x, this.origin[1] + cell * y, this.origin[2] + cell * z]);
+	}
+	buildFromMesh(mesh, cell, margin) {
+		const collider = new MeshCollider();
+		collider.build(mesh);
+		const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+		for (const v of mesh.vertices) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[k] - margin); hi[k] = Math.max(hi[k], v[k] + margin); }
+		const dir = (() => { const d = [1, 0.00131, 0.00277], l = length(d); return scale(d, 1 / l); })();		// off the axes
+		const reach = 2 * length(sub(hi, lo)), ray = new Float64Array(6);
+		this.build((p) => {
+			const best = collider.tree.nearest(p, (t) => { const [a, b, c] = collider.corners(t); return length(sub(p, closestPointOnTriangle(p, a, b, c))); }).distance;
+			const end = add(p, scale(dir, reach));
+			emptyBox(ray, 0); addPoint(ray, 0, ...p); addPoint(ray, 0, ...end);
+			let crossings = 0;
+			collider.tree.query(ray, 0, (t) => { const [a, b, c] = collider.corners(t); if (segmentTriangle(p, end, a, b, c) >= 0) crossings++; });
+			return crossings % 2 ? -best : best;
+		}, { lo, hi }, cell);
+	}
+	value(i, j, k) { return this.values[(k * this.ny + j) * this.nx + i]; }
+	distance(p) {
+		const g = [0, 1, 2].map((k) => (p[k] - this.origin[k]) / this.cell), h = [this.nx - 1, this.ny - 1, this.nz - 1];
+		const c = g.map((v, k) => Math.min(Math.max(v, 0), h[k]));
+		const away = this.cell * length(sub(g, c));
+		const i = Math.min(Math.floor(c[0]), this.nx - 2), j = Math.min(Math.floor(c[1]), this.ny - 2), k = Math.min(Math.floor(c[2]), this.nz - 2);
+		const fx = c[0] - i, fy = c[1] - j, fz = c[2] - k, L = (a, b, t) => a + (b - a) * t;
+		const c00 = L(this.value(i, j, k), this.value(i + 1, j, k), fx), c10 = L(this.value(i, j + 1, k), this.value(i + 1, j + 1, k), fx);
+		const c01 = L(this.value(i, j, k + 1), this.value(i + 1, j, k + 1), fx), c11 = L(this.value(i, j + 1, k + 1), this.value(i + 1, j + 1, k + 1), fx);
+		return L(L(c00, c10, fy), L(c01, c11, fy), fz) + away;
+	}
+	normal(p) {
+		const h = 0.5 * this.cell, d = (dx, dy, dz) => this.distance([p[0] + dx, p[1] + dy, p[2] + dz]);
+		const g = [d(h, 0, 0) - d(-h, 0, 0), d(0, h, 0) - d(0, -h, 0), d(0, 0, h) - d(0, 0, -h)], l = length(g);
+		return l > 1e-12 ? scale(g, 1 / l) : [0, 1, 0];
+	}
+	collide(i, x, thickness, friction) {
+		const phi = this.distance(x);
+		if (!(phi < thickness)) return null;
+		const n = this.normal(x);
+		return obstacleContact(i, n, sub(x, scale(n, phi)), thickness, phi - thickness, friction);
+	}
+	findContacts(X, n, thickness, friction, out, invMass = null) {
+		for (let i = 0; i < n; i++) {
+			if (invMass && invMass[i] <= 0) continue;
+			const c = this.collide(i, at(X, i), thickness, friction);
+			if (c) out.push(c);
+		}
+		return out;
 	}
 }

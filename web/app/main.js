@@ -13,12 +13,13 @@
 // Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
 // the wheel zooms. Keys: Space pauses, S steps when paused, R resets.
-// URL: ?method=N starts with method N (0 = the first).
+// URL: ?method=N starts with method N (0 = the first); ?shape=N with still
+// shape N (0 none, 1 the table, 2 the torus).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
-import { ClothMethod, makeMethods } from './methods.js';
+import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
 import { GpuPbd, GpuMassSpring, GpuImplicit } from './gpu_method.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -72,6 +73,19 @@ class View {
 			new THREE.MeshStandardMaterial({ color: 0x8c8c99, roughness: 0.8 }));
 		this.ellipsoid.matrixAutoUpdate = false;
 		scene.add(this.ellipsoid);
+		// the still shapes (#30): the table flat, the torus smooth
+		const shapes = sceneShapes(), material = new THREE.MeshStandardMaterial({ color: 0x9e9a94, roughness: 0.8, side: THREE.DoubleSide });
+		this.shapes = [shapes.tableMesh, shapes.torusMesh].map((m, k) => {
+			const g = new THREE.BufferGeometry();
+			g.setAttribute('position', new THREE.Float32BufferAttribute(m.vertices.flat(), 3));
+			g.setIndex(m.triangles);
+			const geometry = k === 0 ? g.toNonIndexed() : g;
+			geometry.computeVertexNormals();
+			const mesh = new THREE.Mesh(geometry, material);
+			mesh.visible = false;
+			scene.add(mesh);
+			return mesh;
+		});
 		this.n = -1;
 	}
 
@@ -135,6 +149,7 @@ class View {
 
 		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
 		this.ellipsoid.matrix.fromArray(ellipsoidTransform);
+		this.shapes.forEach((m, k) => { m.visible = ClothMethod.scene.shape === sceneShapes().names[k + 1]; });
 
 		const dragging = drag !== -1;
 		this.dragLine.visible = this.dragPoint.visible = dragging;
@@ -164,6 +179,7 @@ class View {
 		method.points.visible = this.display.particles;
 		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
 		this.ellipsoid.matrix.fromArray(method.ellipsoid.transform);
+		this.shapes.forEach((m) => { m.visible = false; });		// the GPU methods: the ellipsoid only
 		// the mouse spring, outside the hidden group
 		if (!this.gpuDrag) {
 			this.gpuDrag = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
@@ -326,12 +342,13 @@ const sc = ClothMethod.scene;
 sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
 sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
 sceneFolder.add(sc, 'ellipsoid').onChange(reset);
+sceneFolder.add(sc, 'shape', sceneShapes().names).name('still shape').onChange(reset);
 sceneFolder.add(sc, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
 sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction');
 sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin');
 const note = document.createElement('div');
 note.className = 'note';
-note.textContent = 'Quads, fabric and the ellipsoid restart the simulation. The margin keeps the cloth a fraction of the radius off the ellipsoid; "stop" with margin 0 is the 0.1 demos\' contact.';
+note.textContent = 'Quads, fabric, the ellipsoid and the shape restart the simulation. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
 sceneFolder.$children.appendChild(note);
 
 const displayFolder = gui.addFolder('Display').close();
@@ -775,6 +792,8 @@ window.addEventListener('resize', () => {
 // ---------------------------------------------------------------- start
 const requested = Number(new URLSearchParams(window.location.search).get('method'));
 if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.length) app.current = requested;
+const shape = Number(new URLSearchParams(window.location.search).get('shape'));
+if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();
 buildSolverUI();
 
