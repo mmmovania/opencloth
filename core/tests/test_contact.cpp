@@ -118,6 +118,26 @@ static void TestPositionFriction() {
 
 // vertex - triangle: weights, normal, separation; the response separates
 // the pair to the thickness and keeps the momentum
+// a capsule along x from -1 to 1, radius 0.5: inside its side, inside a
+// round end, on its segment, and outside
+static void TestCapsule() {
+	const Capsule cap{ Vec3(-1, 0, 0), Vec3(1, 0, 0), Real(0.5) };
+	Contact c;
+	CHECK(CapsuleContact(cap, 3, Vec3(Real(0.2), Real(0.3), 0), Real(0.4), c));
+	CHECK(c.count == 1 && c.i[0] == 3 && near(c.friction, Real(0.4), Real(1e-5)));
+	CHECK(near(c.n, Vec3(0, 1, 0), Real(1e-5)));
+	CHECK(near(c.target, Vec3(Real(0.2), Real(0.5), 0), Real(1e-5)));
+	CHECK(near(c.distance, -Real(0.2), Real(1e-5)));
+	CHECK(CapsuleContact(cap, 0, Vec3(Real(1.3), 0, 0), 0, c));		// the round end
+	CHECK(near(c.n, Vec3(1, 0, 0), Real(1e-5)));
+	CHECK(near(c.target, Vec3(Real(1.5), 0, 0), Real(1e-5)));
+	CHECK(CapsuleContact(cap, 0, Vec3(Real(0.1), 0, 0), 0, c));		// on the segment
+	CHECK(near(Length(c.n), Real(1), Real(1e-5)) && near(Dot(c.n, Vec3(1, 0, 0)), Real(0), Real(1e-5)));
+	CHECK(near(Length(c.target - Vec3(Real(0.1), 0, 0)), Real(0.5), Real(1e-5)));
+	CHECK(!CapsuleContact(cap, 0, Vec3(0, Real(0.6), 0), 0, c));
+	CHECK(!CapsuleContact(cap, 0, Vec3(Real(1.6), 0, 0), 0, c));
+}
+
 static void TestVertexTriangle() {
 	Particles p;
 	const int a = p.Add(Vec3(0, 0, 0)), b = p.Add(Vec3(1, 0, 0)), c = p.Add(Vec3(0, 0, 1), Real(0.5));
@@ -210,6 +230,7 @@ static void TestClosest() {
 int main() {
 	TestObstacles();
 	TestPositionFriction();
+	TestCapsule();
 	TestVertexTriangle();
 	TestEdgeEdge();
 	TestClosest();

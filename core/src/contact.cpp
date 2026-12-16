@@ -36,6 +36,35 @@ bool EllipsoidContact(const Ellipsoid& e, int i, const Vec3& x, Real friction, b
 	return true;
 }
 
+bool CapsuleContact(const Capsule& capsule, int i, const Vec3& x, Real friction, Contact& c) {
+	const Vec3 ab = capsule.b - capsule.a;
+	const Real length2 = Dot(ab, ab);
+	Real t = length2 > 0 ? Dot(x - capsule.a, ab) / length2 : 0;
+	t = t < 0 ? 0 : (t > 1 ? 1 : t);
+	const Vec3 closest = capsule.a + t * ab;
+	const Vec3 d = x - closest;
+	const Real length = Length(d);
+	if (!(length < capsule.radius))
+		return false;
+	Vec3 n;
+	if (length > Real(1e-5) * capsule.radius) {
+		n = (Real(1) / length) * d;
+	} else {		// on the segment: any direction across it
+		n = Cross(ab, std::fabs(ab.x) < std::fabs(ab.y) ? Vec3(1, 0, 0) : Vec3(0, 1, 0));
+		const Real l = Length(n);
+		n = l > 0 ? (Real(1) / l) * n : Vec3(0, 1, 0);
+	}
+	c = Contact();
+	c.count = 1;
+	c.i[0] = i;
+	c.w[0] = 1;
+	c.n = n;
+	c.target = closest + capsule.radius * n;
+	c.distance = length - capsule.radius;
+	c.friction = friction;
+	return true;
+}
+
 void FindObstacleContacts(const Ground& ground, const Ellipsoid* ellipsoid, Real friction, bool stop,
                           const Points& x, std::size_t n, std::vector<Contact>& out) {
 	Contact c;

@@ -62,6 +62,17 @@ struct Points {
 bool GroundContact(const Ground& g, int i, const Vec3& x, Contact& c);
 bool EllipsoidContact(const Ellipsoid& e, int i, const Vec3& x, Real friction, bool stop, Contact& c);
 
+// A capsule: the points within 'radius' of the segment a-b (a cylinder with
+// round ends). CapsuleContact: true if x is inside; the normal points from the
+// segment's closest point to x (any direction across the segment if x is on
+// it), and the target is on the surface along it. The caller sets 'velocity'
+// for a moving capsule.
+struct Capsule {
+	Vec3 a, b;
+	Real radius = 1;
+};
+bool CapsuleContact(const Capsule& capsule, int i, const Vec3& x, Real friction, Contact& c);
+
 // Every particle against the ground and, if not null, the ellipsoid: appends a
 // contact for each particle inside. A particle under the ground and in the
 // ellipsoid gets two, the ellipsoid's from the position the ground gave it, as

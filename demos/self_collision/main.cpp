@@ -1,18 +1,21 @@
 // Last modified: 16 December 2026
 // demos/self_collision: position based dynamics with self-collision (#49), on
-// opencloth_core: the cloth never passes through itself. Six scenes (keys 1
-// to 6; --scene N on the command line):
+// opencloth_core: the cloth never passes through itself. Eight scenes (keys 1
+// to 8; --scene N on the command line):
 //   1  a falling ribbon: 0.2 x 8 m, let go in a loose helix; it lands on its
 //      end and coils into a pile (as the 0.1 demo OpenCloth_PBD_SelfCollision_CCD)
 //   2  a cloth falls onto a sphere just over the ground; the sphere spins and,
 //      by friction, winds the cloth's middle round into spiral folds
 //   3  ten sheets, each turned a little from the last, fall onto a sphere and
 //      the ground and stack up
-//   4  a sheet held at its corners, and a larger one falling onto it and
-//      draping over its edges
-//   5  a twisting ribbon: its top held, its bottom turned round and round
-//      (and raised), until it twists up into a tight rope
-//   6  the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
+//   4  a sheet held at its corners, and a smaller one falling onto it
+//   5  a twisting ribbon: both ends held in place, the top still and the
+//      bottom turned round and round, until it twists up
+//   6  a ribbon held by two cylinders, at its top and bottom, turning the
+//      opposite ways: it winds into a braid between them
+//   7  a cylinder drops into a ribbon hanging as a U, then turns about the
+//      vertical and winds the two strands round each other (a swing wound up)
+//   8  the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
 // B shows the BVH over the triangles and V picks its level (the boxes of one
 // level of the tree, from the root to the leaves); R restarts the scene. The
 // window's title shows the time a step takes and how many pairs are kept apart.
@@ -20,7 +23,8 @@
 // Each substep:
 // 1. PBD predicts the positions, and SelfCollision::Gather() finds the pairs
 //    of cloth (vertex-triangle, edge-edge) closer than twice the thickness.
-// 2. Ten iterations of the constraints, the ground and the obstacle, and the
+// 2. Ten iterations of the constraints, the ground and the obstacles (a
+//    sphere or ellipsoid, capsules), and the
 //    gathered pairs kept apart (ApplyGathered()), all together, so that layers
 //    of cloth stack up instead of sinking into each other.
 // 3. Friction: Coulomb's, with the ground, the obstacle (a spinning sphere's
@@ -45,6 +49,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <vector>
 
 using namespace opencloth;
@@ -67,12 +73,16 @@ struct Scene {
 	int obstacle = 0;					// 0 none, 1 the demos' ellipsoid, 2 a sphere
 	Vec3 centre;
 	Real radius = 1, spin = 0;			// spin: rad/s about the vertical
-	// kinematic particles (the twisting ribbon's lower end): turned about the
-	// vertical through 'axis' at 'twist' rad/s, raised at 'rise' m/s for 'rise_time' s
-	std::vector<int> kinematic;
-	std::vector<Vec3> offsets;
-	Vec3 axis;
-	Real twist = 0, rise = 0, rise_time = 0;
+	// capsules (rollers): moving at 'velocity' and spinning at 'spin' rad/s about the vertical through 'pivot'
+	struct Roller {
+		Capsule shape;
+		Vec3 velocity, pivot;
+		Real spin = 0;
+	};
+	std::vector<Roller> rollers;
+	// what moves by itself, every substep at 'time': held particles (their
+	// predicted positions, q) and the rollers
+	std::function<void(Scene&, Vec3Array& q, Real time)> animate;
 	// the sphere, drawn: its points at radius 1 and colours (stripes, to see it spin)
 	Cloth ball;
 	std::vector<Vec3> ball_unit;
@@ -81,6 +91,15 @@ struct Scene {
 	Vec3 target = Vec3(0, 1, 0);
 	float distance = 7, yaw = 30, pitch = 20;
 };
+
+Vec3 At(const ParticleData& p, int i) { return Vec3(p.x[std::size_t(i)], p.y[std::size_t(i)], p.z[std::size_t(i)]); }
+void Put(Vec3Array& q, int i, const Vec3& v) { q.set(std::size_t(i), v.x, v.y, v.z); }
+
+// v turned by a about the vertical through the origin
+Vec3 TurnAboutY(const Vec3& v, Real a) {
+	const Real c = std::cos(a), n = std::sin(a);
+	return Vec3(c * v.x + n * v.z, v.y, -n * v.x + c * v.z);
+}
 
 void Paint(Scene& s, std::size_t from, float r, float g, float b) {
 	s.colors.resize(3 * s.cloth.num_particles());
@@ -166,8 +185,8 @@ Scene MakeScene(int number) {
 		s.substeps = 1;
 		s.target = Vec3(0, Real(0.3), 0); s.distance = 3.9f; s.pitch = 25;
 	} else if (number == 4) {
-		// a sheet held at its corners; a larger one, turned by 45 degrees, falls
-		// onto it and drapes over its edges
+		// a sheet held at its corners; a smaller one, turned by 45 degrees,
+		// falls onto it
 		s.name = "a cloth on another";
 		const int held = 16;
 		s.cloth = Sheet(held, Real(1.2), Vec3(0, 1, 0));
@@ -180,33 +199,160 @@ Scene MakeScene(int number) {
 		s.k_bend = Real(0.2);
 		s.target = Vec3(0, Real(0.75), 0); s.distance = 3.2f; s.pitch = 25;
 	} else if (number == 5) {
-		// a ribbon held at both ends; the lower end turns round and round, and
-		// rises to give it slack, and the ribbon twists up into a tight rope,
-		// its turns pressed against each other
+		// a ribbon held at both ends, in place: the top still, the bottom turned
+		// round and round about the vertical, until the ribbon twists up
 		s.name = "a twisting ribbon";
-		const int across = 6, along = 60;
-		s.cloth = Ribbon(across, along, Real(0.24), Real(2.4), Vec3(0, Real(2.6), 0));
+		const int across = 6, along = 79;
+		s.cloth = Ribbon(across, along, Real(0.18), Real(2.37), Vec3(0, Real(2.55), 0));
 		const int row = across + 1;
+		std::vector<int> turned;
+		std::vector<Vec3> start;
 		for (int i = 0; i < row; i++) {
 			s.cloth.Pin(std::uint32_t(i));		// the top row, held
 			const int b = along * row + i;		// the bottom row, turned
 			s.cloth.Pin(std::uint32_t(b));
-			s.kinematic.push_back(b);
+			turned.push_back(b);
+			start.push_back(At(s.cloth.particles, b));
 		}
-		s.axis = Vec3(0, Real(0.2), 0);
-		for (int b : s.kinematic) {
-			const ParticleData& p = s.cloth.particles;
-			s.offsets.push_back(Vec3(p.x[std::size_t(b)], p.y[std::size_t(b)], p.z[std::size_t(b)]) - s.axis);
-		}
-		s.twist = Real(2.2);
-		s.rise = Real(0.2);
-		s.rise_time = 9;
-		s.k_bend = Real(0.2);
+		const Real omega = Real(2.2);
+		s.animate = [turned, start, omega](Scene&, Vec3Array& q, Real time) {
+			for (std::size_t k = 0; k < turned.size(); k++)
+				Put(q, turned[k], TurnAboutY(start[k], omega * time));
+		};
 		Paint(s, 0, 0.86f, 0.32f, 0.3f);
 		s.two_tone = true;
 		s.back[0] = 0.93f; s.back[1] = 0.85f; s.back[2] = 0.7f;
-		s.substeps = 2;
-		s.target = Vec3(0, Real(1.6), 0); s.distance = 3; s.pitch = 10;
+		s.self_friction = Real(0.35);
+		s.target = Vec3(0, Real(1.35), 0); s.distance = 3.4f; s.pitch = 10;
+	} else if (number == 6) {
+		// a ribbon gripped at its top and bottom by two cylinders (capsules), its
+		// ends held on them; the cylinders turn the opposite ways about the
+		// vertical and wind the ribbon into a tight braid between them
+		s.name = "a ribbon twisted between two cylinders";
+		const int across = 13, along = 89;
+		const Real top = Real(1.95), bottom = Real(0.35), width = Real(0.39);
+		s.cloth = Ribbon(across, along, width, top - bottom, Vec3(0, top, 0));
+		const int row = across + 1;
+		std::vector<int> held;
+		std::vector<Vec3> start;
+		std::vector<Real> sense;
+		for (int i = 0; i < row; i++)
+			for (int j : { 0, along }) {
+				const int k = j * row + i;
+				s.cloth.Pin(std::uint32_t(k));
+				held.push_back(k);
+				start.push_back(At(s.cloth.particles, k));
+				sense.push_back(j == 0 ? 1 : -1);		// the top one way, the bottom the other
+			}
+		const Real radius = Real(0.09), half = width / 2 + Real(0.04), omega = 2;
+		for (Real y : { top, bottom }) {
+			Scene::Roller r;
+			r.shape = Capsule{ Vec3(-half, y, 0), Vec3(half, y, 0), radius };
+			r.pivot = Vec3(0, y, 0);
+			s.rollers.push_back(r);
+		}
+		s.animate = [held, start, sense, omega, half](Scene& sc, Vec3Array& q, Real time) {
+			for (std::size_t k = 0; k < held.size(); k++)
+				Put(q, held[k], TurnAboutY(start[k], sense[k] * omega * time));
+			for (std::size_t k = 0; k < 2; k++) {
+				Scene::Roller& r = sc.rollers[k];
+				const Real a = (k == 0 ? 1 : -1) * omega * time;
+				r.shape.a = TurnAboutY(Vec3(-half, r.pivot.y, 0), a);
+				r.shape.b = TurnAboutY(Vec3(half, r.pivot.y, 0), a);
+				r.spin = (k == 0 ? 1 : -1) * omega;
+			}
+		};
+		Paint(s, 0, 0.9f, 0.4f, 0.38f);
+		s.two_tone = true;
+		s.back[0] = 0.75f; s.back[1] = 0.25f; s.back[2] = 0.25f;
+		s.friction = Real(0.6);
+		s.self_friction = Real(0.4);
+		s.substeps = 1;
+		s.target = Vec3(0, Real(1.15), 0); s.distance = 3; s.pitch = 12;
+	} else if (number == 7) {
+		// a ribbon hangs as a deep U from two anchors; a cylinder drops into the
+		// sling, settles, then turns about the vertical, the band of ribbon under
+		// it held, and winds the two strands round each other like a swing
+		// wound up; the anchors move in a little to give slack
+		s.name = "a cylinder winds up a ribbon sling";
+		const int across = 11, along = 79;
+		const Real spacing = Real(0.024), span = 1, top = Real(1.9), dip = Real(0.76);
+		GridDesc g;
+		g.nx = across; g.ny = along;
+		s.cloth = MakeGrid(g);
+		ParticleData& p = s.cloth.particles;
+		const int row = across + 1;
+		for (int j = 0; j <= along; j++)
+			for (int i = 0; i < row; i++) {
+				const Real u = Real(j) / along;
+				p.set_position(std::size_t(j * row + i), -span / 2 + span * u, top - dip * std::sin(kPi * u), (Real(i) - Real(across) / 2) * spacing);
+			}
+		s.cloth.ComputeRestLengths();		// the U at rest
+		std::vector<int> ends;
+		for (int i = 0; i < row; i++)
+			for (int j : { 0, along }) {
+				s.cloth.Pin(std::uint32_t(j * row + i));
+				ends.push_back(j * row + i);
+			}
+		const Real radius = Real(0.09), half = Real(0.3), drop_from = Real(1.75), rest = Real(1.16);
+		Scene::Roller r;
+		r.shape = Capsule{ Vec3(0, drop_from, -half), Vec3(0, drop_from, half), radius };
+		s.rollers.push_back(r);
+		struct Wind {
+			int phase = 0;						// 0 falling, 1 settling, 2 winding
+			Real landed = 0, started = 0;
+			std::vector<int> band;				// the ribbon under the cylinder, held while it winds
+			std::vector<Vec3> band_start;
+		};
+		auto w = std::make_shared<Wind>();
+		const int middle = along / 2, grip = 3;
+		const Real omega = 2, rise = Real(0.02), most_rise = Real(0.25), draw_in = Real(0.04), least_span = Real(0.36);
+		s.animate = [=](Scene& sc, Vec3Array& q, Real time) {
+			Scene::Roller& c = sc.rollers[0];
+			ParticleData& pd = sc.cloth.particles;
+			if (w->phase == 0) {		// falling (scripted)
+				Real y = drop_from - Real(4.9) * time * time;
+				if (y <= rest) { y = rest; w->phase = 1; w->landed = time; }
+				c.shape.a = Vec3(0, y, -half); c.shape.b = Vec3(0, y, half);
+				c.velocity = Vec3(0, y > rest ? -Real(9.8) * time : 0, 0);
+			} else if (w->phase == 1) {		// settling in the sling
+				c.velocity = Vec3(0, 0, 0);
+				if (time - w->landed > Real(0.5)) {
+					w->phase = 2;
+					w->started = time;
+					for (int j = middle - grip; j <= middle + grip; j++)
+						for (int i = 0; i < row; i++) {
+							const int k = j * row + i;
+							pd.inv_mass[std::size_t(k)] = 0;
+							w->band.push_back(k);
+							w->band_start.push_back(At(pd, k));
+						}
+				}
+			} else {		// winding, about the vertical
+				const Real t = time - w->started, a = omega * t;
+				const Real up = rise * t < most_rise ? rise * t : most_rise;
+				for (std::size_t k = 0; k < w->band.size(); k++)
+					Put(q, w->band[k], TurnAboutY(w->band_start[k], a) + Vec3(0, up, 0));
+				const Real y = rest + up;
+				c.shape.a = TurnAboutY(Vec3(0, y, -half), a);
+				c.shape.b = TurnAboutY(Vec3(0, y, half), a);
+				c.pivot = Vec3(0, y, 0);
+				c.spin = omega;
+				c.velocity = Vec3(0, rise * t < most_rise ? rise : 0, 0);
+				// the anchors move in, to give the strands slack to wrap round each other
+				const Real x = span / 2 - draw_in * t > least_span / 2 ? span / 2 - draw_in * t : least_span / 2;
+				for (int k : ends) {
+					const Vec3 e = At(pd, k);
+					Put(q, k, Vec3(e.x < 0 ? -x : x, top, e.z));
+				}
+			}
+		};
+		Paint(s, 0, 0.92f, 0.42f, 0.4f);
+		s.two_tone = true;
+		s.back[0] = 0.7f; s.back[1] = 0.22f; s.back[2] = 0.22f;
+		s.friction = Real(0.9);
+		s.self_friction = Real(0.4);
+		s.target = Vec3(0, Real(1.3), 0); s.distance = Real(2.8); s.pitch = 12;
 	} else {
 		s.name = "the cloth on the ellipsoid (drag it)";
 		s.cloth = DemoCloth();
@@ -247,6 +393,50 @@ void PlaceBall(Scene& s, Real time) {
 	}
 }
 
+// a capsule to draw: rings round the x axis (its length 2 half), a round end
+// at each side; its points in its own frame, and stripes along it
+struct CapsuleMesh {
+	Cloth mesh;
+	std::vector<Vec3> local;
+	std::vector<float> colors;
+};
+
+CapsuleMesh MakeCapsuleMesh(Real half, Real radius) {
+	const int around = 24, cap = 8, rings = 2 * (cap + 1);
+	CapsuleMesh m;
+	GridDesc g;
+	g.nx = around; g.ny = rings - 1;
+	m.mesh = MakeGrid(g);
+	for (int j = 0; j < rings; j++) {
+		// the left end from its tip to the rim, then the right end from its rim to its tip
+		const bool left = j <= cap;
+		const Real f = kPi / 2 * Real(left ? cap - j : j - cap - 1) / cap;
+		const Real x = left ? -half - radius * std::sin(f) : half + radius * std::sin(f), rho = radius * std::cos(f);
+		for (int i = 0; i <= around; i++) {
+			const Real a = 2 * kPi * Real(i) / around;
+			m.local.push_back(Vec3(x, rho * std::cos(a), rho * std::sin(a)));
+			const float grey = (i / 3) % 2 ? 0.78f : 0.62f;
+			m.colors.insert(m.colors.end(), { grey, grey, grey + 0.04f });
+		}
+	}
+	return m;
+}
+
+// the mesh along the capsule's segment, its own y as near the vertical as it can be
+void PlaceCapsuleMesh(CapsuleMesh& m, const Capsule& c) {
+	const Vec3 centre = Real(0.5) * (c.a + c.b);
+	Vec3 ex = c.b - c.a;
+	ex = (Real(1) / Length(ex)) * ex;
+	Vec3 ey = Vec3(0, 1, 0) - Dot(Vec3(0, 1, 0), ex) * ex;
+	ey = Length(ey) > Real(1e-6) ? (Real(1) / Length(ey)) * ey : Vec3(1, 0, 0);
+	const Vec3 ez = Cross(ex, ey);
+	ParticleData& p = m.mesh.particles;
+	for (std::size_t k = 0; k < m.local.size(); k++) {
+		const Vec3 v = centre + m.local[k].x * ex + m.local[k].y * ey + m.local[k].z * ez;
+		p.set_position(k, v.x, v.y, v.z);
+	}
+}
+
 // the obstacle as an ellipsoid (the demos', or a sphere turned by the time it has spun)
 Ellipsoid Obstacle(const Scene& s, Real time) {
 	if (s.obstacle == 1)
@@ -269,14 +459,15 @@ int main(int argc, char** argv) {
 	int number = 1;
 	for (int i = 1; i + 1 < argc; i++)
 		if (!std::strcmp(argv[i], "--scene")) number = std::atoi(argv[i + 1]);
-	if (number < 1 || number > 6) number = 1;
+	if (number < 1 || number > 8) number = 1;
 
 	Viewer viewer;
-	if (!viewer.Open("OpenCloth demo: PBD with self-collision (1-6: scene; B: BVH; V: its level; R: restart)", argc, argv))
+	if (!viewer.Open("OpenCloth demo: PBD with self-collision (1-8: scene; B: BVH; V: its level; R: restart)", argc, argv))
 		return 1;
 
 	const Ground ground(0, Real(0.8));		// friction: the ribbon piles up, the cloth's border holds
 	Scene scene;
+	std::vector<CapsuleMesh> roller_meshes;
 	const int iterations = 10;
 	PbdSolver solver;
 	SelfCollision self;
@@ -285,9 +476,12 @@ int main(int argc, char** argv) {
 		scene = MakeScene(number);
 		if (scene.obstacle == 2)
 			MakeBall(scene);
+		roller_meshes.clear();
+		for (const Scene::Roller& r : scene.rollers)
+			roller_meshes.push_back(MakeCapsuleMesh(Length(r.shape.b - r.shape.a) / 2, r.shape.radius));
 		solver = PbdSolver();
 		solver.iterations = iterations;		// the stiffness for 10 iterations...
-		solver.k_damp = number == 6 ? solver.k_damp : 0;		// no global damping across separate pieces
+		solver.k_damp = scene.obstacle == 1 ? solver.k_damp : 0;		// no global damping across separate pieces
 		solver.Init(scene.cloth, 1, scene.k_bend);
 		solver.iterations = 1;		// ...done one at a time, with the contacts in between
 		self.Init(scene.cloth);		// a refitted BVH
@@ -312,7 +506,7 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
-		for (int k = 1; k <= 6; k++)
+		for (int k = 1; k <= 8; k++)
 			if (viewer.KeyPressed(GLFW_KEY_0 + k)) { number = k; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_B)) show_bvh = !show_bvh;
@@ -334,19 +528,10 @@ int main(int argc, char** argv) {
 			Vec3Array& q = solver.predicted;
 			for (int s = 0; s < scene.substeps; s++) {
 				time += h;
-				// the twisting ribbon's lower end, turned and raised (held particles
-				// move with the positions; Finish() gives them no velocity)
-				const Real a = scene.twist * time, c = std::cos(a), n = std::sin(a);
-				const Real up = scene.rise * (time < scene.rise_time ? time : scene.rise_time);
-				for (std::size_t k = 0; k < scene.kinematic.size(); k++) {
-					const Vec3& o = scene.offsets[k];
-					const std::size_t i = std::size_t(scene.kinematic[k]);
-					p.x[i] = scene.axis.x + c * o.x + n * o.z;
-					p.y[i] = scene.axis.y + o.y + up;
-					p.z[i] = scene.axis.z - n * o.x + c * o.z;
-				}
 				// predict; gather the pairs of cloth closer than twice the thickness
 				solver.Predict(p, h);
+				if (scene.animate)		// held particles where they go, the rollers
+					scene.animate(scene, q, time);
 				const Points xs{ p.x.data(), p.y.data(), p.z.data() }, qs{ q.x.data(), q.y.data(), q.z.data() };
 				self.Gather(xs, qs, self.thickness);
 				const Ellipsoid e = Obstacle(scene, time);
@@ -364,12 +549,25 @@ int main(int argc, char** argv) {
 					const std::size_t on_ground = contacts.size();
 					if (scene.obstacle)
 						FindObstacleContacts(Ground(-Real(1e30)), &e, scene.friction, false, qs, q.size(), contacts);
+					for (std::size_t k = on_ground; k < contacts.size(); k++) {
+						const Vec3 r = contacts[k].target - scene.centre;
+						contacts[k].velocity = Vec3(scene.spin * r.z, 0, -scene.spin * r.x);		// spinning about y
+					}
+					for (const Scene::Roller& roller : scene.rollers) {
+						Capsule shape = roller.shape;
+						shape.radius *= Real(1.02);		// a little off the surface
+						Contact con;
+						for (std::size_t i = 0; i < q.size(); i++)
+							if (p.inv_mass[i] > 0 && CapsuleContact(shape, int(i), qs(int(i)), scene.friction, con)) {
+								const Vec3 r = con.target - roller.pivot;
+								con.velocity = roller.velocity + Vec3(roller.spin * r.z, 0, -roller.spin * r.x);
+								contacts.push_back(con);
+							}
+					}
 					for (std::size_t k = 0; k < contacts.size(); k++) {
 						Contact& con = contacts[k];
-						if (k >= on_ground) {
-							const Vec3 r = con.target - scene.centre;
-							con.velocity = Vec3(scene.spin * r.z, 0, -scene.spin * r.x);		// spinning about y
-						}
+						if (p.inv_mass[std::size_t(con.i[0])] <= 0)
+							continue;		// held: it goes where the scene puts it
 						ApplyContactPosition(con, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 						Contact& t = touching[2 * std::size_t(con.i[0]) + (k >= on_ground ? 1 : 0)];
 						const Real pushed = t.count ? t.distance : 0;		// how far, over all the iterations
@@ -408,6 +606,10 @@ int main(int argc, char** argv) {
 		if (scene.obstacle == 2) {
 			PlaceBall(scene, time);
 			viewer.DrawSurface(scene.ball, scene.ball_colors);
+		}
+		for (std::size_t k = 0; k < scene.rollers.size(); k++) {
+			PlaceCapsuleMesh(roller_meshes[k], scene.rollers[k].shape);
+			viewer.DrawSurface(roller_meshes[k].mesh, roller_meshes[k].colors);
 		}
 		viewer.DrawSurface(scene.cloth, scene.colors, scene.two_tone ? scene.back : nullptr);
 		if (drag.index != -1)
