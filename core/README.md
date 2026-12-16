@@ -62,9 +62,9 @@ for (size_t i = 0; i < p.size(); i++)
     p.vy[i] -= 9.81f * dt * (p.inv_mass[i] > 0);
 ```
 
-## Picking, colliders and time stepping
+## Picking, colliders, contacts and time stepping
 
-Four more headers, also without OpenGL. The demos still turn the mouse position into a point in
+More headers, also without OpenGL. The demos still turn the mouse position into a point in
 the world (that needs the camera and the depth buffer); from there on it is all in the core.
 
 | | |
@@ -76,7 +76,11 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | `MoveTowards(x, target, max_step)`: a kinematic drag at a limited speed. |
 | `opencloth/colliders.h` | `Ground` (`height`, `friction`): a particle below the plane is put on it; with friction, its sideways motion in the step is scaled by `1 - friction`. |
 | | `Ellipsoid` (`transform`, `inverse`, `radius`): a sphere seen through a transform; a particle inside is pushed out to the surface. |
-| | `CollideGround()` and `CollideEllipsoid()` do all particles and call `on_hit(i)` for each one they move, where a solver sets the velocity to zero or resets the Verlet previous position. |
+| | `CollideGround()` and `CollideEllipsoid()` do all particles and call `on_hit(i)` for each one they move, where a solver sets the velocity to zero or resets the Verlet previous position. The 0.1 reproductions (`test_solvers`) use these; everything else goes through the contacts below. |
+| `opencloth/contact.h` | `Contact`: one contact representation for every solver (#29). Up to four particles `i[k]` with weights `w[k]` and a unit normal `n`, so that the separation is `n . sum w[k] x[i[k]]`: one particle against an obstacle (with the `target` the obstacle puts it at, the obstacle's `velocity`), or a vertex–triangle or edge–edge pair of the cloth. Also `distance`, `friction` and `stop` (the 0.1 demos' contact). |
+| | `GroundContact()`, `EllipsoidContact()`, `FindObstacleContacts(ground, ellipsoid, friction, stop, x, n, out)`: the scene's obstacles as contacts, with exactly the positions of the colliders. |
+| | `ApplyContactPosition()` (push out; a cloth pair to the thickness, in proportion to the inverse masses), `ApplyContactVelocity()` (no velocity into the contact, friction on the sliding: Coulomb for a cloth pair), `ApplyContactVerlet()` (the same with the velocity in `x - x_last`). |
+| `opencloth/proximity.h` | The narrow phase (#27): `VertexTriangleProximity()` and `EdgeEdgeProximity()` return a `Contact` when a vertex is closer than the thickness to a triangle, or an edge to an edge, from `ClosestOnTriangle()` and `ClosestOnSegments()` (Ericson, "Real-Time Collision Detection"). Moved from the 0.1 CCD demo. |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
 
 ```cpp
@@ -88,8 +92,13 @@ opencloth::Ground ground;           // y = 0, no friction
 stepper.AddTime(frame_seconds);
 while (stepper.TakeStep()) {
     Step(stepper.step);             // the solver, maybe in substeps
-    opencloth::CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
-        [&](size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+    contacts.clear();               // the ground and the ellipsoid as contacts
+    opencloth::FindObstacleContacts(ground, &ellipsoid, 0.2f, false, opencloth::Points{ p.x.data(), p.y.data(), p.z.data() },
+                                    p.size(), contacts);
+    for (const opencloth::Contact& c : contacts) {
+        opencloth::ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+        opencloth::ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
+    }
 }
 ```
 
@@ -218,6 +227,9 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
+`tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
+`ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre
+of mass, friction stops at most the sliding, and the closest points and normals of the narrow phase.
 `tests/test_solvers.cpp` runs the explicit Euler, Verlet, implicit Euler and PBD demos' scene (the
 hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
 positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. In float, with GCC and Clang

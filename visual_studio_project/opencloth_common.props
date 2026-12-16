@@ -35,11 +35,13 @@
   <!-- the core library, compiled into every program -->
   <ItemGroup>
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
   </ItemGroup>
 </Project>

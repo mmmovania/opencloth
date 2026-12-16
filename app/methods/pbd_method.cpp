@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -30,14 +30,12 @@ public:
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h);
 			solver_.Project(p, mouse, ground_);
-			// PBD takes the velocities from the positions in Finish(), so a particle
-			// pushed out slides along the surface whatever is set here
-			if (scene.ellipsoid) {
-				opencloth::Ellipsoid e = ellipsoid_;
-				e.radius = 1.0f + scene.margin;
-				opencloth::CollideEllipsoid(e, q.x.data(), q.y.data(), q.z.data(), q.size(),
-				                            [&](std::size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
-			}
+			// the ellipsoid's contacts, positions only: PBD takes the velocities from
+			// the positions in Finish(), so a particle pushed out slides along the
+			// surface ("stop" and the friction do not apply). The ground is one of
+			// Project()'s constraints, so its contacts are already met.
+			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }))
+				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 			solver_.Finish(p, h);
 		}
 	}

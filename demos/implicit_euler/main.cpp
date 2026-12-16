@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // demos/implicit_euler: a mass-spring cloth stepped with implicit (backward)
 // Euler, on opencloth_core. The cloth hangs from two corners and falls onto
 // an ellipsoid; drag it with the left mouse button.
@@ -10,6 +10,7 @@
 // substeps per 1/60 s here) at the price of damping the motion.
 #include "../common/viewer.h"
 
+#include "opencloth/contact.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/stepping.h"
 
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
 
 	const int substeps = 2;
 	const float friction = 0.2f;
+	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
@@ -55,13 +57,17 @@ int main(int argc, char** argv) {
 				// positions (x += h v_new)
 				ComputeForces(p, springs, params, mouse, f);
 				solver.Step(p, springs, f, mouse, h);
-				CollideGround(ground, p.x.data(), p.y.data(), p.z.data(), nullptr, nullptr, nullptr,
-				              p.size(), [](std::size_t) {});
-				CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(), [&](std::size_t i) {
-					const Vec3 x(p.x[i], p.y[i], p.z[i]);
-					const Vec3 v = ContactVelocity(Vec3(p.vx[i], p.vy[i], p.vz[i]), ellipsoid.Normal(x), friction);
-					p.set_velocity(i, v.x, v.y, v.z);
-				});
+				// out of the ground and the ellipsoid, as contacts
+				// (opencloth/contact.h): a particle pushed out loses the part of
+				// its velocity into the surface and slides along it with a
+				// little friction
+				contacts.clear();
+				FindObstacleContacts(ground, &ellipsoid, friction, false, Points{ p.x.data(), p.y.data(), p.z.data() },
+				                     p.size(), contacts);
+				for (const Contact& c : contacts) {
+					ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+					ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
+				}
 				LimitStrain(p, springs, h, 1.1f);
 			}
 		}

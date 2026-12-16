@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // demos/verlet: a mass-spring cloth stepped with position Verlet, on
 // opencloth_core. The cloth hangs from two corners and falls onto an
 // ellipsoid; drag it with the left mouse button.
@@ -9,6 +9,7 @@
 // only has to move positions. 24 substeps per 1/60 s step here.
 #include "../common/viewer.h"
 
+#include "opencloth/contact.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/stepping.h"
 
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
 
 	const int substeps = 24;
 	const float friction = 0.2f;
+	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
@@ -57,15 +59,16 @@ int main(int argc, char** argv) {
 				VerletVelocities(p, x_last, h, v);
 				ComputeForces(p, v, springs, params, mouse, f);
 				IntegrateVerlet(p, x_last, f, h);
-				CollideGround(ground, p.x.data(), p.y.data(), p.z.data(), nullptr, nullptr, nullptr,
-				              p.size(), [](std::size_t) {});
-				// on the ellipsoid, the velocity x - x_last loses its part into
-				// the surface: x_last is moved so that x - x_last slides along it
-				CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(), [&](std::size_t i) {
-					const Vec3 x(p.x[i], p.y[i], p.z[i]), last(x_last.x[i], x_last.y[i], x_last.z[i]);
-					const Vec3 d = ContactVelocity(x - last, ellipsoid.Normal(x), friction);
-					x_last.set(i, x.x - d.x, x.y - d.y, x.z - d.z);
-				});
+				// out of the ground and the ellipsoid, as contacts
+				// (opencloth/contact.h); the velocity x - x_last loses its part
+				// into the surface: x_last is moved so that x - x_last slides along it
+				contacts.clear();
+				const Points x{ p.x.data(), p.y.data(), p.z.data() };
+				FindObstacleContacts(ground, &ellipsoid, friction, false, x, p.size(), contacts);
+				for (const Contact& c : contacts) {
+					ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+					ApplyContactVerlet(c, x, x_last.x.data(), x_last.y.data(), x_last.z.data(), p.inv_mass.data(), h);
+				}
 				// strain limiting on positions only: the velocity follows
 				LimitStrainPositions(p, springs, 1.1f);
 			}

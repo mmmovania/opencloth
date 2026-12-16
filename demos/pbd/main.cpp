@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // demos/pbd: position based dynamics (Mueller et al. 2007), on
 // opencloth_core. The cloth hangs from two corners and falls onto an
 // ellipsoid; drag it with the left mouse button.
@@ -11,6 +11,7 @@
 // It is unconditionally stable; stiffness depends on the iteration count.
 #include "../common/viewer.h"
 
+#include "opencloth/contact.h"
 #include "opencloth/pbd.h"
 #include "opencloth/stepping.h"
 
@@ -35,6 +36,7 @@ int main(int argc, char** argv) {
 
 	// the mouse closes half the distance to the particle in a step
 	const Real k_mouse = IterationStiffness(0.5f, solver.iterations);
+	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
@@ -53,9 +55,14 @@ int main(int argc, char** argv) {
 			solver.Predict(p, h);
 			// the edges, the bending triples, the mouse and the ground, on q
 			solver.Project(p, mouse, ground);
-			// the ellipsoid pushes q out. The velocity comes from q in
-			// Finish(), so a particle pushed out slides along the surface.
-			CollideEllipsoid(ellipsoid, q.x.data(), q.y.data(), q.z.data(), q.size(), [](std::size_t) {});
+			// the ellipsoid pushes q out (its contacts, positions only;
+			// opencloth/contact.h). The velocity comes from q in Finish(), so a
+			// particle pushed out slides along the surface.
+			contacts.clear();
+			FindObstacleContacts(Ground(-1e30f), &ellipsoid, 0, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(),
+			                     contacts);
+			for (const Contact& c : contacts)
+				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 			// v = (q - x) / h, x = q
 			solver.Finish(p, h);
 		}

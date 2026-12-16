@@ -45,7 +45,7 @@ public:
 				opencloth::IntegrateMidpoint(p, f_, h, compute_forces);
 			else
 				opencloth::IntegrateRK4(p, f_, h, compute_forces);
-			CollideScene(p.x.data(), p.y.data(), p.z.data(), [&](std::size_t i) { Contact(i); });
+			CollideScene();
 			if (strain_limit_)
 				opencloth::LimitStrain(p, springs_, h, max_stretch_);
 		}

@@ -28,22 +28,26 @@ option(OPENCLOTH_DOUBLE "The core computes in double precision (OFF: float)" ON)
 set(opencloth_core_sources
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
+	include/opencloth/contact.h
 	include/opencloth/interaction.h
 	include/opencloth/grid_implicit_euler.h
 	include/opencloth/grid_spring_verlet.h
 	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
 	include/opencloth/pbd.h
+	include/opencloth/proximity.h
 	include/opencloth/real.h
 	include/opencloth/stepping.h
 	include/opencloth/vec3.h
 	src/cloth.cpp
+	src/contact.cpp
 	src/interaction.cpp
 	src/grid_implicit_euler.cpp
 	src/grid_spring_verlet.cpp
 	src/jacobi_verlet.cpp
 	src/mass_spring.cpp
-	src/pbd.cpp)
+	src/pbd.cpp
+	src/proximity.cpp)
 foreach(lib opencloth_core opencloth_core_float)
 	add_library(${lib} STATIC ${opencloth_core_sources})
 	target_include_directories(${lib} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -63,7 +67,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_cloth test_interaction test_solvers test_stability)
+	foreach(test test_cloth test_contact test_interaction test_solvers test_stability)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

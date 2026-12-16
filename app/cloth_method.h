@@ -9,6 +9,7 @@
 
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/contact.h"
 #include "opencloth/vec3.h"
 
 #include <glm/glm.hpp>
@@ -70,46 +71,40 @@ protected:
 	// it returns true, and Render() draws only the ground and the ellipsoid
 	virtual bool RenderCloth(Renderer& /*renderer*/, const Camera& /*camera*/) { return false; }
 
-	// the ground and, if the scene has it, the ellipsoid, on positions x, y, z;
-	// on_hit(i) for each particle pushed out of the ellipsoid
-	template <class OnHit>
-	void CollideScene(opencloth::Real* x, opencloth::Real* y, opencloth::Real* z, OnHit on_hit) const {
-		const std::size_t n = cloth_.particles.size();
-		opencloth::CollideGround(ground_, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
-		if (scene.ellipsoid) {
-			opencloth::Ellipsoid e = ellipsoid_;
-			e.radius = 1.0f + scene.margin;
-			opencloth::CollideEllipsoid(e, x, y, z, n, on_hit);
-		}
+	// The ground and, if the scene has it, the ellipsoid as contacts
+	// (opencloth/contact.h): with the scene's contact ("slide" with its
+	// friction, or "stop") and margin.
+	const std::vector<opencloth::Contact>& SceneContacts(const opencloth::Points& x) {
+		contacts_.clear();
+		opencloth::Ellipsoid e = ellipsoid_;
+		e.radius = 1.0f + scene.margin;
+		opencloth::FindObstacleContacts(ground_, scene.ellipsoid ? &e : nullptr, scene.friction, scene.contact == 1, x,
+		                                cloth_.particles.size(), contacts_);
+		return contacts_;
 	}
-
-	// the velocity of particle i after it hit the ellipsoid (Scene::contact)
-	void Contact(std::size_t i) {
+	// after a step of the velocity methods: pushed out, then the velocity
+	// slides or stops
+	void CollideScene() {
 		opencloth::ParticleData& p = cloth_.particles;
-		if (scene.contact == 1) {
-			p.set_velocity(i, 0, 0, 0);
-			return;
+		for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ p.x.data(), p.y.data(), p.z.data() })) {
+			opencloth::ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+			opencloth::ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
 		}
-		const opencloth::Vec3 n = ellipsoid_.Normal(opencloth::Vec3(p.x[i], p.y[i], p.z[i]));
-		const opencloth::Vec3 v = opencloth::ContactVelocity(opencloth::Vec3(p.vx[i], p.vy[i], p.vz[i]), n, scene.friction);
-		p.set_velocity(i, v.x, v.y, v.z);
 	}
-	// the same for Verlet, whose velocity is x - x_last
-	void ContactVerlet(std::size_t i, opencloth::Vec3Array& x_last) {
-		const opencloth::ParticleData& p = cloth_.particles;
-		const opencloth::Vec3 x(p.x[i], p.y[i], p.z[i]);
-		if (scene.contact == 1) {
-			x_last.set(i, x.x, x.y, x.z);
-			return;
+	// the same for Verlet, whose velocity over a step of h is x - x_last
+	void CollideSceneVerlet(opencloth::Vec3Array& x_last, opencloth::Real h) {
+		opencloth::ParticleData& p = cloth_.particles;
+		const opencloth::Points x{ p.x.data(), p.y.data(), p.z.data() };
+		for (const opencloth::Contact& c : SceneContacts(x)) {
+			opencloth::ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+			opencloth::ApplyContactVerlet(c, x, x_last.x.data(), x_last.y.data(), x_last.z.data(), p.inv_mass.data(), h);
 		}
-		const opencloth::Vec3 last(x_last.x[i], x_last.y[i], x_last.z[i]);
-		const opencloth::Vec3 v = opencloth::ContactVelocity(x - last, ellipsoid_.Normal(x), scene.friction);
-		x_last.set(i, x.x - v.x, x.y - v.y, x.z - v.z);
 	}
 
 	opencloth::Cloth cloth_;
 	opencloth::Ellipsoid ellipsoid_;
 	opencloth::Ground ground_;
+	std::vector<opencloth::Contact> contacts_;		// SceneContacts()
 
 private:
 	glm::mat4 ellipsoid_matrix_ = glm::mat4(1.0f);

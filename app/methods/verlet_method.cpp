@@ -34,7 +34,7 @@ public:
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);
 			opencloth::IntegrateVerlet(p, x_last_, f_, h);
-			CollideScene(p.x.data(), p.y.data(), p.z.data(), [&](std::size_t i) { ContactVerlet(i, x_last_); });
+			CollideSceneVerlet(x_last_, h);
 			if (strain_limit_)
 				opencloth::LimitStrainPositions(p, springs_, max_stretch_);
 		}

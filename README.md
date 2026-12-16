@@ -158,7 +158,7 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 
 ```cpp
 #include "opencloth/cloth.h"
-#include "opencloth/colliders.h"
+#include "opencloth/contact.h"
 #include "opencloth/mass_spring.h"
 using namespace opencloth;
 
@@ -169,8 +169,12 @@ std::vector<Spring> springs = MakeSprings(cloth, SpringStiffness());
 
 ComputeForces(p, springs, ForceParams(), MouseDrag(), forces);
 IntegrateExplicitEuler(p, forces, h);
-CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
-                 [&](size_t i) { p.vx[i] = p.vy[i] = p.vz[i] = 0; });
+std::vector<Contact> contacts;                // the ground and the ellipsoid
+FindObstacleContacts(Ground(), &ellipsoid, 0.2, false, Points{ p.x.data(), p.y.data(), p.z.data() }, p.size(), contacts);
+for (const Contact& c : contacts) {           // pushed out, then slides with friction 0.2
+    ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+    ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
+}
 LimitStrain(p, springs, h);
 ```
 

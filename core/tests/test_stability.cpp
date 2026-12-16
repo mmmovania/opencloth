@@ -31,6 +31,7 @@
 // Prints a table, and each failed check; returns 1 if any failed.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/contact.h"
 #include "opencloth/interaction.h"
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_spring_verlet.h"
@@ -91,13 +92,13 @@ static Vec3 DragTarget(int k) {
 	return path[(k - kDragStart) / per];
 }
 
-struct Contact {
+struct ContactMode {
 	const char* name;
 	bool slide;
 	Real margin;
 	Real friction;
 };
-const Contact kContacts[2] = { { "slide", true, Real(0.05), Real(0.2) }, { "stop", false, Real(0.0), Real(0.0) } };
+const ContactMode kContacts[2] = { { "slide", true, Real(0.05), Real(0.2) }, { "stop", false, Real(0.0), Real(0.0) } };
 
 // ---------------------------------------------------------------- the methods
 
@@ -122,10 +123,11 @@ struct MassSpringRun {
 	ImplicitEuler implicit;
 	Ellipsoid ellipsoid;
 	Ground ground;
-	Contact contact;
+	ContactMode contact;
+	std::vector<Contact> contacts;		// opencloth/contact.h
 	int integrator, substeps;
 
-	MassSpringRun(int integrator_, const Contact& contact_) : contact(contact_), integrator(integrator_) {
+	MassSpringRun(int integrator_, const ContactMode& contact_) : contact(contact_), integrator(integrator_) {
 		SpringStiffness k;		// the apps' defaults per method
 		if (integrator == 3) { k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25); }
 		if (integrator == 4) { k.kd_struct = k.kd_shear = k.kd_bend = -Real(2.0); }
@@ -138,19 +140,6 @@ struct MassSpringRun {
 		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
 		const ParticleData& p = cloth.particles;
 		x_last.x = p.x; x_last.y = p.y; x_last.z = p.z;
-	}
-
-	void OnHit(std::size_t i) {
-		ParticleData& p = cloth.particles;
-		const Vec3 x(p.x[i], p.y[i], p.z[i]), n = ellipsoid.Normal(x);
-		if (integrator == 3) {		// Verlet: the velocity is x - x_last
-			const Vec3 last(x_last.x[i], x_last.y[i], x_last.z[i]);
-			const Vec3 vel = contact.slide ? ContactVelocity(x - last, n, contact.friction) : Vec3(0, 0, 0);
-			x_last.set(i, x.x - vel.x, x.y - vel.y, x.z - vel.z);
-		} else {
-			const Vec3 vel = contact.slide ? ContactVelocity(Vec3(p.vx[i], p.vy[i], p.vz[i]), n, contact.friction) : Vec3(0, 0, 0);
-			p.set_velocity(i, vel.x, vel.y, vel.z);
-		}
 	}
 
 	void Step(int k) {
@@ -172,8 +161,19 @@ struct MassSpringRun {
 				break;
 			case 4: compute(); implicit.Step(p, springs, f, mouse, h); break;
 			}
-			CollideGround(ground, p.x.data(), p.y.data(), p.z.data(), nullptr, nullptr, nullptr, p.size(), [](std::size_t) {});
-			CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(), [&](std::size_t i) { OnHit(i); });
+			// the ground and the ellipsoid as contacts (opencloth/contact.h): pushed
+			// out, then the velocity (Verlet: x - x_last) slides or stops
+			contacts.clear();
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ p.x.data(), p.y.data(), p.z.data() },
+			                     p.size(), contacts);
+			for (const Contact& c : contacts) {
+				ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+				if (integrator == 3)
+					ApplyContactVerlet(c, Points{ p.x.data(), p.y.data(), p.z.data() }, x_last.x.data(), x_last.y.data(),
+					                   x_last.z.data(), p.inv_mass.data(), h);
+				else
+					ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
+			}
 			if (integrator == 3) LimitStrainPositions(p, springs);
 			else LimitStrain(p, springs, h);
 		}
@@ -193,7 +193,7 @@ struct PbdRun {
 	PbdSolver solver;
 	Ellipsoid ellipsoid;
 	Ground ground;
-	explicit PbdRun(const Contact& contact) {
+	explicit PbdRun(const ContactMode& contact) {
 		solver.Init(cloth, Real(1.0), Real(0.5));
 		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
 	}
@@ -207,7 +207,10 @@ struct PbdRun {
 		solver.Project(p, mouse, ground);
 		Vec3Array& q = solver.predicted;
 		// velocities come from the positions in Finish(): the contacts slide either way
-		CollideEllipsoid(ellipsoid, q.x.data(), q.y.data(), q.z.data(), q.size(), [](std::size_t) {});
+		std::vector<Contact> contacts;
+		FindObstacleContacts(Ground(-Real(1e30)), &ellipsoid, 0, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+		for (const Contact& c : contacts)		// the ground is one of Project's constraints
+			ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 		solver.Finish(p, kStep);
 	}
 };
@@ -367,7 +370,7 @@ int main() {
 	std::printf("%d steps of 1/60 s per run; energy = kinetic + gravitational + spring (J); depth into the ellipsoid in its sphere space\n", kSteps);
 	std::printf("%-30s %7s %8s %7s %10s %9s %8s\n", "method, contact", "start", "release", "end", "kinetic", "growth", "depth");
 	const char* names[5] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)", "Verlet", "implicit Euler" };
-	for (const Contact& contact : kContacts) {
+	for (const ContactMode& contact : kContacts) {
 		for (int integrator = 0; integrator < 5; integrator++) {
 			if ((integrator == 1 || integrator == 2) && !contact.slide)
 				continue;
