@@ -1,11 +1,16 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/methods/verlet_method.cpp: the mass-spring cloth with position Verlet
 // integration, as in the OpenCloth_Verlet demo. Verlet keeps the previous
 // positions instead of velocities: x_new = x + (x - x_last) + dt^2/m f.
+// "auto substeps" (on by default) raises the substeps to
+// opencloth::VerletStableStep: with 24, a cloth of more than about 40 quads
+// per side is unstable (at 58 it needs 47); strain limiting keeps it from
+// flying apart, but it never settles.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "../cloth_method.h"
 
+#include "opencloth/grid_spring_verlet.h"		// VerletStableStep
 #include "opencloth/mass_spring.h"
 
 namespace {
@@ -23,8 +28,9 @@ public:
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
-		const opencloth::Real h = dt / opencloth::Real(substeps_);
-		for (int s = 0; s < substeps_; s++) {
+		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, required_);
+		const opencloth::Real h = dt / opencloth::Real(substeps);
+		for (int s = 0; s < substeps; s++) {
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);
 			opencloth::IntegrateVerlet(p, x_last_, f_, h);
@@ -36,7 +42,7 @@ public:
 
 protected:
 	void InitSolver() override {
-		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		UpdateSprings();
 		const opencloth::ParticleData& p = cloth_.particles;
 		x_last_.x = p.x; x_last_.y = p.y; x_last_.z = p.z;	// at rest
 		f_.resize(p.size());
@@ -50,16 +56,25 @@ protected:
 
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
+		AutoSubstepsUI(auto_substeps_, substeps_, required_);
 		if (SpringSliders(stiffness_))
-			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+			UpdateSprings();
 		ForceSliders(forces_);
 		StrainSliders(strain_limit_, max_stretch_);
 		MouseSliders(mouse_spring_);
 	}
 
+	// the springs, and the substeps they need
+	void UpdateSprings() {
+		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(opencloth::MaxSpringRates(cloth_.particles, springs_))));
+	}
+
 private:
 	// the defaults of OpenCloth_Verlet
 	int substeps_ = 24;
+	bool auto_substeps_ = true;
+	int required_ = 1;
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -0.25f;

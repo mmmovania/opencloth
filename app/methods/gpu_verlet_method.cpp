@@ -175,21 +175,13 @@ protected:
 	// the springs' rates (on the CPU springs of the same grid) and the substeps they need
 	void UpdateRates() {
 		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, solver_.stiffness));
-		const double stable = double(opencloth::VerletStableStep(r)) * 0.95;
-		required_ = std::max(1, int(std::ceil((1.0 / 60) / stable)));
+		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(r)));
 	}
-	int Substeps() const { return auto_substeps_ ? std::max(substeps_, required_) : substeps_; }
+	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
 
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
-		ImGui::Checkbox("auto substeps", &auto_substeps_);
-		ImGui::SameLine();
-		if (Substeps() > substeps_)
-			ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%d (stable from %d)", Substeps(), required_);
-		else if (substeps_ < required_)
-			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "unstable below %d", required_);
-		else
-			ImGui::TextDisabled("stable from %d", required_);
+		AutoSubstepsUI(auto_substeps_, substeps_, required_);
 		if (SpringSliders(solver_.stiffness))
 			UpdateRates();
 		ForceSliders(solver_.forces);

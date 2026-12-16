@@ -111,13 +111,40 @@ class MassSpringMethod extends ClothMethod {
 		this.substeps = defaults.substeps;
 		this.strainLimit = true;
 		this.maxStretch = 1.1;
+		this.autoSubsteps = true;
+		this.required = 1;
 	}
 	initSolver() {
 		this.springs = core.makeSprings(this.cloth, this.stiffness);
 		this.f = core.makeVecArray(this.particles.n);
 		this.springsChanged();
 	}
-	springsChanged() {}
+	// the springs changed: the substeps they need, for a method with a stable
+	// step (stableStep(rates), the largest stable step for the springs' rates).
+	// The spring damping kd is per spring, so per kg it grows as the particles
+	// get lighter (as quads^2), and the stiffest modes need ever smaller steps.
+	springsChanged() {
+		if (!this.stableStep) return;
+		this.rates = core.maxSpringRates(this.particles, this.springs);
+		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(this.rates))));
+		this.updateNote?.();
+	}
+	effectiveSubsteps() { return this.autoSubsteps ? Math.max(this.substeps, this.required) : this.substeps; }
+	// the substeps slider, "auto substeps" (raises them to the stable step, 5 %
+	// margin) and a note on the substeps the cloth needs
+	substepsUI(folder) {
+		folder.add(this, 'substeps', 1, 200, 1).onChange(() => this.updateNote());
+		folder.add(this, 'autoSubsteps').name('auto substeps').onChange(() => this.updateNote());
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		this.updateNote = () => {
+			if (this.effectiveSubsteps() > this.substeps) { note.style.color = '#ffcc4d'; note.textContent = `${this.effectiveSubsteps()} substeps (stable from ${this.required})`; }
+			else if (this.substeps < this.required) { note.style.color = '#ff664d'; note.textContent = `unstable below ${this.required} substeps`; }
+			else { note.style.color = ''; note.textContent = `stable from ${this.required} substeps`; }
+		};
+		this.updateNote();
+	}
 	mouse() { return { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring }; }
 
 	// the sliders the mass-spring methods share
@@ -151,16 +178,9 @@ export class ExplicitEuler extends MassSpringMethod {
 	constructor() {
 		super({ substeps: 48, damping: -1.25 });
 		this.integrator = 'explicit Euler';
-		this.autoSubsteps = true;
-		this.required = 1;
 		this.stability = { plots: false };
 	}
-	springsChanged() {
-		this.rates = core.maxSpringRates(this.particles, this.springs);
-		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * core.explicitStableStep(this.rates))));
-		this.updateNote?.();
-	}
-	effectiveSubsteps() { return this.autoSubsteps ? Math.max(this.substeps, this.required) : this.substeps; }
+	stableStep(r) { return core.explicitStableStep(r); }
 	// h w of the circle test for the cloth: a structural spring between two
 	// particles of mass m, w = sqrt(2 ks / m), over one substep
 	clothHw() {
@@ -195,17 +215,7 @@ export class ExplicitEuler extends MassSpringMethod {
 	}
 	drawUI(folder) {
 		folder.add(this, 'integrator', ['explicit Euler', 'midpoint (RK2)', 'Runge-Kutta (RK4)']);
-		folder.add(this, 'substeps', 1, 200, 1).onChange(() => this.updateNote());
-		folder.add(this, 'autoSubsteps').name('auto substeps').onChange(() => this.updateNote());
-		const note = document.createElement('div');
-		note.className = 'note';
-		folder.$children.appendChild(note);
-		this.updateNote = () => {
-			if (this.effectiveSubsteps() > this.substeps) { note.style.color = '#ffcc4d'; note.textContent = `${this.effectiveSubsteps()} substeps (stable from ${this.required})`; }
-			else if (this.substeps < this.required) { note.style.color = '#ff664d'; note.textContent = `unstable below ${this.required} substeps`; }
-			else { note.style.color = ''; note.textContent = `stable from ${this.required} substeps`; }
-		};
-		this.updateNote();
+		this.substepsUI(folder);
 		this.springUI(folder);
 		folder.add(this.stability, 'plots').name('plots: stability');
 	}
@@ -216,6 +226,9 @@ export class Verlet extends MassSpringMethod {
 	constructor() { super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } }); }
 	get name() { return 'Verlet'; }
 	get description() { return 'Mass-spring cloth, position Verlet: the velocity is in x - x_last.'; }
+	// with 24 substeps a cloth of more than about 40 quads per side is unstable
+	// (at 58 it needs 47); strain limiting keeps it together, but it never settles
+	stableStep(r) { return core.verletStableStep(r); }
 
 	initSolver() {
 		super.initSolver();
@@ -228,8 +241,9 @@ export class Verlet extends MassSpringMethod {
 		this.xLast.x[i] = t[0]; this.xLast.y[i] = t[1]; this.xLast.z[i] = t[2];
 	}
 	step(dt) {
-		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps, xl = this.xLast;
-		for (let s = 0; s < this.substeps; s++) {
+		const substeps = this.effectiveSubsteps();
+		const p = this.particles, mouse = this.mouse(), h = dt / substeps, xl = this.xLast;
+		for (let s = 0; s < substeps; s++) {
 			core.verletVelocities(p, xl, h, this.v);
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
 			core.integrateVerlet(p, xl, this.f, h);
@@ -243,7 +257,7 @@ export class Verlet extends MassSpringMethod {
 		}
 	}
 	drawUI(folder) {
-		folder.add(this, 'substeps', 1, 200, 1);
+		this.substepsUI(folder);
 		this.springUI(folder);
 	}
 }
@@ -320,6 +334,17 @@ export class ImplicitEuler extends MassSpringMethod {
 		let max = 0;
 		for (const v of cells) max = Math.max(max, v);
 		return { n, bin, m, cells, max };
+	}
+
+	// the springs' rates, for the cloth's stiffest mode in the Stability tab
+	springsChanged() { this.rates = core.maxSpringRates(this.particles, this.springs); }
+	stabilityModes() {
+		const h = 1 / 60 / this.substeps;
+		return core.stiffestMode(this.rates).map(([re, im]) => [h * re, h * im]);
+	}
+	stabilityText() {
+		return `The springs' rates: damping ${this.rates.damping.toFixed(0)} 1/s, stiffness ω = ${Math.sqrt(this.rates.stiffness).toFixed(0)} rad/s; ` +
+			`h = 1/60 s / ${this.substeps} substeps. Implicit Euler is stable anywhere in the left half-plane.`;
 	}
 
 	// h w of the cloth for the circle test: a structural spring between two
@@ -483,8 +508,6 @@ export class GpuSpringReference extends MassSpringMethod {
 	constructor() {
 		super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } });
 		this.solver = new core.GridSpringVerlet();
-		this.autoSubsteps = true;
-		this.required = 1;
 	}
 	get name() { return 'GPU Mass Spring Verlet (CPU reference)'; }
 	get description() {
@@ -495,12 +518,7 @@ export class GpuSpringReference extends MassSpringMethod {
 		const sc = ClothMethod.scene;
 		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
 	}
-	springsChanged() {
-		const r = core.maxSpringRates(this.particles, this.springs);
-		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * core.verletStableStep(r))));
-		this.updateNote?.();
-	}
-	effectiveSubsteps() { return this.autoSubsteps ? Math.max(this.substeps, this.required) : this.substeps; }
+	stableStep(r) { return core.verletStableStep(r); }
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
 	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
 	// the method's settings into the solver
@@ -521,17 +539,7 @@ export class GpuSpringReference extends MassSpringMethod {
 		for (let s = 0; s < substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
 	}
 	drawUI(folder) {
-		folder.add(this, 'substeps', 1, 200, 1).onChange(() => this.updateNote());
-		folder.add(this, 'autoSubsteps').name('auto substeps').onChange(() => this.updateNote());
-		const note = document.createElement('div');
-		note.className = 'note';
-		folder.$children.appendChild(note);
-		this.updateNote = () => {
-			if (this.effectiveSubsteps() > this.substeps) { note.style.color = '#ffcc4d'; note.textContent = `${this.effectiveSubsteps()} substeps (stable from ${this.required})`; }
-			else if (this.substeps < this.required) { note.style.color = '#ff664d'; note.textContent = `unstable below ${this.required} substeps`; }
-			else { note.style.color = ''; note.textContent = `stable from ${this.required} substeps`; }
-		};
-		this.updateNote();
+		this.substepsUI(folder);
 		this.springUI(folder);
 	}
 }

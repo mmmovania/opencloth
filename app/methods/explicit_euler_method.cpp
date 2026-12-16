@@ -80,10 +80,9 @@ protected:
 	// the springs' rates and the substeps explicit Euler needs for them
 	void UpdateRates() {
 		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
-		const double stable = double(opencloth::ExplicitStableStep(rates_)) * 0.95;
-		required_ = std::max(1, int(std::ceil((1.0 / 60) / stable)));
+		required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(rates_)));
 	}
-	int Substeps() const { return auto_substeps_ ? std::max(substeps_, required_) : substeps_; }
+	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
 
 	// h w of the circle test for the cloth: a structural spring between two
 	// particles of mass m, w = sqrt(2 ks / m), over one substep
@@ -96,14 +95,7 @@ protected:
 		const char* integrators[] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)" };
 		ImGui::Combo("integrator", &integrator_, integrators, 3);
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
-		ImGui::Checkbox("auto substeps", &auto_substeps_);
-		ImGui::SameLine();
-		if (Substeps() > substeps_)
-			ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%d (stable from %d)", Substeps(), required_);
-		else if (substeps_ < required_)
-			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "unstable below %d", required_);
-		else
-			ImGui::TextDisabled("stable from %d", required_);
+		AutoSubstepsUI(auto_substeps_, substeps_, required_);
 		if (SpringSliders(stiffness_)) {
 			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
 			UpdateRates();

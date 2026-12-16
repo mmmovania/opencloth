@@ -22,7 +22,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | Method | Solver | Defaults (from the standalone demo) |
 |---|---|---|
 | Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps (more if the cloth needs them, see below), ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
-| Verlet | position Verlet, positions-only strain limiting | 24 substeps, kd -0.25, air drag -1.25 /s |
+| Verlet | position Verlet, positions-only strain limiting | 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
 | GPU PBD (GLSL) | Jakobsen's position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003): distance constraints to the structural, shear and bending neighbours, Jacobi passes, drawn from the GPU's textures | 4 substeps of 20 passes, relaxation 1.5, damping 0.99, no masses |
@@ -53,10 +53,11 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     and Baraff's course notes: on x' = w (-y, x) the exact solution goes round a circle, explicit
     Euler spirals out and implicit Euler spirals in (midpoint and RK4 for comparison), for a step
     of h w radians; "the cloth's" sets h w to a structural spring of the current cloth.
-* **Auto substeps** (explicit Euler and GPU Mass Spring Verlet, on by default). The spring
+* **Auto substeps** (explicit Euler, Verlet and GPU Mass Spring Verlet, on by default). The spring
   damping kd is per spring, so per kilogram it grows as the particles get lighter, as quads^2.
   A strongly damped mode lambda needs h |lambda| <= 2: with 48 substeps, explicit Euler blows up
-  from 37 quads per side. The app finds the springs' largest damping and stiffness rates
+  from 37 quads per side, and Verlet, with 24, from about 40 (at 58 it needs 47; strain limiting keeps
+  it together, but it never settles). The app finds the springs' largest damping and stiffness rates
   (`opencloth::MaxSpringRates`, power iteration) and raises the substeps to the stable step
   (`ExplicitStableStep`, `VerletStableStep`) with a 5 % margin; the note beside the checkbox
   says from how many substeps the cloth is stable.

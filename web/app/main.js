@@ -578,6 +578,7 @@ function drawRegions() {
 	for (const [re, im] of modes) { left = Math.min(left, re * 1.15 - 0.2); half = Math.max(half, Math.abs(im) * 1.15); }
 	half = Math.max(half, circle.hw * 1.15);
 	const legend = 130, px = 34, py = 18, pw = w - px - legend - 8, ph = h - py - 26;
+	half = Math.max(half, ((right - left) * ph) / (2 * pw));		// equal scales, filling the plot's height
 	const scale = Math.min(pw / (right - left), ph / (2 * half));
 	const ox = px + (pw - scale * (right - left)) / 2, oy = py + (ph - scale * 2 * half) / 2;
 	const X = (x) => ox + (x - left) * scale, Y = (y) => oy + (half - y) * scale;
