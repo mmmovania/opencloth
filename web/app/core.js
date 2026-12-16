@@ -1076,6 +1076,80 @@ export function verletStableStep(r) {
 	return (Math.sqrt(d * d + 4 * w2) - d) / w2;
 }
 
+// ---------------------------------------------------------------- intersections
+// The edge-triangle pairs (sharing no particle) where a triangle edge
+// properly crosses a triangle of the cloth: none for a cloth free of
+// self-intersection (#48; opencloth::CountIntersections in C++). The
+// triangles go into a uniform grid of cells the size of the largest
+// triangle's box; each edge is tested against the triangles of the cells its
+// box covers. Positions within 512 cells of the origin.
+export function countIntersections(cloth, p) {
+	const tri = cloth.triangles, nt = tri.length / 3, X = p.x, Y = p.y, Z = p.z;
+	// the triangle edges, each once (kept with the cloth)
+	if (!cloth.collisionEdges) {
+		const seen = new Set(), list = [];
+		for (let t = 0; t < nt; t++)
+			for (let c = 0; c < 3; c++) {
+				const a = tri[3 * t + c], b = tri[3 * t + ((c + 1) % 3)], k = a < b ? a * 1048576 + b : b * 1048576 + a;
+				if (!seen.has(k)) { seen.add(k); list.push(Math.min(a, b), Math.max(a, b)); }
+			}
+		cloth.collisionEdges = Uint32Array.from(list);
+	}
+	let cell = 1e-9;
+	for (let t = 0; t < nt; t++) {
+		const a = tri[3 * t], b = tri[3 * t + 1], d = tri[3 * t + 2];
+		cell = Math.max(cell, Math.max(X[a], X[b], X[d]) - Math.min(X[a], X[b], X[d]),
+			Math.max(Y[a], Y[b], Y[d]) - Math.min(Y[a], Y[b], Y[d]), Math.max(Z[a], Z[b], Z[d]) - Math.min(Z[a], Z[b], Z[d]));
+	}
+	const key = (i, j, k) => ((i + 512) * 1024 + (j + 512)) * 1024 + (k + 512);
+	const grid = new Map();
+	for (let t = 0; t < nt; t++) {
+		const a = tri[3 * t], b = tri[3 * t + 1], d = tri[3 * t + 2];
+		const i0 = Math.floor(Math.min(X[a], X[b], X[d]) / cell), i1 = Math.floor(Math.max(X[a], X[b], X[d]) / cell);
+		const j0 = Math.floor(Math.min(Y[a], Y[b], Y[d]) / cell), j1 = Math.floor(Math.max(Y[a], Y[b], Y[d]) / cell);
+		const k0 = Math.floor(Math.min(Z[a], Z[b], Z[d]) / cell), k1 = Math.floor(Math.max(Z[a], Z[b], Z[d]) / cell);
+		for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) {
+			const id = key(i, j, k);
+			const list = grid.get(id);
+			if (list) list.push(t); else grid.set(id, [t]);
+		}
+	}
+	const edges = cloth.collisionEdges, stamp = new Int32Array(nt).fill(-1);
+	let count = 0;
+	for (let e = 0; e < edges.length / 2; e++) {
+		const ia = edges[2 * e], ib = edges[2 * e + 1];
+		const ax = X[ia], ay = Y[ia], az = Z[ia], bx = X[ib], by = Y[ib], bz = Z[ib];
+		const i0 = Math.floor(Math.min(ax, bx) / cell), i1 = Math.floor(Math.max(ax, bx) / cell);
+		const j0 = Math.floor(Math.min(ay, by) / cell), j1 = Math.floor(Math.max(ay, by) / cell);
+		const k0 = Math.floor(Math.min(az, bz) / cell), k1 = Math.floor(Math.max(az, bz) / cell);
+		for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) {
+			const list = grid.get(key(i, j, k));
+			if (!list) continue;
+			for (const t of list) {
+				if (stamp[t] === e) continue;
+				stamp[t] = e;
+				const t0 = tri[3 * t], t1 = tri[3 * t + 1], t2 = tri[3 * t + 2];
+				if (ia === t0 || ia === t1 || ia === t2 || ib === t0 || ib === t1 || ib === t2) continue;
+				// a proper crossing: the ends on both sides of the plane, the crossing point inside
+				const ux = X[t1] - X[t0], uy = Y[t1] - Y[t0], uz = Z[t1] - Z[t0];
+				const vx = X[t2] - X[t0], vy = Y[t2] - Y[t0], vz = Z[t2] - Z[t0];
+				const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+				const da = nx * (ax - X[t0]) + ny * (ay - Y[t0]) + nz * (az - Z[t0]);
+				const db = nx * (bx - X[t0]) + ny * (by - Y[t0]) + nz * (bz - Z[t0]);
+				if (da * db >= 0) continue;
+				const s = da / (da - db), px = ax + (bx - ax) * s, py = ay + (by - ay) * s, pz = az + (bz - az) * s;
+				const side = (i0_, i1_) => {		// the sign of the corner i0_, i1_, crossing point, along n
+					const qx = X[i0_] - px, qy = Y[i0_] - py, qz = Z[i0_] - pz, rx = X[i1_] - px, ry = Y[i1_] - py, rz = Z[i1_] - pz;
+					return nx * (qy * rz - qz * ry) + ny * (qz * rx - qx * rz) + nz * (qx * ry - qy * rx);
+				};
+				const w0 = side(t1, t2), w1 = side(t2, t0), w2 = side(t0, t1);
+				if ((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0)) count++;
+			}
+		}
+	}
+	return count;
+}
+
 // ---------------------------------------------------------------- picking and stepping
 
 // the particle nearest to the camera within 'radius' of the ray (origin,

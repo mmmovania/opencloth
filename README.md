@@ -127,7 +127,7 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
-`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy and settling. `bench_broad_phase` (built with the tests, not run by ctest) times the two broad phases of self-collision; see [core/README.md](core/README.md#which-broad-phase). `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
+`build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy, settling and self-intersections (the edges through a triangle at the worst step; only the methods with self-collision must have none). `bench_broad_phase` (built with the tests, not run by ctest) times the two broad phases of self-collision; see [core/README.md](core/README.md#which-broad-phase). `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
 
 ### Testing the web app
 
@@ -243,7 +243,7 @@ Has OpenCloth helped your research or project? Please [let me know](https://gith
 
 Bug reports, questions and pull requests are welcome on the [issue tracker](https://github.com/mmmovania/opencloth/issues). Planned work is on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
 
-The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy and settling (`core/tests`, and `web/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
+The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy, settling and, with self-collision, the cloth never passing through itself (`core/tests`, and `web/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
 
 ```sh
 git config core.hooksPath tools/hooks      # once per clone; needs CMake on the PATH

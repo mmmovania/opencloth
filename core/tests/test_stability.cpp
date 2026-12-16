@@ -25,11 +25,17 @@
 // Each method runs with both ellipsoid contacts of the apps ('slide' with a
 // margin, and 'stop' as in the 0.1 demos); the midpoint and RK4 options of
 // explicit Euler, which cost two and four times as much, with 'slide' only.
-// The parameters are the apps' defaults. A no-intersection check (the cloth not passing through itself)
-// comes in a later milestone.
+// The parameters are the apps' defaults.
+//
+// The no-intersection check (#48): after every step, the edges that properly
+// cross a triangle of the cloth (opencloth::CountIntersections). A method
+// with self-collision (PBD + self-collision) must have none at any step; for
+// the others the table shows the most at any step, for information: nothing
+// keeps their cloth from passing through itself.
 //
 // Prints a table, and each failed check; returns 1 if any failed.
 #include "opencloth/cloth.h"
+#include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
 #include "opencloth/interaction.h"
@@ -193,7 +199,10 @@ struct PbdRun {
 	PbdSolver solver;
 	Ellipsoid ellipsoid;
 	Ground ground;
-	explicit PbdRun(const ContactMode& contact) {
+	bool self_collision = false;
+	SelfCollision self;		// opencloth/ccd.h, with self_collision
+	explicit PbdRun(const ContactMode& contact, bool self_collision_ = false) : self_collision(self_collision_) {
+		if (self_collision) self.Init(cloth);
 		solver.Init(cloth, Real(1.0), Real(0.5));
 		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
 	}
@@ -211,6 +220,9 @@ struct PbdRun {
 		FindObstacleContacts(Ground(-Real(1e30)), &ellipsoid, 0, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
 		for (const Contact& c : contacts)		// the ground is one of Project's constraints
 			ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+		// self-collision: from the positions at the start of the step to q
+		if (self_collision)
+			self.Resolve(Points{ p.x.data(), p.y.data(), p.z.data() }, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 		solver.Finish(p, kStep);
 	}
 };
@@ -320,7 +332,8 @@ struct PbdVelocity {		// PbdRun's velocities are the particles' own
 
 // runs and checks one method
 template <class StepFn, class EnergyFn>
-static void Check(const std::string& name, bool slide, const Cloth& cloth, const Ellipsoid& ellipsoid, StepFn step, EnergyFn energy) {
+static void Check(const std::string& name, bool slide, const Cloth& cloth, const Ellipsoid& ellipsoid, StepFn step, EnergyFn energy,
+                  bool self_collision = false) {
 	const ParticleData& p = cloth.particles;
 	const double e0 = energy().total();
 	const double slack = kEnergySlack * e0;
@@ -328,8 +341,14 @@ static void Check(const std::string& name, bool slide, const Cloth& cloth, const
 	Real deepest = 0;		// furthest into the ellipsoid, in sphere space (radius 1)
 	Real lowest = 0;		// furthest below the ground (m)
 	int nan_step = -1;
+	const CollisionMesh mesh = MakeCollisionMesh(cloth);
+	std::size_t crossings = 0;		// the most edges through a triangle at any step
+	int first_crossing = -1;
 	for (int k = 0; k < kSteps && nan_step < 0; k++) {
 		step(k);
+		const std::size_t c = CountIntersections(mesh, Points{ p.x.data(), p.y.data(), p.z.data() });
+		if (c > crossings) crossings = c;
+		if (c > 0 && first_crossing < 0) first_crossing = k;
 		for (std::size_t i = 0; i < p.size(); i++) {
 			if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i]) ||
 			    !std::isfinite(p.vx[i]) || !std::isfinite(p.vy[i]) || !std::isfinite(p.vz[i])) {
@@ -361,14 +380,20 @@ static void Check(const std::string& name, bool slide, const Cloth& cloth, const
 		if (slide && !(end.kinetic < kSettled * e0)) fail("the cloth has not settled");
 		if (deepest > kMaxPenetration) fail("particles went into the ellipsoid");
 		if (lowest > Real(1e-4)) fail("particles went below the ground");
+		if (self_collision && crossings > 0) {
+			char what[80];
+			std::snprintf(what, sizeof(what), "the cloth passed through itself, first at step %d", first_crossing);
+			fail(what);
+		}
 	}
-	std::printf("%-30s %7.1f %8.1f %7.1f %10.5f %9.4f %8.4f  %s\n", name.c_str(), e0, e_release, end.total(), end.kinetic,
-	            worst_excess, deepest, ok ? "ok" : "FAILED");
+	std::printf("%-30s %7.1f %8.1f %7.1f %10.5f %9.4f %8.4f %9zu  %s\n", name.c_str(), e0, e_release, end.total(), end.kinetic,
+	            worst_excess, deepest, crossings, ok ? "ok" : "FAILED");
 }
 
 int main() {
 	std::printf("%d steps of 1/60 s per run; energy = kinetic + gravitational + spring (J); depth into the ellipsoid in its sphere space\n", kSteps);
-	std::printf("%-30s %7s %8s %7s %10s %9s %8s\n", "method, contact", "start", "release", "end", "kinetic", "growth", "depth");
+	std::printf("%-30s %7s %8s %7s %10s %9s %8s %9s\n", "method, contact", "start", "release", "end", "kinetic", "growth", "depth",
+	            "crossings");
 	const char* names[5] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)", "Verlet", "implicit Euler" };
 	for (const ContactMode& contact : kContacts) {
 		for (int integrator = 0; integrator < 5; integrator++) {
@@ -383,6 +408,10 @@ int main() {
 		const PbdVelocity pv = { run, run.cloth };
 		Check(std::string("PBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
 		      [&]() { return MeasureEnergy(pv, nullptr); });
+		PbdRun self_run(contact, true);
+		const PbdVelocity spv = { self_run, self_run.cloth };
+		Check(std::string("PBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
+		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(spv, nullptr); }, true);
 	}
 	{
 		JacobiVerletRun run;

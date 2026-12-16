@@ -282,8 +282,11 @@ falls onto the ellipsoid, its free corner is dragged around and under it, then i
 every step all positions and velocities must be finite, no particle below the ground or deep in the
 ellipsoid, and without a pull the energy (kinetic, gravitational and spring) may not grow by more
 than 2 % of the initial energy; at the end the cloth must have settled. It runs with the apps'
-defaults and both ellipsoid contacts. A check that the cloth does not pass through itself comes with
-the collision milestone.
+defaults and both ellipsoid contacts. The no-intersection check (#48): after every step it counts the
+edges that properly cross a triangle (`CountIntersections`). "PBD + self-collision" (PBD with
+`SelfCollision`) must have none at any step; for the other methods, which have no self-collision, the
+table's "crossings" column shows the most at any step, 13 to 121: the drag folds their cloth through
+itself.
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
