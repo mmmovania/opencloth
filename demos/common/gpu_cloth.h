@@ -301,7 +301,7 @@ struct Target {
 	void Create(int side, const float* data) {
 		glGenTextures(1, &texture);
 		glBindTexture(GL_TEXTURE_2D, texture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, side, side, 0, GL_RGBA, GL_FLOAT, data);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, side, side, 0, GL_RGBA, GL_FLOAT, data);	// side x side
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glGenFramebuffers(1, &framebuffer);
@@ -425,15 +425,26 @@ struct GpuCloth {
 	}
 	// the same into two textures at once (outputs 0 and 1)
 	void Pass2(GLuint program, const Target& a, const Target& b, std::initializer_list<std::pair<const char*, GLuint>> textures) {
-		glBindFramebuffer(GL_FRAMEBUFFER, two_targets);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, a.texture, 0);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, b.texture, 0);
-		const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-		glDrawBuffers(2, buffers);
-		FullScreen(program, textures);
+		PassN(program, { &a, &b }, textures);
 	}
-	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures) {
-		glViewport(0, 0, side, side);
+	// into up to four textures at once (outputs 0, 1, ...), of w x h texels (0: side x side)
+	void PassN(GLuint program, std::initializer_list<const Target*> targets,
+	           std::initializer_list<std::pair<const char*, GLuint>> textures, int w = 0, int h = 0) {
+		glBindFramebuffer(GL_FRAMEBUFFER, two_targets);
+		GLenum buffers[4];
+		int k = 0;
+		for (const Target* t : targets) {
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, t->texture, 0);
+			buffers[k] = GLenum(GL_COLOR_ATTACHMENT0 + k);
+			k++;
+		}
+		for (int unused = k; unused < 4; unused++)		// what an earlier pass attached
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + unused), GL_TEXTURE_2D, 0, 0);
+		glDrawBuffers(k, buffers);
+		FullScreen(program, textures, w, h);
+	}
+	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures, int w = 0, int h = 0) {
+		glViewport(0, 0, w ? w : side, h ? h : side);
 		glUseProgram(program);
 		int unit = 0;
 		for (const auto& t : textures) {

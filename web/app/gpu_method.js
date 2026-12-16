@@ -5,6 +5,10 @@
 //    Tricks", NVIDIA, Game Developers Conference 2003, which runs Thomas
 //    Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
 //    on the GPU. CPU version: core.JacobiVerlet.
+//  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
+//    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
+//    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
+//    CPU version: core.GridImplicitEuler. At the end.
 //  - GpuMassSpring, "GPU Mass Spring Verlet (GLSL)": mass-spring forces and
 //    position Verlet, after the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU). CPU
 //    version: core.GridSpringVerlet. Below.
@@ -27,7 +31,7 @@
 // draw the mouse spring while dragging. core.JacobiVerlet computes the same on
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
-import { ClothMethod, GpuVerletReference, GpuSpringReference } from './methods.js';
+import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 // ---------------------------------------------------------------- the shaders (GLSL ES 3.0)
 // three.js adds the version line and its uniforms (projectionMatrix, ...);
@@ -250,6 +254,263 @@ void main() {
 	fragPrev = vec4(xPrev, 1.0);
 }`;
 
+// GPU Implicit Euler (demos/common/gpu_implicit.h has the same for OpenGL 3.3).
+// The state is one render target of two textures, positions and velocities;
+// a substep is: b; u = A v and the start of the conjugate gradients (x, r, p
+// into three textures); the reduction of r.r and b.b; 'iterations' times
+// u = A p, the reduction of r.r, p.u, r.u and u.u together (2 x 2 texels a
+// pass, down to one texel) and the update of x, r and p in one pass; then
+// x' = x + h v' with the colliders, and the passes of strain limiting.
+const SPRINGS = /* glsl */ `
+const ivec3 NEIGHBOURS[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+bool outside(ivec2 n, int side) { return any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))); }
+// (h df/dv + h^2 df/dx) w of a spring along d
+vec3 blockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {
+	float l = length(d);
+	if (l < 1e-6) return vec3(0.0);
+	vec3 n = d / l;
+	float t = max(1.0 - rest / l, 0.0);
+	vec3 along = dot(n, w) * n;
+	return (h * kd - h * h * ks) * along - (h * h * ks * t) * (w - along);
+}
+// the same for the mouse spring (ks, kd, max force) towards target
+vec3 mouseBlockTimes(vec3 mouse, vec3 x, vec3 target, float h, vec3 w) {
+	vec3 d = x - target;
+	float len = length(d);
+	if (len < 1e-6) return (-h * h * mouse.x) * w;
+	vec3 n = d / len;
+	vec3 along = dot(n, w) * n;
+	vec3 kx = len * mouse.x <= mouse.z ? -mouse.x * w : -(mouse.z / len) * (w - along);
+	return h * mouse.y * along + h * h * kx;
+}`;
+
+// b = M v + h f - h (df/dv) v
+const IMPLICIT_B = /* glsl */ `
+layout(location = 0) out highp vec4 fragColor;
+uniform highp sampler2D xTex, vTex, pinTex;
+uniform int side;
+uniform vec3 rest, ks, kd, gravity, mouse;
+uniform float damping, h;
+uniform ivec2 dragTexel;
+uniform vec3 dragTarget;
+${SPRINGS}
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec2 pin = texelFetch(pinTex, c, 0).rg;
+	if (pin.r > 0.5) { fragColor = vec4(0.0); return; }
+	vec3 x = texelFetch(xTex, c, 0).xyz, v = texelFetch(vTex, c, 0).xyz;
+	float m = pin.g;
+	vec3 f = m * (gravity + damping * v), dv = vec3(0.0);
+	for (int k = 0; k < 12; k++) {
+		ivec2 n = c + NEIGHBOURS[k].xy;
+		int kind = NEIGHBOURS[k].z;
+		if (outside(n, side)) continue;
+		vec3 d = x - texelFetch(xTex, n, 0).xyz, w = v - texelFetch(vTex, n, 0).xyz;
+		float l = length(d);
+		if (l < 1e-6) continue;
+		vec3 nrm = d / l;
+		f += (-ks[kind] * (l - rest[kind]) + kd[kind] * dot(w, nrm)) * nrm;
+		dv += (kd[kind] * dot(nrm, w)) * nrm;
+	}
+	if (c == dragTexel) {
+		vec3 d = x - dragTarget;
+		float len = length(d);
+		if (len >= 1e-6) {
+			vec3 dir = d / len;
+			f += (-mouse.x * min(len, mouse.z / mouse.x) + mouse.y * dot(v, dir)) * dir;
+			dv += (mouse.y * dot(dir, v)) * dir;
+		}
+	}
+	fragColor = vec4(m * v + h * f - h * dv, 0.0);
+}`;
+
+// u = A w
+const MULTIPLY_A = /* glsl */ `
+layout(location = 0) out highp vec4 fragColor;
+uniform highp sampler2D xTex, wTex, pinTex;
+uniform int side;
+uniform vec3 rest, ks, kd, mouse;
+uniform float h;
+uniform ivec2 dragTexel;
+uniform vec3 dragTarget;
+${SPRINGS}
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec2 pin = texelFetch(pinTex, c, 0).rg;
+	if (pin.r > 0.5) { fragColor = vec4(0.0); return; }
+	vec3 x = texelFetch(xTex, c, 0).xyz, w = texelFetch(wTex, c, 0).xyz;
+	vec3 sum = pin.g * w;
+	for (int k = 0; k < 12; k++) {
+		ivec2 n = c + NEIGHBOURS[k].xy;
+		int kind = NEIGHBOURS[k].z;
+		if (outside(n, side)) continue;
+		sum -= blockTimes(x - texelFetch(xTex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(wTex, n, 0).xyz);
+	}
+	if (c == dragTexel) sum -= mouseBlockTimes(mouse, x, dragTarget, h, w);
+	fragColor = vec4(sum, 0.0);
+}`;
+
+// the start: x = v (0 if pinned), r = b - A v, p = r
+const CG_START = /* glsl */ `
+layout(location = 0) out highp vec4 xOut;
+layout(location = 1) out highp vec4 rOut;
+layout(location = 2) out highp vec4 pOut;
+uniform highp sampler2D bTex, uTex, vTex, pinTex;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	bool pinned = texelFetch(pinTex, c, 0).r > 0.5;
+	vec3 r = texelFetch(bTex, c, 0).xyz - texelFetch(uTex, c, 0).xyz;
+	xOut = vec4(pinned ? vec3(0.0) : texelFetch(vTex, c, 0).xyz, 0.0);
+	rOut = vec4(r, 0.0);
+	pOut = vec4(r, 0.0);
+}`;
+
+// the first reduction: mode 0 (r.r, p.u, r.u, u.u), mode 1 (r.r, p.p, 0, 0) with b as p
+const REDUCE_FIRST = /* glsl */ `
+layout(location = 0) out highp vec4 fragColor;
+uniform highp sampler2D rTex, pTex, uTex;
+uniform int size, mode;
+void main() {
+	ivec2 c = 2 * ivec2(gl_FragCoord.xy);
+	vec4 sum = vec4(0.0);
+	for (int j = 0; j < 2; j++)
+		for (int i = 0; i < 2; i++) {
+			ivec2 t = c + ivec2(i, j);
+			if (t.x >= size || t.y >= size) continue;
+			vec3 r = texelFetch(rTex, t, 0).xyz, p = texelFetch(pTex, t, 0).xyz;
+			if (mode == 1) sum += vec4(dot(r, r), dot(p, p), 0.0, 0.0);
+			else {
+				vec3 u = texelFetch(uTex, t, 0).xyz;
+				sum += vec4(dot(r, r), dot(p, u), dot(r, u), dot(u, u));
+			}
+		}
+	fragColor = sum;
+}`;
+const REDUCE = /* glsl */ `
+layout(location = 0) out highp vec4 fragColor;
+uniform highp sampler2D src;
+uniform int size;
+void main() {
+	ivec2 c = 2 * ivec2(gl_FragCoord.xy);
+	vec4 sum = vec4(0.0);
+	for (int j = 0; j < 2; j++)
+		for (int i = 0; i < 2; i++) {
+			ivec2 t = c + ivec2(i, j);
+			if (t.x < size && t.y < size) sum += texelFetch(src, t, 0);
+		}
+	fragColor = sum;
+}`;
+
+// the update of x, r and p (the paper's equations 16 to 19); no change once converged
+const CG_UPDATE = /* glsl */ `
+layout(location = 0) out highp vec4 xOut;
+layout(location = 1) out highp vec4 rOut;
+layout(location = 2) out highp vec4 pOut;
+uniform highp sampler2D xTex, rTex, pTex, uTex, sums, norms;
+uniform float tol2;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 x = texelFetch(xTex, c, 0).xyz, r = texelFetch(rTex, c, 0).xyz, p = texelFetch(pTex, c, 0).xyz;
+	vec4 s = texelFetch(sums, ivec2(0), 0);
+	float bb = texelFetch(norms, ivec2(0), 0).y;
+	if (s.x > tol2 * bb && s.y > 0.0) {
+		vec3 u = texelFetch(uTex, c, 0).xyz;
+		float alpha = s.x / s.y;
+		float beta = (s.x - 2.0 * alpha * s.z + alpha * alpha * s.w) / s.x;
+		x += alpha * p;
+		r -= alpha * u;
+		p = r + beta * p;
+	}
+	xOut = vec4(x, 0.0);
+	rOut = vec4(r, 0.0);
+	pOut = vec4(p, 0.0);
+}`;
+
+// x' = x + h v', then the ground and the ellipsoid
+const IMPLICIT_INTEGRATE = /* glsl */ `
+layout(location = 0) out highp vec4 xOut;
+layout(location = 1) out highp vec4 vOut;
+uniform highp sampler2D xTex, vTex, pinTex;
+uniform float h, friction;
+uniform ivec2 dragTexel;
+uniform vec3 dragTarget;
+uniform bool ellipsoidOn;
+uniform mat4 ellipsoidTransform, ellipsoidInverse;
+uniform float radius;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 x = texelFetch(xTex, c, 0).xyz, v = texelFetch(vTex, c, 0).xyz;
+	if (texelFetch(pinTex, c, 0).r > 0.5) {
+		v = vec3(0.0);
+		if (c == dragTexel) x = dragTarget;
+	} else {
+		x += h * v;
+	}
+	vec3 pushed = x;
+	pushed.y = max(pushed.y, 0.0);
+	if (ellipsoidOn) {
+		vec3 local = (ellipsoidInverse * vec4(pushed, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			pushed += (ellipsoidTransform * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	vec3 push = pushed - x;
+	if (dot(push, push) > 0.0) {
+		vec3 n = normalize(push);
+		float vn = dot(v, n);
+		v = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+	}
+	xOut = vec4(pushed, 1.0);
+	vOut = vec4(v, 0.0);
+}`;
+
+// one pass of strain limiting; the velocity changes by the correction / h
+const IMPLICIT_STRAIN = /* glsl */ `
+layout(location = 0) out highp vec4 xOut;
+layout(location = 1) out highp vec4 vOut;
+uniform highp sampler2D xTex, vTex, pinTex;
+uniform int side;
+uniform vec3 rest;
+uniform float maxStretch, h;
+const ivec3 NEIGHBOURS[8] = ivec3[8](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 x = texelFetch(xTex, c, 0).xyz, v = texelFetch(vTex, c, 0).xyz;
+	if (texelFetch(pinTex, c, 0).r < 0.5) {
+		vec3 correction = vec3(0.0);
+		float stretched = 0.0;
+		for (int k = 0; k < 8; k++) {
+			ivec2 n = c + NEIGHBOURS[k].xy;
+			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side)))) continue;
+			vec3 d = texelFetch(xTex, n, 0).xyz - x;
+			float l = length(d), limit = maxStretch * rest[NEIGHBOURS[k].z];
+			if (l > limit) {
+				float share = texelFetch(pinTex, n, 0).r > 0.5 ? 1.0 : 0.5;
+				correction += (share * (l - limit) / l) * d;
+				stretched += 1.0;
+			}
+		}
+		if (stretched > 0.0) {
+			x += correction / stretched;
+			v += correction / (stretched * h);
+		}
+	}
+	xOut = vec4(x, 1.0);
+	vOut = vec4(v, 0.0);
+}`;
+
+// the start of a state target: the positions, and velocities 0
+const INIT_XV = /* glsl */ `
+layout(location = 0) out highp vec4 xOut;
+layout(location = 1) out highp vec4 vOut;
+uniform highp sampler2D src;
+void main() { xOut = texelFetch(src, ivec2(gl_FragCoord.xy), 0); vOut = vec4(0.0); }`;
+
 // copies a texture (the initial state); into both textures of a state target
 const COPY2 = /* glsl */ `
 layout(location = 0) out highp vec4 fragColor;
@@ -317,8 +578,8 @@ const gpuMethod = (Reference) => class extends Reference {
 		return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
 	}
 	// a side x side float render target (count: its textures)
-	target(count = 1) {
-		return new THREE.WebGLRenderTarget(this.side, this.side, {
+	target(count = 1, size = this.side) {
+		return new THREE.WebGLRenderTarget(size, size, {
 			type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
 			depthBuffer: false, generateMipmaps: false, count });
 	}
@@ -646,6 +907,140 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		const ref = new GpuSpringReference();
 		for (const key of ['substeps', 'autoSubsteps', 'strainLimit', 'maxStretch'])
 			ref[key] = this[key];
+		Object.assign(ref.stiffness, this.stiffness);
+		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- GPU Implicit Euler
+export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		const springs = () => ({ side: u(0), rest: V3(), ks: V3(), kd: V3(), mouse: V3(), h: u(0),
+			dragTexel: u(new THREE.Vector2(-1, -1)), dragTarget: V3(), pinTex: u(null), xTex: u(null) });
+		this.passes = {
+			b: this.pass(IMPLICIT_B, { ...springs(), vTex: u(null), gravity: V3(), damping: u(0) }),
+			multiply: this.pass(MULTIPLY_A, { ...springs(), wTex: u(null) }),
+			start: this.pass(CG_START, { bTex: u(null), uTex: u(null), vTex: u(null), pinTex: u(null) }),
+			reduceFirst: this.pass(REDUCE_FIRST, { rTex: u(null), pTex: u(null), uTex: u(null), size: u(0), mode: u(0) }),
+			reduce: this.pass(REDUCE, { src: u(null), size: u(0) }),
+			update: this.pass(CG_UPDATE, { xTex: u(null), rTex: u(null), pTex: u(null), uTex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
+			integrate: this.pass(IMPLICIT_INTEGRATE, { xTex: u(null), vTex: u(null), pinTex: u(null), h: u(0), friction: u(0),
+				dragTexel: u(new THREE.Vector2(-1, -1)), dragTarget: V3(), ellipsoidOn: u(true),
+				ellipsoidTransform: u(new THREE.Matrix4()), ellipsoidInverse: u(new THREE.Matrix4()), radius: u(1) }),
+			strain: this.pass(IMPLICIT_STRAIN, { xTex: u(null), vTex: u(null), pinTex: u(null), side: u(0), rest: V3(), maxStretch: u(1.1), h: u(0) }),
+			normals: this.pass(NORMALS, { xTex: u(null), side: u(0) }),
+			copy: this.pass(INIT_XV, { src: u(null) }),
+		};
+	}
+	get name() { return 'GPU Implicit Euler (GLSL)'; }
+	get description() {
+		return 'Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro and Susin, VRIPHYS 2006): ' +
+			'per iteration one pass for A p, one reduction of four dot products, one update into three textures.';
+	}
+
+	// the state (positions, velocities) twice, b, u, the solver's x, r, p
+	// twice, and the reduction down to one texel
+	createState(start) {
+		this.state = this.target(2); this.spare = this.target(2);
+		this.b = this.target(); this.u = this.target();
+		this.cg = [this.target(3), this.target(3)];
+		this.levels = []; this.sizes = [];
+		for (let s = this.side; s > 1;) {
+			s = Math.ceil(s / 2);
+			this.sizes.push(s);
+			this.levels.push(this.target(1, s));
+		}
+		this.norms = this.target(1, 1);
+		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, ...this.levels, this.norms];
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.state);
+		this.current = { target: this.state, index: 0 };
+	}
+
+	// r, p, u (mode 0) or r, b (mode 1) reduced to one texel, the last level into 'last' if given
+	reduceTo(mode, r, p, u, last) {
+		const F = this.passes.reduceFirst.uniforms, R = this.passes.reduce.uniforms, n = this.levels.length;
+		F.rTex.value = r; F.pTex.value = p; F.uTex.value = u || p; F.size.value = this.side; F.mode.value = mode;
+		this.run(this.passes.reduceFirst, n === 1 && last ? last : this.levels[0]);
+		for (let k = 1; k < n; k++) {
+			R.src.value = this.levels[k - 1].texture;
+			R.size.value = this.sizes[k - 1];
+			this.run(this.passes.reduce, k === n - 1 && last ? last : this.levels[k]);
+		}
+	}
+
+	gpuStep(dt) {
+		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		for (const U of [P.b.uniforms, P.multiply.uniforms]) {
+			U.side.value = this.side;
+			U.rest.value.fromArray(j.rest);
+			U.ks.value.fromArray(j.ks);
+			U.kd.value.fromArray(j.kd);
+			U.mouse.value.set(j.mouse.ks, j.mouse.kd, j.mouse.maxForce);
+			U.h.value = h;
+			U.dragTexel.value.set(texel[0], texel[1]);
+			U.dragTarget.value.fromArray(drag.target);
+			U.pinTex.value = this.pinTexture;
+		}
+		P.b.uniforms.gravity.value.fromArray(j.gravity);
+		P.b.uniforms.damping.value = j.damping;
+		P.start.uniforms.pinTex.value = this.pinTexture;
+		P.update.uniforms.tol2.value = j.tolerance * j.tolerance;
+		P.update.uniforms.norms.value = this.norms.texture;
+		P.update.uniforms.sums.value = this.levels[this.levels.length - 1].texture;
+		const I = P.integrate.uniforms, S = P.strain.uniforms;
+		I.pinTex.value = S.pinTex.value = this.pinTexture;
+		I.h.value = S.h.value = h;
+		I.friction.value = j.friction;
+		I.dragTexel.value.set(texel[0], texel[1]);
+		I.dragTarget.value.fromArray(drag.target);
+		this.ellipsoidUniforms(I);
+		S.side.value = this.side;
+		S.rest.value.fromArray(j.rest);
+		S.maxStretch.value = j.maxStretch;
+
+		for (let s = 0; s < this.substeps; s++) {
+			const x = this.state.textures[0], v = this.state.textures[1];
+			P.b.uniforms.xTex.value = x; P.b.uniforms.vTex.value = v;
+			this.run(P.b, this.b);
+			const M = P.multiply.uniforms;
+			M.xTex.value = x; M.wTex.value = v;
+			this.run(P.multiply, this.u);
+			let k = 0;
+			P.start.uniforms.bTex.value = this.b.texture; P.start.uniforms.uTex.value = this.u.texture; P.start.uniforms.vTex.value = v;
+			this.run(P.start, this.cg[k]);
+			this.reduceTo(1, this.cg[k].textures[1], this.b.texture, null, this.norms);
+			for (let it = 0; it < j.iterations; it++) {
+				const cg = this.cg[k].textures;
+				M.wTex.value = cg[2];
+				this.run(P.multiply, this.u);
+				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
+				const U = P.update.uniforms;
+				U.xTex.value = cg[0]; U.rTex.value = cg[1]; U.pTex.value = cg[2]; U.uTex.value = this.u.texture;
+				this.run(P.update, this.cg[1 - k]);
+				k = 1 - k;
+			}
+			I.xTex.value = x; I.vTex.value = this.cg[k].textures[0];
+			this.run(P.integrate, this.spare);
+			[this.state, this.spare] = [this.spare, this.state];
+			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
+				S.xTex.value = this.state.textures[0]; S.vTex.value = this.state.textures[1];
+				this.run(P.strain, this.spare);
+				[this.state, this.spare] = [this.spare, this.state];
+			}
+		}
+		this.current = { target: this.state, index: 0 };
+	}
+
+	makeReference() {
+		const ref = new GpuImplicitReference();
+		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
+		for (const key of ['iterations', 'tolerance', 'strainPasses']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);

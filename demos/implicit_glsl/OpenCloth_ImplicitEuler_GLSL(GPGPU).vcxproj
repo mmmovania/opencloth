@@ -1,0 +1,119 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Last modified: 16 December 2026 -->
+<!-- demos\implicit_glsl: mass-spring cloth with implicit Euler and conjugate gradients in
+     GLSL fragment shaders (after Rodriguez-Navarro and Susin, VRIPHYS 2006), on the core
+     (from opencloth_common.props), with GLFW from dep\ compiled in. 64-bit only. -->
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6976EFBC-9008-573F-BDF7-F04D1E5191AA}</ProjectGuid>
+    <RootNamespace>OpenCloth_ImplicitEuler_GLSL_GPGPU</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v142</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v142</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="..\..\visual_studio_project\opencloth_common.props" />
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="..\..\visual_studio_project\opencloth_common.props" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_GLFW_WIN32;_CRT_SECURE_NO_WARNINGS;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\glfw\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <LanguageStandard>stdcpp14</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>glew32.lib;opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>_GLFW_WIN32;_CRT_SECURE_NO_WARNINGS;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(OpenClothRoot)dep\glfw\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <LanguageStandard>stdcpp14</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalDependencies>glew32.lib;opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\common\gpu_cloth.h" />
+    <ClInclude Include="..\common\gpu_implicit.h" />
+    <ClInclude Include="..\common\viewer.h" />
+  </ItemGroup>
+  <!-- GLFW for Windows (its CMake build compiles the same files) -->
+  <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\context.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\init.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\input.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\monitor.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\platform.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\vulkan.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\window.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\egl_context.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\osmesa_context.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_init.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_monitor.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_window.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_joystick.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_time.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_thread.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_module.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_init.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_joystick.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_monitor.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_window.c" />
+    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\wgl_context.c" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

@@ -32,6 +32,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/interaction.h"
+#include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
 #include "opencloth/mass_spring.h"
@@ -260,6 +261,30 @@ struct GridSpringVerletRun {
 	}
 };
 
+// GPU Implicit Euler's CPU version (opencloth/grid_implicit_euler.h): the
+// apps' defaults, 2 substeps of 50 conjugate gradient iterations.
+struct GridImplicitRun {
+	Cloth cloth = MakeCloth();
+	GridImplicitEuler solver;
+	Ellipsoid ellipsoid = MakeEllipsoid(Real(1.05));
+	Ground ground;
+	GridImplicitRun() { solver.Init(cloth.particles, 20, Real(4.0) / 20); }
+	void Step(int k) {
+		const bool dragging = k >= kDragStart && k < kDragEnd;
+		const Vec3 target = dragging ? DragTarget(k) : Vec3();
+		for (int s = 0; s < 2; s++)
+			solver.Step(cloth.particles, kStep / 2, dragging ? kCorner : -1, target,
+			            [&](Real* x, Real* y, Real* z, std::size_t n) {
+				            CollideGround(ground, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
+				            CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
+			            });
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // ---------------------------------------------------------------- the checks
 
 struct Energy { double kinetic, gravity, spring; double total() const { return kinetic + gravity + spring; } };
@@ -365,6 +390,12 @@ int main() {
 		GridSpringVerletRun run;
 		const std::vector<Spring> springs = MakeSprings(run.cloth, run.solver.stiffness);
 		Check("GPU Mass Spring Verlet (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &springs); });
+	}
+	{
+		GridImplicitRun run;
+		const std::vector<Spring> springs = MakeSprings(run.cloth, run.solver.stiffness);
+		Check("GPU Implicit Euler (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
 		      [&]() { return MeasureEnergy(run, &springs); });
 	}
 	if (failures)

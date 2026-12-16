@@ -101,6 +101,7 @@
     <ClInclude Include="methods\stability_plot.h" />
     <ClInclude Include="methods\real_slider.h" />
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
+    <ClInclude Include="..\demos\common\gpu_implicit.h" />
   </ItemGroup>
   <!-- Dear ImGui with its GLFW and OpenGL 3 backends, and ImPlot -->
   <ItemGroup>

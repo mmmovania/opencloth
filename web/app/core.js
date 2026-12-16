@@ -875,6 +875,198 @@ export class GridSpringVerlet {
 	}
 }
 
+// ---------------------------------------------------------------- implicit Euler on the grid (GPU)
+// Implicit Euler for the mass-spring cloth as fragment shaders compute it,
+// after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
+// simulation using FEM", VRIPHYS 2006 (their GPU implicit Euler and conjugate
+// gradients, with Baraff and Witkin's springs). The CPU version of
+// gpu_method.js's GpuImplicit, operation for operation
+// (opencloth::GridImplicitEuler in C++, whose header has the equations):
+// A v' = b with A = M - h df/dv - h^2 df/dx, A never stored (A p sums each
+// particle's 12 springs' 3x3 blocks); the paper's conjugate gradients with
+// the four dot products together, always all the iterations (no change once
+// r.r <= tolerance^2 b.b); then x' = x + h v', the colliders, and
+// 'strainPasses' Jacobi passes of strain limiting (the velocity changes by
+// the correction / h). The velocities are the particles' own (p.vx, ...).
+
+// (h df/dv + h^2 df/dx) w of a spring along d = [dx, dy, dz], into out
+function blockTimes(dx, dy, dz, rest, ks, kd, h, wx, wy, wz, out) {
+	const l = Math.hypot(dx, dy, dz);
+	if (l < 1e-6) { out[0] = out[1] = out[2] = 0; return; }
+	const nx = dx / l, ny = dy / l, nz = dz / l, t = Math.max(1 - rest / l, 0);
+	const nw = nx * wx + ny * wy + nz * wz, a = h * kd - h * h * ks, c = h * h * ks * t;
+	out[0] = a * nw * nx - c * (wx - nw * nx);
+	out[1] = a * nw * ny - c * (wy - nw * ny);
+	out[2] = a * nw * nz - c * (wz - nw * nz);
+}
+// the same for the mouse spring { ks, kd, maxForce } at x towards target
+function mouseBlockTimes(mouse, x, y, z, target, h, wx, wy, wz, out) {
+	const dx = x - target[0], dy = y - target[1], dz = z - target[2], len = Math.hypot(dx, dy, dz);
+	if (len < 1e-6) { const s = -h * h * mouse.ks; out[0] = s * wx; out[1] = s * wy; out[2] = s * wz; return; }
+	const nx = dx / len, ny = dy / len, nz = dz / len, nw = nx * wx + ny * wy + nz * wz;
+	let kx, ky, kz;
+	if (len * mouse.ks <= mouse.maxForce) { kx = -mouse.ks * wx; ky = -mouse.ks * wy; kz = -mouse.ks * wz; }
+	else { const s = -mouse.maxForce / len; kx = s * (wx - nw * nx); ky = s * (wy - nw * ny); kz = s * (wz - nw * nz); }
+	out[0] = h * mouse.kd * nw * nx + h * h * kx;
+	out[1] = h * mouse.kd * nw * ny + h * h * ky;
+	out[2] = h * mouse.kd * nw * nz + h * h * kz;
+}
+
+export class GridImplicitEuler {
+	constructor() {
+		this.ks = [500, 500, 600];
+		this.kd = [-2, -2, -2];
+		this.gravity = [0, -9.81, 0];
+		this.damping = 0;
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.iterations = 50;
+		this.tolerance = 0.001;
+		this.strainLimit = true;
+		this.maxStretch = 1.1;
+		this.strainPasses = 4;
+		this.friction = 0.2;
+	}
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		const v = () => new Float64Array(3 * p.n);
+		this.b = v(); this.x = v(); this.r = v(); this.p = v(); this.u = v(); this.next = v(); this.vel = v();
+	}
+	// y = A w (3n arrays), from the positions of p
+	multiplyA(p, h, drag, w, y) {
+		const side = this.side, o = [0, 0, 0];
+		for (let i = 0; i < p.n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { y[k3] = y[k3 + 1] = y[k3 + 2] = 0; continue; }
+			const m = p.mass[i];
+			let sx = m * w[k3], sy = m * w[k3 + 1], sz = m * w[k3 + 2];
+			const ci = i % side, cj = Math.floor(i / side);
+			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+				const ni = ci + di, nj = cj + dj;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const j = nj * side + ni, j3 = 3 * j;
+				blockTimes(p.x[i] - p.x[j], p.y[i] - p.y[j], p.z[i] - p.z[j], this.rest[kind], this.ks[kind], this.kd[kind], h,
+					w[k3] - w[j3], w[k3 + 1] - w[j3 + 1], w[k3 + 2] - w[j3 + 2], o);
+				sx -= o[0]; sy -= o[1]; sz -= o[2];
+			}
+			if (i === drag.index) {
+				mouseBlockTimes(this.mouse, p.x[i], p.y[i], p.z[i], drag.target, h, w[k3], w[k3 + 1], w[k3 + 2], o);
+				sx -= o[0]; sy -= o[1]; sz -= o[2];
+			}
+			y[k3] = sx; y[k3 + 1] = sy; y[k3 + 2] = sz;
+		}
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, { b, x, r, u, next, vel } = this, pv = this.p, g = this.gravity;
+		// b = M v + h f - h (df/dv) v
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { b[k3] = b[k3 + 1] = b[k3 + 2] = 0; continue; }
+			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+			let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
+			let dvx = 0, dvy = 0, dvz = 0;
+			const ci = i % side, cj = Math.floor(i / side);
+			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+				const ni = ci + di, nj = cj + dj;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const j = nj * side + ni;
+				const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
+				if (l < 1e-6) continue;
+				const nx = dx / l, ny = dy / l, nz = dz / l;
+				const wn = (vx - p.vx[j]) * nx + (vy - p.vy[j]) * ny + (vz - p.vz[j]) * nz;
+				const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * wn;
+				fx += s * nx; fy += s * ny; fz += s * nz;
+				dvx += this.kd[kind] * wn * nx; dvy += this.kd[kind] * wn * ny; dvz += this.kd[kind] * wn * nz;
+			}
+			if (i === drag.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+				const dx = p.x[i] - drag.target[0], dy = p.y[i] - drag.target[1], dz = p.z[i] - drag.target[2], len = Math.hypot(dx, dy, dz);
+				if (len >= 1e-6) {
+					const s = (this.mouse.kd * (dx * vx + dy * vy + dz * vz)) / (len * len);
+					dvx += s * dx; dvy += s * dy; dvz += s * dz;
+				}
+			}
+			b[k3] = m * vx + h * fx - h * dvx; b[k3 + 1] = m * vy + h * fy - h * dvy; b[k3 + 2] = m * vz + h * fz - h * dvz;
+		}
+		// conjugate gradients from the current velocities (the paper's form)
+		for (let i = 0; i < n; i++) {
+			const pinned = p.invMass[i] === 0;
+			x[3 * i] = pinned ? 0 : p.vx[i]; x[3 * i + 1] = pinned ? 0 : p.vy[i]; x[3 * i + 2] = pinned ? 0 : p.vz[i];
+		}
+		this.multiplyA(p, h, drag, x, u);
+		let bb = 0;
+		for (let k = 0; k < 3 * n; k++) { r[k] = b[k] - u[k]; pv[k] = r[k]; bb += b[k] * b[k]; }
+		const stop = this.tolerance * this.tolerance * bb;
+		for (let it = 0; it < this.iterations; it++) {
+			this.multiplyA(p, h, drag, pv, u);
+			let dr = 0, dg = 0, db = 0, da = 0;
+			for (let k = 0; k < 3 * n; k++) { dr += r[k] * r[k]; dg += pv[k] * u[k]; db += r[k] * u[k]; da += u[k] * u[k]; }
+			if (dr <= stop || dg <= 0) continue;
+			const alpha = dr / dg, beta = (dr - 2 * alpha * db + alpha * alpha * da) / dr;
+			for (let k = 0; k < 3 * n; k++) { x[k] += alpha * pv[k]; r[k] -= alpha * u[k]; pv[k] = r[k] + beta * pv[k]; }
+		}
+		// x' = x + h v' (a pinned particle stays or follows the mouse), then the colliders
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] !== 0) {
+				p.x[i] += h * x[k3]; p.y[i] += h * x[k3 + 1]; p.z[i] += h * x[k3 + 2];
+				vel[k3] = x[k3]; vel[k3 + 1] = x[k3 + 1]; vel[k3 + 2] = x[k3 + 2];
+			} else {
+				if (i === drag.index) [p.x[i], p.y[i], p.z[i]] = drag.target;
+				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+			}
+			next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i];
+		}
+		collide(p);
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i, px = p.x[i] - next[k3], py = p.y[i] - next[k3 + 1], pz = p.z[i] - next[k3 + 2], len = Math.hypot(px, py, pz);
+			if (len > 0) {
+				const v = contactVelocity(vel[k3], vel[k3 + 1], vel[k3 + 2], px / len, py / len, pz / len, this.friction);
+				vel[k3] = v[0]; vel[k3 + 1] = v[1]; vel[k3 + 2] = v[2];
+			}
+		}
+		// strain limiting, Jacobi passes; the velocity changes by the correction / h
+		for (let pass = 0; this.strainLimit && pass < this.strainPasses; pass++) {
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i;
+				let xi = p.x[i], yi = p.y[i], zi = p.z[i];
+				let vx = vel[k3], vy = vel[k3 + 1], vz = vel[k3 + 2];
+				if (p.invMass[i] !== 0) {
+					const ci = i % side, cj = Math.floor(i / side);
+					let cx = 0, cy = 0, cz = 0, stretched = 0;
+					for (let k = 0; k < 8; k++) {
+						const [di, dj, kind] = GRID_NEIGHBOURS[k], ni = ci + di, nj = cj + dj;
+						if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+						const j = nj * side + ni;
+						const dx = p.x[j] - xi, dy = p.y[j] - yi, dz = p.z[j] - zi, l = Math.hypot(dx, dy, dz), limit = this.maxStretch * this.rest[kind];
+						if (l > limit) {
+							const c = ((p.invMass[j] === 0 ? 1 : 0.5) * (l - limit)) / l;
+							cx += c * dx; cy += c * dy; cz += c * dz;
+							stretched++;
+						}
+					}
+					if (stretched) {
+						cx /= stretched; cy /= stretched; cz /= stretched;
+						xi += cx; yi += cy; zi += cz;
+						vx += cx / h; vy += cy / h; vz += cz / h;
+					}
+				}
+				next[k3] = xi; next[k3 + 1] = yi; next[k3 + 2] = zi;
+				b[k3] = vx; b[k3 + 1] = vy; b[k3 + 2] = vz;		// b is free now: the new velocities
+			}
+			for (let i = 0; i < n; i++) {
+				p.x[i] = next[3 * i]; p.y[i] = next[3 * i + 1]; p.z[i] = next[3 * i + 2];
+			}
+			vel.set(b);
+		}
+		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
+	}
+}
+
 // The largest step position Verlet with the velocity (x - x_prev) / h is
 // stable at, for maxSpringRates' rates: h^2 w^2 + 2 h d <= 4, so
 // h = (sqrt(d^2 + 4 w^2) - d) / w^2 (opencloth::VerletStableStep).

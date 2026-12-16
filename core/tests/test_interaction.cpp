@@ -4,11 +4,13 @@
 // if any failed.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/interaction.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/stepping.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -202,6 +204,51 @@ static void TestStableStep() {
 	CHECK(VerletStableStep(both) < VerletStableStep(drag) && VerletStableStep(both) > 0);
 }
 
+// GridImplicitEuler (the GPU's form: grid neighbours, matrix-free, the
+// paper's conjugate gradients) solves the same system as ImplicitEuler: one
+// step from a stretched, moving cloth, both converged, same velocities
+static void TestGridImplicit() {
+	GridDesc g;
+	g.nx = g.ny = 10;
+	Cloth a = MakeGrid(g), b = MakeGrid(g);
+	for (Cloth* c : { &a, &b }) {
+		c->Pin(0);
+		c->Pin(10);
+		ParticleData& p = c->particles;
+		for (std::size_t i = 0; i < p.size(); i++) {		// stretched and moving
+			p.x[i] *= Real(1.05);
+			p.y[i] += Real(0.02) * std::sin(Real(i));
+			if (p.inv_mass[i] != 0) p.set_velocity(i, std::cos(Real(i)), 0, std::sin(Real(2 * i)));
+		}
+	}
+	GridImplicitEuler grid;
+	grid.Init(a.particles, 10, Real(0.4));		// GridDesc: 4 m, 10 quads
+	grid.iterations = 300;
+	grid.tolerance = Real(1e-7);
+	grid.strain_limit = false;
+	MouseDrag mouse;
+	mouse.index = 60;
+	mouse.target = Vec3(1, 6, 1);
+	mouse.spring = grid.mouse;
+	const Real h = Real(1) / 120;
+	grid.Step(a.particles, h, mouse.index, mouse.target, [](Real*, Real*, Real*, std::size_t) {});
+	const std::vector<Spring> springs = MakeSprings(MakeGrid(g), grid.stiffness);		// at rest
+	Vec3Array f;
+	ComputeForces(b.particles, springs, grid.forces, mouse, f);
+	ImplicitEuler ie;
+	ie.tolerance = Real(1e-7);
+	ie.max_iterations = 300;
+	ie.Step(b.particles, springs, f, mouse, h);
+	Real worst = 0, size = 0;
+	for (std::size_t i = 0; i < a.particles.size(); i++) {
+		const Vec3 va(a.particles.vx[i], a.particles.vy[i], a.particles.vz[i]);
+		const Vec3 vb(b.particles.vx[i], b.particles.vy[i], b.particles.vz[i]);
+		worst = std::max(worst, Length(va - vb));
+		size = std::max(size, Length(vb));
+	}
+	CHECK(worst < (sizeof(Real) == 4 ? Real(1e-3) : Real(1e-9)) * size);		// 1e-14 in double
+}
+
 int main() {
 	TestMat4();
 	TestGround();
@@ -210,6 +257,7 @@ int main() {
 	TestMouse();
 	TestStepping();
 	TestStableStep();
+	TestGridImplicit();
 	std::printf("test_interaction: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

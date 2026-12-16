@@ -8,6 +8,11 @@
 //    Physics", GDC 2001), with structural, shear and bending distance
 //    constraints solved per particle (Jacobi). Demo OpenCloth_PBD_GLSL(GPGPU);
 //    opencloth::JacobiVerlet computes the same on the CPU.
+//  - GPU Implicit Euler: the GPU implicit Euler and conjugate gradients of
+//    Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
+//    simulation using FEM" (VRIPHYS 2006), with Baraff and Witkin's springs.
+//    Demo OpenCloth_ImplicitEuler_GLSL(GPGPU); opencloth::GridImplicitEuler
+//    computes the same on the CPU.
 //  - GPU Mass Spring Verlet: the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU):
 //    mass-spring forces on the grid and position Verlet, strain limiting and
 //    contact in a second pass. Demo OpenCloth_MassSpring_Verlet_GLSL(GPGPU);
@@ -19,6 +24,7 @@
 #include "../cloth_method.h"
 #include "../renderer.h"
 #include "../../demos/common/gpu_cloth.h"
+#include "../../demos/common/gpu_implicit.h"
 
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
@@ -59,7 +65,7 @@ protected:
 	virtual void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) = 0;
 
 	// a new GPU cloth of the scene's grid
-	void CreateGpu() {
+	virtual void CreateGpu() {
 		if (gpu_.side)
 			gpu_.Release();
 		gpu_.Create(cloth_, scene.quads + 1);
@@ -200,7 +206,58 @@ private:
 	int required_ = 1;
 };
 
+// The GPU's implicit Euler: one pass for b, then per conjugate gradient
+// iteration a product A p, one reduction of four dot products and one update
+// pass; always all the iterations (no read back), each a no-op once converged.
+class GpuImplicitMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU Implicit Euler (GLSL)"; }
+	const char* Description() const override {
+		return "Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro "
+		       "and Susin, VRIPHYS 2006): per iteration one pass for A p, one reduction, one update.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
+		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		implicit_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), e);
+	}
+	void InitSolver() override {
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		if (implicit_.side)
+			implicit_.Release();
+		GpuMethod::CreateGpu();
+		implicit_.Create(gpu_);
+	}
+
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 20);
+		ImGui::SliderInt("CG iterations", &solver_.iterations, 1, 200);
+		SliderReal("CG tolerance", &solver_.tolerance, 1e-5, 0.1, "%.5f", ImGuiSliderFlags_Logarithmic);
+		SpringSliders(solver_.stiffness);
+		ForceSliders(solver_.forces);
+		ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit) {
+			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
+			ImGui::SliderInt("strain passes", &solver_.strain_passes, 1, 10);
+		}
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("All iterations always run (no read back);");
+		ImGui::TextDisabled("once converged they change nothing.");
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridImplicitEuler solver_;		// the parameters (and the rest lengths)
+	gpu_cloth::GpuImplicit implicit_;
+	int substeps_ = 2;
+};
+
 }	// namespace
 
+std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

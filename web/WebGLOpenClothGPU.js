@@ -7,7 +7,10 @@
 // structural, shear and bending constraints. Loaded as
 // WebGLOpenClothGPU.js?springs it is GPU Mass Spring Verlet
 // (WebGLOpenClothGPUMassSpring.html), after the 0.1 demo
-// OpenCloth_Verlet_GLSL(GPGPU). The solvers are the web app's
+// OpenCloth_Verlet_GLSL(GPGPU). Loaded as WebGLOpenClothGPU.js?implicit it is
+// GPU Implicit Euler (WebGLOpenClothGPUImplicit.html), after Rodriguez-Navarro
+// and Susin, "Non structured meshes for Cloth GPU simulation using FEM",
+// VRIPHYS 2006. The solvers are the web app's
 // (app/gpu_method.js), so these pages and the app's GPU methods are the same
 // simulations; this file only sets up the scene, the mouse and a small panel.
 // openclothGpu.check(300) in the console compares the GPU with its CPU version
@@ -17,7 +20,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -73,8 +76,9 @@ view.mouseLine.frustumCulled = false;
 scene.add(view.ellipsoid, view.mouseLine);
 
 // ---------------------------------------------------------------- the simulation
-const springs = new URL(import.meta.url).searchParams.has('springs');
-const cloth = springs ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
+const params = new URL(import.meta.url).searchParams;
+const springs = params.has('springs') || params.has('implicit');		// a method with masses
+const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
 const state = {

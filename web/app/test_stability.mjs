@@ -14,10 +14,10 @@
 // end, with the default sliding contact, the kinetic energy is below 1 % of
 // the initial energy ('stop' can glue the cloth to the ellipsoid). Every method
 // runs with the apps' defaults and both ellipsoid contacts; exit code 1 if a
-// check failed. The GPU methods run as their CPU versions (core.JacobiVerlet
-// and core.GridSpringVerlet, the same computation as the shaders); GPU PBD
-// once, as it has no contact settings.
-import { ClothMethod, ExplicitEuler, Verlet, ImplicitEuler, Pbd, GpuVerletReference, GpuSpringReference } from './methods.js';
+// check failed. The GPU methods run as their CPU versions (core.JacobiVerlet,
+// core.GridSpringVerlet and core.GridImplicitEuler, the same computation as
+// the shaders); GPU PBD once, as it has no contact settings.
+import { ClothMethod, ExplicitEuler, Verlet, ImplicitEuler, Pbd, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 const STEP = 1 / 60, STEPS = 600, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
@@ -107,6 +107,7 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 			['Runge-Kutta (RK4)', () => { const m = new ExplicitEuler(); m.integrator = 'Runge-Kutta (RK4)'; return m; }]);
 	if (label === 'slide') methods.push(['GPU PBD (CPU version)', () => new GpuVerletReference()]);
 	methods.push(['GPU Mass Spring Verlet (CPU version)', () => new GpuSpringReference()]);
+	methods.push(['GPU Implicit Euler (CPU version)', () => new GpuImplicitReference()]);
 	for (const [name, make] of methods) check(`${name}, contact ${label}`, make());
 }
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');

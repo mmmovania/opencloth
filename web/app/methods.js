@@ -544,6 +544,55 @@ export class GpuSpringReference extends MassSpringMethod {
 	}
 }
 
+// The CPU version of the GPU Implicit Euler method (gpu_method.js), after
+// Rodriguez-Navarro and Susin, VRIPHYS 2006: implicit Euler for the springs of
+// the grid, matrix-free, with the paper's conjugate gradients
+// (core.GridImplicitEuler). The springs and defaults of implicit Euler.
+export class GpuImplicitReference extends MassSpringMethod {
+	constructor() {
+		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
+		this.solver = new core.GridImplicitEuler();
+	}
+	get name() { return 'GPU Implicit Euler (CPU reference)'; }
+	get description() {
+		return 'Implicit Euler for the grid\'s springs, matrix-free, with the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
+	}
+	initSolver() {
+		super.initSolver();
+		const sc = ClothMethod.scene;
+		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
+	}
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	syncSolver() {
+		const j = this.solver, k = this.stiffness, sc = ClothMethod.scene;
+		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
+		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		j.gravity = this.forces.gravity;
+		j.damping = this.forces.damping;
+		j.mouse = this.mouseSpring;
+		j.strainLimit = this.strainLimit;
+		j.maxStretch = this.maxStretch;
+		j.friction = sc.contact === 'slide' ? sc.friction : 1;		// "stop": no sliding
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(this.solver, 'iterations', 1, 200, 1).name('CG iterations');
+		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
+		folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
+		this.springUI(folder);
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'All iterations always run (nothing is read back); once converged they change nothing.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd()];
 }

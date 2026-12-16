@@ -10,7 +10,8 @@ The same app runs in the browser: `web/WebGLOpenClothApp.html`
 with the core ported to JavaScript (`web/app/core.js`), the same methods and defaults
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
 method N. Its methods include the two GPU methods (`web/app/gpu_method.js`), as in the C++ app;
-each also has a page of its own, `web/WebGLOpenClothGPU.html` and `web/WebGLOpenClothGPUMassSpring.html`.
+each also has a page of its own: `web/WebGLOpenClothGPU.html`, `web/WebGLOpenClothGPUMassSpring.html`
+and `web/WebGLOpenClothGPUImplicit.html`.
 
 The methods are the four solvers of the core library and two in GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
 at two corners, falling onto an ellipsoid) and their default parameters, with two differences: the
@@ -27,6 +28,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
 | GPU PBD (GLSL) | Jakobsen's position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003): distance constraints to the structural, shear and bending neighbours, Jacobi passes, drawn from the GPU's textures | 4 substeps of 20 passes, relaxation 1.5, damping 0.99, no masses |
 | GPU Mass Spring Verlet (GLSL) | mass-spring forces on the grid's structural, shear and bending neighbours and position Verlet in GLSL fragment shaders, after the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`: one pass for the forces and Verlet, one for strain limiting and contact (two render targets), drawn from the GPU's textures | as Verlet: 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
+| GPU Implicit Euler (GLSL) | backward Euler for the grid's springs in GLSL fragment shaders, with the GPU conjugate gradients of Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU simulation using FEM" (VRIPHYS 2006): per iteration one pass for A p (the matrix never stored), one reduction of r.r, p.u, r.u and u.u together, one update of x, r and p into three textures; then contact and 4 Jacobi passes of strain limiting | as implicit Euler: 2 substeps of 50 iterations, kd -2, no air drag |
 
 ## Using it
 

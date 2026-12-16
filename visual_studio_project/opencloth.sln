@@ -17,6 +17,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_GLSL(GPGPU)",
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MassSpring_Verlet_GLSL(GPGPU)", "..\demos\spring_verlet_glsl\OpenCloth_MassSpring_Verlet_GLSL(GPGPU).vcxproj", "{7E6995F5-EE5F-5129-9A00-70926788094A}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler_GLSL(GPGPU)", "..\demos\implicit_glsl\OpenCloth_ImplicitEuler_GLSL(GPGPU).vcxproj", "{6976EFBC-9008-573F-BDF7-F04D1E5191AA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -51,6 +53,10 @@ Global
 		{7E6995F5-EE5F-5129-9A00-70926788094A}.Debug|x64.Build.0 = Debug|x64
 		{7E6995F5-EE5F-5129-9A00-70926788094A}.Release|x64.ActiveCfg = Release|x64
 		{7E6995F5-EE5F-5129-9A00-70926788094A}.Release|x64.Build.0 = Release|x64
+		{6976EFBC-9008-573F-BDF7-F04D1E5191AA}.Debug|x64.ActiveCfg = Debug|x64
+		{6976EFBC-9008-573F-BDF7-F04D1E5191AA}.Debug|x64.Build.0 = Debug|x64
+		{6976EFBC-9008-573F-BDF7-F04D1E5191AA}.Release|x64.ActiveCfg = Release|x64
+		{6976EFBC-9008-573F-BDF7-F04D1E5191AA}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
