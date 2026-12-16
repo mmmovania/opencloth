@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 15 December 2026 -->
+<!-- Last modified: 16 December 2026 -->
 <!-- The settings the projects of opencloth.sln share (the app and demos\): GLEW and GLM
      from dep\, and the core library compiled into each program. 64-bit only.
      The 0.1 demos have their own: opencloth_v0.1_common.props. -->
@@ -36,6 +36,7 @@
   <ItemGroup>
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
   </ItemGroup>

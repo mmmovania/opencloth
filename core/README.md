@@ -121,6 +121,14 @@ constraint on every edge and a triangle bending constraint on every bending trip
 constraints, the mouse and the ground, `iterations` times), the caller's collisions on
 `predicted`, and `Finish()` (new velocities and positions).
 
+`#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
+Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
+Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
+passes in which every particle moves by the mean of its distance constraints to its structural,
+shear and bending neighbours on the grid (and the mouse), followed by the caller's collisions. No
+forces or masses. It is the CPU version of the GPU demo `demos/pbd_glsl` and of the web app's GPU
+Verlet, to check them against.
+
 A step of each 0.1 demo put together from these pieces:
 
 ```cpp
@@ -228,4 +236,4 @@ the collision milestone.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 15 December 2026_
+_Last modified: 16 December 2026_

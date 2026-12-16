@@ -13,6 +13,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_implicit_eul
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_pbd", "..\demos\pbd\OpenCloth_Demo_pbd.vcxproj", "{8772E7D1-D0A1-55B6-A276-8125E4719EF2}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_GLSL(GPGPU)", "..\demos\pbd_glsl\OpenCloth_PBD_GLSL(GPGPU).vcxproj", "{7006B350-2524-55AC-AB00-55996EEF995D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -39,6 +41,10 @@ Global
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Debug|x64.Build.0 = Debug|x64
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Release|x64.ActiveCfg = Release|x64
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Release|x64.Build.0 = Release|x64
+		{7006B350-2524-55AC-AB00-55996EEF995D}.Debug|x64.ActiveCfg = Debug|x64
+		{7006B350-2524-55AC-AB00-55996EEF995D}.Debug|x64.Build.0 = Debug|x64
+		{7006B350-2524-55AC-AB00-55996EEF995D}.Release|x64.ActiveCfg = Release|x64
+		{7006B350-2524-55AC-AB00-55996EEF995D}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -6,7 +6,8 @@
 // are drawn on a canvas. The methods are in methods.js, the solvers in core.js.
 // Implicit Euler also shows its force derivatives (the springs coloured, and
 // heatmaps of df/dx and df/dv) and its stability (the circle test) in a panel
-// of plots.
+// of plots. GPU Verlet (gpu_method.js) simulates the cloth in fragment
+// shaders and draws it from its textures (drawGpu).
 //
 // Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
@@ -17,6 +18,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods } from './methods.js';
+import { GpuVerlet } from './gpu_method.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
 const VIRIDIS = [[68, 1, 84], [72, 36, 117], [65, 68, 135], [53, 95, 141], [42, 120, 142], [33, 145, 140],
@@ -113,6 +115,8 @@ class View {
 	// called by ClothMethod.render()
 	drawCloth(cloth, ellipsoidTransform, drag, dragTarget) {
 		const p = cloth.particles;
+		this.group.visible = true;
+		if (this.gpuGroup) this.gpuGroup.visible = false;
 		if (p.n !== this.n) this.build(cloth);
 		const a = this.position.array;
 		for (let i = 0; i < p.n; i++) { a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i]; }
@@ -121,6 +125,7 @@ class View {
 		this.edges.visible = this.display.edges;
 		this.points.visible = this.display.particles;
 		this.springLines.visible = false;				// drawSpringColors() shows them
+		if (this.gpuDrag) this.gpuDrag.visible = false;
 		this.surface.material.color.setHex(0xd97340);
 		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
 
@@ -137,6 +142,37 @@ class View {
 			const pt = this.dragPoint.geometry.attributes.position;
 			pt.setXYZ(0, p.x[drag], p.y[drag], p.z[drag]);
 			pt.needsUpdate = true;
+		}
+	}
+
+	// a method that draws its own cloth (GPU Verlet: from its textures), with
+	// the dragged particle at dragPosition (or null)
+	drawGpu(method, dragPosition) {
+		this.group.visible = false;
+		if (this.gpuGroup !== method.group) {
+			if (this.gpuGroup) scene.remove(this.gpuGroup);
+			this.gpuGroup = method.group;
+			scene.add(this.gpuGroup);
+		}
+		this.gpuGroup.visible = true;
+		method.surface.visible = this.display.surface;
+		method.edges.visible = this.display.edges;
+		method.points.visible = this.display.particles;
+		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
+		this.ellipsoid.matrix.fromArray(method.ellipsoid.transform);
+		// the mouse spring, outside the hidden group
+		if (!this.gpuDrag) {
+			this.gpuDrag = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+				new THREE.LineBasicMaterial({ color: 0x00ffff }));
+			this.gpuDrag.frustumCulled = false;
+			scene.add(this.gpuDrag);
+		}
+		this.gpuDrag.visible = !!dragPosition;
+		if (dragPosition) {
+			const line = this.gpuDrag.geometry.attributes.position;
+			line.setXYZ(0, ...dragPosition);
+			line.setXYZ(1, ...method.dragTarget);
+			line.needsUpdate = true;
 		}
 	}
 
@@ -199,7 +235,7 @@ class Timing {
 Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
-	methods: makeMethods(),
+	methods: [...makeMethods(), new GpuVerlet(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -303,7 +339,7 @@ const timingText = document.getElementById('timing-text');
 const plot = document.getElementById('timing-plot');
 const bars = document.getElementById('timing-bars');
 document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
-const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a'];
+const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea'];
 
 function setupCanvas(canvas) {
 	const r = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
@@ -616,5 +652,10 @@ renderer.setAnimationLoop((timestamp) => {
 	if (frame++ % 4 === 2) drawPlots();
 });
 
-// for testing: the app's state
+// for testing: the app's state, and GPU Verlet against its CPU version
 window.openclothApp = app;
+app.checkGpu = (steps) => {
+	const gpu = app.methods.find((m) => m instanceof GpuVerlet);
+	select(app.methods.indexOf(gpu));
+	return gpu.check(steps);
+};

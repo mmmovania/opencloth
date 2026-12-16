@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // demos/common/viewer.h: the little that every program in demos/ needs to
 // show a cloth, so that each main.cpp is only about its method: a GLFW
 // window with OpenGL 3.3, an orbit camera, line drawing, the demos' scene
@@ -25,6 +25,7 @@
 #include "opencloth/interaction.h"
 #include "opencloth/vec3.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -163,6 +164,22 @@ public:
 
 	// the ground, the ellipsoid (as a wire frame) and the cloth's edges
 	void Draw(const opencloth::Cloth& cloth, const opencloth::Ellipsoid& ellipsoid) {
+		DrawScene(ellipsoid);
+		const opencloth::ParticleData& p = cloth.particles;
+		for (std::size_t e = 0; e < cloth.num_edges(); e++) {
+			const std::uint32_t a = cloth.edges[2 * e], b = cloth.edges[2 * e + 1];
+			Line(opencloth::Vec3(p.x[a], p.y[a], p.z[a]), opencloth::Vec3(p.x[b], p.y[b], p.z[b]));
+		}
+		DrawLines(0.9f, 0.5f, 0.3f);
+		if (drag_.index != -1) {
+			const int i = drag_.index;
+			DrawMouseSpring(opencloth::Vec3(p.x[i], p.y[i], p.z[i]));
+		}
+	}
+
+	// the ground and the ellipsoid only, for a demo that draws its cloth itself
+	// (with ViewProjection())
+	void DrawScene(const opencloth::Ellipsoid& ellipsoid) {
 		int w, h;
 		glfwGetFramebufferSize(window_, &w, &h);
 		glViewport(0, 0, w, h);
@@ -190,25 +207,22 @@ public:
 					opencloth::Vec3(std::sin(t0) * std::cos(p1), std::cos(t0), std::sin(t0) * std::sin(p1)), 1));
 			}
 		DrawLines(0.55f, 0.55f, 0.62f);
-
-		const opencloth::ParticleData& p = cloth.particles;
-		for (std::size_t e = 0; e < cloth.num_edges(); e++) {
-			const std::uint32_t a = cloth.edges[2 * e], b = cloth.edges[2 * e + 1];
-			Line(opencloth::Vec3(p.x[a], p.y[a], p.z[a]), opencloth::Vec3(p.x[b], p.y[b], p.z[b]));
-		}
-		DrawLines(0.9f, 0.5f, 0.3f);
-
-		if (drag_.index != -1) {		// the mouse spring
-			const int i = drag_.index;
-			Line(opencloth::Vec3(p.x[i], p.y[i], p.z[i]), drag_.target);
-			DrawLines(0, 1, 1);
-		}
 	}
+
+	// the mouse spring, from the dragged particle at 'from' to the mouse
+	void DrawMouseSpring(const opencloth::Vec3& from) {
+		Line(from, drag_.target);
+		DrawLines(0, 1, 1);
+	}
+
+	// projection * view of the last DrawScene(), column major
+	const float* ViewProjection() const { return view_projection_; }
 
 private:
 	GLFWwindow* window_ = nullptr;
 	GLuint program_ = 0, vao_ = 0, vbo_ = 0;
 	GLint mvp_ = -1, color_ = -1;
+	float view_projection_[16] = { 0 };
 	std::vector<float> lines_;
 	int frame_ = 0, max_frames_ = 0;
 	std::string screenshot_;
@@ -264,6 +278,7 @@ private:
 				for (int k = 0; k < 4; k++) sum += proj[4 * k + row] * view[4 * c + k];
 				m[4 * c + row] = float(sum);		// OpenGL takes floats
 			}
+		std::copy(m, m + 16, view_projection_);
 		glUseProgram(program_);
 		glUniformMatrix4fv(mvp_, 1, GL_FALSE, m);
 	}

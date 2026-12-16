@@ -370,6 +370,65 @@ export class Pbd extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- Verlet with constraints on the GPU
+// The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
+// Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
+// in fragment shaders, every particle on its own (Jacobi). gpu_method.js runs
+// it on the GPU; this class holds its parameters and panel and steps it on the
+// CPU (core.JacobiVerlet), which the tests use and the GPU is checked against.
+// There are no forces or masses: stiffness comes from the constraints, and
+// a particle pushed out of the ellipsoid keeps the velocity along it.
+export class GpuVerletReference extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.JacobiVerlet();
+		this.substeps = 4;
+		this.neighbours = { structural: true, shear: true, bending: true };
+	}
+	get name() { return 'GPU Verlet (CPU reference)'; }
+	get description() {
+		return 'Position-based Verlet with distance constraints, solved per particle (Jacobi) as fragment shaders do (Green, GDC 2003).';
+	}
+	initSolver() {
+		const sc = ClothMethod.scene;
+		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
+	}
+	// the mouse for the solver: a dragged particle and the mouse position
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	// a dragged pinned particle follows the mouse in the solver's step
+	movePinned() {}
+	syncSolver() {
+		const n = this.neighbours;
+		this.solver.enabled = [n.structural, n.shear, n.bending];
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		const j = this.solver, n = this.neighbours;
+		folder.add(this, 'substeps', 1, 10, 1);
+		folder.add(j, 'iterations', 1, 100, 1).name('iterations (passes)');
+		folder.add(j, 'relaxation', 1, 2, 0.01).name('relaxation ω');
+		folder.add(j, 'damping', 0.9, 1, 0.001).name('damping (kept per step)');
+		const c = folder.addFolder('Constraints: on, stiffness (0 to 1)');
+		c.add(n, 'structural');
+		c.add(j.stiffness, '0', 0, 1, 0.01).name('k structural');
+		c.add(n, 'shear');
+		c.add(j.stiffness, '1', 0, 1, 0.01).name('k shear');
+		c.add(n, 'bending');
+		c.add(j.stiffness, '2', 0, 1, 0.01).name('k bending');
+		folder.add(j.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(j, 'mouseStiffness', 0, 1, 0.01).name('mouse stiffness');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'No forces or masses: the fabric weight and the ellipsoid contact settings have no effect. ' +
+			'Stiffer cloth: more substeps or iterations.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd()];
 }

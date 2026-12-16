@@ -8,8 +8,9 @@ One short program per method of `opencloth_core`: a window, the solver step and 
 | [verlet](verlet/main.cpp) | Mass-spring, position Verlet | 24 substeps: forces, `IntegrateVerlet`, collisions, strain limiting on positions |
 | [implicit_euler](implicit_euler/main.cpp) | Mass-spring, implicit (backward) Euler (Baraff & Witkin) | 2 substeps: forces, `ImplicitEuler::Step` (conjugate gradients), collisions, strain limiting |
 | [pbd](pbd/main.cpp) | Position based dynamics (Müller et al.) | `PbdSolver`: `Predict`, `Project` (10 iterations), the ellipsoid, `Finish` |
+| [pbd_glsl](pbd_glsl/main.cpp) (`OpenCloth_PBD_GLSL(GPGPU)`) | Position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003 (itself after Jakobsen, "Advanced Character Physics", GDC 2001) | On the GPU, 4 substeps: 1 integrate pass, 20 constraint passes (Jacobi, structural, shear and bending neighbours, the ground and the ellipsoid), then a normals pass; drawn from the textures. `opencloth::JacobiVerlet` is the same on the CPU |
 
-All four show the scene of the 0.1 demos: a 4 m cloth of 20 × 20 quads held at two corners, falling onto an ellipsoid and the ground. A particle pushed out of the ellipsoid slides along it with a little friction. [common/viewer.h](common/viewer.h) has the rest: the GLFW window, the camera, drawing lines with OpenGL 3.3, and picking a particle with the mouse.
+All of them show the scene of the 0.1 demos: a 4 m cloth of 20 × 20 quads held at two corners, falling onto an ellipsoid and the ground. A particle pushed out of the ellipsoid slides along it with a little friction. [common/viewer.h](common/viewer.h) has the rest: the GLFW window, the camera, drawing lines with OpenGL 3.3, and picking a particle with the mouse.
 
 ## Building and running
 
@@ -21,7 +22,7 @@ cmake --build build --config Release
 ./build/bin/OpenCloth_Demo_pbd          # build/bin/Release/ with Visual Studio
 ```
 
-In Visual Studio, they are the `OpenCloth_Demo_*` projects of `visual_studio_project\opencloth.sln` (x64).
+In Visual Studio, they are the `OpenCloth_Demo_*` projects and `OpenCloth_PBD_GLSL(GPGPU)` of `visual_studio_project\opencloth.sln` (x64). With CMake the GPU demo is `OpenCloth_PBD_GLSL_GPGPU` (CMake target names cannot contain brackets); `--check N` runs N steps on the GPU and on the CPU and prints how far apart they are.
 
 **Mouse:** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
@@ -29,6 +30,6 @@ In Visual Studio, they are the `OpenCloth_Demo_*` projects of `visual_studio_pro
 
 ## Adding a demo
 
-Copy a folder, change its `main.cpp`, and add its name to the `foreach` over the demos at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `visual_studio_project\opencloth.sln`.
+Copy a folder, change its `main.cpp`, and add `folder=Target` to `demo_targets` at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `visual_studio_project\opencloth.sln`.
 
-_Last modified: 15 December 2026_
+_Last modified: 16 December 2026_

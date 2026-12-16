@@ -1,4 +1,4 @@
-# Last modified: 15 December 2026
+# Last modified: 16 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build
@@ -367,8 +367,14 @@ endif()
 # demos/: one small program per method on opencloth_core, a GLFW window and
 # nothing else (no ImGui), to read and learn from
 if(OPENCLOTH_DEMOS)
-	foreach(demo explicit_euler verlet implicit_euler pbd)
-		set(target OpenCloth_Demo_${demo})
+	# demos/<folder> -> target; the GDC 2003 GPU cloth is OpenCloth_PBD_GLSL(GPGPU)
+	# in Visual Studio, but CMake target names cannot contain brackets
+	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler verlet=OpenCloth_Demo_verlet
+		implicit_euler=OpenCloth_Demo_implicit_euler pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU)
+	foreach(pair ${demo_targets})
+		string(REPLACE "=" ";" pair ${pair})
+		list(GET pair 0 demo)
+		list(GET pair 1 target)
 		add_executable(${target} ${CMAKE_SOURCE_DIR}/demos/${demo}/main.cpp ${CMAKE_SOURCE_DIR}/demos/common/viewer.h)
 		target_link_libraries(${target} PRIVATE opencloth_core glfw ${GLEW_TARGET} OpenGL::GL)
 		if(APPLE)

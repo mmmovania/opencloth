@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // test_stability: every method run without a window, checked for NaNs and
 // bounded energy (issue #24).
 //
@@ -32,6 +32,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/interaction.h"
+#include "opencloth/jacobi_verlet.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
 #include "opencloth/vec3.h"
@@ -209,6 +210,31 @@ struct PbdRun {
 	}
 };
 
+// GPU Verlet's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
+// defaults, 4 substeps of 20 Jacobi passes. Its contacts are positions only, so
+// it runs once.
+struct JacobiVerletRun {
+	Cloth cloth = MakeCloth();
+	JacobiVerlet solver;
+	Ellipsoid ellipsoid = MakeEllipsoid(Real(1.05));
+	Ground ground;
+	JacobiVerletRun() { solver.Init(cloth.particles, 20, Real(4.0) / 20); }
+	void Step(int k) {
+		const bool dragging = k >= kDragStart && k < kDragEnd;
+		const Vec3 target = dragging ? DragTarget(k) : Vec3();
+		for (int s = 0; s < 4; s++)
+			solver.Step(cloth.particles, kStep / 4, dragging ? kCorner : -1, target,
+			            [&](Real* x, Real* y, Real* z, std::size_t n) {
+				            CollideGround(ground, x, y, z, nullptr, nullptr, nullptr, n, [](std::size_t) {});
+				            CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
+			            });
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // ---------------------------------------------------------------- the checks
 
 struct Energy { double kinetic, gravity, spring; double total() const { return kinetic + gravity + spring; } };
@@ -304,6 +330,11 @@ int main() {
 		const PbdVelocity pv = { run, run.cloth };
 		Check(std::string("PBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
 		      [&]() { return MeasureEnergy(pv, nullptr); });
+	}
+	{
+		JacobiVerletRun run;
+		Check("GPU Verlet (CPU), contact slide", true, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, nullptr); });
 	}
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);

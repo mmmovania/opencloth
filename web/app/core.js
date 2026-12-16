@@ -608,6 +608,105 @@ export function contactVelocity(vx, vy, vz, nx, ny, nz, friction) {
 	return [tx * keep + vn * nx, ty * keep + vn * ny, tz * keep + vn * nz];
 }
 
+// ---------------------------------------------------------------- Verlet with constraints, Jacobi (GPU)
+// Jakobsen's position-based Verlet as fragment shaders compute it (Simon
+// Green, "Stupid OpenGL Shader Tricks", GDC 2003): every particle is updated
+// on its own from the positions of the last pass (Jacobi), since a fragment
+// can only write its own texel. This is the CPU version of gpu_method.js,
+// operation for operation, for the tests and to check the GPU against.
+//
+// A step of h seconds:
+//   1. integrate: x' = x + damping (x - x_prev) + g h^2 for a free particle;
+//      a pinned particle stays, or follows the mouse when it is dragged
+//   2. constraints, 'iterations' times: each free particle moves by the mean
+//      of its constraints' corrections, times the relaxation w. A neighbour
+//      on the grid (structural, shear and bending, each with its stiffness k)
+//      at distance l, rest length r, gives k (l - r)/l (x_j - x_i), halved
+//      unless the neighbour is pinned; the mouse gives k_mouse (target - x).
+//      Then the ground and the ellipsoid push it out.
+// The velocity is (x - x_prev) / h, as in Verlet.
+
+// neighbours on the grid: [di, dj, kind]; kind 0 structural, 1 shear, 2 bending
+export const GRID_NEIGHBOURS = [
+	[1, 0, 0], [0, -1, 0], [-1, 0, 0], [0, 1, 0],
+	[1, -1, 1], [-1, -1, 1], [-1, 1, 1], [1, 1, 1],
+	[2, 0, 2], [0, -2, 2], [-2, 0, 2], [0, 2, 2],
+];
+
+export class JacobiVerlet {
+	constructor() {
+		this.damping = 0.99;				// velocity kept per step (the paper's 0.99)
+		this.gravity = [0, -9.81, 0];
+		this.iterations = 20;
+		this.relaxation = 1.5;				// w: scales the mean correction (1 to 2)
+		this.stiffness = [1, 1, 0.5];		// structural, shear, bending (0 to 1)
+		this.enabled = [true, true, true];	// which neighbours constrain
+		this.mouseStiffness = 0.5;
+	}
+
+	// a cloth of (quads + 1)^2 particles on a grid of the given spacing (m)
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		this.prev = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+		this.next = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+	}
+
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, prev = this.prev, next = this.next, g = this.gravity;
+		const pinned = (i) => p.invMass[i] === 0;
+		// 1. integrate
+		for (let i = 0; i < n; i++) {
+			let x = p.x[i], y = p.y[i], z = p.z[i];
+			if (!pinned(i)) {
+				x += this.damping * (x - prev.x[i]) + g[0] * h * h;
+				y += this.damping * (y - prev.y[i]) + g[1] * h * h;
+				z += this.damping * (z - prev.z[i]) + g[2] * h * h;
+			} else if (i === drag.index) {
+				[x, y, z] = drag.target;
+			}
+			prev.x[i] = p.x[i]; prev.y[i] = p.y[i]; prev.z[i] = p.z[i];
+			p.x[i] = x; p.y[i] = y; p.z[i] = z;
+		}
+		// 2. constraints
+		for (let it = 0; it < this.iterations; it++) {
+			for (let i = 0; i < n; i++) {
+				const xi = p.x[i], yi = p.y[i], zi = p.z[i];
+				next.x[i] = xi; next.y[i] = yi; next.z[i] = zi;
+				if (pinned(i)) continue;
+				const ci = i % side, cj = Math.floor(i / side);
+				let sx = 0, sy = 0, sz = 0, count = 0;
+				for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+					const ni = ci + di, nj = cj + dj;
+					if (!this.enabled[kind] || ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+					const j = nj * side + ni;
+					const dx = p.x[j] - xi, dy = p.y[j] - yi, dz = p.z[j] - zi, l = Math.hypot(dx, dy, dz);
+					count++;
+					if (l === 0) continue;
+					const c = (this.stiffness[kind] * (l - this.rest[kind])) / l * (pinned(j) ? 1 : 0.5);
+					sx += c * dx; sy += c * dy; sz += c * dz;
+				}
+				if (i === drag.index) {
+					const t = drag.target, k = this.mouseStiffness;
+					sx += k * (t[0] - xi); sy += k * (t[1] - yi); sz += k * (t[2] - zi);
+					count++;
+				}
+				if (count) {
+					const w = this.relaxation / count;
+					next.x[i] = xi + w * sx; next.y[i] = yi + w * sy; next.z[i] = zi + w * sz;
+				}
+			}
+			collide(next);
+			for (let i = 0; i < n; i++) { p.x[i] = next.x[i]; p.y[i] = next.y[i]; p.z[i] = next.z[i]; }
+		}
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = (p.x[i] - prev.x[i]) / h; p.vy[i] = (p.y[i] - prev.y[i]) / h; p.vz[i] = (p.z[i] - prev.z[i]) / h;
+		}
+	}
+}
+
 // ---------------------------------------------------------------- picking and stepping
 
 // the particle nearest to the camera within 'radius' of the ray (origin,

@@ -1,4 +1,4 @@
-# Last modified: 15 December 2026
+# Last modified: 16 December 2026
 # opencloth_core: the cloth data and solvers shared by the demos (see README.md). It needs
 # only a C++14 compiler: no OpenGL, no window library, nothing from dep/.
 #
@@ -29,6 +29,7 @@ set(opencloth_core_sources
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/interaction.h
+	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
 	include/opencloth/pbd.h
 	include/opencloth/real.h
@@ -36,6 +37,7 @@ set(opencloth_core_sources
 	include/opencloth/vec3.h
 	src/cloth.cpp
 	src/interaction.cpp
+	src/jacobi_verlet.cpp
 	src/mass_spring.cpp
 	src/pbd.cpp)
 foreach(lib opencloth_core opencloth_core_float)
