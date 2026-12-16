@@ -41,6 +41,37 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 - **GPU versions.** Verlet integration in GLSL, CUDA and OpenCL, and a WebGL port that runs in the browser.
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
 
+## Gallery
+
+<table>
+<tr>
+<td align="center"><img width="405" alt="The OpenCloth app: PBD with self-collision, its panel and timing plots" src="docs/images/app-self-collision.jpg" /><br><sub>The OpenCloth app (C++): PBD + self-collision</sub></td>
+<td align="center"><img width="405" alt="The OpenCloth app in the browser, with the BVH shown" src="docs/images/web-app.jpg" /><br><sub>The app in WebGL, the BVH shown (<a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html">live</a>)</sub></td>
+</tr>
+</table>
+
+Self-collision (`demos/self_collision`, and in the browser: [WebGLOpenClothSelfCollision.html](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)): continuous collision detection keeps the cloth from ever passing through itself.
+
+<table>
+<tr>
+<td align="center"><img width="270" alt="A falling ribbon coiled into a pile" src="docs/images/self-collision-ribbon-pile.jpg" /><br><sub>Falling ribbon</sub></td>
+<td align="center"><img width="270" alt="Cloth wound round a spinning sphere" src="docs/images/self-collision-spinning-sphere.jpg" /><br><sub>Cloth on a spinning sphere</sub></td>
+<td align="center"><img width="270" alt="Ten sheets stacked over a sphere" src="docs/images/self-collision-ten-sheets.jpg" /><br><sub>Ten sheets</sub></td>
+</tr>
+<tr>
+<td align="center"><img width="270" alt="A small cloth resting on a sheet held at its corners" src="docs/images/self-collision-cloth-on-cloth.jpg" /><br><sub>Cloth on cloth</sub></td>
+<td align="center"><img width="270" alt="A ribbon twisted from its lower end" src="docs/images/self-collision-twisting-ribbon.jpg" /><br><sub>Twisting ribbon</sub></td>
+<td align="center"><img width="270" alt="A ribbon braided between two turning cylinders" src="docs/images/self-collision-two-cylinders.jpg" /><br><sub>Ribbon between two cylinders</sub></td>
+</tr>
+<tr>
+<td align="center"><img width="270" alt="A cylinder winding up a ribbon sling" src="docs/images/self-collision-sling.jpg" /><br><sub>Cylinder winding up a sling</sub></td>
+<td align="center"><img width="270" alt="PBD cloth over the ellipsoid, from demos/pbd" src="docs/images/demo-pbd.jpg" /><br><sub>Small demo on the core (PBD)</sub></td>
+<td align="center"><img width="270" alt="Implicit Euler in GLSL fragment shaders" src="docs/images/gpu-implicit-euler.jpg" /><br><sub>GPU Implicit Euler (GLSL)</sub></td>
+</tr>
+</table>
+
+More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery).
+
 ## Methods
 
 | Method | 0.1 demo (`v0.1_demos/`) | In the core, `demos/` and the app |
