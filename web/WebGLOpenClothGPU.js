@@ -1,0 +1,143 @@
+// Last modified: 16 December 2026
+// WebGLOpenClothGPU.js: the GPU PBD Verlet demo on its own page. The cloth of
+// Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, Game Developers
+// Conference 2003): Thomas Jakobsen's position-based Verlet ("Advanced
+// Character Physics", GDC 2001) in GLSL fragment shaders, with structural,
+// shear and bending constraints. The solver is the web app's
+// (app/gpu_method.js), so this page and the app's "GPU Verlet (GLSL)" method
+// are the same simulation; this file only sets up the scene, the mouse and a
+// small panel. openclothGpu.check(300) in the console compares the GPU with
+// its CPU version (app/core.js).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+import { FixedTimeStep } from './app/core.js';
+import { ClothMethod } from './app/methods.js';
+import { GpuVerlet } from './app/gpu_method.js';
+
+// ---------------------------------------------------------------- renderer, camera, scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2e333d);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+sun.position.set(3, 10, 6);
+scene.add(sun);
+scene.add(new THREE.GridHelper(20, 20, 0x737373, 0x737373));		// 1 m squares
+
+// the apps' orbit camera
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+const target = new THREE.Vector3(0, 2.2, 0.8);
+const yaw = THREE.MathUtils.degToRad(55), pitch = THREE.MathUtils.degToRad(18);
+camera.position.set(target.x + 10 * Math.sin(yaw) * Math.cos(pitch), target.y + 10 * Math.sin(pitch),
+	target.z + 10 * Math.cos(yaw) * Math.cos(pitch));
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(target);
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+controls.update();
+
+// ---------------------------------------------------------------- what the method draws into
+// GpuVerlet.render() calls view.drawGpu(): its own mesh (drawn from its
+// textures), the ellipsoid and the mouse spring
+const view = {
+	display: { surface: true, edges: true, particles: false },
+	ellipsoid: new THREE.Mesh(new THREE.SphereGeometry(1, 30, 30), new THREE.MeshStandardMaterial({ color: 0x8c8c99, roughness: 0.8 })),
+	mouseLine: new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+		new THREE.LineBasicMaterial({ color: 0x00ffff })),
+	drawGpu(method, dragPosition) {
+		if (method.group.parent !== scene) scene.add(method.group);
+		method.surface.visible = this.display.surface;
+		method.edges.visible = this.display.edges;
+		method.points.visible = this.display.particles;
+		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
+		this.ellipsoid.matrix.fromArray(method.ellipsoid.transform);
+		this.mouseLine.visible = !!dragPosition;
+		if (dragPosition) {
+			const line = this.mouseLine.geometry.attributes.position;
+			line.setXYZ(0, ...dragPosition);
+			line.setXYZ(1, ...method.dragTarget);
+			line.needsUpdate = true;
+		}
+	},
+};
+view.ellipsoid.matrixAutoUpdate = false;
+view.mouseLine.frustumCulled = false;
+scene.add(view.ellipsoid, view.mouseLine);
+
+// ---------------------------------------------------------------- the simulation
+const cloth = new GpuVerlet(renderer);
+cloth.init();
+const stepper = new FixedTimeStep(1 / 60, 5);
+const state = {
+	paused: false,
+	reset: () => { cloth.init(); stepper.reset(); },
+	pause: () => { state.paused = !state.paused; pauseButton.name(state.paused ? 'Run' : 'Pause'); },
+};
+
+// ---------------------------------------------------------------- the panel
+const gui = new GUI({ title: 'GPU PBD Verlet (GLSL)' });
+const pauseButton = gui.add(state, 'pause').name('Pause');
+gui.add(state, 'reset').name('Reset');
+const sceneFolder = gui.addFolder('Scene');
+sceneFolder.add(ClothMethod.scene, 'quads', 4, 60, 1).name('quads per side').onFinishChange(state.reset);
+sceneFolder.add(ClothMethod.scene, 'ellipsoid').onChange(state.reset);
+sceneFolder.add(ClothMethod.scene, 'margin', 0, 0.2, 0.005).name('collision margin');
+const displayFolder = gui.addFolder('Display').close();
+displayFolder.add(view.display, 'surface');
+displayFolder.add(view.display, 'edges');
+displayFolder.add(view.display, 'particles');
+cloth.drawUI(gui.addFolder('Solver'));
+
+// ---------------------------------------------------------------- mouse and keys
+const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+let dragging = false;
+function ray(event) {
+	const r = renderer.domElement.getBoundingClientRect();
+	pointer.set(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+	raycaster.setFromCamera(pointer, camera);
+	const o = raycaster.ray.origin, d = raycaster.ray.direction;
+	return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
+}
+renderer.domElement.addEventListener('pointerdown', (event) => {
+	if (event.button !== 0) return;
+	if (!cloth.onMouse('press', ...ray(event))) return;		// empty space: the camera turns
+	dragging = true;
+	controls.enabled = false;
+	renderer.domElement.setPointerCapture(event.pointerId);
+}, { capture: true });	// before OrbitControls' own handler
+renderer.domElement.addEventListener('pointermove', (event) => { if (dragging) cloth.onMouse('move', ...ray(event)); });
+renderer.domElement.addEventListener('pointerup', (event) => {
+	if (!dragging) return;
+	cloth.onMouse('release', ...ray(event));
+	dragging = false;
+	controls.enabled = true;
+});
+window.addEventListener('keydown', (event) => {
+	if (event.target instanceof HTMLInputElement) return;
+	if (event.code === 'Space') { state.pause(); event.preventDefault(); }
+	else if (event.code === 'KeyR') state.reset();
+});
+window.addEventListener('resize', () => {
+	camera.aspect = window.innerWidth / window.innerHeight;
+	camera.updateProjectionMatrix();
+	renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------------------------------------------------------------- the loop
+const timer = new THREE.Timer();
+timer.connect(document);		// pauses the clock while the tab is hidden
+renderer.setAnimationLoop((timestamp) => {
+	timer.update(timestamp);
+	if (!state.paused) stepper.addTime(timer.getDelta());
+	while (stepper.takeStep()) cloth.step(stepper.step);
+	cloth.render(view);
+	controls.update();
+	renderer.render(scene, camera);
+});
+
+// for testing: openclothGpu.check(steps) compares the GPU with the CPU
+window.openclothGpu = cloth;

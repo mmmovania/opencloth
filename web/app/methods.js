@@ -423,7 +423,7 @@ export class GpuVerletReference extends ClothMethod {
 		folder.add(j, 'mouseStiffness', 0, 1, 0.01).name('mouse stiffness');
 		const note = document.createElement('div');
 		note.className = 'note';
-		note.textContent = 'No forces or masses: the fabric weight and the ellipsoid contact settings have no effect. ' +
+		note.textContent = 'No forces or masses: the fabric weight and the ellipsoid contact and friction do not apply. ' +
 			'Stiffer cloth: more substeps or iterations.';
 		folder.$children.appendChild(note);
 	}

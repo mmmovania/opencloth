@@ -11,8 +11,9 @@ with the core ported to JavaScript (`web/app/core.js`), the same methods and def
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
 method N. The web app has a fifth method, **GPU Verlet (GLSL)** (`web/app/gpu_method.js`): the
 cloth of Simon Green's "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003), Jakobsen's position-based
-Verlet in fragment shaders, simulated and drawn on the GPU; the C++ version is the demo
-`demos/pbd_glsl` (`OpenCloth_PBD_GLSL(GPGPU)`).
+Verlet in fragment shaders, simulated and drawn on the GPU; it also has a page of its own,
+`web/WebGLOpenClothGPU.html`, and the C++ version is the demo `demos/pbd_glsl`
+(`OpenCloth_PBD_GLSL(GPGPU)`).
 
 The methods are the four solvers of the core library, with the 0.1 demos' scene (a 4 m cloth held
 at two corners, falling onto an ellipsoid) and their default parameters, with two differences: the
