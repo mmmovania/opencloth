@@ -47,4 +47,11 @@ public:
 
 	// for the statistics line
 	virtual int NumParticles() const = 0;
+
+	// A method that computes on the GPU returns the GPU time of its last
+	// measured step (ms; 0 until one is measured), which the timing plots show
+	// instead of the CPU time around Step(): for those methods Step() only
+	// sends commands, and its CPU time is mostly the driver waiting for the
+	// previous frame (vsync). -1: time it on the CPU.
+	virtual double GpuStepMs() const { return -1.0; }
 };

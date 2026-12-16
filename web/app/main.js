@@ -268,7 +268,11 @@ function simulate(seconds) {
 	while (app.stepper.takeStep()) { app.method.step(app.stepper.step); n++; }
 	if (app.stepOnce) { app.method.step(app.stepper.step); n++; app.stepOnce = false; }
 	if (n > 0) {
-		app.timing[app.current].add(performance.now() - start, n);
+		// a GPU method's own GPU time where the browser reports it (gpuStepMs():
+		// 0 until measured); its step() only sends commands to the GPU
+		const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1;
+		if (gpu < 0) app.timing[app.current].add(performance.now() - start, n);
+		else if (gpu > 0) app.timing[app.current].add(gpu * n, n);
 		app.steps += n;
 	}
 }
@@ -339,7 +343,7 @@ const timingText = document.getElementById('timing-text');
 const plot = document.getElementById('timing-plot');
 const bars = document.getElementById('timing-bars');
 document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
-const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea'];
+const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea', '#f78c6c'];
 
 function setupCanvas(canvas) {
 	const r = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
@@ -371,7 +375,8 @@ function drawAxes(g, w, h, left, bottom, ymax, title) {
 
 function drawTiming() {
 	const t = app.timing[app.current];
-	timingText.textContent = `${app.method.name}: ${t.meanPerStep().toFixed(2)} ms per 1/60 s step (mean), ${t.last().toFixed(2)} ms last frame`;
+	const gpuTime = app.method.gpuStepMs && app.method.gpuStepMs() >= 0 ? ', GPU time' : '';
+	timingText.textContent = `${app.method.name}: ${t.meanPerStep().toFixed(2)} ms per 1/60 s step (mean${gpuTime}), ${t.last().toFixed(2)} ms last frame`;
 
 	// the simulation time of the current method, frame by frame
 	{

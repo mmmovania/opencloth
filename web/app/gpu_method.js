@@ -389,6 +389,13 @@ const gpuMethod = (Reference) => class extends Reference {
 	}
 
 	// ---------------------------------------------------------------- GPU time
+	// the GPU time of the last measured step (ms), 0 until one is measured, -1
+	// where the browser has no timer (then the app times step() on the CPU)
+	gpuStepMs() {
+		if (!this.timer) return -1;
+		const t = Number(this.gpu.time);
+		return Number.isFinite(t) ? t : 0;
+	}
 	// a timer query around a step, now and then; read a few frames later
 	beginTimer() {
 		if (!this.timer || this.pendingQuery) return null;

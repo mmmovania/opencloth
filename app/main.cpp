@@ -28,6 +28,7 @@
 
 #include "opencloth/stepping.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +38,13 @@
 #include <vector>
 
 namespace {
+
+// a colour per method, in the timing plots (the web app's colours)
+ImU32 MethodColor(std::size_t i) {
+	const ImU32 colors[] = { IM_COL32(76, 194, 255, 255), IM_COL32(255, 179, 71, 255), IM_COL32(123, 216, 143, 255),
+	                         IM_COL32(255, 107, 154, 255), IM_COL32(199, 146, 234, 255), IM_COL32(247, 140, 108, 255) };
+	return colors[i % (sizeof(colors) / sizeof(colors[0]))];
+}
 
 std::vector<std::unique_ptr<Method>> MakeMethods() {
 	std::vector<std::unique_ptr<Method>> m;
@@ -132,7 +140,11 @@ struct App {
 		}
 		if (n > 0) {
 			const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
-			timing[current].Add(float(ms.count()), n);
+			const double gpu = method().GpuStepMs();
+			if (gpu < 0)
+				timing[current].Add(float(ms.count()), n);
+			else if (gpu > 0)		// the GPU's own time (see Method::GpuStepMs)
+				timing[current].Add(float(gpu * n), n);
 			steps += n;
 		}
 	}
@@ -180,7 +192,8 @@ struct App {
 		ImGui::SetNextWindowSize(ImVec2(420, 420), ImGuiCond_FirstUseEver);
 		ImGui::Begin("Timing");
 		const Timing& t = timing[current];
-		ImGui::Text("%s: %.2f ms per 1/60 s step (mean)", method().Name(), t.MeanPerStep());
+		ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
+		            method().GpuStepMs() >= 0 ? ", GPU time" : "");
 		ImGui::Text("last frame: %.2f ms", t.Last());
 
 		// the simulation time of the current method, frame by frame
@@ -188,6 +201,7 @@ struct App {
 			ImPlot::SetupAxes("frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
 			ImPlotSpec spec;
 			spec.Offset = (t.frames == Timing::kHistory) ? t.head : 0;
+			spec.LineColor = ImGui::ColorConvertU32ToFloat4(MethodColor(current));
 			spec.Flags = ImPlotLineFlags_Shaded;
 			spec.FillAlpha = 0.25f;
 			ImPlot::PlotLine(method().Name(), t.frame_ms.data(), t.frames, 1.0, 0.0, spec);
@@ -221,10 +235,19 @@ struct App {
 		for (const std::string& n : names)
 			labels.push_back(n.c_str());
 		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, 165), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
-			ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_NoGridLines, ImPlotAxisFlags_AutoFit);
+			// room above the highest bar; each method in its colour
+			double top = 0;
+			for (double m : means) top = std::max(top, m);
+			std::vector<ImU32> colors;
+			for (std::size_t i = 0; i < methods.size(); i++) colors.push_back(MethodColor(i));
+			ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_NoGridLines, 0);
 			ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, double(methods.size()) - 0.5, ImPlotCond_Always);
+			ImPlot::SetupAxisLimits(ImAxis_Y1, 0, top > 0 ? top * 1.15 : 1.0, ImPlotCond_Always);
 			ImPlot::SetupAxisTicks(ImAxis_X1, positions.data(), (int)positions.size(), labels.data());
-			ImPlot::PlotBars("mean", positions.data(), means.data(), (int)means.size(), 0.6);
+			ImPlotSpec bars;
+			bars.FillColors = colors.data();
+			bars.LineColors = colors.data();
+			ImPlot::PlotBars("mean", positions.data(), means.data(), (int)means.size(), 0.6, bars);
 			ImPlot::EndPlot();
 		}
 		if (ImGui::Button("Clear timings"))

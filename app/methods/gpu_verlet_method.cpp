@@ -47,6 +47,8 @@ public:
 		}
 	}
 
+	double GpuStepMs() const override { return gpu_ms_; }
+
 	bool OnMouse(const MouseEvent& event) override {
 		if (event.type == MouseEvent::Press)
 			gpu_.Read(cloth_.particles);		// pick from the current positions
