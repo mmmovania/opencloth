@@ -50,6 +50,7 @@ set(opencloth_core_sources
 	src/grid_spring_verlet.cpp
 	src/jacobi_verlet.cpp
 	src/mass_spring.cpp
+	src/mesh_collider.cpp
 	src/pbd.cpp
 	src/proximity.cpp)
 foreach(lib opencloth_core opencloth_core_float)
@@ -71,7 +72,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_broad_phase test_ccd test_cloth test_contact test_interaction test_solvers test_stability)
+	foreach(test test_broad_phase test_ccd test_cloth test_contact test_interaction test_mesh_collider test_solvers test_stability)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

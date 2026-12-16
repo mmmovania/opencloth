@@ -1,7 +1,7 @@
 // Last modified: 16 December 2026
 // demos/self_collision: position based dynamics with self-collision (#49), on
-// opencloth_core: the cloth never passes through itself. Eight scenes (keys 1
-// to 8; --scene N on the command line):
+// opencloth_core: the cloth never passes through itself. Ten scenes (keys 1
+// to 9, and 0 for the tenth; --scene N on the command line):
 //   1  a falling ribbon: 0.2 x 8 m, let go in a loose helix; it lands on its
 //      end and coils into a pile (as the 0.1 demo OpenCloth_PBD_SelfCollision_CCD)
 //   2  a cloth falls onto a sphere just over the ground; the sphere spins and,
@@ -16,6 +16,8 @@
 //   7  a cylinder drops into a ribbon hanging as a U, then turns about the
 //      vertical and winds the two strands round each other (a swing wound up)
 //   8  the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
+//   9  a cloth falls onto a table, a triangle mesh collider (#30)
+//   10 a cloth falls onto a torus, a signed distance field built from its mesh (#30)
 // B shows the BVH over the triangles and V picks its level (the boxes of one
 // level of the tree, from the root to the leaves); R restarts the scene. The
 // window's title shows the time a step takes and how many pairs are kept apart.
@@ -24,7 +26,7 @@
 // 1. PBD predicts the positions, and SelfCollision::Gather() finds the pairs
 //    of cloth (vertex-triangle, edge-edge) closer than twice the thickness.
 // 2. Ten iterations of the constraints, the ground and the obstacles (a
-//    sphere or ellipsoid, capsules), and the
+//    sphere or ellipsoid, capsules, a triangle mesh or a distance field), and the
 //    gathered pairs kept apart (ApplyGathered()), all together, so that layers
 //    of cloth stack up instead of sinking into each other.
 // 3. Friction: Coulomb's, with the ground, the obstacle (a spinning sphere's
@@ -41,6 +43,7 @@
 
 #include "opencloth/ccd.h"
 #include "opencloth/contact.h"
+#include "opencloth/mesh_collider.h"
 #include "opencloth/pbd.h"
 #include "opencloth/stepping.h"
 
@@ -80,6 +83,13 @@ struct Scene {
 		Real spin = 0;
 	};
 	std::vector<Roller> rollers;
+	// a still shape: a triangle mesh collider, or a signed distance field (and
+	// the mesh drawn for it)
+	std::shared_ptr<MeshCollider> mesh;
+	std::shared_ptr<SdfCollider> sdf;
+	TriangleMesh shape;
+	Real shape_margin = Real(0.01);		// how far the particles keep off it: half the spacing, so that the
+										// triangles between them do not cut its sharp edges
 	// what moves by itself, every substep at 'time': held particles (their
 	// predicted positions, q) and the rollers
 	std::function<void(Scene&, Vec3Array& q, Real time)> animate;
@@ -353,6 +363,34 @@ Scene MakeScene(int number) {
 		s.friction = Real(0.9);
 		s.self_friction = Real(0.4);
 		s.target = Vec3(0, Real(1.3), 0); s.distance = Real(2.8); s.pitch = 12;
+	} else if (number == 9) {
+		// a cloth falls onto a table, a triangle mesh (its top and legs are
+		// boxes): it drapes over the edges and corners, and the legs
+		s.name = "a cloth on a table (triangle mesh)";
+		const Real top = Real(0.75), w = Real(0.6), d = Real(0.4), leg = Real(0.03);
+		s.shape = BoxMesh(Vec3(-w, top - Real(0.04), -d), Vec3(w, top, d));
+		for (Real x : { -w + Real(0.05), w - Real(0.05) - 2 * leg })
+			for (Real z : { -d + Real(0.05), d - Real(0.05) - 2 * leg })
+				s.shape.Append(BoxMesh(Vec3(x, 0, z), Vec3(x + 2 * leg, top - Real(0.04), z + 2 * leg)));
+		s.mesh = std::make_shared<MeshCollider>();
+		s.mesh->Build(s.shape);
+		s.cloth = Sheet(40, Real(2), Vec3(0, Real(1.1), 0), Real(0.35));
+		s.shape_margin = Real(0.025);
+		Paint(s, 0, 0.35f, 0.62f, 0.5f);
+		s.friction = Real(0.5);
+		s.target = Vec3(0, Real(0.55), 0); s.distance = Real(3.2); s.yaw = 35; s.pitch = 28;
+	} else if (number == 10) {
+		// a cloth falls onto a torus, a signed distance field built from its
+		// mesh: it sags into the hole and folds round the tube
+		s.name = "a cloth on a torus (signed distance field)";
+		s.shape = TorusMesh(Vec3(0, Real(0.25), 0), Real(0.45), Real(0.2), 64, 32);
+		s.sdf = std::make_shared<SdfCollider>();
+		s.sdf->BuildFromMesh(s.shape, Real(0.02), Real(0.1));
+		s.cloth = Sheet(30, Real(1.2), Vec3(0, Real(0.8), 0), Real(0.2));
+		s.shape_margin = Real(0.015);
+		Paint(s, 0, 0.62f, 0.45f, 0.85f);
+		s.friction = Real(0.4);
+		s.target = Vec3(0, Real(0.3), 0); s.distance = Real(2.6); s.yaw = 30; s.pitch = 35;
 	} else {
 		s.name = "the cloth on the ellipsoid (drag it)";
 		s.cloth = DemoCloth();
@@ -437,6 +475,27 @@ void PlaceCapsuleMesh(CapsuleMesh& m, const Capsule& c) {
 	}
 }
 
+// a triangle mesh to draw: flat, every triangle its own three vertices (a
+// box's faces stay sharp), or smooth, the vertices shared (a torus)
+Cloth ShapeCloth(const TriangleMesh& mesh, bool flat, std::vector<float>& colors) {
+	Cloth c;
+	colors.clear();
+	if (flat) {
+		c.particles.resize(mesh.triangles.size());
+		for (std::size_t k = 0; k < mesh.triangles.size(); k++) {
+			const Vec3& v = mesh.vertices[mesh.triangles[k]];
+			c.particles.set_position(k, v.x, v.y, v.z);
+			c.triangles.push_back(std::uint32_t(k));
+		}
+	} else {
+		c.particles.resize(mesh.vertices.size());
+		for (std::size_t k = 0; k < mesh.vertices.size(); k++) c.particles.set_position(k, mesh.vertices[k].x, mesh.vertices[k].y, mesh.vertices[k].z);
+		c.triangles = mesh.triangles;
+	}
+	for (std::size_t k = 0; k < c.particles.size(); k++) colors.insert(colors.end(), { 0.62f, 0.6f, 0.58f });
+	return c;
+}
+
 // the obstacle as an ellipsoid (the demos', or a sphere turned by the time it has spun)
 Ellipsoid Obstacle(const Scene& s, Real time) {
 	if (s.obstacle == 1)
@@ -459,15 +518,17 @@ int main(int argc, char** argv) {
 	int number = 1;
 	for (int i = 1; i + 1 < argc; i++)
 		if (!std::strcmp(argv[i], "--scene")) number = std::atoi(argv[i + 1]);
-	if (number < 1 || number > 8) number = 1;
+	if (number < 1 || number > 10) number = 1;
 
 	Viewer viewer;
-	if (!viewer.Open("OpenCloth demo: PBD with self-collision (1-8: scene; B: BVH; V: its level; R: restart)", argc, argv))
+	if (!viewer.Open("OpenCloth demo: PBD with self-collision (1-9, 0: scene; B: BVH; V: its level; R: restart)", argc, argv))
 		return 1;
 
 	const Ground ground(0, Real(0.8));		// friction: the ribbon piles up, the cloth's border holds
 	Scene scene;
 	std::vector<CapsuleMesh> roller_meshes;
+	Cloth shape;		// the still shape (table, torus), drawn
+	std::vector<float> shape_colors;
 	const int iterations = 10;
 	PbdSolver solver;
 	SelfCollision self;
@@ -476,6 +537,7 @@ int main(int argc, char** argv) {
 		scene = MakeScene(number);
 		if (scene.obstacle == 2)
 			MakeBall(scene);
+		shape = ShapeCloth(scene.shape, !scene.sdf, shape_colors);
 		roller_meshes.clear();
 		for (const Scene::Roller& r : scene.rollers)
 			roller_meshes.push_back(MakeCapsuleMesh(Length(r.shape.b - r.shape.a) / 2, r.shape.radius));
@@ -506,8 +568,8 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
 	while (viewer.NextFrame()) {
-		for (int k = 1; k <= 8; k++)
-			if (viewer.KeyPressed(GLFW_KEY_0 + k)) { number = k; restart(); }
+		for (int k = 1; k <= 10; k++)
+			if (viewer.KeyPressed(GLFW_KEY_0 + k % 10)) { number = k; restart(); }		// 0: scene 10
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_B)) show_bvh = !show_bvh;
 		if (viewer.KeyPressed(GLFW_KEY_V)) level = (level + 1) % 16;
@@ -564,6 +626,12 @@ int main(int argc, char** argv) {
 								contacts.push_back(con);
 							}
 					}
+					// the still shapes: the mesh from where each particle was (so a fast
+					// one cannot pass through a thin part), the field where it is now
+					if (scene.mesh)
+						scene.mesh->FindContacts(xs, qs, q.size(), scene.shape_margin, scene.friction, contacts);
+					if (scene.sdf)
+						scene.sdf->FindContacts(qs, q.size(), scene.shape_margin, scene.friction, contacts);
 					for (std::size_t k = 0; k < contacts.size(); k++) {
 						Contact& con = contacts[k];
 						if (p.inv_mass[std::size_t(con.i[0])] <= 0)
@@ -611,6 +679,8 @@ int main(int argc, char** argv) {
 			PlaceCapsuleMesh(roller_meshes[k], scene.rollers[k].shape);
 			viewer.DrawSurface(roller_meshes[k].mesh, roller_meshes[k].colors);
 		}
+		if (!scene.shape.triangles.empty())
+			viewer.DrawSurface(shape, shape_colors);
 		viewer.DrawSurface(scene.cloth, scene.colors, scene.two_tone ? scene.back : nullptr);
 		if (drag.index != -1)
 			viewer.DrawMouseSpring(Vec3(p.x[drag.index], p.y[drag.index], p.z[drag.index]));

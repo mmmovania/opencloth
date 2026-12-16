@@ -43,6 +43,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
   </ItemGroup>

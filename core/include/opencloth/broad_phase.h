@@ -25,6 +25,7 @@
 #include "opencloth/contact.h"
 #include "opencloth/vec3.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -103,6 +104,38 @@ public:
 				stack[top++] = n.right;
 			}
 		}
+	}
+	// the nearest primitive to p: distance(primitive) gives its distance; boxes
+	// farther than the best so far are skipped, the nearer child first.
+	// Returns the primitive (-1 if none is nearer than 'best') and lowers 'best'.
+	template <class F>
+	int Nearest(const Vec3& p, Real& best, F distance) const {
+		if (nodes_.empty())
+			return -1;
+		int stack[128], top = 0, found = -1;
+		stack[top++] = 0;
+		while (top > 0) {
+			const Node& n = nodes_[std::size_t(stack[--top])];
+			if (BoxDistance(n.box, p) >= best)
+				continue;
+			if (n.primitive >= 0) {
+				const Real d = distance(n.primitive);
+				if (d < best) { best = d; found = n.primitive; }
+				continue;
+			}
+			const Real dl = BoxDistance(nodes_[std::size_t(n.left)].box, p), dr = BoxDistance(nodes_[std::size_t(n.right)].box, p);
+			// the nearer child is popped first
+			if (dl < dr) { stack[top++] = n.right; stack[top++] = n.left; }
+			else { stack[top++] = n.left; stack[top++] = n.right; }
+		}
+		return found;
+	}
+	// the distance from p to a box (0 inside it)
+	static Real BoxDistance(const Box& b, const Vec3& p) {
+		const Real dx = p.x < b.lo.x ? b.lo.x - p.x : (p.x > b.hi.x ? p.x - b.hi.x : Real(0));
+		const Real dy = p.y < b.lo.y ? b.lo.y - p.y : (p.y > b.hi.y ? p.y - b.hi.y : Real(0));
+		const Real dz = p.z < b.lo.z ? b.lo.z - p.z : (p.z > b.hi.z ? p.z - b.hi.z : Real(0));
+		return std::sqrt(dx * dx + dy * dy + dz * dz);
 	}
 	// calls f(a, b) once for every two primitives whose boxes overlap (a != b):
 	// the tree against itself, each pair found once
