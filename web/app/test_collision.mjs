@@ -1,13 +1,15 @@
 // Last modified: 16 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
-// the C++ core. Run with Node.js 18 or later:
+// the C++ core, and steps a few of the self-collision page's scenes. Run with
+// Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
 // Exit code 1 if a check failed.
 import * as core from './core.js';
 import * as col from './collision.js';
+import { SelfCollisionDemo } from './self_collision_scenes.js';
 
 let checks = 0, failed = 0;
 function check(ok, what) {
@@ -145,6 +147,18 @@ const level = (quads, size, y, turn = 0) => {
 	let mean = 0;
 	for (let i = n0; i < n; i++) mean += Z.y[i] - Z.y[i - n0];
 	check(mean / (n - n0) > 0.0099, 'applyGathered(): apart by the thickness');
+}
+
+// ---------------------------------------------------------------- the demo's scenes
+// (WebGLOpenClothSelfCollision.html): a second of each light one, finite and
+// free of crossings
+for (const number of [4, 5, 8]) {
+	const d = new SelfCollisionDemo(number);
+	for (let k = 0; k < 60; k++) d.step();
+	const p = d.scene.cloth.particles;
+	let finite = true;
+	for (let i = 0; i < p.n; i++) if (!Number.isFinite(p.x[i] + p.y[i] + p.z[i])) finite = false;
+	check(finite && core.countIntersections(d.scene.cloth, p) === 0, `scene ${number} (${d.scene.name}): finite, no crossings`);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

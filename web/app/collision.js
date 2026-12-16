@@ -168,15 +168,39 @@ function edgeEdgeContact(p1, p2, q1, q2, s, t) {
 	return c;
 }
 
+// the closest point of triangle (a, b, c) to p, as barycentrics into BC (scalars, no allocation)
+const BC = new Float64Array(3);
+function closestBarycentric(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+	const abx = bx - ax, aby = by - ay, abz = bz - az, acx = cx - ax, acy = cy - ay, acz = cz - az;
+	const apx = px - ax, apy = py - ay, apz = pz - az;
+	const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+	if (d1 <= 0 && d2 <= 0) { BC[0] = 1; BC[1] = 0; BC[2] = 0; return; }
+	const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+	const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+	if (d3 >= 0 && d4 <= d3) { BC[0] = 0; BC[1] = 1; BC[2] = 0; return; }
+	const vc = d1 * d4 - d3 * d2;
+	if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); BC[0] = 1 - v; BC[1] = v; BC[2] = 0; return; }
+	const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+	const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+	if (d6 >= 0 && d5 <= d6) { BC[0] = 0; BC[1] = 0; BC[2] = 1; return; }
+	const vb = d5 * d2 - d1 * d6;
+	if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); BC[0] = 1 - w; BC[1] = 0; BC[2] = w; return; }
+	const va = d3 * d6 - d5 * d4;
+	if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / (d4 - d3 + (d5 - d6)); BC[0] = 0; BC[1] = 1 - w; BC[2] = w; return; }
+	const denom = 1 / (va + vb + vc), v = vb * denom, w = vc * denom;
+	BC[0] = 1 - v - w; BC[1] = v; BC[2] = w;
+}
+
 // vertex p closer than the thickness to triangle (a, b, c) at positions X: a
 // contact (else null), its normal turned to the side of 'start' if given
 export function vertexTriangleProximity(p, a, b, c, X, thickness, start = null) {
-	const xp = at(X, p), xa = at(X, a), xb = at(X, b), xc = at(X, c);
-	const bc = closestOnTriangle(xp, xa, xb, xc);
-	const q = [bc[0] * xa[0] + bc[1] * xb[0] + bc[2] * xc[0], bc[0] * xa[1] + bc[1] * xb[1] + bc[2] * xc[1], bc[0] * xa[2] + bc[1] * xb[2] + bc[2] * xc[2]];
-	const d = sub(xp, q);
-	if (!(length(d) < thickness)) return null;
-	const out = vertexTriangleContact(p, a, b, c, bc);
+	const x = X.x, y = X.y, z = X.z;
+	closestBarycentric(x[p], y[p], z[p], x[a], y[a], z[a], x[b], y[b], z[b], x[c], y[c], z[c]);
+	const u = BC[0], v = BC[1], w = BC[2];
+	const dx = x[p] - (u * x[a] + v * x[b] + w * x[c]), dy = y[p] - (u * y[a] + v * y[b] + w * y[c]), dz = z[p] - (u * z[a] + v * z[b] + w * z[c]);
+	if (!(dx * dx + dy * dy + dz * dz < thickness * thickness)) return null;
+	const xa = at(X, a), xb = at(X, b), xc = at(X, c), d = [dx, dy, dz];
+	const out = vertexTriangleContact(p, a, b, c, [u, v, w]);
 	orient(out, d, cross(sub(xb, xa), sub(xc, xa)), 1e-3 * thickness, start);
 	out.distance = dot(out.n, d);
 	return out;
@@ -184,12 +208,28 @@ export function vertexTriangleProximity(p, a, b, c, X, thickness, start = null) 
 
 // edges (p1, p2) and (q1, q2) closer than the thickness: a contact (else null)
 export function edgeEdgeProximity(p1, p2, q1, q2, X, thickness, start = null) {
-	const a1 = at(X, p1), a2 = at(X, p2), b1 = at(X, q1), b2 = at(X, q2);
-	const [s, t] = closestOnSegments(a1, a2, b1, b2);
-	const d = sub(lerp(b1, b2, t), lerp(a1, a2, s));
-	if (!(length(d) < thickness)) return null;
-	const out = edgeEdgeContact(p1, p2, q1, q2, s, t);
-	orient(out, d, cross(sub(a2, a1), sub(b2, b1)), 1e-3 * thickness, start);
+	const x = X.x, y = X.y, z = X.z;
+	// closestOnSegments, in scalars
+	const d1x = x[p2] - x[p1], d1y = y[p2] - y[p1], d1z = z[p2] - z[p1], d2x = x[q2] - x[q1], d2y = y[q2] - y[q1], d2z = z[q2] - z[q1];
+	const rx = x[p1] - x[q1], ry = y[p1] - y[q1], rz = z[p1] - z[q1];
+	const A = d1x * d1x + d1y * d1y + d1z * d1z, E = d2x * d2x + d2y * d2y + d2z * d2z, F = d2x * rx + d2y * ry + d2z * rz, tiny = 1e-20;
+	let s, t;
+	if (A <= tiny && E <= tiny) { s = 0; t = 0; }
+	else if (A <= tiny) { s = 0; t = clamp01(F / E); }
+	else {
+		const C = d1x * rx + d1y * ry + d1z * rz;
+		if (E <= tiny) { t = 0; s = clamp01(-C / A); }
+		else {
+			const Bd = d1x * d2x + d1y * d2y + d1z * d2z, denom = A * E - Bd * Bd;
+			s = denom > tiny ? clamp01((Bd * F - C * E) / denom) : 0;
+			t = (Bd * s + F) / E;
+			if (t < 0) { t = 0; s = clamp01(-C / A); } else if (t > 1) { t = 1; s = clamp01((Bd - C) / A); }
+		}
+	}
+	const ex = x[q1] + t * d2x - (x[p1] + s * d1x), ey = y[q1] + t * d2y - (y[p1] + s * d1y), ez = z[q1] + t * d2z - (z[p1] + s * d1z);
+	if (!(ex * ex + ey * ey + ez * ez < thickness * thickness)) return null;
+	const out = edgeEdgeContact(p1, p2, q1, q2, s, t), d = [ex, ey, ez];
+	orient(out, d, [d1y * d2z - d1z * d2y, d1z * d2x - d1x * d2z, d1x * d2y - d1y * d2x], 1e-3 * thickness, start);
 	out.distance = dot(out.n, d);
 	return out;
 }
@@ -313,17 +353,22 @@ export class Bvh {
 	selfPairs(f) {
 		if (!this.count) return;
 		const B = this.box, P = this.primitive, L = this.left, R = this.right, S = this.size;
-		const stack = [0, 0];
-		while (stack.length) {
-			const b = stack.pop(), a = stack.pop();
+		let stack = this.pairStack || (this.pairStack = new Int32Array(1024)), top = 0;
+		const push = (a, b) => {
+			if (top + 2 > stack.length) { const bigger = new Int32Array(2 * stack.length); bigger.set(stack); stack = this.pairStack = bigger; }
+			stack[top++] = a; stack[top++] = b;
+		};
+		push(0, 0);
+		while (top > 0) {
+			const b = stack[--top], a = stack[--top];
 			if (a === b) {
-				if (P[a] < 0) stack.push(L[a], L[a], R[a], R[a], L[a], R[a]);
+				if (P[a] < 0) { push(L[a], L[a]); push(R[a], R[a]); push(L[a], R[a]); }
 				continue;
 			}
 			if (!overlaps(B, 6 * a, B, 6 * b)) continue;
 			if (P[a] >= 0 && P[b] >= 0) f(P[a], P[b]);
-			else if (P[b] >= 0 || (P[a] < 0 && S[a] >= S[b])) stack.push(L[a], b, R[a], b);
-			else stack.push(a, L[b], a, R[b]);
+			else if (P[b] >= 0 || (P[a] < 0 && S[a] >= S[b])) { push(L[a], b); push(R[a], b); }
+			else { push(a, L[b]); push(a, R[b]); }
 		}
 	}
 	// f(boxes, offset, depth, leaf) for every node, the root at depth 0
@@ -515,24 +560,89 @@ export function cubicRoots(c3, c2, c1, c0) {
 	return roots;
 }
 
-// along n, points a (start and end of their motion) more than gap from points b
-function separated(n, a, b, gap) {
-	const len = length(n);
+const TOUCH = (thickness) => 1e-6 + 1e-3 * thickness;
+
+// A quick rejection, without allocating: along the triangle's normal at the
+// start, the vertex (where it starts and ends) and the triangle (its corners
+// at the start and the end) stay more than 'gap' apart. Every point moves on a
+// straight line, so it stays inside its interval: they never come closer.
+function vertexTriangleApart(p, a, b, c, X0, X1, gap) {
+	const ax = X0.x[a], ay = X0.y[a], az = X0.z[a];
+	const ux = X0.x[b] - ax, uy = X0.y[b] - ay, uz = X0.z[b] - az, vx = X0.x[c] - ax, vy = X0.y[c] - ay, vz = X0.z[c] - az;
+	const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+	const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
 	if (len < 1e-30) return false;
-	let alo = 1e300, ahi = -1e300, blo = 1e300, bhi = -1e300;
-	for (const p of a) { const d = dot(n, p); if (d < alo) alo = d; if (d > ahi) ahi = d; }
-	for (const p of b) { const d = dot(n, p); if (d < blo) blo = d; if (d > bhi) bhi = d; }
+	const d = (X, i) => nx * X.x[i] + ny * X.y[i] + nz * X.z[i];
+	const p0 = d(X0, p), p1 = d(X1, p);
+	const plo = Math.min(p0, p1), phi = Math.max(p0, p1);
+	const t0 = d(X0, a), t1 = d(X0, b), t2 = d(X0, c), t3 = d(X1, a), t4 = d(X1, b), t5 = d(X1, c);
+	const tlo = Math.min(t0, t1, t2, t3, t4, t5), thi = Math.max(t0, t1, t2, t3, t4, t5);
+	return tlo - phi > gap * len || plo - thi > gap * len;
+}
+// the same for two edges: along the cross product of their directions at the start
+function edgeEdgeApart(e1, e2, f1, f2, X0, X1, gap) {
+	const ux = X0.x[e2] - X0.x[e1], uy = X0.y[e2] - X0.y[e1], uz = X0.z[e2] - X0.z[e1];
+	const vx = X0.x[f2] - X0.x[f1], vy = X0.y[f2] - X0.y[f1], vz = X0.z[f2] - X0.z[f1];
+	const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+	const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+	if (len < 1e-30) return false;
+	const d = (X, i) => nx * X.x[i] + ny * X.y[i] + nz * X.z[i];
+	const a0 = d(X0, e1), a1 = d(X0, e2), a2 = d(X1, e1), a3 = d(X1, e2);
+	const b0 = d(X0, f1), b1 = d(X0, f2), b2 = d(X1, f1), b3 = d(X1, f2);
+	const alo = Math.min(a0, a1, a2, a3), ahi = Math.max(a0, a1, a2, a3), blo = Math.min(b0, b1, b2, b3), bhi = Math.max(b0, b1, b2, b3);
 	return blo - ahi > gap * len || alo - bhi > gap * len;
 }
 
-const TOUCH = (thickness) => 1e-6 + 1e-3 * thickness;
+// The coplanarity cubic of points a, b, c, d moving from X0 to X1, in
+// scalars (no allocation), into K; true if it may have a root in [0, 1]
+// (cubicRoots' Bernstein rejection)
+const K = new Float64Array(4);
+function coplanarityMayMeet(X0, X1, a, b, c, d) {
+	const ax = X0.x[a], ay = X0.y[a], az = X0.z[a];
+	const vax = X1.x[a] - ax, vay = X1.y[a] - ay, vaz = X1.z[a] - az;
+	const Bx = X0.x[b] - ax, By = X0.y[b] - ay, Bz = X0.z[b] - az;
+	const Bvx = X1.x[b] - X0.x[b] - vax, Bvy = X1.y[b] - X0.y[b] - vay, Bvz = X1.z[b] - X0.z[b] - vaz;
+	const Cx = X0.x[c] - ax, Cy = X0.y[c] - ay, Cz = X0.z[c] - az;
+	const Cvx = X1.x[c] - X0.x[c] - vax, Cvy = X1.y[c] - X0.y[c] - vay, Cvz = X1.z[c] - X0.z[c] - vaz;
+	const Dx = X0.x[d] - ax, Dy = X0.y[d] - ay, Dz = X0.z[d] - az;
+	const Dvx = X1.x[d] - X0.x[d] - vax, Dvy = X1.y[d] - X0.y[d] - vay, Dvz = X1.z[d] - X0.z[d] - vaz;
+	// X0 = B x C, X1 = B x Cv + Bv x C, X2 = Bv x Cv
+	const x0x = By * Cz - Bz * Cy, x0y = Bz * Cx - Bx * Cz, x0z = Bx * Cy - By * Cx;
+	const x1x = By * Cvz - Bz * Cvy + Bvy * Cz - Bvz * Cy, x1y = Bz * Cvx - Bx * Cvz + Bvz * Cx - Bvx * Cz, x1z = Bx * Cvy - By * Cvx + Bvx * Cy - Bvy * Cx;
+	const x2x = Bvy * Cvz - Bvz * Cvy, x2y = Bvz * Cvx - Bvx * Cvz, x2z = Bvx * Cvy - Bvy * Cvx;
+	const c0 = x0x * Dx + x0y * Dy + x0z * Dz;
+	const c1 = x1x * Dx + x1y * Dy + x1z * Dz + x0x * Dvx + x0y * Dvy + x0z * Dvz;
+	const c2 = x2x * Dx + x2y * Dy + x2z * Dz + x1x * Dvx + x1y * Dvy + x1z * Dvz;
+	const c3 = x2x * Dvx + x2y * Dvy + x2z * Dvz;
+	const sc = Math.max(Math.abs(c3), Math.abs(c2), Math.abs(c1), Math.abs(c0));
+	if (sc < 1e-30) return true;
+	const b0 = c0, b1 = c0 + c1 / 3, b2 = c0 + (2 * c1 + c2) / 3, b3 = c0 + c1 + c2 + c3;
+	return !((b0 > 0 && b1 > 0 && b2 > 0 && b3 > 0) || (b0 < 0 && b1 < 0 && b2 < 0 && b3 < 0));
+}
+// the signed distance of point p from the plane through a, b, c (normal (b - a) x (c - a)), or NaN if degenerate
+function planeDistance(X, p, a, b, c) {
+	const ax = X.x[a], ay = X.y[a], az = X.z[a];
+	const ux = X.x[b] - ax, uy = X.y[b] - ay, uz = X.z[b] - az, vx = X.x[c] - ax, vy = X.y[c] - ay, vz = X.z[c] - az;
+	const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+	return l > 1e-20 ? (nx * (X.x[p] - ax) + ny * (X.y[p] - ay) + nz * (X.z[p] - az)) / l : NaN;
+}
+// edge f's side of edge e (along e x f), or NaN for nearly parallel edges
+function edgeSide(X, e1, e2, f1, f2) {
+	const ux = X.x[e2] - X.x[e1], uy = X.y[e2] - X.y[e1], uz = X.z[e2] - X.z[e1];
+	const vx = X.x[f2] - X.x[f1], vy = X.y[f2] - X.y[f1], vz = X.z[f2] - X.z[f1];
+	const mx = uy * vz - uz * vy, my = uz * vx - ux * vz, mz = ux * vy - uy * vx, k = Math.sqrt(mx * mx + my * my + mz * mz);
+	const parallel = 0.05 * Math.sqrt(ux * ux + uy * uy + uz * uz) * Math.sqrt(vx * vx + vy * vy + vz * vz);
+	return k > 1e-20 && k > parallel ? (mx * (X.x[f1] - X.x[e1]) + my * (X.y[f1] - X.y[e1]) + mz * (X.z[f1] - X.z[e1])) / k : NaN;
+}
+// the backups' first condition: changed sides while closer than the thickness
+const crossedClose = (s0, s1, thickness) => s0 * s1 <= 0 && Math.abs(s0) < thickness && Math.abs(s1) < thickness;
 
 // vertex p and triangle (a, b, c) moving from X0 to X1: a contact (else null)
 // if they meet on the way, or (proximity) end closer than the thickness
 export function vertexTriangleCcd(p, a, b, c, X0, X1, thickness, proximity) {
+	if (vertexTriangleApart(p, a, b, c, X0, X1, thickness)) return null;
 	const p0 = at(X0, p), a0 = at(X0, a), b0 = at(X0, b), c0 = at(X0, c);
 	const p1 = at(X1, p), a1 = at(X1, a), b1 = at(X1, b), c1 = at(X1, c);
-	if (separated(cross(sub(b0, a0), sub(c0, a0)), [p0, p1], [a0, b0, c0, a1, b1, c1], thickness)) return null;
 	if (proximity) {
 		const near = vertexTriangleProximity(p, a, b, c, X1, thickness, X0);
 		if (near) return near;
@@ -571,9 +681,9 @@ export function vertexTriangleCcd(p, a, b, c, X0, X1, thickness, proximity) {
 
 // edges (e1, e2) and (f1, f2) moving from X0 to X1: a contact (else null)
 export function edgeEdgeCcd(e1, e2, f1, f2, X0, X1, thickness, proximity) {
+	if (edgeEdgeApart(e1, e2, f1, f2, X0, X1, thickness)) return null;
 	const p10 = at(X0, e1), p20 = at(X0, e2), q10 = at(X0, f1), q20 = at(X0, f2);
 	const p11 = at(X1, e1), p21 = at(X1, e2), q11 = at(X1, f1), q21 = at(X1, f2);
-	if (separated(cross(sub(p20, p10), sub(q20, q10)), [p10, p20, p11, p21], [q10, q20, q11, q21], thickness)) return null;
 	if (proximity) {
 		const near = edgeEdgeProximity(e1, e2, f1, f2, X1, thickness, X0);
 		if (near) return near;

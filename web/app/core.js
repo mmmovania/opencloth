@@ -21,9 +21,12 @@ export function makeVecArray(n) {
 // The rectangular cloth of the demos (opencloth::MakeGrid): quads x quads,
 // size x size metres from origin along x (u) and z (v), lumped masses from the
 // fabric weight, structural and shear edges, triangles split along
-// alternating diagonals, and bending triples (a, b, middle) two apart.
-export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200 } = {}) {
-	const nx = quads, ny = quads, u = nx + 1, v = ny + 1, n = u * v;
+// alternating diagonals, and bending triples (a, b, middle) two apart. Also
+// as opencloth::GridDesc: nx x ny quads, sizeU x sizeV metres along the
+// directions axisU and axisV (particle (i, j) is j (nx + 1) + i).
+export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200,
+	nx = quads, ny = quads, sizeU = size, sizeV = size, axisU = [1, 0, 0], axisV = [0, 0, 1] } = {}) {
+	const u = nx + 1, v = ny + 1, n = u * v;
 	const idx = (i, j) => j * u + i;
 	const p = {
 		n,
@@ -33,13 +36,13 @@ export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200 
 	};
 	for (let j = 0; j <= ny; j++)
 		for (let i = 0; i <= nx; i++) {
-			const k = idx(i, j);
-			p.x[k] = origin[0] + (i / nx) * size;
-			p.y[k] = origin[1];
-			p.z[k] = origin[2] + (j / ny) * size;
+			const k = idx(i, j), a = (i / nx) * sizeU, b = (j / ny) * sizeV;
+			p.x[k] = origin[0] + a * axisU[0] + b * axisV[0];
+			p.y[k] = origin[1] + a * axisU[1] + b * axisV[1];
+			p.z[k] = origin[2] + a * axisU[2] + b * axisV[2];
 		}
 	// every quad gives a quarter of its mass to each corner
-	const quadMass = (gsm / 1000) * (size / nx) * (size / ny);
+	const quadMass = (gsm / 1000) * (sizeU / nx) * (sizeV / ny);
 	for (let j = 0; j < ny; j++)
 		for (let i = 0; i < nx; i++)
 			for (const k of [idx(i, j), idx(i + 1, j), idx(i, j + 1), idx(i + 1, j + 1)]) p.mass[k] += 0.25 * quadMass;
@@ -85,6 +88,31 @@ export function makeGrid({ quads = 20, size = 4, origin = [-2, 5, 0], gsm = 200 
 export function pin(cloth, i) {
 	if (!cloth.pinned.includes(i)) cloth.pinned.push(i);
 	cloth.particles.invMass[i] = 0;
+}
+
+// the edges' and bending triples' rest lengths from the current positions
+// (opencloth::Cloth::ComputeRestLengths)
+export function computeRestLengths(cloth) {
+	const p = cloth.particles;
+	const dist = (a, b) => len3(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
+	for (let e = 0; e < cloth.edgeRest.length; e++) cloth.edgeRest[e] = dist(cloth.edges[2 * e], cloth.edges[2 * e + 1]);
+	for (let b = 0; b < cloth.bendingRest.length; b++) cloth.bendingRest[b] = dist(cloth.bending[3 * b], cloth.bending[3 * b + 1]);
+}
+
+// one cloth of two (opencloth::Cloth::Append): b's particles after a's, its
+// indices moved past them; several pieces collide with each other as one
+export function appendCloth(a, b) {
+	const pa = a.particles, pb = b.particles, off = pa.n;
+	const join = (x, y, shift = 0) => { const out = new x.constructor(x.length + y.length); out.set(x); out.set(shift ? y.map((v) => v + shift) : y, x.length); return out; };
+	const p = { n: pa.n + pb.n };
+	for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'mass', 'invMass']) p[k] = join(pa[k], pb[k]);
+	return {
+		particles: p,
+		edges: join(a.edges, b.edges, off), edgeKind: join(a.edgeKind, b.edgeKind), edgeRest: join(a.edgeRest, b.edgeRest),
+		triangles: join(a.triangles, b.triangles, off),
+		bending: join(a.bending, b.bending, off), bendingRest: join(a.bendingRest, b.bendingRest),
+		pinned: [...a.pinned, ...b.pinned.map((i) => i + off)],
+	};
 }
 
 // ---------------------------------------------------------------- mass-spring

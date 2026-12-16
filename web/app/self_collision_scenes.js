@@ -1,0 +1,314 @@
+// Last modified: 16 December 2026
+// self_collision_scenes.js: the scenes of the C++ demo demos/self_collision
+// for the web (#50), without rendering (WebGLOpenClothSelfCollision.js draws
+// them; Node.js can step them for tests). PBD with self-collision on
+// collision.js, as the C++ demo steps it; every substep:
+// 1. PBD predicts the positions, and SelfCollision.gather() finds the pairs of
+//    cloth closer than twice the thickness.
+// 2. Ten iterations of the constraints, the ground and the obstacles (a
+//    sphere, the demos' ellipsoid, capsules) and the gathered pairs kept
+//    apart, all together, so that layers of cloth stack up.
+// 3. Coulomb friction with the ground, the obstacles (whose surfaces may move)
+//    and between the gathered pairs.
+// 4. SelfCollision.resolve() checks the motion from where the particles were
+//    to where PBD put them: pairs meeting on the way are pushed apart, and
+//    what still crosses goes back (the fail-safe).
+import * as core from './core.js';
+import * as collision from './collision.js';
+
+export const SCENES = [
+	'a falling ribbon', 'a cloth on a spinning sphere', 'ten sheets', 'a cloth on another', 'a twisting ribbon',
+	'a ribbon twisted between two cylinders', 'a cylinder winds up a ribbon sling', 'the cloth on the ellipsoid (drag it)',
+];
+
+// v turned by a about the vertical through the origin
+const turnAboutY = (v, a) => {
+	const c = Math.cos(a), n = Math.sin(a);
+	return [c * v[0] + n * v[2], v[1], -n * v[0] + c * v[2]];
+};
+const at = (p, i) => [p.x[i], p.y[i], p.z[i]];
+const put = (q, i, v) => { q.x[i] = v[0]; q.y[i] = v[1]; q.z[i] = v[2]; };
+
+// a square sheet, level, centred on 'centre', turned by 'turn' about the vertical
+function sheet(quads, size, centre, turn = 0) {
+	const c = Math.cos(turn), n = Math.sin(turn), h = size / 2;
+	return core.makeGrid({ nx: quads, ny: quads, sizeU: size, sizeV: size,
+		origin: [centre[0] - h * (c - n), centre[1], centre[2] - h * (n + c)], axisU: [c, 0, n], axisV: [-n, 0, c] });
+}
+// a ribbon hanging down from 'top' (its middle), 'width' wide and 'length' long
+function ribbon(across, along, width, length, top, down = [0, -1, 0]) {
+	return core.makeGrid({ nx: across, ny: along, sizeU: width, sizeV: length, origin: [top[0] - width / 2, top[1], top[2]], axisU: [1, 0, 0], axisV: down });
+}
+function paint(s, from, r, g, b) {
+	const n = s.cloth.particles.n, c = new Float32Array(3 * n);
+	if (s.colors) c.set(s.colors.subarray(0, Math.min(s.colors.length, 3 * n)));
+	for (let i = from; i < n; i++) { c[3 * i] = r; c[3 * i + 1] = g; c[3 * i + 2] = b; }
+	s.colors = c;
+}
+
+// the demos' ellipsoid (as methods.js): a unit sphere moved to (0, 2, 0),
+// turned 45 degrees about x and flattened to half its depth
+function demoEllipsoid() {
+	const c = Math.cos(Math.PI / 4), s = Math.sin(Math.PI / 4);
+	return { transform: [1, 0, 0, 0, 0, c, s, 0, 0, -s * 0.5, c * 0.5, 0, 0, 2, 0, 1],
+		inverse: [1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1] };
+}
+
+// scene 1 to 8, as in demos/self_collision/main.cpp
+export function makeScene(number) {
+	const s = {
+		number, name: SCENES[number - 1], twoTone: false, back: [0.9, 0.5, 0.2], substeps: 2, kBend: 0.5, friction: 0, selfFriction: 0.3,
+		obstacle: 0, centre: [0, 0, 0], radius: 1, spin: 0, rollers: [], animate: null,
+		target: [0, 1, 0], distance: 7, yaw: 30, pitch: 20,
+	};
+	if (number === 1) {
+		// 8 m of ribbon, hanging from 8.4 m and let go in a loose helix (as the
+		// 0.1 demo): it lands on its end and coils into a pile
+		const along = 200;
+		s.cloth = ribbon(4, along, 0.2, 8, [0, 8.4, 0]);
+		const p = s.cloth.particles;
+		for (let i = 0; i < p.n; i++) {
+			const a = (2 * Math.PI * 1.5 * Math.floor(i / 5)) / along;
+			p.x[i] += 0.3 * Math.sin(a);
+			p.z[i] += 0.3 * Math.cos(a);
+		}
+		paint(s, 0, 0.92, 0.92, 0.97);
+		Object.assign(s, { twoTone: true, substeps: 2, kBend: 0.3, target: [0, 0.15, 0], distance: 2.4, yaw: 30, pitch: 35 });
+	} else if (number === 2) {
+		// the ground holds the cloth's border while the spinning sphere, by
+		// friction, winds its middle round into spiral folds
+		s.cloth = sheet(36, 1.8, [0, 0.9, 0]);
+		paint(s, 0, 0.9, 0.35, 0.3);
+		Object.assign(s, { obstacle: 2, centre: [0, 0.4, 0], radius: 0.35, spin: 2.5, friction: 0.9, target: [0, 0.3, 0], distance: 3, pitch: 35 });
+	} else if (number === 3) {
+		// ten sheets, each turned by 9 degrees from the last, fall onto a sphere and the ground
+		const colors = [[0.86, 0.32, 0.3], [0.3, 0.55, 0.86], [0.38, 0.74, 0.42], [0.93, 0.72, 0.25], [0.66, 0.44, 0.85],
+			[0.3, 0.78, 0.76], [0.9, 0.5, 0.65], [0.6, 0.65, 0.35], [0.55, 0.57, 0.9], [0.85, 0.55, 0.3]];
+		for (let k = 0; k < 10; k++) {
+			const piece = sheet(12, 1.2, [0, 0.6 + 0.075 * k, 0], 0.157 * k);
+			const from = s.cloth ? s.cloth.particles.n : 0;
+			s.cloth = s.cloth ? core.appendCloth(s.cloth, piece) : piece;
+			paint(s, from, ...colors[k]);
+		}
+		Object.assign(s, { obstacle: 2, centre: [0, 0.25, 0], radius: 0.3, friction: 0.6, selfFriction: 0.5, kBend: 0.02, substeps: 1,
+			target: [0, 0.3, 0], distance: 3.9, pitch: 25 });
+	} else if (number === 4) {
+		// a sheet held at its corners; a smaller one, turned by 45 degrees, falls onto it
+		const held = 16, row = held + 1;
+		s.cloth = sheet(held, 1.2, [0, 1, 0]);
+		for (const i of [0, held, held * row, held * row + held]) core.pin(s.cloth, i);
+		paint(s, 0, 0.3, 0.55, 0.86);
+		const from = s.cloth.particles.n;
+		s.cloth = core.appendCloth(s.cloth, sheet(held, 0.4, [0, 1.3, 0], Math.PI / 4));
+		paint(s, from, 0.93, 0.72, 0.25);
+		Object.assign(s, { kBend: 0.2, target: [0, 0.75, 0], distance: 3.2, pitch: 25 });
+	} else if (number === 5) {
+		// a ribbon held at both ends in place: the top still, the bottom turned
+		// round and round about the vertical, until the ribbon twists up
+		const across = 3, along = 39, row = across + 1;
+		s.cloth = ribbon(across, along, 0.18, 2.37, [0, 2.55, 0]);
+		const turned = [], start = [];
+		for (let i = 0; i < row; i++) {
+			core.pin(s.cloth, i);			// the top row, held
+			const b = along * row + i;		// the bottom row, turned
+			core.pin(s.cloth, b);
+			turned.push(b);
+			start.push(at(s.cloth.particles, b));
+		}
+		const omega = 2.2;
+		s.animate = (sc, q, time) => { turned.forEach((i, k) => put(q, i, turnAboutY(start[k], omega * time))); };
+		paint(s, 0, 0.86, 0.32, 0.3);
+		Object.assign(s, { twoTone: true, back: [0.93, 0.85, 0.7], selfFriction: 0.35, target: [0, 1.35, 0], distance: 3.4, pitch: 10 });
+	} else if (number === 6) {
+		// a ribbon held at its top and bottom by two cylinders (capsules) turning
+		// the opposite ways about the vertical: it winds into a braid between them
+		const across = 13, along = 39, row = across + 1, top = 1.95, bottom = 0.35, width = 0.2;
+		s.cloth = ribbon(across, along, width, top - bottom, [0, top, 0]);
+		const held = [], start = [], sense = [];
+		for (let i = 0; i < row; i++)
+			for (const j of [0, along]) {
+				const k = j * row + i;
+				core.pin(s.cloth, k);
+				held.push(k);
+				start.push(at(s.cloth.particles, k));
+				sense.push(j === 0 ? 1 : -1);
+			}
+		const radius = 0.09, half = width / 2 + 0.04, omega = 2;
+		for (const y of [top, bottom])
+			s.rollers.push({ a: [-half, y, 0], b: [half, y, 0], radius, velocity: [0, 0, 0], pivot: [0, y, 0], spin: 0 });
+		s.animate = (sc, q, time) => {
+			held.forEach((i, k) => put(q, i, turnAboutY(start[k], sense[k] * omega * time)));
+			sc.rollers.forEach((r, k) => {
+				const a = (k === 0 ? 1 : -1) * omega * time;
+				r.a = turnAboutY([-half, r.pivot[1], 0], a);
+				r.b = turnAboutY([half, r.pivot[1], 0], a);
+				r.spin = (k === 0 ? 1 : -1) * omega;
+			});
+		};
+		paint(s, 0, 0.9, 0.4, 0.38);
+		Object.assign(s, { twoTone: true, back: [0.75, 0.25, 0.25], friction: 0.6, selfFriction: 0.4, substeps: 1,
+			target: [0, 1.15, 0], distance: 3, pitch: 12 });
+	} else if (number === 7) {
+		// a ribbon hangs as a deep U from two anchors; a cylinder drops into the
+		// sling, settles, then turns about the vertical, the band of ribbon under
+		// it held, and winds the two strands round each other (a swing wound up);
+		// the anchors move in to give slack
+		const across = 11, along = 79, row = across + 1, spacing = 0.024, span = 1, top = 1.9, dip = 0.76;
+		s.cloth = core.makeGrid({ nx: across, ny: along, sizeU: 1, sizeV: 1 });
+		const p = s.cloth.particles;
+		for (let j = 0; j <= along; j++)
+			for (let i = 0; i < row; i++) {
+				const u = j / along, k = j * row + i;
+				p.x[k] = -span / 2 + span * u; p.y[k] = top - dip * Math.sin(Math.PI * u); p.z[k] = (i - across / 2) * spacing;
+			}
+		core.computeRestLengths(s.cloth);		// the U at rest
+		const ends = [];
+		for (let i = 0; i < row; i++)
+			for (const j of [0, along]) { core.pin(s.cloth, j * row + i); ends.push(j * row + i); }
+		const radius = 0.09, half = 0.3, dropFrom = 1.75, rest = 1.16;
+		s.rollers.push({ a: [0, dropFrom, -half], b: [0, dropFrom, half], radius, velocity: [0, 0, 0], pivot: [0, 0, 0], spin: 0 });
+		const w = { phase: 0, landed: 0, started: 0, band: [], bandStart: [] };
+		const middle = Math.floor(along / 2), grip = 3, omega = 2, rise = 0.02, mostRise = 0.25, drawIn = 0.04, leastSpan = 0.36;
+		s.animate = (sc, q, time) => {
+			const c = sc.rollers[0], pd = sc.cloth.particles;
+			if (w.phase === 0) {		// falling (scripted)
+				let y = dropFrom - 4.9 * time * time;
+				if (y <= rest) { y = rest; w.phase = 1; w.landed = time; }
+				c.a = [0, y, -half]; c.b = [0, y, half];
+				c.velocity = [0, y > rest ? -9.8 * time : 0, 0];
+			} else if (w.phase === 1) {		// settling in the sling
+				c.velocity = [0, 0, 0];
+				if (time - w.landed > 0.5) {
+					w.phase = 2;
+					w.started = time;
+					for (let j = middle - grip; j <= middle + grip; j++)
+						for (let i = 0; i < row; i++) {
+							const k = j * row + i;
+							pd.invMass[k] = 0;
+							w.band.push(k);
+							w.bandStart.push(at(pd, k));
+						}
+				}
+			} else {		// winding, about the vertical
+				const t = time - w.started, a = omega * t, up = Math.min(rise * t, mostRise);
+				w.band.forEach((k, m) => { const v = turnAboutY(w.bandStart[m], a); put(q, k, [v[0], v[1] + up, v[2]]); });
+				const y = rest + up;
+				c.a = turnAboutY([0, y, -half], a);
+				c.b = turnAboutY([0, y, half], a);
+				c.pivot = [0, y, 0];
+				c.spin = omega;
+				c.velocity = [0, rise * t < mostRise ? rise : 0, 0];
+				const x = Math.max(span / 2 - drawIn * t, leastSpan / 2);
+				for (const k of ends) put(q, k, [pd.x[k] < 0 ? -x : x, top, pd.z[k]]);
+			}
+		};
+		paint(s, 0, 0.92, 0.42, 0.4);
+		Object.assign(s, { twoTone: true, back: [0.7, 0.22, 0.22], friction: 0.9, selfFriction: 0.4, target: [0, 1.3, 0], distance: 2.8, pitch: 12 });
+	} else {
+		// the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
+		s.cloth = core.makeGrid({ quads: 20, size: 4, origin: [-2, 5, 0] });
+		core.pin(s.cloth, 0);
+		core.pin(s.cloth, 20);
+		paint(s, 0, 0.9, 0.5, 0.3);
+		Object.assign(s, { obstacle: 1, ellipsoid: demoEllipsoid(), target: [0, 2.2, 0.8], distance: 10, yaw: 55, pitch: 18 });
+	}
+	return s;
+}
+
+// a sphere's contact: particle i at x inside radius r of the centre
+function sphereContact(centre, r, i, x, friction) {
+	const d = [x[0] - centre[0], x[1] - centre[1], x[2] - centre[2]], len = Math.hypot(...d);
+	if (!(len < r) || len === 0) return null;
+	const c = collision.makeContact(), n = d.map((v) => v / len);
+	Object.assign(c, { count: 1, i: [i, -1, -1, -1], w: [1, 0, 0, 0], n, target: centre.map((v, k) => v + r * n[k]), distance: len - r, friction });
+	return c;
+}
+// the velocity of a surface spinning at 'spin' rad/s about the vertical through 'pivot', at point t
+const spinVelocity = (spin, pivot, t) => [spin * (t[2] - pivot[2]), 0, -spin * (t[0] - pivot[0])];
+
+// A scene and its simulation: step() moves it on by 1/60 s
+export class SelfCollisionDemo {
+	constructor(number) {
+		this.scene = makeScene(number);
+		const s = this.scene;
+		this.iterations = 10;
+		this.solver = new core.PbdSolver();
+		this.solver.iterations = this.iterations;		// the stiffness for 10 iterations...
+		if (s.obstacle !== 1) this.solver.kDamp = 0;		// no global damping across separate pieces
+		this.solver.init(s.cloth, 1, s.kBend);
+		this.solver.iterations = 1;						// ...done one at a time, with the contacts in between
+		this.self = new collision.SelfCollision();
+		this.self.init(s.cloth);
+		this.self.thickness = 0.01;
+		this.self.maxCorrection = 0.02;
+		this.groundFriction = 0.8;
+		this.time = 0;
+		this.mouse = { index: -1, target: [0, 0, 0], kPrime: core.iterationStiffness(0.5, this.iterations) };
+		this.stats = { contacts: 0, passes: 0, frozen: 0 };
+		this.stepMs = 0;
+		this.resolveMs = 0;
+	}
+
+	// the obstacles' contacts of the particles at q (not the held ones)
+	obstacleContacts(q, invMass) {
+		const s = this.scene, out = [];
+		for (let i = 0; i < q.x.length; i++) {
+			if (invMass[i] <= 0) continue;
+			const x = [q.x[i], q.y[i], q.z[i]];
+			if (x[1] < 0) {
+				const c = collision.makeContact();
+				Object.assign(c, { count: 1, i: [i, -1, -1, -1], w: [1, 0, 0, 0], n: [0, 1, 0], target: [x[0], 0, x[2]], distance: x[1], friction: this.groundFriction, ground: true });
+				out.push(c);
+				x[1] = 0;
+			}
+			if (s.obstacle === 2) {
+				const c = sphereContact(s.centre, 1.02 * s.radius, i, x, s.friction);
+				if (c) { c.velocity = spinVelocity(s.spin, s.centre, c.target); out.push(c); }
+			}
+			for (const r of s.rollers) {
+				const c = collision.capsuleContact({ a: r.a, b: r.b, radius: 1.02 * r.radius }, i, x, s.friction);
+				if (c) {
+					const v = spinVelocity(r.spin, r.pivot, c.target);
+					c.velocity = [r.velocity[0] + v[0], r.velocity[1] + v[1], r.velocity[2] + v[2]];
+					out.push(c);
+				}
+			}
+		}
+		return out;
+	}
+
+	step(dt = 1 / 60) {
+		const s = this.scene, p = s.cloth.particles, h = dt / s.substeps, t0 = performance.now();
+		const xs = { x: p.x, y: p.y, z: p.z };
+		this.resolveMs = 0;
+		for (let sub = 0; sub < s.substeps; sub++) {
+			this.time += h;
+			this.solver.predict(p, h);
+			const q = this.solver.predicted;
+			if (s.animate) s.animate(s, q, this.time);		// held particles where they go, the rollers
+			this.self.gather(xs, q, this.self.thickness);
+			// the iterations; every particle that touched the ground or an obstacle
+			// keeps its contact (with how far it was pushed, over all of them) for the friction
+			const touching = new Map();
+			for (let it = 0; it < this.iterations; it++) {
+				this.solver.project(p, this.mouse, -1e30);
+				for (const c of this.obstacleContacts(q, p.invMass)) {
+					collision.applyContactPosition(c, q, p.invMass);
+					const key = 2 * c.i[0] + (c.ground ? 0 : 1), t = touching.get(key);
+					if (t) c.distance += t.distance;
+					touching.set(key, c);
+				}
+				if (s.obstacle === 1)
+					core.collideEllipsoid(s.ellipsoid.transform, s.ellipsoid.inverse, q, p.n, () => {}, 1.02);
+				this.self.applyGathered(q, p.invMass);
+			}
+			for (const c of touching.values()) collision.applyContactPositionFriction(c, xs, h, q);
+			this.self.applyGatheredFriction(xs, s.selfFriction, q, p.invMass);
+			const r0 = performance.now();
+			this.stats = this.self.resolve(xs, q, p.invMass);
+			this.resolveMs += performance.now() - r0;
+			this.solver.finish(p, h);
+		}
+		this.stepMs = performance.now() - t0;
+	}
+}
