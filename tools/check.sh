@@ -1,13 +1,13 @@
 #!/bin/sh
-# Last modified: 15 December 2026
+# Last modified: 16 December 2026
 # tools/check.sh: the checks that keep new work from breaking what exists.
 # Builds opencloth_core (no OpenGL, so it is quick) and runs its tests with
 # ctest: the cloth data, the colliders and picking, the solvers against the
 # 0.1 demos, and every method's stability (no NaNs, bounded energy). Runs the
-# web app's stability test too when Node.js is installed and the web app
-# changed.
+# web app's collision and stability tests too when Node.js is installed and
+# the web app changed.
 #
-#   sh tools/check.sh            the core's tests, and the web app's test if
+#   sh tools/check.sh            the core's tests, and the web app's tests if
 #                                Node.js is installed
 #   sh tools/check.sh --staged   the same for what is staged for a commit; does
 #                                nothing when no code changed (the git hooks)
@@ -36,7 +36,7 @@ if [ "$mode" = "--staged" ]; then
 		say "no code changed, nothing to check"
 		exit 0
 	fi
-	# the web app's test takes about half a minute: only when the web app changed
+	# the web app's tests take about two minutes: only when the web app changed
 	printf '%s\n' "$changed" | grep -q '^web/app/' || web=skip
 fi
 
@@ -65,7 +65,8 @@ say "running the core's tests"
 ( cd "$build" && ctest -C Release --output-on-failure ) || { say "FAILED: the core's tests (above)"; exit 1; }
 
 case $web in
-yes)	say "running the web app's stability test"
+yes)	say "running the web app's collision and stability tests"
+	node web/app/test_collision.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's collision test"; exit 1; }
 	node web/app/test_stability.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's stability test"; exit 1; } ;;
 no)	say "Node.js not found: the web app's test was skipped" ;;
 esac

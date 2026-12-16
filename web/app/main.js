@@ -3,7 +3,8 @@
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
 // the methods take. three.js draws, lil-gui is the panel, the timing plots
-// are drawn on a canvas. The methods are in methods.js, the solvers in core.js.
+// are drawn on a canvas. The methods are in methods.js, the solvers in core.js,
+// the collision code (contacts, broad phase, CCD, self-collision) in collision.js.
 // Implicit Euler also shows its force derivatives (the springs coloured, and
 // heatmaps of df/dx and df/dv) and its stability (the circle test) in a panel
 // of plots. The GPU methods (gpu_method.js) simulate the cloth in fragment
@@ -106,7 +107,9 @@ class View {
 			new THREE.PointsMaterial({ color: 0x00ffff, size: 8, sizeAttenuation: false }));
 		// springs in colours (implicit Euler's derivatives), drawn instead of the edges
 		this.springLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true }));
-		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint, this.springLines]) {
+		// lines a method adds (the BVH's boxes)
+		this.extraLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff }));
+		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint, this.springLines, this.extraLines]) {
 			o.frustumCulled = false;
 			this.group.add(o);
 		}
@@ -125,6 +128,7 @@ class View {
 		this.edges.visible = this.display.edges;
 		this.points.visible = this.display.particles;
 		this.springLines.visible = false;				// drawSpringColors() shows them
+		this.extraLines.visible = false;				// drawLines() shows them
 		if (this.gpuDrag) this.gpuDrag.visible = false;
 		this.surface.material.color.setHex(0xd97340);
 		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
@@ -174,6 +178,25 @@ class View {
 			line.setXYZ(1, ...method.dragTarget);
 			line.needsUpdate = true;
 		}
+	}
+
+	// line segments { points: [x, y, z, ...], color: [r, g, b] } over the cloth,
+	// or null: none. After drawCloth().
+	drawLines(lines) {
+		if (!lines || !lines.points.length) return;
+		const count = lines.points.length / 3;
+		let geometry = this.extraLines.geometry;
+		if (!geometry.attributes.position || geometry.attributes.position.array.length < 3 * count) {
+			geometry.dispose();
+			geometry = new THREE.BufferGeometry();
+			geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * count), 3).setUsage(THREE.DynamicDrawUsage));
+			this.extraLines.geometry = geometry;
+		}
+		geometry.attributes.position.array.set(lines.points);
+		geometry.attributes.position.needsUpdate = true;
+		geometry.setDrawRange(0, count);
+		this.extraLines.material.color.setRGB(...lines.color, THREE.SRGBColorSpace);
+		this.extraLines.visible = true;
 	}
 
 	// springs in the colours of their values (methods.js: springColors()), over
@@ -343,7 +366,7 @@ const timingText = document.getElementById('timing-text');
 const plot = document.getElementById('timing-plot');
 const bars = document.getElementById('timing-bars');
 document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
-const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea', '#f78c6c', '#f0dc5a'];
+const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea', '#f78c6c', '#f0dc5a', '#78dce6'];
 
 function setupCanvas(canvas) {
 	const r = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;

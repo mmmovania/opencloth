@@ -1,0 +1,151 @@
+// Last modified: 16 December 2026
+// test_collision.mjs: the web app's collision code (collision.js, #50), checked
+// as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
+// the C++ core. Run with Node.js 18 or later:
+//
+//   node web/app/test_collision.mjs
+//
+// Exit code 1 if a check failed.
+import * as core from './core.js';
+import * as col from './collision.js';
+
+let checks = 0, failed = 0;
+function check(ok, what) {
+	checks++;
+	if (!ok) { failed++; console.log(`FAILED: ${what}`); }
+}
+const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol * (1 + Math.abs(b));
+const nearV = (a, b, tol = 1e-6) => a.every((v, k) => near(v, b[k], tol));
+const vec = (points) => {
+	const X = core.makeVecArray(points.length);
+	points.forEach((p, i) => { X.x[i] = p[0]; X.y[i] = p[1]; X.z[i] = p[2]; });
+	return X;
+};
+const level = (quads, size, y, turn = 0) => {
+	const g = core.makeGrid({ quads, size, origin: [-size / 2, y, -size / 2] });
+	if (turn) {
+		const p = g.particles, c = Math.cos(turn), s = Math.sin(turn);
+		for (let i = 0; i < p.n; i++) { const x = p.x[i], z = p.z[i]; p.x[i] = c * x + s * z; p.z[i] = -s * x + c * z; }
+	}
+	return g;
+};
+
+// ---------------------------------------------------------------- contacts
+{
+	const X = vec([[0, 0.5, 0], [-1, 0, -1], [1, 0, -1], [0, 0, 1]]), w = new Float32Array([1, 1, 1, 1]);
+	const c = col.vertexTriangleProximity(0, 1, 2, 3, X, 1);
+	check(c && c.count === 4 && nearV(c.n, [0, 1, 0]) && near(c.distance, 0.5), 'vertex over a triangle: normal up, distance 0.5');
+	check(near(c.w.reduce((s, v) => s + v, 0), 0), 'vertex-triangle weights sum to 0');
+	col.applyContactPosition(c, X, w, 1);
+	const sep = c.w.reduce((s, wk, k) => s + wk * X.y[c.i[k]], 0);
+	check(near(sep, 1.01, 1e-5), 'applyContactPosition: separated to 1.01 x the thickness');
+	const E = vec([[-1, 0, 0], [1, 0, 0], [0, 0.2, -1], [0, 0.2, 1]]);
+	const e = col.edgeEdgeProximity(0, 1, 2, 3, E, 0.5);
+	check(e && nearV(e.n, [0, 1, 0]) && near(e.distance, 0.2) && near(e.w[0], -0.5) && near(e.w[2], 0.5), 'two crossing edges 0.2 apart');
+	check(!col.edgeEdgeProximity(0, 1, 2, 3, E, 0.1), 'not closer than 0.1');
+	// a capsule along x from -1 to 1, radius 0.5
+	const cap = { a: [-1, 0, 0], b: [1, 0, 0], radius: 0.5 };
+	const k = col.capsuleContact(cap, 3, [0.2, 0.3, 0], 0.4);
+	check(k && nearV(k.n, [0, 1, 0]) && nearV(k.target, [0.2, 0.5, 0]) && near(k.distance, -0.2), 'capsule side');
+	const r = col.capsuleContact(cap, 0, [1.3, 0, 0]);
+	check(r && nearV(r.n, [1, 0, 0]) && nearV(r.target, [1.5, 0, 0]), 'capsule end');
+	check(!col.capsuleContact(cap, 0, [0, 0.6, 0]), 'outside the capsule');
+	// Coulomb friction: 1 cm in, a 5 mm slide sticks; a 10 cm slide loses friction x 1 cm
+	const P = vec([[0, 1, 0]]), start = vec([[0.005, 1, 0]]);
+	const f = col.makeContact();
+	Object.assign(f, { count: 1, i: [0, -1, -1, -1], w: [1, 0, 0, 0], n: [0, 1, 0], distance: -0.01, target: [0, 1, 0], velocity: [0, 0, 0.2], friction: 1 });
+	col.applyContactPositionFriction(f, start, 0.01, P);
+	check(nearV([P.x[0], P.y[0], P.z[0]], [0.005, 1, 0.002], 1e-5), 'position friction sticks');
+	const Q = vec([[0, 1, 0]]), far = vec([[0.1, 1, 0]]);
+	Object.assign(f, { velocity: [0, 0, 0], friction: 0.5 });
+	col.applyContactPositionFriction(f, far, 0.01, Q);
+	check(near(Q.x[0], 0.005, 1e-4), 'position friction slides on');
+}
+
+// ---------------------------------------------------------------- CCD
+{
+	check(col.cubicRoots(0, 0, 1, -0.5).length === 1 && near(col.cubicRoots(0, 0, 1, -0.5)[0], 0.5), 'linear root');
+	const r = col.cubicRoots(1, -1.4, 0.51, -0.054);		// (t - 0.2)(t - 0.3)(t - 0.9)
+	check(r.length === 3 && near(r[0], 0.2, 1e-6) && near(r[1], 0.3, 1e-6) && near(r[2], 0.9, 1e-6), 'three roots');
+	check(col.cubicRoots(1, 0, 0, 2).length === 0, 'no root in [0, 1]');
+	// a vertex falls through a still triangle
+	const X0 = vec([[0, 1, 0], [-1, 0, -1], [1, 0, -1], [0, 0, 1]]), X1 = vec([[0, -1, 0], [-1, 0, -1], [1, 0, -1], [0, 0, 1]]);
+	const c = col.vertexTriangleCcd(0, 1, 2, 3, X0, X1, 0.01, false);
+	check(c && nearV(c.n, [0, 1, 0]), 'vertex through a triangle: met, normal to where it came from');
+	const X2 = vec([[2, 1, 0], [-1, 0, -1], [1, 0, -1], [0, 0, 1]]), X3 = vec([[2, -1, 0], [-1, 0, -1], [1, 0, -1], [0, 0, 1]]);
+	check(!col.vertexTriangleCcd(0, 1, 2, 3, X2, X3, 0.01, false), 'vertex past the triangle: not met');
+	// an edge falls through another
+	const E0 = vec([[-1, 1, 0], [1, 1, 0], [0, 0, -1], [0, 0, 1]]), E1 = vec([[-1, -1, 0], [1, -1, 0], [0, 0, -1], [0, 0, 1]]);
+	const e = col.edgeEdgeCcd(0, 1, 2, 3, E0, E1, 0.01, false);
+	check(e && nearV(e.n, [0, -1, 0], 1e-6), 'edge through an edge: met (normal from the lower edge to the upper)');
+}
+
+// ---------------------------------------------------------------- broad phase
+{
+	const sorted = (list) => {
+		const pairs = [];
+		for (let k = 0; k < list.length; k += 2) pairs.push(list[k] * 100000 + list[k + 1]);
+		return pairs.sort((a, b) => a - b).join(',');
+	};
+	// a cloth folded over itself: rows past the middle turned back above
+	const g = level(10, 1, 0.5);
+	const p = g.particles;
+	for (let i = 0; i < p.n; i++) if (p.z[i] > 0) { p.y[i] = 0.5 + 0.02 + 0.1 * p.z[i]; p.z[i] = -p.z[i]; }
+	const mesh = col.makeCollisionMesh(g);
+	check(mesh.numEdges === 11 * 10 * 2 + 10 * 10, 'triangle edges, each once');
+	const X = { x: p.x, y: p.y, z: p.z };
+	const boxes = col.particleBoxes(X, null, p.n, 0.03);
+	const brute = col.findCandidatesBruteForce(mesh, boxes);
+	for (const broad of [new col.BvhBroadPhase(), new col.HashBroadPhase(0.2)]) {
+		const out = { vt: [], ee: [] };
+		broad.find(mesh, boxes, out);
+		check(sorted(out.vt) === sorted(brute.vt) && sorted(out.ee) === sorted(brute.ee), `${broad.name}: the pairs testing all finds`);
+		broad.find(mesh, boxes, out);		// the BVH refitted
+		check(sorted(out.vt) === sorted(brute.vt) && sorted(out.ee) === sorted(brute.ee), `${broad.name}, again`);
+	}
+	check(brute.vt.length > 0 && brute.ee.length > 0, 'the fold has pairs');
+}
+
+// ---------------------------------------------------------------- self-collision
+// two sheets, the upper falling through the lower in one step: resolve()
+// keeps them apart (no crossing edge), and the fail-safe is not needed
+{
+	const cloth = level(8, 1, 0);
+	const upper = level(8, 1, 0.05, 0.3);
+	// joined as one cloth (opencloth::Cloth::Append)
+	const n0 = cloth.particles.n, n = n0 + upper.particles.n;
+	const join = (a, b, off = 0) => { const out = new (a.constructor)(a.length + b.length); out.set(a); out.set(b.map((v) => v + off), a.length); return out; };
+	const p = { n, x: join(cloth.particles.x, upper.particles.x), y: join(cloth.particles.y, upper.particles.y), z: join(cloth.particles.z, upper.particles.z),
+		invMass: join(cloth.particles.invMass, upper.particles.invMass) };
+	const both = { particles: p, triangles: join(cloth.triangles, upper.triangles, n0) };
+	const X0 = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() }, X = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+	for (let i = n0; i < n; i++) X.y[i] -= 0.1;		// through the lower sheet
+	for (const broad of [null, new col.HashBroadPhase(0.25)]) {
+		const self = new col.SelfCollision();
+		self.init(both, broad);
+		self.thickness = 0.01;
+		const Y = { x: X.x.slice(), y: X.y.slice(), z: X.z.slice() };
+		const stats = self.resolve(X0, Y, p.invMass);
+		const name = broad ? broad.name : 'BVH';
+		check(stats.contacts > 0, `${name}: contacts found`);
+		check(core.countIntersections(both, { n, x: Y.x, y: Y.y, z: Y.z }) === 0, `${name}: no edge through a triangle after resolve()`);
+		let up = 0, down = 0;
+		for (let i = 0; i < n0; i++) down += Y.y[i] / n0;
+		for (let i = n0; i < n; i++) up += Y.y[i] / (n - n0);
+		check(up > down, `${name}: the upper sheet stays above the lower`);
+	}
+	// gather() / applyGathered(): two sheets 6 mm apart pushed to the thickness
+	const self = new col.SelfCollision();
+	self.init(both);
+	const Z0 = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+	for (let i = n0; i < n; i++) Z0.y[i] = 0.006;
+	const Z = { x: Z0.x.slice(), y: Z0.y.slice(), z: Z0.z.slice() };
+	check(self.gather(Z0, Z, 0) > 0, 'gather(): the pairs of two close sheets');
+	for (let it = 0; it < 20; it++) self.applyGathered(Z, p.invMass);
+	let mean = 0;
+	for (let i = n0; i < n; i++) mean += Z.y[i] - Z.y[i - n0];
+	check(mean / (n - n0) > 0.0099, 'applyGathered(): apart by the thickness');
+}
+
+console.log(`test_collision: ${checks} checks, ${failed} failed`);
+process.exit(failed ? 1 : 0);

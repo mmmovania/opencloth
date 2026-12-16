@@ -14,6 +14,7 @@
 // cloth held at two corners above an ellipsoid and the ground. No rendering
 // or user interface library is imported here.
 import * as core from './core.js';
+import * as collision from './collision.js';
 
 // ---------------------------------------------------------------- the shared scene
 
@@ -423,6 +424,7 @@ export class Pbd extends ClothMethod {
 			if (ClothMethod.scene.ellipsoid)
 				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n,
 				                      (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; }, 1 + ClothMethod.scene.margin);
+			this.afterProject();
 			this.solver.finish(p, h);
 		}
 	}
@@ -436,6 +438,90 @@ export class Pbd extends ClothMethod {
 		folder.add(this.solver, 'kDamp', 0, 0.1, 0.00001).name('rigid-motion damping');
 		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this, 'kMouse', 0, 1, 0.01).name('mouse stiffness');
+	}
+	// between projecting and finish(): the predicted positions may still move
+	afterProject() {}
+}
+
+// ---------------------------------------------------------------- PBD with self-collision
+// The C++ app's "PBD + self-collision" (#49, #50): after PBD's projection, the
+// motion of every particle from where it was to where PBD put it is checked
+// (continuous collision detection, collision.js): pairs meeting on the way or
+// ending closer than the thickness are pushed apart, and what still crosses
+// goes back (the fail-safe). The cloth never passes through itself. The BVH
+// over the triangles can be shown, one level at a time.
+export class PbdSelfCollision extends Pbd {
+	constructor() {
+		super();
+		this.self = new collision.SelfCollision();
+		this.enabled = true;
+		this.thickness = 0.01;
+		this.passes = 2;
+		this.broadPhase = 'BVH (refitted)';
+		this.showBvh = false;
+		this.bvhLevel = 3;
+		this.stats = { contacts: 0, passes: 0, frozen: 0 };
+		this.ms = 0;
+	}
+	get name() { return 'PBD + self-collision'; }
+	get description() {
+		return 'Position based dynamics with self-collision: continuous collision detection between the start and the end of ' +
+			'each substep, contacts pushed apart, a fail-safe for what still crosses. The cloth never passes through itself.';
+	}
+	initSolver() {
+		super.initSolver();
+		this.createSelfCollision();
+	}
+	createSelfCollision() {
+		const sc = ClothMethod.scene, spacing = sc.size / sc.quads;
+		// the hash's cells: twice the particle spacing, as the 0.1 demo
+		this.self.init(this.cloth, this.broadPhase === 'spatial hash' ? new collision.HashBroadPhase(2 * spacing) : null);
+		this.self.thickness = this.thickness;
+		this.self.passes = this.passes;
+		this.self.maxCorrection = 0.5 * spacing;
+	}
+	afterProject() {
+		if (!this.enabled) return;
+		const p = this.particles, t0 = performance.now();
+		this.stats = this.self.resolve({ x: p.x, y: p.y, z: p.z }, this.solver.predicted, p.invMass);
+		this.ms = performance.now() - t0;
+	}
+	// the BVH over the triangles: the boxes of one level (or the leaves above
+	// it), from cool (the root) to warm (the leaves)
+	bvhLines() {
+		const tree = this.self.broadPhase.triangles;
+		if (!this.showBvh || !(this.self.broadPhase instanceof collision.BvhBroadPhase) || !tree.numNodes) return null;
+		const level = Math.min(this.bvhLevel, tree.depth), out = [];
+		tree.forEachNode((B, o, depth, leaf) => { if (depth === level || (leaf && depth < level)) collision.appendBoxLines(B, o, out); });
+		const t = tree.depth > 0 ? level / tree.depth : 0;
+		return { points: out, color: [0.3 + 0.7 * t, 0.9 - 0.4 * t, 1 - 0.8 * t] };
+	}
+	render(view) {
+		super.render(view);
+		view.drawLines(this.bvhLines());
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		const f = folder.addFolder('Self-collision');
+		f.add(this, 'enabled').name('self-collision');
+		f.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
+		f.add(this, 'passes', 1, 20, 1).name('resolve passes').onChange((v) => { this.self.passes = v; });
+		f.add(this, 'broadPhase', ['BVH (refitted)', 'spatial hash']).name('broad phase').onChange(() => this.createSelfCollision());
+		f.add(this, 'showBvh').name('show BVH');
+		f.add(this, 'bvhLevel', 0, 16, 1).name('BVH level');
+		const note = document.createElement('div');
+		note.className = 'note';
+		f.$children.appendChild(note);
+		// the counts, refreshed while the panel shows them
+		const update = () => {
+			if (!note.isConnected) return;
+			const tree = this.self.broadPhase && this.self.broadPhase.triangles;
+			const bvh = tree && tree.numNodes ? `; BVH ${tree.numNodes} nodes, depth ${tree.depth}` : '';
+			note.textContent = `contacts ${this.stats.contacts}, passes ${this.stats.passes}, frozen ${this.stats.frozen}; ` +
+				`${this.ms.toFixed(2)} ms per substep${bvh}`;
+			setTimeout(update, 250);
+		};
+		update();
 	}
 }
 
@@ -594,5 +680,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd()];
+	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd(), new PbdSelfCollision()];
 }
