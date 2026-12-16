@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: BSD 2-Clause" src="https://img.shields.io/badge/license-BSD%202--Clause-blue.svg"></a>
-  <img alt="Version 0.2" src="https://img.shields.io/badge/version-0.2-orange.svg">
+  <img alt="Version 0.3" src="https://img.shields.io/badge/version-0.3-orange.svg">
   <img alt="C++14" src="https://img.shields.io/badge/C%2B%2B-14-00599C.svg">
   <img alt="OpenGL" src="https://img.shields.io/badge/OpenGL-5586A4.svg">
   <img alt="Platforms: Windows, Linux, macOS" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg">
@@ -35,10 +35,11 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 - **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
 - **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, Verlet, implicit Euler and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
+- **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
 - **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
-- **GPU versions.** Verlet integration in GLSL, CUDA and OpenCL, and a WebGL port that runs in the browser.
+- **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders (also in WebGL), and the 0.1 Verlet in GLSL, CUDA and OpenCL.
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
 
 ## Gallery
@@ -251,17 +252,17 @@ tools/                  the checks and git hooks
 
 </details>
 
-## What's new in 0.2
+## What's new in 0.3
 
-- **The OpenCloth app:** every core method in one window, with parameter sliders, pause and reset, mouse dragging and ImPlot timing plots, and the same app in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)).
-- **Demos on the core:** `demos/` has explicit Euler, Verlet, implicit Euler and PBD as short programs on the core, a GLFW window and no UI.
-- **The core library:** the cloth data and the explicit Euler, Verlet, implicit Euler and PBD solvers, tested against the 0.1 demos; every demo keeps its cloth in it.
-- **New layout:** the 0.1 demos moved, unchanged, to `v0.1_demos/`, with their own Visual Studio solution; the WebGL demos to `web/`.
-- **CMake** for Windows, Linux and macOS.
-- **New demos:** PBD with self-collision, and with continuous collision detection.
-- **Fixes** to the GPU Verlet demos, and WebGL demos on three.js r187.
+- **Collision in the core:** one contact representation for every solver, a refitted BVH and a spatial hash (with a benchmark), vertex–triangle and edge–edge proximity, continuous collision detection and a fail-safe, all tested in both precisions; the stability tests count self-intersections after every step, and the methods with self-collision must have none. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
+- **Self-collision:** "PBD + self-collision" in both apps, with the BVH shown, and `demos/self_collision` with ten scenes: a falling ribbon, a cloth on a spinning sphere, ten sheets, cloth on cloth, twisting ribbons, a ribbon sling, a table and a torus. Stacks hold: close pairs are kept apart inside PBD's iterations, with Coulomb friction between layers. Also in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)).
+- **Meshes and distance fields** as obstacles: triangle meshes from OBJ files, which catch a particle passing through a thin wall in one step, and signed distance fields from a function or a mesh; a table or a torus in both apps.
+- **GPU methods in GLSL:** GPU PBD (Green, GDC 2003), GPU Mass Spring Verlet and GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006), in both apps, as C++ demos and as web pages.
+- **Stable steps and stability plots:** auto substeps from the springs' stiffest modes, and each integrator's region of stability with the cloth's modes.
+- **Double precision** by default in the core, with every test in both precisions.
+- **The web app** has everything the C++ app has, the collision code included (`web/app/collision.js`).
 
-The full list, and the changes of 0.1, are in the [release history](https://github.com/mmmovania/opencloth/wiki/Release-History).
+The full list, and the changes of 0.2 and 0.1, are in the [release history](https://github.com/mmmovania/opencloth/wiki/Release-History).
 
 ## Publications using OpenCloth
 
