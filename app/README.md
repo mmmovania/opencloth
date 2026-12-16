@@ -40,6 +40,16 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**: the simulation time of every frame for the current method, and the mean time per
   1/60 s step of every method that has run, side by side.
+* **Implicit Euler: derivatives and stability.** Under **Derivatives** in its solver settings:
+  * **color springs by** df/dx or df/dv: each spring in the colour of the size (Frobenius norm)
+    of its 3x3 block in the solver's matrix, over a grey surface, with a colour scale. The auto
+    range spans the 5th to 95th percentile of the shown springs. df/dx grows as a spring
+    stretches; df/dv = kd n n^T has the same size for every spring.
+  * **plots**: a window with two tabs. **df/dx and df/dv**: both 3n x 3n matrices as heatmaps,
+    one cell per particle pair (hover for the value). **Stability**: the circle test of Witkin
+    and Baraff's course notes: on x' = w (-y, x) the exact solution goes round a circle, explicit
+    Euler spirals out and implicit Euler spirals in (midpoint and RK4 for comparison), for a step
+    of h w radians; "the cloth's" sets h w to a structural spring of the current cloth.
 * **Mouse**: left drag on the cloth pulls a particle (a mouse spring for the force-based methods,
   a constraint for PBD; a pinned corner follows the mouse directly). Left drag elsewhere turns the
   camera, right or middle drag moves it, the wheel zooms.
@@ -54,10 +64,10 @@ For testing without a screen: `--method N` starts with method N, `--frames N` qu
 
 | File | |
 |---|---|
-| `method.h` | The interface every method implements: `Init`, `Step`, `Render`, `DrawUI`, `OnMouse`. |
+| `method.h` | The interface every method implements: `Init`, `Step`, `Render`, `DrawUI`, `OnMouse`, and optionally `DrawWindows` for windows of its own. |
 | `main.cpp` | The window, the method selector, pause/step/reset, fixed time stepping, timing and the plots. |
 | `camera.h` | The orbit camera, and the ray through the mouse for picking. |
-| `renderer.h/.cpp` | Lines, points and lit triangle meshes with OpenGL 3.3. |
+| `renderer.h/.cpp` | Lines (in one colour or a colour per vertex), points and lit triangle meshes with OpenGL 3.3. |
 | `cloth_method.h/.cpp` | What the cloth methods share: the scene, drawing it, picking and dragging. |
 | `methods/` | One file per method: the solver calls of its step and its sliders. |
 
@@ -89,4 +99,4 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
 `OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
-_Last modified: 15 December 2026_
+_Last modified: 16 December 2026_

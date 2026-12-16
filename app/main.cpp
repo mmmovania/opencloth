@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -310,6 +310,7 @@ int main(int argc, char** argv) {
 		app.Simulate(frame_seconds);
 		app.DrawPanel();
 		app.DrawTiming(float(win_w), float(win_h));
+		app.method().DrawWindows();
 
 		glViewport(0, 0, fb_w, fb_h);
 		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);

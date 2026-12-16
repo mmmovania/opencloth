@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -204,12 +204,90 @@ export class Verlet extends MassSpringMethod {
 	}
 }
 
-// backward Euler with conjugate gradients (OpenCloth_ImplicitEuler)
+// the size of a 3x3 block (its Frobenius norm): block s of k, 9 values each
+function blockNorm(k, s) {
+	let t = 0;
+	for (let i = 9 * s; i < 9 * s + 9; i++) t += k[i] * k[i];
+	return Math.sqrt(t);
+}
+
+// backward Euler with conjugate gradients (OpenCloth_ImplicitEuler). It can
+// also show the force derivatives its matrix is built from, df/dx and df/dv:
+// the springs coloured by the size of their 3x3 blocks, and both 3n x 3n
+// matrices as heatmaps (main.js draws them, with the circle test of the
+// method's stability).
 export class ImplicitEuler extends MassSpringMethod {
 	constructor() {
 		// 2 substeps, not one step a frame as in the 0.1 demo: see test_stability
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.ImplicitEuler();
+		this.derivatives = { colorBy: 'off', springs: 'structural + shear', autoRange: true, min: 0, max: 1000, plots: false };
+	}
+	initSolver() {
+		super.initSolver();
+		// a new solver: no derivatives until the first step; the settings stay
+		const { tolerance, maxIterations } = this.solver;
+		this.solver = new core.ImplicitEuler();
+		Object.assign(this.solver, { tolerance, maxIterations });
+	}
+
+	// the solver has derivatives (kx = df/dx, kv = df/dv, one 3x3 block per
+	// spring, see core.js) for the current springs
+	derivativesReady() { return !!this.solver.kx && this.solver.kx.length === 9 * this.springs.count; }
+
+	// the springs to colour: their particles a and b, the sizes of their blocks,
+	// and the range the colours span; null when off
+	springColors() {
+		const d = this.derivatives;
+		if (d.colorBy === 'off' || !this.derivativesReady()) return null;
+		const k = d.colorBy === 'df/dx (N/m)' ? this.solver.kx : this.solver.kv;
+		const sp = this.springs, edges = this.cloth.edgeKind.length, shown = [];
+		for (let s = 0; s < sp.count; s++)
+			if (d.springs === 'all' || (d.springs === 'structural + shear') === (s < edges)) shown.push(s);
+		if (!shown.length) return null;
+		const values = Float32Array.from(shown, (s) => blockNorm(k, s));
+		// the auto range spans the 5th to the 95th percentile, so that a few
+		// springs pulled hard (at a pinned corner, by the mouse) do not squeeze
+		// the colours of all the others together; they get the end colours
+		const sorted = Float32Array.from(values).sort();
+		let lo = sorted[Math.floor((sorted.length * 5) / 100)], hi = sorted[Math.floor((sorted.length * 95) / 100)];
+		if (!d.autoRange) { lo = d.min; hi = d.max; }
+		return { a: shown.map((s) => sp.a[s]), b: shown.map((s) => sp.b[s]), values, lo, hi,
+			unit: d.colorBy === 'df/dx (N/m)' ? 'N/m' : 'N s/m' };
+	}
+
+	// df/dx ('x') or df/dv ('v') as one cell per particle pair holding the size
+	// of its 3x3 block: an off-diagonal block is minus its spring's block, a
+	// diagonal block the sum of the particle's springs' blocks (the mouse spring
+	// is left out). Above 512 particles a cell holds a bin of particles (the
+	// largest block in it). null before the first step.
+	heatmap(which) {
+		if (!this.derivativesReady()) return null;
+		const k = which === 'x' ? this.solver.kx : this.solver.kv, sp = this.springs;
+		const n = this.particles.n, bin = Math.floor((n + 511) / 512), m = Math.ceil(n / bin);
+		const cells = new Float32Array(m * m), diagonal = new Float64Array(9 * n);
+		const put = (i, j, v) => { const c = Math.floor(i / bin) * m + Math.floor(j / bin); if (v > cells[c]) cells[c] = v; };
+		for (let s = 0; s < sp.count; s++) {
+			const a = sp.a[s], b = sp.b[s], v = blockNorm(k, s);
+			put(a, b, v); put(b, a, v);
+			for (let i = 0; i < 9; i++) { diagonal[9 * a + i] += k[9 * s + i]; diagonal[9 * b + i] += k[9 * s + i]; }
+		}
+		for (let i = 0; i < n; i++) put(i, i, blockNorm(diagonal, i));
+		let max = 0;
+		for (const v of cells) max = Math.max(max, v);
+		return { n, bin, m, cells, max };
+	}
+
+	// h w of the cloth for the circle test: a structural spring between two
+	// particles of mass m oscillates at w = sqrt(2 ks / m); h is one substep
+	clothHw() {
+		const p = this.particles, m = p.mass[Math.floor(p.n / 2)];	// a particle inside the cloth
+		return (1 / 60 / this.substeps) * Math.sqrt((2 * this.stiffness.ksStruct) / m);
+	}
+
+	render(view) {
+		super.render(view);
+		view.drawSpringColors(this.springColors());
 	}
 	get name() { return 'Implicit Euler'; }
 	get description() { return 'Mass-spring cloth, backward Euler (Baraff & Witkin), conjugate gradients; stable at large steps.'; }
@@ -229,6 +307,24 @@ export class ImplicitEuler extends MassSpringMethod {
 		folder.add(this.solver, 'maxIterations', 1, 200, 1).name('CG iterations (max)');
 		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
 		this.springUI(folder);
+
+		const d = this.derivatives, f = folder.addFolder('Derivatives');
+		f.add(d, 'colorBy', ['off', 'df/dx (N/m)', 'df/dv (N s/m)']).name('color springs by');
+		f.add(d, 'springs', ['structural + shear', 'bending', 'all']);
+		f.add(d, 'autoRange').name('auto range (5 to 95 %)');
+		f.add(d, 'min', 0, 10000, 1).name('range min');
+		f.add(d, 'max', 0, 10000, 1).name('range max');
+		// main.js draws the colour scale into this canvas
+		this.scaleCanvas = document.createElement('canvas');
+		this.scaleCanvas.className = 'color-scale';
+		f.$children.appendChild(this.scaleCanvas);
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.innerHTML = 'Size (Frobenius norm) of each spring\'s 3x3 block.<br>' +
+			'df/dx = −ks (n nᵀ + (1 − L/l)(I − n nᵀ)): grows as a spring stretches (along it only when compressed).<br>' +
+			'df/dv = kd n nᵀ: the same size |kd| for every spring; only its direction n turns.';
+		f.$children.appendChild(note);
+		f.add(d, 'plots').name('plots: df/dx, df/dv and stability');
 	}
 }
 

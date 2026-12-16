@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler, Verlet
 // and implicit Euler demos. Springs along the cloth's edges and bending triples,
 // forces from gravity, air drag, the springs and the mouse, three integrators and
@@ -96,6 +96,18 @@ public:
 
 	void Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
 	          const MouseDrag& mouse, Real h);
+
+	// The force derivatives of the last Step(), one 3x3 block per spring s
+	// between particles a and b:
+	//   SpringDfdx()[s] = df_a/dx_a = df_b/dx_b = -df_a/dx_b   (N/m)
+	//   SpringDfdv()[s] = df_a/dv_a = df_b/dv_b = -df_a/dv_b   (N s/m)
+	// The full 3n x 3n matrices follow: an off-diagonal block is minus its
+	// spring's block, a diagonal block the sum of the blocks of the particle's
+	// springs (the mouse spring adds to its particle's diagonal block too).
+	// For a compressed spring df/dx keeps only its part along the spring, as
+	// the solver uses it. Empty before the first step.
+	const std::vector<Mat3>& SpringDfdx() const { return kx_; }
+	const std::vector<Mat3>& SpringDfdv() const { return kv_; }
 
 private:
 	std::vector<Mat3> kx_, kv_, diag_;

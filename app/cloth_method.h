@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground),
 // drawing it, and picking and dragging particles. Each method adds its solver:
@@ -49,6 +49,12 @@ public:
 protected:
 	virtual void InitSolver() = 0;
 	virtual void DrawSolverUI() = 0;
+	// a method can colour the springs: from the positions xyz (x, y, z per
+	// particle) it fills the springs' ends as pairs of points (x, y, z) and a
+	// colour (r, g, b) for each end, and returns true. The surface is then drawn
+	// grey and the springs in their colours, instead of the edges.
+	virtual bool ColorSprings(const std::vector<float>& /*xyz*/, std::vector<float>& /*line_xyz*/,
+	                          std::vector<float>& /*line_rgb*/) { return false; }
 	// moves a pinned particle that is being dragged (it follows the mouse
 	// directly); Verlet also moves its previous position
 	virtual void MovePinned(int i, const opencloth::Vec3& p);
@@ -106,5 +112,5 @@ private:
 	opencloth::Vec3 drag_target_;
 
 	// drawing
-	std::vector<float> xyz_, normals_, lines_;
+	std::vector<float> xyz_, normals_, lines_, line_colors_;
 };

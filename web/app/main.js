@@ -1,9 +1,12 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
 // the methods take. three.js draws, lil-gui is the panel, the timing plots
 // are drawn on a canvas. The methods are in methods.js, the solvers in core.js.
+// Implicit Euler also shows its force derivatives (the springs coloured, and
+// heatmaps of df/dx and df/dv) and its stability (the circle test) in a panel
+// of plots.
 //
 // Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
@@ -14,6 +17,15 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods } from './methods.js';
+
+// the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
+const VIRIDIS = [[68, 1, 84], [72, 36, 117], [65, 68, 135], [53, 95, 141], [42, 120, 142], [33, 145, 140],
+	[34, 168, 132], [68, 191, 112], [122, 209, 81], [189, 223, 38], [253, 231, 37]];
+function viridis(t) {
+	const x = Math.min(1, Math.max(0, t)) * (VIRIDIS.length - 1), i = Math.min(VIRIDIS.length - 2, Math.floor(x)), f = x - i;
+	return VIRIDIS[i].map((c, k) => (c + f * (VIRIDIS[i + 1][k] - c)) / 255);
+}
+const css = (rgb) => `rgb(${rgb.map((c) => Math.round(c * 255)).join(',')})`;
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -90,7 +102,9 @@ class View {
 			new THREE.LineBasicMaterial({ color: 0x00ffff }));
 		this.dragPoint = new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
 			new THREE.PointsMaterial({ color: 0x00ffff, size: 8, sizeAttenuation: false }));
-		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint]) {
+		// springs in colours (implicit Euler's derivatives), drawn instead of the edges
+		this.springLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true }));
+		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint, this.springLines]) {
 			o.frustumCulled = false;
 			this.group.add(o);
 		}
@@ -106,6 +120,8 @@ class View {
 		this.surface.visible = this.display.surface;
 		this.edges.visible = this.display.edges;
 		this.points.visible = this.display.particles;
+		this.springLines.visible = false;				// drawSpringColors() shows them
+		this.surface.material.color.setHex(0xd97340);
 		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
 
 		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
@@ -122,6 +138,37 @@ class View {
 			pt.setXYZ(0, p.x[drag], p.y[drag], p.z[drag]);
 			pt.needsUpdate = true;
 		}
+	}
+
+	// springs in the colours of their values (methods.js: springColors()), over
+	// a grey surface and instead of the edges; null: none. After drawCloth().
+	drawSpringColors(data) {
+		if (!data) return;
+		const count = data.values.length;
+		let geometry = this.springLines.geometry;
+		if (!geometry.attributes.position || geometry.attributes.position.count !== 2 * count) {
+			geometry.dispose();
+			geometry = new THREE.BufferGeometry();
+			geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * count), 3).setUsage(THREE.DynamicDrawUsage));
+			geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(6 * count), 3).setUsage(THREE.DynamicDrawUsage));
+			this.springLines.geometry = geometry;
+		}
+		const x = this.position.array, pos = geometry.attributes.position.array, col = geometry.attributes.color.array;
+		const span = data.hi - data.lo;
+		// three.js takes vertex colours in linear sRGB
+		const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+		for (let s = 0; s < count; s++) {
+			const c = viridis(span > 0 ? (data.values[s] - data.lo) / span : 0.5).map(linear);
+			for (let e = 0; e < 2; e++) {
+				const i = e ? data.b[s] : data.a[s], o = 6 * s + 3 * e;
+				pos[o] = x[3 * i]; pos[o + 1] = x[3 * i + 1]; pos[o + 2] = x[3 * i + 2];
+				col[o] = c[0]; col[o + 1] = c[1]; col[o + 2] = c[2];
+			}
+		}
+		geometry.attributes.position.needsUpdate = geometry.attributes.color.needsUpdate = true;
+		this.springLines.visible = true;
+		this.edges.visible = false;
+		this.surface.material.color.setHex(0x595961);
 	}
 }
 const view = new View();
@@ -331,6 +378,175 @@ function drawTiming() {
 	}
 }
 
+// ---------------------------------------------------------------- implicit Euler's plots
+// The colour scale of the coloured springs, df/dx and df/dv as heatmaps, and
+// the circle test of the method's stability, for a method with derivatives.
+const plotsPanel = document.getElementById('plots');
+const plotTabs = { matrices: document.getElementById('tab-matrices'), stability: document.getElementById('tab-stability') };
+let plotTab = 'matrices';
+for (const b of plotsPanel.querySelectorAll('.tabs button[data-tab]')) {
+	b.addEventListener('click', () => {
+		plotTab = b.dataset.tab;
+		plotsPanel.querySelectorAll('.tabs button[data-tab]').forEach((o) => o.classList.toggle('active', o === b));
+		for (const [name, el] of Object.entries(plotTabs)) el.hidden = name !== plotTab;
+		drawPlots();
+	});
+}
+plotsPanel.querySelector('.close').addEventListener('click', () => {
+	app.method.derivatives.plots = false;
+	gui.controllersRecursive().forEach((c) => c.updateDisplay());
+});
+
+// the colour bar under "Derivatives" in the panel, lo to hi
+function drawColorScale(canvas, data) {
+	if (!canvas || canvas.offsetParent === null) return;
+	const { g, w } = setupCanvas(canvas);
+	if (!data) { g.fillStyle = '#888'; g.fillText('Run or step to see the colours.', 0, 12); return; }
+	for (let k = 0; k < 64; k++) { g.fillStyle = css(viridis((k + 0.5) / 64)); g.fillRect((w * k) / 64, 0, w / 64 + 1, 12); }
+	g.fillStyle = '#ccc';
+	g.fillText(Number(data.lo.toPrecision(4)).toString(), 0, 26);
+	g.textAlign = 'right';
+	g.fillText(`${Number(data.hi.toPrecision(4))} ${data.unit}`, w, 26);
+	g.textAlign = 'left';
+}
+
+// a heatmap (methods.js: heatmap()) with its colour bar; row 0 at the top
+const heatmaps = { x: null, v: null };
+function drawHeatmap(canvas, map, title) {
+	const { g, w, h } = setupCanvas(canvas);
+	g.fillStyle = '#ddd';
+	g.fillText(title, 6, 12);
+	if (!map) return;
+	const size = Math.min(w - 70, h - 24), x0 = 6, y0 = 18;
+	const image = new ImageData(map.m, map.m);
+	for (let c = 0; c < map.m * map.m; c++) {
+		const rgb = viridis(map.max > 0 ? map.cells[c] / map.max : 0);
+		image.data.set([rgb[0] * 255, rgb[1] * 255, rgb[2] * 255, 255], 4 * c);
+	}
+	const off = new OffscreenCanvas(map.m, map.m);
+	off.getContext('2d').putImageData(image, 0, 0);
+	g.imageSmoothingEnabled = false;
+	g.drawImage(off, x0, y0, size, size);
+	// the colour bar, 0 to the largest block
+	const bx = x0 + size + 10;
+	for (let k = 0; k < 64; k++) { g.fillStyle = css(viridis(1 - (k + 0.5) / 64)); g.fillRect(bx, y0 + (size * k) / 64, 14, size / 64 + 1); }
+	g.fillStyle = '#bbb';
+	for (let k = 0; k <= 4; k++) g.fillText(String(Number(((map.max * (4 - k)) / 4).toPrecision(3))), bx + 18, y0 + (size * k) / 4 + 4);
+	canvas.layout = { x0, y0, size };
+}
+function hover(event, canvas, which, unit) {
+	const map = heatmaps[which], l = canvas.layout;
+	if (!map || !l) return;
+	const r = canvas.getBoundingClientRect();
+	const col = Math.floor(((event.clientX - r.left - l.x0) / l.size) * map.m), row = Math.floor(((event.clientY - r.top - l.y0) / l.size) * map.m);
+	if (row < 0 || col < 0 || row >= map.m || col >= map.m) return;
+	const range = (k) => (map.bin === 1 ? `${k}` : `${k * map.bin}–${Math.min(map.n, (k + 1) * map.bin) - 1}`);
+	document.getElementById('plots-hover').textContent =
+		`df/d${which}, particles ${range(row)}, ${range(col)}: |block| = ${Number(map.cells[row * map.m + col].toPrecision(4))} ${unit}`;
+}
+const mapX = document.getElementById('map-x'), mapV = document.getElementById('map-v');
+mapX.addEventListener('mousemove', (e) => hover(e, mapX, 'x', 'N/m'));
+mapV.addEventListener('mousemove', (e) => hover(e, mapV, 'v', 'N s/m'));
+
+// The circle test: x' = w (-y, x), as z' = i w z. One step multiplies z by
+// the method's amplification factor R(i h w), here for z = i h w purely
+// imaginary; |R| > 1 spirals out, |R| < 1 spirals in, |R| = 1 is a circle.
+const INTEGRATORS = [
+	{ name: 'explicit Euler', color: '#e6331f', R: (w) => [1, w] },
+	{ name: 'implicit Euler', color: '#4dbfff', R: (w) => [1 / (1 + w * w), w / (1 + w * w)] },
+	{ name: 'midpoint (RK2)', color: '#f29933', R: (w) => [1 - (w * w) / 2, w] },
+	{ name: 'Runge-Kutta (RK4)', color: '#80d973', R: (w) => [1 - (w * w) / 2 + (w ** 4) / 24, w - (w ** 3) / 6] },
+];
+const circle = { hw: 0.3, steps: 40, shown: [true, true, false, false] };
+const hwInput = document.getElementById('hw'), stepsInput = document.getElementById('circle-steps');
+hwInput.value = Math.log10(circle.hw);
+stepsInput.value = circle.steps;
+hwInput.addEventListener('input', () => { circle.hw = 10 ** Number(hwInput.value); drawPlots(); });
+stepsInput.addEventListener('input', () => { circle.steps = Number(stepsInput.value); drawPlots(); });
+document.getElementById('hw-cloth').addEventListener('click', () => {
+	circle.hw = app.method.clothHw();
+	hwInput.value = Math.log10(circle.hw);
+	drawPlots();
+});
+const methodsBox = document.getElementById('circle-methods');
+const amplification = INTEGRATORS.map((m, k) => {
+	const label = document.createElement('label');
+	const box = document.createElement('input');
+	box.type = 'checkbox';
+	box.checked = circle.shown[k];
+	box.addEventListener('change', () => { circle.shown[k] = box.checked; drawPlots(); });
+	const r = document.createElement('span');
+	r.className = 'r';
+	label.append(box, ` ${m.name} `, r);
+	methodsBox.appendChild(label);
+	return r;
+});
+
+function drawCircleTest() {
+	document.getElementById('hw-value').textContent = circle.hw.toFixed(3);
+	document.getElementById('steps-value').textContent = circle.steps;
+	document.getElementById('hw-cloth').title = `A structural spring of this cloth, one substep: h ω = ${app.method.clothHw().toFixed(3)}`;
+	INTEGRATORS.forEach((m, k) => { const [re, im] = m.R(circle.hw); amplification[k].textContent = `|R| = ${Math.hypot(re, im).toFixed(4)}`; });
+
+	const canvas = document.getElementById('circle');
+	const { g, w, h } = setupCanvas(canvas);
+	const size = Math.min(w - 160, h - 10), cx = 30 + size / 2, cy = 5 + size / 2, scale = size / 4.4;	// -2.2 to 2.2
+	const X = (x) => cx + x * scale, Y = (y) => cy - y * scale;
+	g.save();
+	g.beginPath(); g.rect(30, 5, size, size); g.clip();
+	g.fillStyle = '#202020'; g.fillRect(30, 5, size, size);
+	g.strokeStyle = '#3a3a3a'; g.lineWidth = 1;
+	for (let t = -2; t <= 2; t += 0.5) {
+		g.beginPath(); g.moveTo(X(t), 5); g.lineTo(X(t), 5 + size); g.moveTo(30, Y(t)); g.lineTo(30 + size, Y(t)); g.stroke();
+	}
+	// the exact solutions: circles round the origin
+	g.strokeStyle = 'rgba(255, 242, 51, 0.6)';
+	for (let r = 1; r <= 10; r++) { g.beginPath(); g.arc(cx, cy, 0.2 * r * scale, 0, 2 * Math.PI); g.stroke(); }
+	// each method from (1, 0); an unstable one stops far outside the plot
+	INTEGRATORS.forEach((m, k) => {
+		if (!circle.shown[k]) return;
+		const [rr, ri] = m.R(circle.hw);
+		let x = 1, y = 0;
+		const pts = [[x, y]];
+		for (let i = 0; i < circle.steps && Math.hypot(x, y) < 1e6; i++) {
+			[x, y] = [x * rr - y * ri, x * ri + y * rr];
+			pts.push([x, y]);
+		}
+		g.strokeStyle = g.fillStyle = m.color; g.lineWidth = 2;
+		g.beginPath();
+		pts.forEach(([px, py], i) => (i ? g.lineTo(X(px), Y(py)) : g.moveTo(X(px), Y(py))));
+		g.stroke();
+		for (const [px, py] of pts) { g.beginPath(); g.arc(X(px), Y(py), 2.5, 0, 2 * Math.PI); g.fill(); }
+	});
+	g.restore();
+	// axes and legend
+	g.fillStyle = '#bbb';
+	for (let t = -2; t <= 2; t += 1) { g.fillText(String(t), X(t) - 4, 5 + size + 0); g.fillText(String(t), 8, Y(t) + 4); }
+	INTEGRATORS.forEach((m, k) => {
+		if (!circle.shown[k]) return;
+		g.fillStyle = m.color; g.fillRect(40 + size, 10 + 16 * k, 10, 10);
+		g.fillStyle = '#ddd'; g.fillText(m.name, 56 + size, 19 + 16 * k);
+	});
+}
+
+function drawPlots() {
+	const m = app.method, d = m.derivatives;
+	drawColorScale(m.scaleCanvas, d && d.colorBy !== 'off' ? m.springColors() : null);
+	plotsPanel.hidden = !(d && d.plots);
+	if (plotsPanel.hidden) return;
+	if (plotTab === 'matrices') {
+		heatmaps.x = m.heatmap('x');
+		heatmaps.v = m.heatmap('v');
+		document.getElementById('plots-bins').textContent = heatmaps.x
+			? (heatmaps.x.bin > 1 ? `${heatmaps.x.n} particles, ${heatmaps.x.bin} to a cell.` : '')
+			: 'Run or step the simulation to see the matrices.';
+		drawHeatmap(mapX, heatmaps.x, 'df/dx (N/m)');
+		drawHeatmap(mapV, heatmaps.v, 'df/dv (N s/m)');
+	} else {
+		drawCircleTest();
+	}
+}
+
 // ---------------------------------------------------------------- mouse and keys
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
@@ -396,7 +612,8 @@ renderer.setAnimationLoop((timestamp) => {
 	app.method.render(view);
 	controls.update();
 	renderer.render(scene, camera);
-	if (frame++ % 4 === 0 && timingPanel.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty
+	if (frame % 4 === 0 && timingPanel.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty
+	if (frame++ % 4 === 2) drawPlots();
 });
 
 // for testing: the app's state

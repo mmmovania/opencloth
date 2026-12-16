@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, Verlet, implicit Euler, Provot's strain limiting,
@@ -259,6 +259,12 @@ export class ImplicitEuler {
 		this.tolerance = 0.001;		// stops when |r| < tolerance |b|
 		this.maxIterations = 50;
 		this.iterations = 0;		// used by the last step
+		// After a step: the force derivatives, one 3x3 block (9 values) per
+		// spring s between particles a and b, as in the C++ core:
+		//   kx = df_a/dx_a = df_b/dx_b = -df_a/dx_b   (N/m)
+		//   kv = df_a/dv_a = df_b/dv_b = -df_a/dv_b   (N s/m)
+		// For a compressed spring kx keeps only its part along the spring.
+		this.kx = null; this.kv = null;
 	}
 
 	step(p, springs, f, mouse, h) {

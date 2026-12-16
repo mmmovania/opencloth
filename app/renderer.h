@@ -1,6 +1,6 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/renderer.h: a small OpenGL 3.3 core renderer for the app: lines and
-// points in one colour, and lit triangle meshes. Vertex data is streamed from
+// points in one colour, lines with a colour per vertex, and lit triangle meshes. Vertex data is streamed from
 // the CPU every frame, which is plenty for cloths of a few thousand particles.
 #pragma once
 
@@ -23,6 +23,8 @@ public:
 	void Lines(const float* xyz, std::size_t n, const glm::vec4& color);
 	void LineStrip(const float* xyz, std::size_t n, const glm::vec4& color);
 	void Points(const float* xyz, std::size_t n, float size, const glm::vec4& color);
+	// n vertices drawn as GL_LINES pairs, each vertex with its colour (r, g, b)
+	void ColoredLines(const float* xyz, const float* rgb, std::size_t n);
 
 	// a lit triangle mesh: positions and normals (x, y, z each) for n vertices,
 	// three indices per triangle, under a model transform. Both sides are lit.
@@ -31,7 +33,7 @@ public:
 	          const glm::vec4& color, const glm::mat4& model = glm::mat4(1.0f));
 
 private:
-	GLuint flat_ = 0, lit_ = 0;			// shader programs
+	GLuint flat_ = 0, lit_ = 0, colored_ = 0;	// shader programs
 	GLuint vao_ = 0, vbo_pos_ = 0, vbo_nrm_ = 0, ebo_ = 0;
 	glm::mat4 view_projection_ = glm::mat4(1.0f);
 

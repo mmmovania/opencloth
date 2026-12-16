@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/renderer.cpp: see renderer.h
 #include "renderer.h"
 
@@ -18,6 +18,23 @@ const char* kFlatFS =
 	"uniform vec4 color;\n"
 	"out vec4 frag_color;\n"
 	"void main() { frag_color = color; }\n";
+
+// a colour per vertex (attribute 1)
+const char* kColoredVS =
+	"#version 330 core\n"
+	"layout(location = 0) in vec3 position;\n"
+	"layout(location = 1) in vec3 color;\n"
+	"uniform mat4 mvp;\n"
+	"out vec3 vertex_color;\n"
+	"void main() {\n"
+	"	vertex_color = color;\n"
+	"	gl_Position = mvp * vec4(position, 1.0);\n"
+	"}\n";
+const char* kColoredFS =
+	"#version 330 core\n"
+	"in vec3 vertex_color;\n"
+	"out vec4 frag_color;\n"
+	"void main() { frag_color = vec4(vertex_color, 1.0); }\n";
 
 // Lambert lighting from a light above and in front of the camera, on both
 // sides of a surface (a cloth has no inside), plus some ambient light
@@ -87,7 +104,8 @@ GLuint Link(const char* vs, const char* fs) {
 bool Renderer::Init() {
 	flat_ = Link(kFlatVS, kFlatFS);
 	lit_ = Link(kLitVS, kLitFS);
-	if (!flat_ || !lit_)
+	colored_ = Link(kColoredVS, kColoredFS);
+	if (!flat_ || !lit_ || !colored_)
 		return false;
 	glGenVertexArrays(1, &vao_);
 	glGenBuffers(1, &vbo_pos_);
@@ -110,6 +128,7 @@ void Renderer::Shutdown() {
 	glDeleteVertexArrays(1, &vao_);
 	glDeleteProgram(flat_);
 	glDeleteProgram(lit_);
+	glDeleteProgram(colored_);
 }
 
 void Renderer::SetCamera(const glm::mat4& view_projection) { view_projection_ = view_projection; }
@@ -134,6 +153,20 @@ void Renderer::DrawFlat(GLenum mode, const float* xyz, std::size_t n, const glm:
 }
 
 void Renderer::Lines(const float* xyz, std::size_t n, const glm::vec4& color) { DrawFlat(GL_LINES, xyz, n, color); }
+
+void Renderer::ColoredLines(const float* xyz, const float* rgb, std::size_t n) {
+	if (n == 0)
+		return;
+	glUseProgram(colored_);
+	glUniformMatrix4fv(glGetUniformLocation(colored_, "mvp"), 1, GL_FALSE, glm::value_ptr(view_projection_));
+	glBindVertexArray(vao_);
+	Upload(vbo_pos_, xyz, 3 * n);
+	Upload(vbo_nrm_, rgb, 3 * n);		// the normals' buffer carries the colours
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glDrawArrays(GL_LINES, 0, (GLsizei)n);
+	glBindVertexArray(0);
+}
 void Renderer::LineStrip(const float* xyz, std::size_t n, const glm::vec4& color) { DrawFlat(GL_LINE_STRIP, xyz, n, color); }
 void Renderer::Points(const float* xyz, std::size_t n, float size, const glm::vec4& color) {
 	glPointSize(size);

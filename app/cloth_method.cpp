@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 16 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -115,6 +115,10 @@ void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
 		xyz_[3 * i] = float(p.x[i]); xyz_[3 * i + 1] = float(p.y[i]); xyz_[3 * i + 2] = float(p.z[i]);	// OpenGL draws floats
 	}
 
+	// a method that colours its springs draws them instead of the edges, over
+	// a grey surface
+	const bool colored = ColorSprings(xyz_, lines_, line_colors_);
+
 	if (display.solid) {
 		// vertex normals: the sum of the adjacent triangles' area-weighted normals
 		normals_.assign(3 * n, 0.0f);
@@ -131,11 +135,14 @@ void ClothMethod::Render(Renderer& renderer, const Camera& /*camera*/) {
 		// the wireframe is drawn over the surface: push the surface back a little
 		glEnable(GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset(1.0f, 1.0f);
-		renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(), glm::vec4(0.85f, 0.45f, 0.25f, 1));
+		renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(),
+		              colored ? glm::vec4(0.35f, 0.35f, 0.38f, 1) : glm::vec4(0.85f, 0.45f, 0.25f, 1));
 		glDisable(GL_POLYGON_OFFSET_FILL);
 	}
 
-	if (display.wireframe) {
+	if (colored) {
+		renderer.ColoredLines(lines_.data(), line_colors_.data(), lines_.size() / 3);
+	} else if (display.wireframe) {
 		lines_.clear();
 		for (std::size_t e = 0; e < cloth_.num_edges(); e++)
 			for (int k = 0; k < 2; k++) {
