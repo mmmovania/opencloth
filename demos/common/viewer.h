@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -163,8 +164,8 @@ public:
 	}
 
 	// the ground, the ellipsoid (as a wire frame) and the cloth's edges
-	void Draw(const opencloth::Cloth& cloth, const opencloth::Ellipsoid& ellipsoid) {
-		DrawScene(ellipsoid);
+	void Draw(const opencloth::Cloth& cloth, const opencloth::Ellipsoid& ellipsoid, bool show_ellipsoid = true) {
+		DrawScene(ellipsoid, show_ellipsoid);
 		const opencloth::ParticleData& p = cloth.particles;
 		for (std::size_t e = 0; e < cloth.num_edges(); e++) {
 			const std::uint32_t a = cloth.edges[2 * e], b = cloth.edges[2 * e + 1];
@@ -179,7 +180,7 @@ public:
 
 	// the ground and the ellipsoid only, for a demo that draws its cloth itself
 	// (with ViewProjection())
-	void DrawScene(const opencloth::Ellipsoid& ellipsoid) {
+	void DrawScene(const opencloth::Ellipsoid& ellipsoid, bool show_ellipsoid = true) {
 		int w, h;
 		glfwGetFramebufferSize(window_, &w, &h);
 		glViewport(0, 0, w, h);
@@ -194,6 +195,8 @@ public:
 			Line(opencloth::Vec3(-10, 0, float(i)), opencloth::Vec3(10, 0, float(i)));
 		}
 		DrawLines(0.45f, 0.45f, 0.45f);
+		if (!show_ellipsoid)
+			return;
 
 		// the ellipsoid itself (radius 1), as rings of latitude and longitude
 		const float pi = 3.14159265f;
@@ -215,6 +218,21 @@ public:
 		DrawLines(0, 1, 1);
 	}
 
+	// lines: pairs of points (x, y, z each), in one colour
+	void DrawLineList(const std::vector<float>& xyz, float r, float g, float b) {
+		lines_ = xyz;
+		DrawLines(r, g, b);
+	}
+
+	// true once when a key (GLFW_KEY_...) goes down
+	bool KeyPressed(int key) {
+		const bool down = glfwGetKey(window_, key) == GLFW_PRESS;
+		bool& was = keys_[key];
+		const bool pressed = down && !was;
+		was = down;
+		return pressed;
+	}
+
 	// projection * view of the last DrawScene(), column major
 	const float* ViewProjection() const { return view_projection_; }
 
@@ -229,6 +247,7 @@ private:
 	double last_time_ = 0, frame_seconds_ = 1.0 / 60.0, mouse_x_ = 0, mouse_y_ = 0;
 	float mouse_dx_ = 0, mouse_dy_ = 0;
 	bool was_down_ = false, dragging_ = false, turning_ = false;
+	std::map<int, bool> keys_;		// KeyPressed(): which keys were down
 	Drag drag_;
 	opencloth::Real drag_depth_ = 0;
 

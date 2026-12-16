@@ -9,11 +9,12 @@ The same app runs in the browser: `web/WebGLOpenClothApp.html`
 ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)),
 with the core ported to JavaScript (`web/app/core.js`), the same methods and defaults
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
-method N. Its methods include the two GPU methods (`web/app/gpu_method.js`), as in the C++ app;
+method N. Its methods include the three GPU methods (`web/app/gpu_method.js`), as in the C++ app;
 each also has a page of its own: `web/WebGLOpenClothGPU.html`, `web/WebGLOpenClothGPUMassSpring.html`
 and `web/WebGLOpenClothGPUImplicit.html`.
 
-The methods are the four solvers of the core library and two in GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
+The methods are the four solvers of the core library, PBD with self-collision (C++ app; the web app follows with #50) and three in
+GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
 at two corners, falling onto an ellipsoid) and their default parameters, with two differences: the
 cloth slides over the ellipsoid and keeps a small margin from it (see Scene below), and implicit
 Euler takes 2 substeps a frame instead of 1 (with 1, the falling cloth lands deep in the ellipsoid
@@ -26,6 +27,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | Verlet | position Verlet, positions-only strain limiting | 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
+| PBD + self-collision | PBD with `opencloth::SelfCollision` every substep: continuous collision detection between where the particles were and where PBD put them, contacts pushed apart, a fail-safe for what still crosses; the cloth never passes through itself. "show BVH" draws one level of the tree over the triangles | as PBD; thickness 1 cm, 4 resolve passes, a refitted BVH (or the spatial hash) |
 | GPU PBD (GLSL) | Jakobsen's position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003): distance constraints to the structural, shear and bending neighbours, Jacobi passes, drawn from the GPU's textures | 4 substeps of 20 passes, relaxation 1.5, damping 0.99, no masses |
 | GPU Mass Spring Verlet (GLSL) | mass-spring forces on the grid's structural, shear and bending neighbours and position Verlet in GLSL fragment shaders, after the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`: one pass for the forces and Verlet, one for strain limiting and contact (two render targets), drawn from the GPU's textures | as Verlet: 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | GPU Implicit Euler (GLSL) | backward Euler for the grid's springs in GLSL fragment shaders, with the GPU conjugate gradients of Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU simulation using FEM" (VRIPHYS 2006): per iteration one pass for A p (the matrix never stored), one reduction of r.r, p.u, r.u and u.u together, one update of x, r and p into three textures; then contact and 4 Jacobi passes of strain limiting | as implicit Euler: 2 substeps of 50 iterations, kd -2, no air drag |

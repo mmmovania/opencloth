@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace opencloth {
@@ -67,6 +68,10 @@ struct Candidates {
 	void clear() { vt.clear(); ee.clear(); }
 };
 
+// the 12 edges of a box as 24 points (x, y, z each) appended to 'out', for
+// drawing it with lines
+void AppendBoxLines(const Box& b, std::vector<float>& out);
+
 // ---------------------------------------------------------------- BVH
 class Bvh {
 public:
@@ -95,6 +100,24 @@ public:
 	}
 	std::size_t num_nodes() const { return nodes_.size(); }
 	int depth() const { return depth_; }
+	// for drawing the tree: f(box, depth, leaf) for every node, the root at depth 0
+	template <class F>
+	void ForEachNode(F f) const {
+		if (nodes_.empty())
+			return;
+		std::pair<int, int> stack[128];		// node, depth
+		int top = 0;
+		stack[top++] = std::make_pair(0, 0);
+		while (top > 0) {
+			const std::pair<int, int> s = stack[--top];
+			const Node& n = nodes_[std::size_t(s.first)];
+			f(n.box, s.second, n.primitive >= 0);
+			if (n.primitive < 0) {
+				stack[top++] = std::make_pair(n.left, s.second + 1);
+				stack[top++] = std::make_pair(n.right, s.second + 1);
+			}
+		}
+	}
 
 private:
 	struct Node {
@@ -165,6 +188,7 @@ public:
 	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) override;
 	void Rebuild() { built_ = false; }
 	const Bvh& triangle_tree() const { return triangles_; }
+	const Bvh& edge_tree() const { return edges_; }
 
 private:
 	Bvh triangles_, edges_;

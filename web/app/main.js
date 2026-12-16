@@ -417,6 +417,12 @@ function drawTiming() {
 				if (lines.length && lines[lines.length - 1].length + 1 + word.length <= 8) lines[lines.length - 1] += ' ' + word;
 				else lines.push(word);
 			}
+			// a line still too long breaks after a hyphen ("self-", "collision")
+			for (let l = 0; l < lines.length; l++) {
+				const hyphen = lines[l].indexOf('-');
+				if (lines[l].length > 8 && hyphen > 0 && hyphen + 1 < lines[l].length)
+					lines.splice(l, 1, lines[l].slice(0, hyphen + 1), lines[l].slice(hyphen + 1));
+			}
 			g.fillStyle = k === app.current ? '#fff' : '#bbb';
 			g.textAlign = 'center';
 			lines.forEach((line, i) => g.fillText(line, left + slot * (k + 0.5), h - bottom + 12 + 12 * i));

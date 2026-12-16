@@ -52,7 +52,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 | Implicit-explicit, IMEX (Desbrun et al.) | `OpenCloth_IMEX` | |
 | Position based dynamics | `OpenCloth_PositionBasedDynamics` | ✓ |
 | PBD with self-collision (spatial hashing) | `OpenCloth_PBD_SelfCollision` | |
-| PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | |
+| PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | ✓ `demos/self_collision` (`OpenCloth_Demo_self_collision`) and "PBD + self-collision" in the C++ app, on the core: CCD, a refitted BVH or a spatial hash |
 | Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | |
 | Meshless FEM | `OpenCloth_MeshlessFEM` | |
 | Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |

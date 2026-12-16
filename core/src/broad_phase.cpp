@@ -47,6 +47,17 @@ void ParticleBoxes(const Points& x, const Points* x_end, std::size_t n, Real mar
 	}
 }
 
+void AppendBoxLines(const Box& b, std::vector<float>& out) {
+	const Vec3 c[8] = { Vec3(b.lo.x, b.lo.y, b.lo.z), Vec3(b.hi.x, b.lo.y, b.lo.z), Vec3(b.hi.x, b.hi.y, b.lo.z), Vec3(b.lo.x, b.hi.y, b.lo.z),
+	                    Vec3(b.lo.x, b.lo.y, b.hi.z), Vec3(b.hi.x, b.lo.y, b.hi.z), Vec3(b.hi.x, b.hi.y, b.hi.z), Vec3(b.lo.x, b.hi.y, b.hi.z) };
+	const int e[24] = { 0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7 };
+	for (int k : e) {
+		out.push_back(float(c[k].x));
+		out.push_back(float(c[k].y));
+		out.push_back(float(c[k].z));
+	}
+}
+
 // ---------------------------------------------------------------- BVH
 
 int Bvh::BuildRange(const std::vector<Box>& boxes, int begin, int end, int depth) {

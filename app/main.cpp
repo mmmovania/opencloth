@@ -43,7 +43,7 @@ namespace {
 ImU32 MethodColor(std::size_t i) {
 	const ImU32 colors[] = { IM_COL32(76, 194, 255, 255), IM_COL32(255, 179, 71, 255), IM_COL32(123, 216, 143, 255),
 	                         IM_COL32(255, 107, 154, 255), IM_COL32(199, 146, 234, 255), IM_COL32(247, 140, 108, 255),
-	                         IM_COL32(240, 220, 90, 255) };
+	                         IM_COL32(240, 220, 90, 255), IM_COL32(120, 220, 230, 255) };
 	return colors[i % (sizeof(colors) / sizeof(colors[0]))];
 }
 
@@ -53,6 +53,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeVerlet());
 	m.push_back(MakeImplicitEuler());
 	m.push_back(MakePbd());
+	m.push_back(MakePbdSelfCollision());
 	m.push_back(MakeGpuPbd());
 	m.push_back(MakeGpuMassSpring());
 	m.push_back(MakeGpuImplicit());
@@ -190,8 +191,8 @@ struct App {
 	}
 
 	void DrawTiming(float window_width, float window_height) {
-		ImGui::SetNextWindowPos(ImVec2(window_width - 530, window_height - 430), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(window_width - 590, window_height - 430), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(580, 420), ImGuiCond_FirstUseEver);
 		ImGui::Begin("Timing");
 		const Timing& t = timing[current];
 		ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
@@ -230,6 +231,17 @@ struct App {
 					name[c] = '\n';
 					line = c + 1;
 				}
+			}
+			// a line still too long breaks after a hyphen ("self-\ncollision")
+			for (std::size_t start = 0; start < name.size();) {
+				std::size_t end = name.find('\n', start);
+				if (end == std::string::npos) end = name.size();
+				const std::size_t hyphen = name.find('-', start);
+				if (end - start > 8 && hyphen != std::string::npos && hyphen + 1 < end) {
+					name.insert(hyphen + 1, "\n");
+					end = hyphen + 1;
+				}
+				start = end + 1;
 			}
 			names.push_back(name);
 			means.push_back(timing[i].MeanPerStep());
