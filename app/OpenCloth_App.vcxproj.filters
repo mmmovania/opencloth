@@ -69,6 +69,9 @@
     <ClCompile Include="methods\xpbd_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>
+    <ClCompile Include="methods\sbd_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
     <ClCompile Include="methods\gpu_verlet_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>

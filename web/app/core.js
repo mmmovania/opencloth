@@ -2,7 +2,7 @@
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
-// corotated FEM, meshless FEM, XPBD, wind, Provot's strain limiting,
+// corotated FEM, meshless FEM, XPBD, strain based dynamics, wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -1870,6 +1870,148 @@ export class MeshlessFem {
 				volumeRatio: m3.det(j), angle: Math.acos(Math.max(-1, Math.min(1, (rotation[0] + rotation[4] + rotation[8] - 1) / 2))) });
 		}
 		return out;
+	}
+}
+
+// ---------------------------------------------------------------- strain based dynamics
+// opencloth::SbdSolver (#61, Mueller et al. 2014): PBD on the entries of each
+// element's strain tensor, F = P Q^-1 = [f_1 .. f_d], S = F^T F: stretch
+// |f_i| - 1 (or S_ii - 1), shear S_ij / (|f_i||f_j|) (or S_ij), area |f_1 x f_2| - 1
+// or volume det F - 1, each with its own stiffness; bending, damping, the
+// mouse and the ground are PbdSolver's.
+export class SbdSolver {
+	constructor() {
+		this.iterations = 10;
+		this.modifiedStretch = true;
+		this.normalizedShear = true;
+		this.pbd = new PbdSolver();
+		this.elements = [];
+	}
+	get predicted() { return this.pbd.predicted; }
+	// k: { stretchU, stretchV, stretchW, shearUV, shearUW, shearVW, area, bend } (0..1 a step); warp: the cloth's first material axis
+	init(cloth, k, warp = [1, 0, 0]) {
+		const p = cloth.particles, at = (i) => [p.x[i], p.y[i], p.z[i]];
+		this.pbd.iterations = 1;
+		this.pbd.init(cloth, 1, k.bend);
+		this.pbd.distance = [];
+		this.elements = [];
+		if (cloth.tets && cloth.tets.length) {
+			for (let t = 0; t < cloth.tets.length / 4; t++) {
+				const v = [0, 1, 2, 3].map((c) => cloth.tets[4 * t + c]), p0 = at(v[0]);
+				const q = m3.cols(v3.sub(at(v[1]), p0), v3.sub(at(v[2]), p0), v3.sub(at(v[3]), p0));
+				if (!(Math.abs(m3.det(q)) > 1e-12)) continue;
+				const qi = m3.inv(q);
+				this.elements.push({ v, corners: 4, c: [m3.col(qi, 0), m3.col(qi, 1), m3.col(qi, 2)] });
+			}
+		} else {
+			for (let t = 0; t < cloth.triangles.length / 3; t++) {
+				const v = [0, 1, 2].map((c) => cloth.triangles[3 * t + c]), p0 = at(v[0]);
+				const e1 = v3.sub(at(v[1]), p0), e2 = v3.sub(at(v[2]), p0), m = v3.cross(e1, e2), ml = v3.len(m);
+				if (!(ml > 1e-12)) continue;
+				const n = v3.scale(m, 1 / ml);
+				let u = v3.sub(warp, v3.scale(n, v3.dot(warp, n)));
+				if (!(v3.len(u) > 1e-6)) u = e1;
+				u = v3.scale(u, 1 / v3.len(u));
+				const w = v3.cross(n, u);
+				const a = v3.dot(e1, u), b = v3.dot(e2, u), c = v3.dot(e1, w), d = v3.dot(e2, w), det = a * d - b * c;
+				if (!(Math.abs(det) > 1e-12)) continue;
+				this.elements.push({ v, corners: 3, c: [[d / det, -c / det, 0], [-b / det, a / det, 0], [0, 0, 0]] });
+			}
+		}
+		this.setStiffness(k);
+	}
+	setStiffness(k) {
+		const it = (x) => iterationStiffness(x, this.iterations);
+		this.kStretch = [it(k.stretchU), it(k.stretchV), it(k.stretchW)];
+		this.kShear = [it(k.shearUV), it(k.shearUW), it(k.shearVW)];
+		this.kArea = it(k.area);
+		const kb = it(k.bend);
+		for (const c of this.pbd.bending) c.kPrime = kb;
+	}
+	predict(p, dt, external = null) { this.pbd.predict(p, dt, external); }
+	finish(p, dt) { this.pbd.finish(p, dt); }
+	project(p, mouse, groundHeight = 0) {
+		this.pbd.iterations = 1;
+		for (let it = 0; it < this.iterations; it++) {
+			for (const e of this.elements) this.projectElement(p, e);
+			this.pbd.project(p, mouse, groundHeight);
+		}
+	}
+	columns(e) {
+		const q = this.pbd.predicted, d = e.corners - 1, v = e.v;
+		const edges = [];
+		for (let k = 1; k <= d; k++) edges.push([q.x[v[k]] - q.x[v[0]], q.y[v[k]] - q.y[v[0]], q.z[v[k]] - q.z[v[0]]]);
+		const f = [];
+		for (let i = 0; i < d; i++) {
+			const fi = [0, 0, 0];
+			for (let k = 0; k < d; k++) for (let r = 0; r < 3; r++) fi[r] += e.c[i][k] * edges[k][r];
+			f.push(fi);
+		}
+		return f;
+	}
+	solve(p, e, c, grad, k) {
+		if (k <= 0) return;
+		const W = p.invMass, q = this.pbd.predicted;
+		let sum = 0;
+		for (let j = 0; j < e.corners; j++) sum += W[e.v[j]] * v3.dot(grad[j], grad[j]);
+		if (!(sum > 1e-12)) return;
+		const s = (-k * c) / sum;
+		for (let j = 0; j < e.corners; j++) {
+			const i = e.v[j], w = W[i];
+			if (w <= 0) continue;
+			q.x[i] += s * w * grad[j][0]; q.y[i] += s * w * grad[j][1]; q.z[i] += s * w * grad[j][2];
+		}
+	}
+	projectElement(p, e) {
+		const d = e.corners - 1;
+		// grad_k C = ga c_a[k] + gb c_b[k] (k = 1..d), grad_0 = -sum
+		const gradient = (a, ga, b, gb) => {
+			const g = [[0, 0, 0]];
+			for (let k = 0; k < d; k++) {
+				const gk = v3.add(v3.scale(ga, e.c[a][k]), v3.scale(gb, e.c[b][k]));
+				g.push(gk);
+				g[0] = v3.sub(g[0], gk);
+			}
+			return g;
+		};
+		const zero = [0, 0, 0];
+		for (let i = 0; i < d; i++) {
+			const f = this.columns(e), len = v3.len(f[i]);
+			if (!(len > 1e-12)) continue;
+			if (this.modifiedStretch) this.solve(p, e, len - 1, gradient(i, v3.scale(f[i], 1 / len), i, zero), this.kStretch[i]);
+			else this.solve(p, e, len * len - 1, gradient(i, v3.scale(f[i], 2), i, zero), this.kStretch[i]);
+		}
+		const pairs = [[0, 1], [0, 2], [1, 2]];
+		for (let s = 0; s < (d === 3 ? 3 : 1); s++) {
+			const [a, b] = pairs[s], f = this.columns(e), sab = v3.dot(f[a], f[b]);
+			if (this.normalizedShear) {
+				const la = v3.len(f[a]), lb = v3.len(f[b]);
+				if (!(la > 1e-12 && lb > 1e-12)) continue;
+				const c = sab / (la * lb);
+				this.solve(p, e, c, gradient(a, v3.sub(v3.scale(f[b], 1 / (la * lb)), v3.scale(f[a], c / (la * la))), b,
+					v3.sub(v3.scale(f[a], 1 / (la * lb)), v3.scale(f[b], c / (lb * lb)))), this.kShear[s]);
+			} else this.solve(p, e, sab, gradient(a, f[b], b, f[a]), this.kShear[s]);
+		}
+		if (this.kArea > 0) {
+			const f = this.columns(e);
+			if (d === 2) {
+				const m = v3.cross(f[0], f[1]), len = v3.len(m);
+				if (len > 1e-12) {
+					const n = v3.scale(m, 1 / len);
+					this.solve(p, e, len - 1, gradient(0, v3.cross(f[1], n), 1, v3.cross(n, f[0])), this.kArea);
+				}
+			} else {
+				const det = v3.dot(f[0], v3.cross(f[1], f[2])), gs = [v3.cross(f[1], f[2]), v3.cross(f[2], f[0]), v3.cross(f[0], f[1])];
+				const g = [[0, 0, 0]];
+				for (let k = 0; k < 3; k++) {
+					let gk = [0, 0, 0];
+					for (let i = 0; i < 3; i++) gk = v3.add(gk, v3.scale(gs[i], e.c[i][k]));
+					g.push(gk);
+					g[0] = v3.sub(g[0], gk);
+				}
+				this.solve(p, e, det - 1, g, this.kArea);
+			}
+		}
 	}
 }
 

@@ -5,7 +5,7 @@
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method, and XPBD. Run with Node.js 18 or later:
+// method, XPBD and SBD. Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
@@ -336,6 +336,34 @@ for (const iterations of [1, 50]) {
 	x.init({ count: 1, a: [0], b: [1], rest: [1], ks: [50], kd: [-0.5] });
 	for (let s = 0; s < 600; s++) { x.predict(p, 1 / 60); x.project(p, null, -100, 1 / 60); x.finish(p, 1 / 60); }
 	check(near(-p.y[1] - 1, (0.1 * 9.81) / 50, 1e-2), `XPBD, ${iterations} iteration(s): a spring stretches m g / k`);
+}
+
+// ---------------------------------------------------------------- strain based dynamics
+// core.SbdSolver (#61), as core/tests/test_sbd.cpp: a triangle stretched 60 %
+// along the warp is back at its rest length after one projection of |f_u| - 1;
+// a squashed tetrahedron gets its volume back
+{
+	const tri = { particles: { n: 3, x: new Float32Array([0, 1.6, 0]), y: new Float32Array([1, 1, 1]), z: new Float32Array([0, 0, 1]),
+		vx: new Float32Array(3), vy: new Float32Array(3), vz: new Float32Array(3), mass: new Float32Array([1, 1, 1]), invMass: new Float32Array([1, 1, 1]) },
+		triangles: [0, 1, 2], edges: [], edgeKind: [], edgeRest: [], bending: [], bendingRest: [] };
+	tri.particles.x[1] = 1;
+	const s = new core.SbdSolver();
+	s.iterations = 1;
+	s.init(tri, { stretchU: 1, stretchV: 0, stretchW: 0, shearUV: 0, shearUW: 0, shearVW: 0, area: 0, bend: 0 });
+	s.pbd.predicted.x[1] = 1.6;
+	s.projectElement(tri.particles, s.elements[0]);
+	check(near(s.pbd.predicted.x[1] - s.pbd.predicted.x[0], 1, 1e-5), 'SBD: the stretch |f_u| - 1 is met in one projection');
+	const tet = { particles: { n: 4, x: new Float32Array([0, 1, 0, 0]), y: new Float32Array([0, 0, 1, 0]), z: new Float32Array([0, 0, 0, 1]),
+		vx: new Float32Array(4), vy: new Float32Array(4), vz: new Float32Array(4), mass: new Float32Array(4).fill(1), invMass: new Float32Array(4).fill(1) },
+		tets: [0, 1, 2, 3], triangles: [], edges: [], edgeKind: [], edgeRest: [], bending: [], bendingRest: [] };
+	const v = new core.SbdSolver();
+	v.iterations = 1;
+	v.init(tet, { stretchU: 0, stretchV: 0, stretchW: 0, shearUV: 0, shearUW: 0, shearVW: 0, area: 1, bend: 0 });
+	for (let i = 0; i < 4; i++) { v.pbd.predicted.x[i] *= 0.7; v.pbd.predicted.z[i] *= 0.8; }
+	for (let n = 0; n < 10; n++) v.projectElement(tet.particles, v.elements[0]);
+	const f = v.columns(v.elements[0]);
+	check(near(f[0][0] * (f[1][1] * f[2][2] - f[1][2] * f[2][1]) - f[1][0] * (f[0][1] * f[2][2] - f[0][2] * f[2][1]) + f[2][0] * (f[0][1] * f[1][2] - f[0][2] * f[1][1]), 1, 1e-3),
+		'SBD: a squashed tetrahedron gets its volume back');
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

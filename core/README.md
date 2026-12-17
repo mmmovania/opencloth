@@ -258,6 +258,14 @@ same springs. A step is `Predict()` (gravity and external forces, predicted posi
 (the constraints, the mouse as a zero-length spring limited to its `max_force`, the ground),
 the caller's collisions on `predicted`, and `Finish()`. `MaxStretch()` gives the largest stretch.
 
+`#include "opencloth/sbd.h"`: `SbdSolver`, strain based dynamics (#61; Müller, Chentanez, Kim and Macklin
+2014, and the author's Game Engine Gems 3 chapter). `Init()` builds an element per triangle of a cloth
+(its rest edges Q in a frame along a warp direction, x by default, and across it) or per tetrahedron of
+a soft body; each iteration projects, per element, the stretch along each material axis (|f_i| - 1, the
+paper's single-step form, or S_ii - 1), the shear between them (S_ij / (|f_i| |f_j|) or S_ij) and the
+area or volume (|f_1 x f_2| - 1, det F - 1), each with its own stiffness in `SbdStiffness`, then PBD's
+triangle bending, the mouse and the ground. The prediction, damping and `Finish()` are `PbdSolver`'s.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -378,6 +386,11 @@ multiplier is the spring's tension; a hanging cloth settles within 1 cm of impli
 same springs with 20 or 100 iterations, or 20 small steps of one; one converged step from a stretched
 cloth within 10 % of implicit Euler's; rigid motion; damping; the mouse's force limit; and triangle
 bending holding a clamped cloth up. `test_stability` runs XPBD and XPBD with self-collision.
+`tests/test_sbd.cpp` checks strain based dynamics: every constraint's gradient against central
+differences (triangle and tetrahedron, both forms), nothing moving at rest or under a rigid motion,
+the stretch |f_i| - 1 met in one projection (S_ii - 1 is not), the normalised shear leaving a pure
+stretch alone and removing a shear, area and volume restored, a cloth soft across its weft stretching
+there (27 %) and not along its warp, and the soft body settling. `test_stability` runs SBD too.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.

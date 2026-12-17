@@ -38,6 +38,7 @@
 #include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/sbd.h"
 #include "opencloth/xpbd.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
@@ -231,6 +232,38 @@ struct PbdRun {
 		if (self_collision)
 			self.Resolve(Points{ p.x.data(), p.y.data(), p.z.data() }, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 		solver.Finish(p, kStep);
+	}
+};
+
+// strain based dynamics (opencloth/sbd.h) with the apps' defaults: 10
+// iterations, every strain mode at 1, bending 0.5; contacts as PBD's
+struct SbdRun {
+	Cloth cloth = MakeCloth();
+	SbdSolver solver;
+	Ellipsoid ellipsoid;
+	Ground ground;
+	explicit SbdRun(const ContactMode& contact) {
+		solver.Init(cloth, SbdStiffness());
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		PbdMouse mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.k_prime = IterationStiffness(Real(0.5), solver.iterations);
+		solver.Predict(p, kStep);
+		solver.Project(p, mouse, ground);
+		Vec3Array& q = solver.predicted();
+		std::vector<Contact> contacts;
+		FindObstacleContacts(Ground(-Real(1e30)), &ellipsoid, 0, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+		for (const Contact& c : contacts)
+			ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+		solver.Finish(p, kStep);
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
 	}
 };
 
@@ -518,6 +551,11 @@ int main() {
 		const PbdVelocity spv = { self_run, self_run.cloth };
 		Check(std::string("PBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
 		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(spv, nullptr); }, true);
+	}
+	for (const ContactMode& contact : kContacts) {
+		SbdRun run(contact);
+		Check(std::string("SBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, nullptr); });
 	}
 	for (const ContactMode& contact : kContacts) {
 		XpbdRun run(contact);

@@ -1066,6 +1066,61 @@ export class Xpbd extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- strain based dynamics
+// The C++ app's "SBD" (#61, core.SbdSolver): PBD on each element's strain
+// tensor, every mode with its own stiffness; contacts as PBD's.
+export class Sbd extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.SbdSolver();
+		this.substeps = 1;
+		this.k = { stretchU: 1, stretchV: 1, stretchW: 1, shearUV: 1, shearUW: 1, shearVW: 1, area: 0, bend: 0.5 };
+		this.kMouse = 0.5;
+	}
+	get name() { return 'SBD'; }
+	get description() { return 'Strain based dynamics (Mueller et al. 2014): PBD on the entries of each element\'s strain tensor, stretch along the warp and the weft, shear and area (or volume), each with its own stiffness.'; }
+	initSolver() { this.solver.init(this.cloth, this.k); }
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, sv = this.solver;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, kPrime: core.iterationStiffness(this.kMouse, sv.iterations) };
+		this.advanceWind(dt);
+		for (let s = 0; s < this.substeps; s++) {
+			sv.predict(p, h, this.windForces());
+			sv.project(p, mouse, 0);
+			const q = sv.predicted;
+			if (ClothMethod.scene.ellipsoid)
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q, p.n, () => {}, 1 + ClothMethod.scene.margin);
+			this.collideShape(q, () => {}, { x: p.x, y: p.y, z: p.z });
+			sv.finish(p, h);
+		}
+	}
+	drawUI(folder) {
+		const sv = this.solver, update = () => sv.setStiffness(this.k), body = this.softBody(), k = this.k;
+		folder.add(sv, 'iterations', 1, 100, 1).onChange(update);
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(k, 'stretchU', 0, 1, 0.001).name(body ? 'stretch x' : 'stretch u (warp)').onChange(update);
+		folder.add(k, 'stretchV', 0, 1, 0.001).name(body ? 'stretch y' : 'stretch v (weft)').onChange(update);
+		if (body) folder.add(k, 'stretchW', 0, 1, 0.001).name('stretch z').onChange(update);
+		folder.add(k, 'shearUV', 0, 1, 0.001).name(body ? 'shear xy' : 'shear uv').onChange(update);
+		if (body) {
+			folder.add(k, 'shearUW', 0, 1, 0.001).name('shear xz').onChange(update);
+			folder.add(k, 'shearVW', 0, 1, 0.001).name('shear yz').onChange(update);
+		}
+		folder.add(k, 'area', 0, 1, 0.001).name(body ? 'volume' : 'area').onChange(update);
+		if (!body) folder.add(k, 'bend', 0, 1, 0.001).name('bending').onChange(update);
+		folder.add(sv, 'modifiedStretch').name('stretch |f_i| − 1 (else S_ii − 1)');
+		folder.add(sv, 'normalizedShear').name('shear normalised (else S_ij)');
+		folder.add(sv.pbd, 'velocityDamping', 0.9, 1, 0.001).name('velocity damping');
+		folder.add(sv.pbd, 'kDamp', 0, 0.1, 0.00001).name('rigid-motion damping');
+		folder.add(sv.pbd.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this, 'kMouse', 0, 1, 0.01).name('mouse stiffness');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = `Stiffness per step (0..1). ${sv.elements.length} ${body ? 'tetrahedra' : 'triangles'}; u is the warp (x), v the weft (z).`;
+		folder.$children.appendChild(note);
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -1227,5 +1282,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd()];
 }
