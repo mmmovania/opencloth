@@ -82,7 +82,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 </tr>
 <tr>
 <td align="center"><img width="270" alt="A cloth held at two corners blown by the wind" src="docs/images/method-xpbd-wind.jpg" /><br><sub>XPBD in the wind</sub></td>
-<td align="center"><img width="270" alt="A cloth falling onto a table, with self-collision" src="docs/images/method-table.jpg" /><br><sub>PBD + self-collision on a table</sub></td>
+<td align="center"><img width="270" alt="A cloth draped over a table, a triangle mesh collider, with self-collision" src="docs/images/method-table.jpg" /><br><sub>A cloth draped over a table (triangle mesh)</sub></td>
 <td align="center"><img width="270" alt="Implicit Euler in GLSL fragment shaders" src="docs/images/gpu-implicit-euler.jpg" /><br><sub>GPU Implicit Euler (GLSL)</sub></td>
 </tr>
 </table>
