@@ -190,8 +190,8 @@ inline Real Sum(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
 		sum += Dot(a[i], b[i]);
 	return sum;
 }
+}	// namespace
 
-// Jacobians of the mouse spring at x: kx = df/dx, kv = df/dv
 void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv) {
 	const Vec3 d = x - mouse.target;
 	const Real len = Length(d);
@@ -209,7 +209,6 @@ void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv) {
 		kx = -(s.max_force / len) * (Mat3(Real(1.0)) - nnt);
 	kv = s.kd * nnt;
 }
-}	// namespace
 
 void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, Real h,
                               const std::vector<Vec3>& x, std::vector<Vec3>& y) const {

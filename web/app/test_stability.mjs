@@ -21,7 +21,7 @@
 // core.countIntersections); "PBD + self-collision" (#50) must have none, for
 // the other methods it is for information.
 import { countIntersections } from './core.js';
-import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, Pbd, PbdSelfCollision, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
+import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, PbdSelfCollision, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 const STEP = 1 / 60, STEPS = 600, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
@@ -106,7 +106,7 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 	Object.assign(ClothMethod.scene, defaults, { contact, margin });
 	const label = contact.split(' ')[0];
 	const methods = [['explicit Euler', () => new ExplicitEuler()], ['semi-implicit Euler', () => new SemiImplicitEuler()], ['Verlet', () => new Verlet()],
-		['implicit Euler', () => new ImplicitEuler()], ['IMEX', () => new Imex()], ['PBD', () => new Pbd()], ['PBD + self-collision', () => new PbdSelfCollision()]];
+		['implicit Euler', () => new ImplicitEuler()], ['IMEX', () => new Imex()], ['corotated FEM', () => new CorotatedFem()], ['PBD', () => new Pbd()], ['PBD + self-collision', () => new PbdSelfCollision()]];
 	if (label === 'slide')
 		methods.splice(1, 0,
 			['midpoint (RK2)', () => { const m = new ExplicitEuler(); m.integrator = 'midpoint (RK2)'; return m; }],

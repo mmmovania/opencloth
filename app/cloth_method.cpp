@@ -266,7 +266,7 @@ void ClothMethod::DrawUI() {
 		} else {
 			changed |= ImGui::SliderFloat("density (kg/m^3)", &scene.density, 2.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 			if (CanSimulateSoftBody())
-				ImGui::TextDisabled("%d tetrahedra; springs or constraints on their edges.", int(cloth_.num_tets()));
+				ImGui::TextDisabled("%d tetrahedra (the mass-spring methods and PBD use their edges).", int(cloth_.num_tets()));
 			else
 				ImGui::TextDisabled("This method simulates the cloth only.");
 		}

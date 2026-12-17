@@ -90,6 +90,13 @@
 // [10] M. Servin, C. Lacoursiere and N. Melin, "Interactive Simulation of
 //      Elastic Deformable Materials", SIGRAD 2006, pp. 22-32: continuum
 //      elasticity written as constraints with compliance.
+// [11] M. Mueller, J. Dorsey, L. McMillan, R. Jagnow and B. Cutler, "Stable
+//      Real-Time Deformations", Symposium on Computer Animation (SCA) 2002,
+//      pp. 49-54: the element's rotation, and stiffness warping.
+// [12] G. Irving, J. Teran and R. Fedkiw, "Invertible Finite Elements for
+//      Robust Simulation of Large Deformation", SCA 2004, pp. 131-140: the
+//      rotation of an inverted element from the singular value decomposition,
+//      its smallest direction flipped.
 #pragma once
 
 #include "opencloth/real.h"
@@ -178,6 +185,19 @@ void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 
 Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]);
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]);
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]);
+
+// ---------------------------------------------------------------- rotations
+// [11], [12]: the rotation R of the polar decomposition F = R S (S symmetric),
+// from the eigenvectors V of F^T F and the singular values: R = U V^T with
+// U's columns F v_i / sigma_i. Always a proper rotation (det R = +1): for an
+// inverted element (det F < 0) the direction of the smallest singular value
+// is flipped, as Irving et al. do, so the element is pushed back out instead
+// of being kept inside out. A degenerate F (a flat element) still gives a
+// rotation. Used by the corotated finite elements (opencloth/corotated_fem.h).
+Mat3 PolarRotation(const Mat3& f);
+// the same for a triangle's 3 x 2 F (as its two columns): R is 3 x 2 with
+// orthonormal columns, F = R S with S 2 x 2 symmetric
+void PolarRotation(const Vec3 f[2], Vec3 r[2]);
 
 // ---------------------------------------------------------------- energies as constraints
 // [9], [10]: C = sqrt(2 E), dC/dx_i = (dE/dx_i) / C, so that k/2 C^2 with k = 1 is E;

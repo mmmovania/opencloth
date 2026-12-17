@@ -348,7 +348,7 @@ if(OPENCLOTH_APP)
 	set(app ${CMAKE_SOURCE_DIR}/app)
 	add_executable(OpenCloth_App
 		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
-		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp
+		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp ${app}/methods/corotated_fem_method.cpp
 		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp
 		${app}/methods/gpu_verlet_method.cpp ${CMAKE_SOURCE_DIR}/demos/common/gpu_cloth.h
 		${CMAKE_SOURCE_DIR}/demos/common/gpu_implicit.h)
@@ -373,7 +373,7 @@ if(OPENCLOTH_DEMOS)
 	# in Visual Studio, but CMake target names cannot contain brackets
 	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler semi_implicit_euler=OpenCloth_Demo_semi_implicit_euler
 		verlet=OpenCloth_Demo_verlet
-		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
+		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
 		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
 		self_collision=OpenCloth_Demo_self_collision)
 	foreach(pair ${demo_targets})

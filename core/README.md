@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler, IMEX and position based dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM and position based dynamics demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -210,6 +210,17 @@ mass (`correct_rotation`, on by default) and moves the particles. The factorizat
 rows apart, so A is banded, and a solve costs 2 n b against n^2 for the 0.1 demo's dense inverse
 (about 5 times fewer operations for a 20 x 20 cloth, 10 for 40 x 40).
 
+`#include "opencloth/corotated_fem.h"`: `CorotatedFem`, corotated linear finite elements (#57).
+`InitTets()` takes a soft body's tetrahedra (the 0.1 demo `OpenCloth_CoRotated_Linear_FEM`, after
+Erleben et al., *Physics-Based Animation*, chapter 10), `InitTriangles()` a cloth's triangles as
+membranes in plane stress (Etzmuss, Keckeisen and Strasser, Pacific Graphics 2003) with bending
+springs. Each element keeps the linear stiffness K of its rest shape; every step takes out its
+rotation R (`PolarRotation()` in `energy.h`, the polar decomposition of F = Ds Dm^-1), assembles
+K' = R K R^T, and takes one implicit Euler step (mass and stiffness damping, the bending springs'
+and the mouse's Jacobians) solved with block-Jacobi preconditioned conjugate gradients.
+`stiffness_warping = false` gives plain linear elasticity; `plasticity` the 0.1 demo's yield and
+creep. `ElasticForces()` and `ElasticEnergy()` for tests.
+
 `#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
 constraint on every edge and a triangle bending constraint on every bending triple. A step is
 `Predict()` (velocity and centre-of-mass damping, predicted positions), `Project()` (the
@@ -273,11 +284,13 @@ d2E/dx_i dx_j, and a constraint form C(x) with dC/dx_i for position based solver
 | `Lame`, `LameFromYoung()`, `MembraneLameFromYoung()` | Lame parameters from Young's modulus and Poisson's ratio, for a volume or for a membrane in plane stress. |
 | `TriangleRest`, `MakeTriangleRest()`, `TetRest`, `MakeTetRest()`, `DeformationGradient()` | An element's rest shape (Dm^-1 and its area or volume) and its deformation gradient F = Ds Dm^-1. |
 | `StvkEnergy()`, `StvkGradient()`, `StvkHessian()` | St. Venant-Kirchhoff elasticity of a triangle or a tetrahedron, with the exact Hessian. |
+| `PolarRotation()` | The rotation R of F = R S (polar decomposition, from the eigenvectors of F^T F), for a 3 x 3 F or a triangle's 3 x 2 one; always a proper rotation, also for an inverted or flat element (Irving et al. 2004). Used by the corotated elements. |
 | `EnergyConstraint()` | Any energy as a constraint, C = sqrt(2 E), dC/dx = (dE/dx)/C, as XPBD uses for finite elements. |
 
 The references for each formula (Baraff and Witkin 1998, Choi and Ko 2002, Müller et al. 2007,
 Kelager et al. 2010, Sifakis and Barbič 2012, Bonet and Wood 2008, Volino et al. 2009, Timoshenko and
-Goodier 1970, Macklin et al. 2016, Servin et al. 2006) are listed in `energy.h`.
+Goodier 1970, Macklin et al. 2016, Servin et al. 2006, Müller et al. 2002, Irving et al. 2004) are listed in
+`energy.h`.
 
 Damping is not an energy, so each solver keeps its own. `tests/test_energy.cpp` checks every
 gradient and Hessian against central differences, at rest, under a rigid rotation and against closed
@@ -337,6 +350,12 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 `tests/test_energy.cpp` checks the energies of `energy.h` (see above).
+`tests/test_corotated_fem.cpp` checks the polar decomposition (also of inverted and flat elements and
+a triangle's 3 x 2 F), that a body at rest and a rigidly moved one have no elastic force with stiffness
+warping (and do without), that small strains give the linear (St. Venant-Kirchhoff) energy, the 0.1
+demo's block against the demo after one second (4 mm apart, 1 cm allowed: the demo stopped its conjugate gradients
+after 20 iterations, which damps the swing), the settled sag against a beam, and a hanging cloth of
+triangles.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.

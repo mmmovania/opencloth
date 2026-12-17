@@ -57,6 +57,9 @@
     <ClCompile Include="methods\imex_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>
+    <ClCompile Include="methods\corotated_fem_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
     <ClCompile Include="methods\pbd_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>

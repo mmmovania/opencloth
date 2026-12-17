@@ -57,6 +57,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeVerlet());
 	m.push_back(MakeImplicitEuler());
 	m.push_back(MakeImex());
+	m.push_back(MakeCorotatedFem());
 	m.push_back(MakePbd());
 	m.push_back(MakePbdSelfCollision());
 	m.push_back(MakeGpuPbd());

@@ -530,6 +530,71 @@ export class Imex extends MassSpringMethod {
 	}
 }
 
+// corotated linear finite elements (#57, core.CorotatedFem): the soft body's
+// tetrahedra (the 0.1 demo OpenCloth_CoRotated_Linear_FEM) or the cloth's
+// triangles as membranes (Etzmuss et al. 2003) with bending springs; one
+// implicit step a frame
+export class CorotatedFem extends ClothMethod {
+	constructor() {
+		super();
+		// the cloth takes 4 substeps: with one it lands deep in the ellipsoid and the
+		// contact's push puts energy in (no strain limiting takes it up)
+		this.body = { young: 3e4, poisson: 0.33, massDamping: 1, stiffnessDamping: 0, substeps: 1 };
+		this.clothMaterial = { young: 1000, poisson: 0.3, massDamping: 0.5, stiffnessDamping: 0, substeps: 4 };
+		this.bend = { ks: 600, kd: -2 };
+		this.solver = new core.CorotatedFem();
+		this.gravity = -9.81;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+	}
+	get name() { return 'Corotated FEM'; }
+	get description() { return 'Corotated linear finite elements: tetrahedra for the soft body (as the 0.1 demo), triangles for the cloth (Etzmuss et al. 2003); implicit Euler with conjugate gradients.'; }
+	material() { return this.softBody() ? this.body : this.clothMaterial; }
+	initSolver() {
+		const m = this.material();
+		if (this.softBody()) this.solver.initTets(this.cloth, m.young, m.poisson);
+		else this.solver.initTriangles(this.cloth, m.young, m.poisson, this.bend.ks, this.bend.kd);
+	}
+	step(dt) {
+		const p = this.particles, m = this.material(), h = dt / m.substeps, sv = this.solver;
+		sv.massDamping = m.massDamping; sv.stiffnessDamping = m.stiffnessDamping;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		for (let s = 0; s < m.substeps; s++) {
+			sv.step(p, [0, this.gravity, 0], mouse, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+		}
+		if (this.updateInfo) this.updateInfo();
+	}
+	drawUI(folder) {
+		const m = this.material(), rebuild = () => this.initSolver();
+		folder.add(m, 'substeps', 1, 20, 1);
+		if (this.softBody()) folder.add(m, 'young', 1e3, 1e7).name("Young's modulus (Pa)").onFinishChange(rebuild);
+		else folder.add(m, 'young', 10, 1e5).name("Young's modulus × thickness (N/m)").onFinishChange(rebuild);
+		folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onFinishChange(rebuild);
+		if (!this.softBody()) {
+			folder.add(this.bend, 'ks', 0, 5000, 1).name('ks bend (N/m)').onFinishChange(rebuild);
+			folder.add(this.bend, 'kd', -5, 0, 0.01).name('kd bend (N s/m)').onFinishChange(rebuild);
+		}
+		folder.add(m, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
+		folder.add(m, 'stiffnessDamping', 0, 0.1, 0.0001).name('stiffness damping (s)');
+		folder.add(this.solver, 'stiffnessWarping').name('stiffness warping');
+		if (this.softBody()) {
+			folder.add(this.solver, 'plasticity');
+			folder.add(this.solver, 'yieldStrain', 0.001, 0.2, 0.001).name('yield (strain)');
+			folder.add(this.solver, 'creep', 0, 5, 0.01).name('creep (1/s)');
+			folder.add(this.solver, 'maxPlastic', 0, 1, 0.01).name('max plastic strain');
+		}
+		folder.add(this.solver, 'maxIterations', 1, 500, 1).name('CG iterations (max)');
+		folder.add(this.solver, 'tolerance', 1e-6, 0.1).name('CG tolerance');
+		folder.add(this, 'gravity', -20, 0, 0.01).name('gravity (m/s²)');
+		const info = document.createElement('div');
+		info.className = 'note';
+		folder.$children.appendChild(info);
+		this.updateInfo = () => { info.textContent = `${this.solver.elements.length} elements; ${this.solver.iterations} CG iterations last step. Stiffness warping off: plain linear elasticity, which treats a rotation as a deformation.`; };
+		this.updateInfo();
+	}
+}
+
 // ---------------------------------------------------------------- position based dynamics
 
 export class Pbd extends ClothMethod {
@@ -816,5 +881,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new Pbd(), new PbdSelfCollision()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new Pbd(), new PbdSelfCollision()];
 }

@@ -28,6 +28,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | Verlet | position Verlet, positions-only strain limiting | 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | IMEX | implicit-explicit (Desbrun, Schröder and Barr 1999): the forces filtered through the constant matrix M + h^2 L, factored once (a banded Cholesky factorization), then the rotation the filter added removed ("angular momentum correction", a switch); Provot strain limiting | 8 substeps, kd -2, air drag -1.25 /s |
+| Corotated FEM | corotated linear finite elements (`opencloth/corotated_fem.h`): the soft body's tetrahedra as an elastic (optionally plastic) solid, as the 0.1 demo, or the cloth's triangles as membranes (Etzmuss et al. 2003) with bending springs; each element's rotation taken out ("stiffness warping", a switch), implicit Euler with conjugate gradients | soft body: 1 step a frame, Young's modulus 30 kPa, Poisson's ratio 0.33, mass damping 1 /s; cloth: 4 substeps, 1000 N/m, 0.3, bending springs 600 N/m |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
 | PBD + self-collision | PBD with `opencloth::SelfCollision` every substep: continuous collision detection between where the particles were and where PBD put them, contacts pushed apart, a fail-safe for what still crosses; the cloth never passes through itself. "show BVH" draws one level of the tree over the triangles | as PBD; thickness 1 cm, 4 resolve passes, a refitted BVH (or the spatial hash) |
 | GPU PBD (GLSL) | Jakobsen's position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks" (NVIDIA, GDC 2003): distance constraints to the structural, shear and bending neighbours, Jacobi passes, drawn from the GPU's textures | 4 substeps of 20 passes, relaxation 1.5, damping 0.99, no masses |
@@ -44,7 +45,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     tetrahedra (`opencloth/tet_mesh.h`), held at its x = -1 end over the ellipsoid, with its
     **density** (15 kg/m^3 by default, about expanded polystyrene). The mass-spring methods put
     springs on its tetrahedra's edges and PBD distance constraints, so it sags and wobbles as a
-    spring network does; the finite element methods (#57, #58) will simulate it as a solid. Only its
+    spring network does; "Corotated FEM" simulates it as an elastic solid (and meshless FEM, #58, will). Only its
     surface's edges are drawn. The GPU methods simulate the cloth only.
   * **ellipsoid contact**: "slide" (the default) removes the part of a particle's velocity that
     goes into the ellipsoid and reduces the part along it by the **contact friction**; "stop" sets

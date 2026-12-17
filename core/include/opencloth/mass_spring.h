@@ -71,6 +71,10 @@ void ComputeForces(const ParticleData& p, const Vec3Array& v, const std::vector<
 void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
                    const ForceParams& params, const MouseDrag& mouse, Vec3Array& f);
 
+// the mouse spring's Jacobians at x: kx = df/dx, kv = df/dv (for implicit
+// solvers; the force itself is MouseSpring::Force)
+void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv);
+
 // ---------------------------------------------------------------- explicit
 // x += dt v_old, v += dt f/m
 void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt);

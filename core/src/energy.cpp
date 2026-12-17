@@ -3,6 +3,7 @@
 // its references.
 #include "opencloth/energy.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace opencloth {
@@ -272,6 +273,101 @@ void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 
 Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]) { return Energy(FromRest(rest), m, x); }
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]) { EnergyGradient(FromRest(rest), m, x, g); }
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]) { EnergyHessian(FromRest(rest), m, x, &h[0][0]); }
+
+// ---------------------------------------------------------------- rotations
+
+namespace {
+
+// the eigenvalues and eigenvectors (columns of v) of a symmetric 3 x 3 matrix,
+// by cyclic Jacobi rotations; eigenvalues in decreasing order, v a rotation
+void SymmetricEigen(const Mat3& a_in, Real w[3], Mat3& v) {
+	Real a[3][3];
+	for (int i = 0; i < 3; i++) {
+		a[i][0] = a_in.c[0].x * (i == 0) + a_in.c[0].y * (i == 1) + a_in.c[0].z * (i == 2);
+		a[i][1] = a_in.c[1].x * (i == 0) + a_in.c[1].y * (i == 1) + a_in.c[1].z * (i == 2);
+		a[i][2] = a_in.c[2].x * (i == 0) + a_in.c[2].y * (i == 1) + a_in.c[2].z * (i == 2);
+	}
+	Real e[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };	// e[row][column]
+	for (int sweep = 0; sweep < 12; sweep++) {
+		const Real off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
+		const Real scale = a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2];
+		if (!(off > Real(1e-24) * scale) || off == 0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				if (a[p][q] == 0) continue;
+				const Real theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+				const Real t = (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(theta * theta + 1));
+				const Real c = 1 / std::sqrt(t * t + 1), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					const Real akp = a[k][p], akq = a[k][q];
+					a[k][p] = c * akp - s * akq;
+					a[k][q] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					const Real apk = a[p][k], aqk = a[q][k];
+					a[p][k] = c * apk - s * aqk;
+					a[q][k] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					const Real ekp = e[k][p], ekq = e[k][q];
+					e[k][p] = c * ekp - s * ekq;
+					e[k][q] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int order[3] = { 0, 1, 2 };
+	for (int i = 0; i < 3; i++)
+		for (int j = i + 1; j < 3; j++)
+			if (a[order[j]][order[j]] > a[order[i]][order[i]]) std::swap(order[i], order[j]);
+	Vec3 col[3];
+	for (int i = 0; i < 3; i++) {
+		w[i] = a[order[i]][order[i]];
+		col[i] = Vec3(e[0][order[i]], e[1][order[i]], e[2][order[i]]);
+	}
+	if (Dot(Cross(col[0], col[1]), col[2]) < 0)
+		col[2] = -col[2];
+	v = Mat3(col[0], col[1], col[2]);
+}
+
+// a unit vector at right angles to u
+Vec3 AnyPerpendicular(const Vec3& u) {
+	const Vec3 a = std::fabs(u.x) < Real(0.6) ? Vec3(1, 0, 0) : Vec3(0, 1, 0);
+	return Normalize(Cross(u, a));
+}
+
+}	// namespace
+
+Mat3 PolarRotation(const Mat3& f) {
+	Real w[3];
+	Mat3 v;
+	SymmetricEigen(Transpose(f) * f, w, v);
+	const Real tiny = Real(1e-12) * std::fmax(w[0], Real(1e-30));
+	Vec3 u0 = f * v.c[0], u1 = f * v.c[1];
+	const Real l0 = Length(u0);
+	u0 = l0 > 0 ? u0 / l0 : Vec3(1, 0, 0);
+	u1 = u1 - Dot(u1, u0) * u0;		// Gram-Schmidt: exact for a clean F, robust for a flat one
+	const Real l1 = Length(u1);
+	u1 = (w[1] > tiny && l1 > 0) ? u1 / l1 : AnyPerpendicular(u0);
+	const Vec3 u2 = Cross(u0, u1);	// det U = +1; for det F < 0 sigma_3 is taken negative (flipped)
+	return Mat3(u0, u1, u2) * Transpose(v);
+}
+
+void PolarRotation(const Vec3 f[2], Vec3 r[2]) {
+	// the 2 x 2 F^T F, its eigenvectors in closed form
+	const Real a = Dot(f[0], f[0]), b = Dot(f[0], f[1]), d = Dot(f[1], f[1]);
+	const Real angle = Real(0.5) * std::atan2(2 * b, a - d);		// v0 = (cos, sin), the larger eigenvalue
+	const Real c = std::cos(angle), s = std::sin(angle);
+	Vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
+	const Real l0 = Length(u0);
+	u0 = l0 > 0 ? u0 / l0 : Vec3(1, 0, 0);
+	u1 = u1 - Dot(u1, u0) * u0;
+	const Real l1 = Length(u1);
+	u1 = l1 > Real(1e-9) * (l0 + Real(1e-30)) ? u1 / l1 : AnyPerpendicular(u0);
+	// R = U V^T, V = [[c, -s], [s, c]]
+	r[0] = c * u0 - s * u1;
+	r[1] = s * u0 + c * u1;
+}
 
 // ---------------------------------------------------------------- energies as constraints
 

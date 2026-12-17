@@ -15,6 +15,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_implicit_eul
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_imex", "..\demos\imex\OpenCloth_Demo_imex.vcxproj", "{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_corotated_fem", "..\demos\corotated_fem\OpenCloth_Demo_corotated_fem.vcxproj", "{2F51A411-F053-577C-A2CB-2C5FBDAE3026}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_pbd", "..\demos\pbd\OpenCloth_Demo_pbd.vcxproj", "{8772E7D1-D0A1-55B6-A276-8125E4719EF2}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_self_collision", "..\demos\self_collision\OpenCloth_Demo_self_collision.vcxproj", "{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}"
@@ -63,6 +65,10 @@ Global
 		{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}.Debug|x64.Build.0 = Debug|x64
 		{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}.Release|x64.ActiveCfg = Release|x64
 		{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}.Release|x64.Build.0 = Release|x64
+		{2F51A411-F053-577C-A2CB-2C5FBDAE3026}.Debug|x64.ActiveCfg = Debug|x64
+		{2F51A411-F053-577C-A2CB-2C5FBDAE3026}.Debug|x64.Build.0 = Debug|x64
+		{2F51A411-F053-577C-A2CB-2C5FBDAE3026}.Release|x64.ActiveCfg = Release|x64
+		{2F51A411-F053-577C-A2CB-2C5FBDAE3026}.Release|x64.Build.0 = Release|x64
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Debug|x64.ActiveCfg = Debug|x64
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Debug|x64.Build.0 = Debug|x64
 		{8772E7D1-D0A1-55B6-A276-8125E4719EF2}.Release|x64.ActiveCfg = Release|x64

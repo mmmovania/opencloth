@@ -38,6 +38,7 @@
 #include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
 #include "opencloth/interaction.h"
 #include "opencloth/grid_implicit_euler.h"
@@ -305,6 +306,53 @@ struct GridImplicitRun {
 	}
 };
 
+// corotated FEM's cloth (opencloth/corotated_fem.h): the apps' defaults, 800
+// triangle membranes of 1000 N/m and bending springs, 4 implicit substeps a
+// frame (with one, the cloth lands deep in the ellipsoid and gains energy when
+// the contact pushes it out, as implicit Euler with one: it has no strain
+// limiting to take up the push)
+struct FemRun {
+	Cloth cloth = MakeCloth();
+	CorotatedFem fem;
+	Ellipsoid ellipsoid;
+	Ground ground;
+	ContactMode contact;
+	std::vector<Contact> contacts;
+	std::vector<Spring> bending;		// for the energy
+	explicit FemRun(const ContactMode& contact_) : contact(contact_) {
+		fem.mass_damping = Real(0.5);
+		fem.InitTriangles(cloth, Real(1000.0), Real(0.3), Real(600.0), -Real(2.0));
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+		for (std::size_t b = 0; b < cloth.num_bending(); b++) {
+			Spring s;
+			s.a = int(cloth.bending[3 * b]); s.b = int(cloth.bending[3 * b + 1]);
+			s.rest = cloth.bending_rest[b]; s.ks = Real(600.0); s.kd = 0;
+			bending.push_back(s);
+		}
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		for (int sub = 0; sub < 4; sub++) {
+			fem.Step(p, Vec3(0, -kGravity, 0), mouse, kStep / 4);
+			contacts.clear();
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ p.x.data(), p.y.data(), p.z.data() },
+			                     p.size(), contacts);
+			for (const Contact& c : contacts) {
+				ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
+				ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
+			}
+		}
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // ---------------------------------------------------------------- the checks
 
 struct Energy { double kinetic, gravity, spring; double total() const { return kinetic + gravity + spring; } };
@@ -417,6 +465,15 @@ int main() {
 		const PbdVelocity spv = { self_run, self_run.cloth };
 		Check(std::string("PBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
 		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(spv, nullptr); }, true);
+	}
+	for (const ContactMode& contact : kContacts) {
+		FemRun run(contact);
+		Check(std::string("corotated FEM (cloth), contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid,
+		      [&](int k) { run.Step(k); }, [&]() {
+			      Energy e = MeasureEnergy(run, &run.bending);
+			      e.spring += double(run.fem.ElasticEnergy(run.cloth.particles));
+			      return e;
+		      });
 	}
 	{
 		JacobiVerletRun run;

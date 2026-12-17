@@ -190,4 +190,18 @@ const float kPbd[25][3] = {
 	{ 1.998779f, 1.36343f, 1.8961195f }
 };
 
+// OpenCloth_CoRotated_Linear_FEM: its 10 x 3 x 3 block of tetrahedra (opencloth::MakeTetBlock's
+// default), held at x = 0, after 60 steps of 1/60 s. Particles (i, j, k) for i = 5, 10 and j, k = 0, 3.
+const int kFemSamples[8] = { 80, 83, 92, 95, 160, 163, 172, 175 };
+const float kCorotatedFem[8][3] = {
+	{ 0.49604025f, 0.49058595f, -0.150146f },
+	{ 0.5037951f, 0.79051274f, -0.14984252f },
+	{ 0.49603298f, 0.49064356f, 0.15016843f },
+	{ 0.5037846f, 0.7905006f, 0.1498184f },
+	{ 0.99523175f, 0.47573766f, -0.15007672f },
+	{ 1.0041445f, 0.77562827f, -0.15000233f },
+	{ 0.9952393f, 0.47571754f, 0.14999896f },
+	{ 1.004141f, 0.7755935f, 0.1499822f }
+};
+
 }	// namespace reference_0_1
