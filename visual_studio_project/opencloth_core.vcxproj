@@ -1,0 +1,104 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Last modified: 17 December 2026 -->
+<!-- The core library (core\): cloth data, solvers and collision, with no OpenGL.
+     Built once as a static library that the app and every demo of opencloth.sln link. 64-bit only. -->
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{4463B476-ED43-5956-9838-4491FAB61022}</ProjectGuid>
+    <RootNamespace>opencloth_core</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v142</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v142</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="opencloth_common.props" />
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="opencloth_common.props" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <LanguageStandard>stdcpp14</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <LanguageStandard>stdcpp14</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\broad_phase.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ccd.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\cloth.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\colliders.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\interaction.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\jacobi_verlet.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mass_spring.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mesh_collider.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\proximity.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\real.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\stepping.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\vec3.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

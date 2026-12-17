@@ -119,7 +119,7 @@ cmake --build build --config Release
 
 There are two solutions in `visual_studio_project\`, for Visual Studio 2019 or later:
 
-- `opencloth.sln`: the OpenCloth app and the demos in `demos\`.
+- `opencloth.sln`: the OpenCloth app and the demos in `demos\`. The core, GLFW and Dear ImGui are built once as static libraries (the projects in the solution's `libraries` folder) and linked into each program.
 - `opencloth_v0.1.sln`: the 0.1 demos.
 
 Open one, select **Release | x64** and build the solution. Every program is written to `bin\`, with the DLLs, shaders and kernel it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
@@ -289,4 +289,4 @@ The hook builds the core and runs its tests (about 10 s once built) when a commi
 
 OpenCloth is released under the [BSD 2-Clause License](LICENSE). The libraries in `dep/` keep their own licences: freeglut (MIT/X), GLEW (modified BSD), GLM (MIT), GLFW (zlib/libpng), Dear ImGui (MIT) and ImPlot (MIT).
 
-_Last modified: 16 December 2026_
+_Last modified: 17 December 2026_

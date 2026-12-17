@@ -1,7 +1,9 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 16 December 2026 -->
-<!-- The settings the projects of opencloth.sln share (the app and demos\): GLEW and GLM
-     from dep\, and the core library compiled into each program. 64-bit only.
+<!-- Last modified: 17 December 2026 -->
+<!-- The settings the projects of opencloth.sln share (the app, demos\ and the libraries in
+     this folder): GLEW and GLM from dep\ and the core's headers. The core, GLFW and ImGui are
+     static library projects here (opencloth_core, glfw, imgui), built once and linked by the
+     programs that reference them. 64-bit only.
      The 0.1 demos have their own: opencloth_v0.1_common.props. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
@@ -10,15 +12,20 @@
     <OpenClothRoot>$(MSBuildThisFileDirectory)..\</OpenClothRoot>
   </PropertyGroup>
   <!-- executables go to <root>\bin, next to the 64-bit DLLs -->
-  <PropertyGroup>
+  <PropertyGroup Condition="'$(ConfigurationType)'=='Application'">
     <OutDir>$(OpenClothRoot)bin\</OutDir>
     <IntDir>$(Platform)\$(Configuration)\</IntDir>
     <!-- run inside bin\ from Visual Studio too, so it behaves the same as double-clicking the exe -->
     <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
   </PropertyGroup>
   <!-- Debug and Release share bin\, so give Debug executables a _d suffix -->
-  <PropertyGroup Condition="'$(Configuration)'=='Debug'">
+  <PropertyGroup Condition="'$(ConfigurationType)'=='Application' And '$(Configuration)'=='Debug'">
     <TargetName>$(ProjectName)_d</TargetName>
+  </PropertyGroup>
+  <!-- the static libraries stay in this folder: x64\Release\opencloth_core.lib and so on -->
+  <PropertyGroup Condition="'$(ConfigurationType)'=='StaticLibrary'">
+    <OutDir>$(MSBuildThisFileDirectory)$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -27,24 +34,11 @@
     <Link>
       <AdditionalLibraryDirectories>$(OpenClothRoot)dep\glew\lib\Release\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(ConfigurationType)'=='Application'">
     <PostBuildEvent>
       <Message>Copying the GLEW DLL next to the executable</Message>
       <Command>xcopy /y /d "$(OpenClothRoot)dep\glew\bin\Release\x64\glew32.dll" "$(OutDir)."</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
-  <!-- the core library, compiled into every program -->
-  <ItemGroup>
-    <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
-    <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
-  </ItemGroup>
 </Project>

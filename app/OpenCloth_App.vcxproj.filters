@@ -1,0 +1,86 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Last modified: 17 December 2026 -->
+<!-- the folders Solution Explorer shows for the project's files -->
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{A39925EC-310F-506A-8BDD-DB538B090719}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{F548DF93-C5AA-57E0-85F4-67E828E25F3E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Methods">
+      <UniqueIdentifier>{72C7E4DB-0880-5443-ADB2-B60409CF27DC}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="GPU headers">
+      <UniqueIdentifier>{CF516EF9-6C01-54FC-9D0D-4728813087AE}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="cloth_method.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="method.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="camera.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cloth_method.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="timing.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="methods\explicit_euler_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
+    <ClCompile Include="methods\verlet_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
+    <ClCompile Include="methods\implicit_euler_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
+    <ClCompile Include="methods\pbd_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
+    <ClCompile Include="methods\gpu_verlet_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="methods\methods.h">
+      <Filter>Methods</Filter>
+    </ClInclude>
+    <ClInclude Include="methods\mass_spring_ui.h">
+      <Filter>Methods</Filter>
+    </ClInclude>
+    <ClInclude Include="methods\stability_plot.h">
+      <Filter>Methods</Filter>
+    </ClInclude>
+    <ClInclude Include="methods\real_slider.h">
+      <Filter>Methods</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\demos\common\gpu_cloth.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_implicit.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>

@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 16 December 2026 -->
-<!-- The OpenCloth showcase app (app\): GLFW, Dear ImGui and ImPlot from dep\, compiled
-     into the app, with the core from visual_studio_project\opencloth_common.props. 64-bit only. -->
+<!-- Last modified: 17 December 2026 -->
+<!-- The OpenCloth showcase app (app\). It links the core, GLFW and Dear ImGui with ImPlot,
+     each built once by its own project in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -103,40 +103,17 @@
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
   </ItemGroup>
-  <!-- Dear ImGui with its GLFW and OpenGL 3 backends, and ImPlot -->
+  <!-- the libraries in visual_studio_project\, built once and linked -->
   <ItemGroup>
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\imgui.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\imgui_draw.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\imgui_tables.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\imgui_widgets.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\backends\imgui_impl_glfw.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\imgui\backends\imgui_impl_opengl3.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\implot\implot.cpp" />
-    <ClCompile Include="$(OpenClothRoot)dep\implot\implot_items.cpp" />
-  </ItemGroup>
-  <!-- GLFW for Windows (its CMake build compiles the same files) -->
-  <ItemGroup>
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\input.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\platform.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\vulkan.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\egl_context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\osmesa_context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_joystick.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_time.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_thread.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_module.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_joystick.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\wgl_context.c" />
+    <ProjectReference Include="..\visual_studio_project\opencloth_core.vcxproj">
+      <Project>{4463B476-ED43-5956-9838-4491FAB61022}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\visual_studio_project\glfw.vcxproj">
+      <Project>{19CE7C81-C310-5AE5-8195-ECDD36123A77}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\visual_studio_project\imgui.vcxproj">
+      <Project>{9311A7BD-1407-58A6-AD84-056AED02A771}</Project>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

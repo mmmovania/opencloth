@@ -1,8 +1,8 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 16 December 2026 -->
+<!-- Last modified: 17 December 2026 -->
 <!-- demos\implicit_glsl: mass-spring cloth with implicit Euler and conjugate gradients in
-     GLSL fragment shaders (after Rodriguez-Navarro and Susin, VRIPHYS 2006), on the core
-     (from opencloth_common.props), with GLFW from dep\ compiled in. 64-bit only. -->
+     GLSL fragment shaders (after Rodriguez-Navarro and Susin, VRIPHYS 2006);
+     it links the core and GLFW, built by their projects in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -89,29 +89,14 @@
     <ClInclude Include="..\common\gpu_implicit.h" />
     <ClInclude Include="..\common\viewer.h" />
   </ItemGroup>
-  <!-- GLFW for Windows (its CMake build compiles the same files) -->
+  <!-- the libraries in visual_studio_project\, built once and linked -->
   <ItemGroup>
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\input.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\platform.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\vulkan.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\egl_context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\osmesa_context.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\null_joystick.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_time.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_thread.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_module.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_init.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_joystick.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_monitor.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\win32_window.c" />
-    <ClCompile Include="$(OpenClothRoot)dep\glfw\src\wgl_context.c" />
+    <ProjectReference Include="..\..\visual_studio_project\opencloth_core.vcxproj">
+      <Project>{4463B476-ED43-5956-9838-4491FAB61022}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\..\visual_studio_project\glfw.vcxproj">
+      <Project>{19CE7C81-C310-5AE5-8195-ECDD36123A77}</Project>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
