@@ -1,12 +1,15 @@
-// Last modified: 16 December 2026
-// opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler, Verlet
-// and implicit Euler demos. Springs along the cloth's edges and bending triples,
-// forces from gravity, air drag, the springs and the mouse, three integrators and
-// Provot's strain limiting.
+// Last modified: 17 December 2026
+// opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler,
+// semi-implicit Euler, Verlet and implicit Euler demos. Springs along the cloth's
+// edges and bending triples, forces from gravity, air drag, the springs and the
+// mouse, four integrators and Provot's strain limiting.
 //
 // A step of the 0.1 demos, put together from these pieces:
 //
 //   explicit Euler (48 substeps)       ComputeForces, IntegrateExplicitEuler,
+//                                      CollideGround, CollideEllipsoid (v = 0),
+//                                      LimitStrain
+//   semi-implicit Euler (24 substeps)  ComputeForces, IntegrateSemiImplicitEuler,
 //                                      CollideGround, CollideEllipsoid (v = 0),
 //                                      LimitStrain
 //   Verlet (24 substeps)               VerletVelocities, ComputeForces,
@@ -71,6 +74,13 @@ void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
 // ---------------------------------------------------------------- explicit
 // x += dt v_old, v += dt f/m
 void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt);
+// Semi-implicit (symplectic) Euler: v += dt f/m first, then x += dt v_new.
+// The new velocity moves the particle, so v_new = (x_new - x) / dt: the same
+// steps as position Verlet with v = (x - x_last) / dt, only in another form
+// (the 0.1 demos of the two differ by rounding only). It keeps an undamped
+// oscillation on a closed curve where explicit Euler spirals out; its stable
+// step is SemiImplicitStableStep.
+void IntegrateSemiImplicitEuler(ParticleData& p, const Vec3Array& f, Real dt);
 // midpoint (RK2) and classic Runge-Kutta: compute_forces() must fill f for the
 // particles' current positions and velocities. f holds the forces of the
 // current state on entry.
@@ -134,6 +144,15 @@ SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& spr
 // is h <= 2 / |lambda| when overdamped, h <= d / w^2 when not.
 void StiffestMode(const SpringRates& r, Real& re0, Real& im0, Real& re1, Real& im1);
 Real ExplicitStableStep(const SpringRates& r);
+// The largest step semi-implicit Euler is stable at for the mode of
+// MaxSpringRates, x'' = -d x' - w^2 x: one step is the 2 x 2 matrix
+// [[1 - h^2 w^2, h (1 - h d)], [-h w^2, 1 - h d]] on (x, v), whose
+// eigenvalues stay in the unit disk while h^2 w^2 + 2 h d <= 4, so
+// h = (sqrt(d^2 + 4 w^2) - d) / w^2 (2 / d with no stiffness). Undamped,
+// h w <= 2, where explicit Euler needs damping. The same as VerletStableStep.
+// In the plane of h lambda, a complex pair a +- ib of the mode is stable
+// inside the circle (a - 2)^2 + b^2 = 8.
+Real SemiImplicitStableStep(const SpringRates& r);
 
 // ---------------------------------------------------------------- strain limit
 // Provot's strain limiting: a spring longer than max_stretch times its rest

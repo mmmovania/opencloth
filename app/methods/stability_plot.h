@@ -1,7 +1,7 @@
-// Last modified: 16 December 2026
-// app/methods/stability_plot.h: the Stability tab of explicit and implicit
-// Euler. Two plots of the test equation z' = lambda z, whose step multiplies z
-// by the method's amplification factor R(h lambda):
+// Last modified: 17 December 2026
+// app/methods/stability_plot.h: the Stability tab of explicit, semi-implicit
+// and implicit Euler. Two plots of the test equation z' = lambda z, whose step
+// multiplies z by the method's amplification factor R(h lambda):
 //   - the circle test of Witkin and Baraff's course notes: lambda = i w, the
 //     exact solution goes round a circle, explicit Euler spirals out and
 //     implicit Euler spirals in;
@@ -9,6 +9,13 @@
 //     |R| = 1 a mode does not grow (for implicit Euler: outside its circle).
 //     The cloth's stiffest mode at the method's step is marked on it: when it
 //     leaves explicit Euler's disk, the cloth blows up.
+// Semi-implicit Euler has no R(h lambda): it steps the position and the
+// velocity one after the other, so it acts on the pair (x, v) of a mode
+// x'' = -d x' - w^2 x, not on one complex z. In the circle test it steps y
+// with the old x, then x with the new y, and stays on a closed ellipse
+// while h w <= 2. Its region is that of a mode pair a +- ib (a = -h d / 2,
+// a^2 + b^2 = h^2 w^2): inside the circle (a - 2)^2 + b^2 = 8, left of the
+// imaginary axis (opencloth::SemiImplicitStableStep).
 #pragma once
 
 #include <imgui.h>
@@ -26,15 +33,35 @@ typedef std::complex<double> Complex;
 struct Integrator {
 	const char* name;
 	ImVec4 color;
-	Complex (*R)(Complex z);		// the amplification factor of one step
+	Complex (*R)(Complex z);		// the amplification factor of one step (none for semi-implicit Euler)
 };
+const int kSemiImplicit = 4;
 const Integrator kIntegrators[] = {
 	{ "explicit Euler", ImVec4(0.9f, 0.2f, 0.15f, 1), [](Complex z) { return 1.0 + z; } },
 	{ "implicit Euler", ImVec4(0.3f, 0.75f, 1.0f, 1), [](Complex z) { return 1.0 / (1.0 - z); } },
 	{ "midpoint (RK2)", ImVec4(0.95f, 0.6f, 0.2f, 1), [](Complex z) { return 1.0 + z + z * z / 2.0; } },
 	{ "Runge-Kutta (RK4)", ImVec4(0.5f, 0.85f, 0.45f, 1),
 	  [](Complex z) { return 1.0 + z + z * z / 2.0 + z * z * z / 6.0 + z * z * z * z / 24.0; } },
+	{ "semi-implicit Euler", ImVec4(0.78f, 0.57f, 0.92f, 1), nullptr },
 };
+const int kNumIntegrators = 5;
+
+// semi-implicit Euler on x' = -w y, y' = w x: y with the old x, then x with
+// the new y. One step is a matrix of trace 2 - (h w)^2 and determinant 1: its
+// eigenvalues have |mu| = 1 while h w <= 2, else the larger grows.
+inline void SemiImplicitCircleStep(double hw, double& x, double& y) {
+	y += hw * x;
+	x -= hw * y;
+}
+inline double SemiImplicitGrowth(double hw) {
+	const double t = 2 - hw * hw;
+	if (std::fabs(t) <= 2) return 1.0;
+	return (std::fabs(t) + std::sqrt(t * t - 4)) / 2;
+}
+// the size of one step's growth on the circle test, |R(i h w)| or |mu|
+inline double Growth(int k, double hw) {
+	return kIntegrators[k].R ? std::abs(kIntegrators[k].R(Complex(0.0, hw))) : SemiImplicitGrowth(hw);
+}
 
 // The curve |R(z)| = 1 of integrator k: the z with R(z) = e^(i phi) for phi
 // all round. Explicit Euler, implicit Euler and the midpoint method solve it
@@ -42,6 +69,17 @@ const Integrator kIntegrators[] = {
 inline void Boundary(int k, std::vector<double>& x, std::vector<double>& y) {
 	x.clear(); y.clear();
 	const int n = 360;
+	if (k == kSemiImplicit) {
+		// the arc of (a - 2)^2 + b^2 = 8 left of the imaginary axis, and the axis from -2i to 2i
+		const double r = std::sqrt(8.0), phi0 = std::acos(-2.0 / r);		// where the circle meets a = 0
+		for (int s = 0; s <= n; s++) {
+			const double phi = phi0 + (2 * (3.14159265358979 - phi0)) * s / n;
+			x.push_back(2 + r * std::cos(phi));
+			y.push_back(r * std::sin(phi));
+		}
+		for (int s = 0; s <= 60; s++) { x.push_back(0.0); y.push_back(-2.0 + 4.0 * s / 60); }
+		return;
+	}
 	Complex roots[4] = { Complex(0.4, 0.9), Complex(-0.65, 0.72), Complex(-2.2, 0.3), Complex(-1.0, -2.8) };
 	for (int s = 0; s < n; s++) {
 		const Complex e = std::polar(1.0, 2 * 3.14159265358979 * s / n);
@@ -72,7 +110,7 @@ inline void Boundary(int k, std::vector<double>& x, std::vector<double>& y) {
 struct StabilityPlot {
 	float hw = 0.3f;		// the circle test's h w, the angle of one step (rad)
 	int steps = 40;
-	bool shown[4] = { true, true, false, false };
+	bool shown[kNumIntegrators] = { true, true, false, false, false };
 
 	// cloth_hw: h w of a structural spring of the cloth (for the button);
 	// modes: the cloth's stiffest mode at the method's step, h lambda (one or
@@ -90,12 +128,12 @@ struct StabilityPlot {
 		ImGui::SetNextItemWidth(200);
 		ImGui::SliderInt("steps", &steps, 1, 200);
 		const Complex z(0.0, hw);
-		for (int k = 0; k < 4; k++) {
+		for (int k = 0; k < kNumIntegrators; k++) {
 			if (k % 2)
 				ImGui::SameLine(260);
 			ImGui::Checkbox(kIntegrators[k].name, &shown[k]);
 			ImGui::SameLine();
-			ImGui::TextDisabled("|R(i h w)| = %.4f", std::abs(kIntegrators[k].R(z)));
+			ImGui::TextDisabled(kIntegrators[k].R ? "|R(i h w)| = %.4f" : "|mu| = %.4f", Growth(k, hw));
 		}
 
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -123,15 +161,20 @@ struct StabilityPlot {
 			ImPlot::PlotLine("##exact", cx.data(), cy.data(), 65, circle);
 		}
 		std::vector<double> x, y;
-		for (int k = 0; k < 4; k++) {
+		for (int k = 0; k < kNumIntegrators; k++) {
 			if (!shown[k])
 				continue;
-			const Complex R = kIntegrators[k].R(z);
 			Complex c(1.0, 0.0);
 			x.assign(1, 1.0);
 			y.assign(1, 0.0);
 			for (int i = 0; i < steps && std::abs(c) < 1e6; i++) {		// an unstable method leaves the plot
-				c *= R;
+				if (kIntegrators[k].R) {
+					c *= kIntegrators[k].R(z);
+				} else {
+					double cx = c.real(), cy = c.imag();
+					SemiImplicitCircleStep(z.imag(), cx, cy);
+					c = Complex(cx, cy);
+				}
 				x.push_back(c.real());
 				y.push_back(c.imag());
 			}
@@ -161,7 +204,7 @@ struct StabilityPlot {
 		ImPlot::SetupAxesLimits(left, right, -half, half, ImPlotCond_Always);
 		ImPlot::SetupLegend(ImPlotLocation_NorthEast, ImPlotLegendFlags_Outside);
 		std::vector<double> x, y;
-		for (int k = 0; k < 4; k++) {
+		for (int k = 0; k < kNumIntegrators; k++) {
 			if (!shown[k])
 				continue;
 			Boundary(k, x, y);

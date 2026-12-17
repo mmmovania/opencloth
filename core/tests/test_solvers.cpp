@@ -1,6 +1,6 @@
-// Last modified: 15 December 2026
-// test_solvers: the core's explicit Euler, Verlet, implicit Euler and PBD
-// solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
+// Last modified: 17 December 2026
+// test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
+// implicit Euler and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
 // the positions are compared with reference_0_1.h, recorded from the demos.
 // The demos compute in float. In the float build (test_solvers_float) the
@@ -112,6 +112,32 @@ static Cloth RunExplicitEuler() {
 	return c;
 }
 
+// OpenCloth_SemiImplicit: 24 substeps
+static Cloth RunSemiImplicitEuler() {
+	Cloth c = DemoCloth();
+	ParticleData& p = c.particles;
+	SpringStiffness k;
+	k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25);
+	const std::vector<Spring> springs = MakeSprings(c, k);
+	ForceParams fp;
+	fp.damping = -Real(1.25);
+	const MouseDrag mouse;
+	const Ground ground;
+	const Ellipsoid ellipsoid = DemoEllipsoid();
+	Vec3Array f;
+	const Real h = kFrame / 24;
+	for (int frame = 0; frame < kFrames; frame++)
+		for (int s = 0; s < 24; s++) {
+			ComputeForces(p, springs, fp, mouse, f);
+			IntegrateSemiImplicitEuler(p, f, h);
+			OnGround(ground, p);
+			CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
+			                 [&](std::size_t i) { ZeroVelocity(p, i); });
+			LimitStrain(p, springs, h);
+		}
+	return c;
+}
+
 // OpenCloth_Verlet: 24 substeps
 static Cloth RunVerlet() {
 	Cloth c = DemoCloth();
@@ -199,7 +225,7 @@ static void Compare(const char* name, const Cloth& c, const float (*ref)[3]) {
 				worst = std::fabs(d[k]);
 		}
 	}
-	std::printf("%-16s largest difference from the 0.1 demo: %g m\n", name, worst);
+	std::printf("%-20s largest difference from the 0.1 demo: %g m\n", name, worst);
 	CHECK(finite);
 #ifdef OPENCLOTH_FLOAT
 	CHECK(worst <= Real(1e-3));
@@ -212,6 +238,58 @@ static void Compare(const char* name, const Cloth& c, const float (*ref)[3]) {
 	// nothing below the ground
 	for (std::size_t i = 0; i < p.size(); i++)
 		if (p.y[i] < Real(0.0)) { CHECK(p.y[i] >= Real(0.0)); break; }
+}
+
+// Semi-implicit Euler and position Verlet take the same steps in another
+// form (opencloth/mass_spring.h): the two demos' cloths differ by rounding only
+static void TestSemiImplicitIsVerlet() {
+	const Cloth a = RunSemiImplicitEuler(), b = RunVerlet();
+	Real worst = 0;
+	for (std::size_t i = 0; i < a.particles.size(); i++) {
+		worst = std::fmax(worst, std::fabs(a.particles.x[i] - b.particles.x[i]));
+		worst = std::fmax(worst, std::fabs(a.particles.y[i] - b.particles.y[i]));
+		worst = std::fmax(worst, std::fabs(a.particles.z[i] - b.particles.z[i]));
+	}
+	std::printf("semi-implicit Euler against Verlet: largest difference %g m\n", worst);
+	CHECK(worst <= Real(1e-2));
+}
+
+// A particle of 1 kg on a spring w^2 = 100 (1/s^2) with damping d (1/s),
+// stepped 2000 times at h; returns the largest |x| after starting at x = 1.
+static Real Oscillate(Real h, Real d, bool semi_implicit) {
+	ParticleData p;
+	p.resize(1);
+	p.set_mass(0, 1);
+	p.set_position(0, 1, 0, 0);
+	Vec3Array f;
+	f.resize(1);
+	Real most = 0;
+	for (int s = 0; s < 2000 && most < 1e6; s++) {
+		f.x[0] = -Real(100.0) * p.x[0] - d * p.vx[0];
+		if (semi_implicit) IntegrateSemiImplicitEuler(p, f, h);
+		else IntegrateExplicitEuler(p, f, h);
+		most = std::fmax(most, std::fabs(p.x[0]));
+	}
+	return most;
+}
+
+static void TestSemiImplicitStableStep() {
+	SpringRates r;
+	r.stiffness = Real(100.0);		// w = 10 rad/s
+	r.damping = 0;
+	CHECK(Near(SemiImplicitStableStep(r), Real(0.2)));		// h w = 2
+	// undamped: bounded just below the step, blows up just above; explicit
+	// Euler grows at any step
+	CHECK(Oscillate(Real(0.19), 0, true) < Real(10.0));
+	CHECK(Oscillate(Real(0.21), 0, true) > Real(1e3));
+	CHECK(Oscillate(Real(0.01), 0, false) > Real(1.5));
+	// damped: h^2 w^2 + 2 h d = 4
+	r.damping = Real(5.0);
+	const Real h = SemiImplicitStableStep(r);
+	CHECK(Near(h * h * 100 + 2 * h * 5, Real(4.0), Real(1e-4)));
+	CHECK(h < Real(0.2) && h > ExplicitStableStep(r));
+	CHECK(Oscillate(h * Real(0.95), Real(5.0), true) < Real(2.0));
+	CHECK(Oscillate(h * Real(1.05), Real(5.0), true) > Real(1e3));
 }
 
 // ---------------------------------------------------------------- strain limit
@@ -236,7 +314,10 @@ static void TestLimitStrain() {
 int main() {
 	TestMat3();
 	TestLimitStrain();
+	TestSemiImplicitStableStep();
+	TestSemiImplicitIsVerlet();
 	Compare("explicit Euler", RunExplicitEuler(), reference_0_1::kExplicitEuler);
+	Compare("semi-implicit Euler", RunSemiImplicitEuler(), reference_0_1::kSemiImplicitEuler);
 	Compare("Verlet", RunVerlet(), reference_0_1::kVerlet);
 	Compare("implicit Euler", RunImplicitEuler(), reference_0_1::kImplicitEuler);
 	Compare("PBD", RunPbd(), reference_0_1::kPbd);

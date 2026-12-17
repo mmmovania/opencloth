@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -252,6 +252,44 @@ export class ExplicitEuler extends MassSpringMethod {
 	}
 	drawUI(folder) {
 		folder.add(this, 'integrator', ['explicit Euler', 'midpoint (RK2)', 'Runge-Kutta (RK4)']);
+		this.substepsUI(folder);
+		this.springUI(folder);
+		folder.add(this.stability, 'plots').name('plots: stability');
+	}
+}
+
+// semi-implicit (symplectic) Euler (OpenCloth_SemiImplicit): the new velocity
+// moves the particles. That keeps an undamped spring from growing up to
+// h w = 2, so it needs about half the substeps of explicit Euler, and it takes
+// the same steps as Verlet.
+export class SemiImplicitEuler extends ExplicitEuler {
+	constructor() {
+		super();
+		this.substeps = 24;
+		Object.assign(this.stiffness, { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 });
+		this.circleShown = [true, false, false, false, true];	// explicit Euler next to it, for comparison
+	}
+	stableStep(r) { return core.semiImplicitStableStep(r); }
+	stabilityText() {
+		return `The springs' rates: damping ${this.rates.damping.toFixed(0)} 1/s, stiffness ω = ${Math.sqrt(this.rates.stiffness).toFixed(0)} rad/s; ` +
+			`h = 1/60 s / ${this.effectiveSubsteps()} substeps. Semi-implicit Euler is stable from ${this.required} substeps (5 % margin): ` +
+			`the white squares inside the purple region. Explicit Euler would need ${Math.max(1, Math.ceil(1 / 60 / (0.95 * core.explicitStableStep(this.rates))))}.`;
+	}
+	get name() { return 'Semi-implicit Euler'; }
+	get description() { return 'Mass-spring cloth, semi-implicit (symplectic) Euler: the new velocity moves the particles.'; }
+	step(dt) {
+		const substeps = this.effectiveSubsteps();
+		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
+		const v = core.velocitiesOf(p);
+		for (let s = 0; s < substeps; s++) {
+			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+			core.integrateSemiImplicitEuler(p, this.f, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+		}
+	}
+	drawUI(folder) {
 		this.substepsUI(folder);
 		this.springUI(folder);
 		folder.add(this.stability, 'plots').name('plots: stability');
@@ -720,5 +758,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd(), new PbdSelfCollision()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd(), new PbdSelfCollision()];
 }

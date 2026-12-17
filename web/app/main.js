@@ -1,11 +1,12 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
 // the methods take. three.js draws, lil-gui is the panel, the timing plots
 // are drawn on a canvas. The methods are in methods.js, the solvers in core.js,
 // the collision code (contacts, broad phase, CCD, self-collision) in collision.js.
-// Implicit Euler also shows its force derivatives (the springs coloured, and
+// Explicit and semi-implicit Euler show their stability (the circle test and the
+// regions) in a panel of plots. Implicit Euler also shows its force derivatives (the springs coloured, and
 // heatmaps of df/dx and df/dv) and its stability (the circle test) in a panel
 // of plots. The GPU methods (gpu_method.js) simulate the cloth in fragment
 // shaders and draws it from its textures (drawGpu).
@@ -297,6 +298,7 @@ function select(i) {
 	app.current = i;
 	reset();
 	buildSolverUI();
+	showIntegrators(app.method.circleShown);
 }
 
 // runs the fixed steps for a frame and times them
@@ -550,8 +552,13 @@ const INTEGRATORS = [
 	{ name: 'implicit Euler', color: '#4dbfff', R: (w) => [1 / (1 + w * w), w / (1 + w * w)] },
 	{ name: 'midpoint (RK2)', color: '#f29933', R: (w) => [1 - (w * w) / 2, w] },
 	{ name: 'Runge-Kutta (RK4)', color: '#80d973', R: (w) => [1 - (w * w) / 2 + (w ** 4) / 24, w - (w ** 3) / 6] },
+	// no R: it steps y with the old x, then x with the new y (step), a matrix of
+	// trace 2 - (h w)^2 and determinant 1, so |mu| = 1 up to h w = 2 (growth)
+	{ name: 'semi-implicit Euler', color: '#c792ea', step: (w, x, y) => { y += w * x; return [x - w * y, y]; },
+		growth: (w) => { const t = 2 - w * w; return Math.abs(t) <= 2 ? 1 : (Math.abs(t) + Math.sqrt(t * t - 4)) / 2; } },
 ];
-const circle = { hw: 0.3, steps: 40, shown: [true, true, false, false] };
+const SEMI_IMPLICIT = 4;
+const circle = { hw: 0.3, steps: 40, shown: [true, true, false, false, false] };
 const hwInput = document.getElementById('hw'), stepsInput = document.getElementById('circle-steps');
 hwInput.value = Math.log10(circle.hw);
 stepsInput.value = circle.steps;
@@ -573,18 +580,33 @@ const amplification = INTEGRATORS.map((m, k) => {
 	r.className = 'r';
 	label.append(box, ` ${m.name} `, r);
 	methodsBox.appendChild(label);
+	r.box = box;
 	return r;
 });
+// a method may choose the integrators shown when it is selected (circleShown)
+function showIntegrators(shown) {
+	if (!shown) return;
+	circle.shown = [...shown];
+	amplification.forEach((r, k) => { r.box.checked = circle.shown[k]; });
+}
 
 // The plane of z = h lambda, the stability regions |R(z)| <= 1: each
 // method's boundary |R| = 1 is the z with R(z) = e^(i phi), phi all round.
 // Explicit Euler, implicit Euler and the midpoint method solve it in closed
 // form, RK4 (a quartic) with Durand-Kerner iterations (stability_plot.h).
+// Semi-implicit Euler has no R: its region is that of a mode pair a +- ib,
+// inside the circle (a - 2)^2 + b^2 = 8 and left of the imaginary axis.
 const cmul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
 const cdiv = (a, b) => { const d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]; };
 const csqrt = ([re, im]) => { const r = Math.hypot(re, im), x = Math.sqrt((r + re) / 2); return [x, im < 0 ? -Math.sqrt((r - re) / 2) : Math.sqrt((r - re) / 2)]; };
 const boundaries = INTEGRATORS.map((m, k) => {
 	const pts = [];
+	if (k === SEMI_IMPLICIT) {
+		const r = Math.sqrt(8), phi0 = Math.acos(-2 / r);		// where the circle meets a = 0
+		for (let s = 0; s <= 360; s++) { const phi = phi0 + (2 * (Math.PI - phi0) * s) / 360; pts.push([2 + r * Math.cos(phi), r * Math.sin(phi)]); }
+		for (let s = 0; s <= 60; s++) pts.push([0, -2 + (4 * s) / 60]);
+		return pts;
+	}
 	let roots = [[0.4, 0.9], [-0.65, 0.72], [-2.2, 0.3], [-1.0, -2.8]];
 	for (let s = 0; s < 360; s++) {
 		const e = [Math.cos((2 * Math.PI * s) / 360), Math.sin((2 * Math.PI * s) / 360)];
@@ -674,7 +696,9 @@ function drawCircleTest() {
 	document.getElementById('hw-value').textContent = circle.hw.toFixed(3);
 	document.getElementById('steps-value').textContent = circle.steps;
 	document.getElementById('hw-cloth').title = `A structural spring of this cloth, one substep: h ω = ${app.method.clothHw().toFixed(3)}`;
-	INTEGRATORS.forEach((m, k) => { const [re, im] = m.R(circle.hw); amplification[k].textContent = `|R| = ${Math.hypot(re, im).toFixed(4)}`; });
+	INTEGRATORS.forEach((m, k) => {
+		amplification[k].textContent = m.R ? `|R| = ${Math.hypot(...m.R(circle.hw)).toFixed(4)}` : `|μ| = ${m.growth(circle.hw).toFixed(4)}`;
+	});
 
 	const canvas = document.getElementById('circle');
 	const { g, w, h } = setupCanvas(canvas);
@@ -693,11 +717,11 @@ function drawCircleTest() {
 	// each method from (1, 0); an unstable one stops far outside the plot
 	INTEGRATORS.forEach((m, k) => {
 		if (!circle.shown[k]) return;
-		const [rr, ri] = m.R(circle.hw);
+		const [rr, ri] = m.R ? m.R(circle.hw) : [0, 0];
 		let x = 1, y = 0;
 		const pts = [[x, y]];
 		for (let i = 0; i < circle.steps && Math.hypot(x, y) < 1e6; i++) {
-			[x, y] = [x * rr - y * ri, x * ri + y * rr];
+			[x, y] = m.R ? [x * rr - y * ri, x * ri + y * rr] : m.step(circle.hw, x, y);
 			pts.push([x, y]);
 		}
 		g.strokeStyle = g.fillStyle = m.color; g.lineWidth = 2;
@@ -796,6 +820,7 @@ const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();
 buildSolverUI();
+showIntegrators(app.method.circleShown);
 
 const timer = new THREE.Timer();
 timer.connect(document);		// pauses the clock while the tab is hidden

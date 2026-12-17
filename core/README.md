@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-Verlet, implicit Euler and position based dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler and position based dynamics demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -195,6 +195,7 @@ from the demos).
 | `Spring`, `MakeSprings(cloth, SpringStiffness)` | One spring per edge (structural or shear stiffness), then one between the ends of each bending triple, as the demos build them. |
 | `ComputeForces()` | Gravity on the particles that can move, air drag (`ForceParams::damping`, per kg), damped springs and the mouse spring (`MouseDrag`). Takes the particles' velocities, or an array of them for Verlet. |
 | `IntegrateExplicitEuler()`, `IntegrateMidpoint()`, `IntegrateRK4()` | Explicit Euler, and the midpoint and Runge-Kutta options of the explicit Euler demo, which recompute the forces through a callback. |
+| `IntegrateSemiImplicitEuler()` | Semi-implicit (symplectic) Euler: v += dt f/m, then x += dt v with the new velocity. The same steps as position Verlet, written with the velocity. |
 | `IntegrateVerlet()`, `VerletVelocities()` | Position Verlet with the previous positions in `x_last`, and the velocities (x - x_last)/dt for the damping terms. |
 | `ImplicitEuler` | Backward Euler (Baraff and Witkin), linearised once per step and solved for the new velocities with conjugate gradients, matrix-free, with the mouse spring implicit too. |
 | `LimitStrain()`, `LimitStrainPositions()` | Provot's strain limiting with the velocity correction, and the positions-only version for Verlet. |
@@ -312,13 +313,14 @@ crumpled cloth, and that the tree is balanced.
 `tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
 `ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre
 of mass, friction stops at most the sliding, and the closest points and normals of the narrow phase.
-`tests/test_solvers.cpp` runs the explicit Euler, Verlet, implicit Euler and PBD demos' scene (the
+`tests/test_solvers.cpp` runs the explicit Euler, semi-implicit Euler, Verlet, implicit Euler and PBD demos' scene (the
 hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
 positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. In float, with GCC and Clang
 they match to the last bit; the test allows 1 mm for compilers that round differently or fuse
 multiply-adds (about 0.4 mm at most with GCC's `-ffp-contract=fast`). In double the demos' float
 rounding is gone and contact with the ellipsoid amplifies the difference to about 2 mm, so the
-double test allows 1 cm.
+double test allows 1 cm. It also checks that semi-implicit Euler and Verlet take the same steps (their
+cloths differ by rounding only), and the stable step of semi-implicit Euler on a single spring.
 `tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
 falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
 every step all positions and velocities must be finite, no particle below the ground or deep in the
@@ -333,4 +335,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 16 December 2026_
+_Last modified: 17 December 2026_

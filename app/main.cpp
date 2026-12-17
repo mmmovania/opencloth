@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -52,6 +52,7 @@ ImU32 MethodColor(std::size_t i) {
 std::vector<std::unique_ptr<Method>> MakeMethods() {
 	std::vector<std::unique_ptr<Method>> m;
 	m.push_back(MakeExplicitEuler());
+	m.push_back(MakeSemiImplicitEuler());
 	m.push_back(MakeVerlet());
 	m.push_back(MakeImplicitEuler());
 	m.push_back(MakePbd());

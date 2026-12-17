@@ -1,8 +1,9 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
-// OpenCloth_ExplicitEuler demo. Explicit methods need small steps, so each
-// 1/60 s step is split into substeps.
+// OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
+// the OpenCloth_SemiImplicit demo. Both need small steps, so each 1/60 s step
+// is split into substeps.
 //
 // How small: the springs' damping kd is per spring, so per kg it grows as the
 // particles get lighter (as quads^2), and a strongly damped mode lambda needs
@@ -10,12 +11,18 @@
 // "auto substeps" (on by default) raises the substeps to the stable step from
 // opencloth::ExplicitStableStep, with a 5 % margin; the Stability window shows
 // the cloth's stiffest mode against the method's region of stability.
+//
+// Semi-implicit Euler moves the particles with the new velocity instead of the
+// old one. That one change keeps an undamped oscillation from growing up to
+// h w = 2 (opencloth::SemiImplicitStableStep), so it needs about half the
+// substeps with the 0.1 demo's springs, and it takes the same steps as Verlet.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "stability_plot.h"
 #include "../cloth_method.h"
 
 #include <cmath>
+#include <string>
 
 #include "opencloth/mass_spring.h"
 
@@ -23,9 +30,19 @@ namespace {
 
 class ExplicitEuler : public ClothMethod {
 public:
-	const char* Name() const override { return "Explicit Euler"; }
+	// semi_implicit: semi-implicit Euler with the OpenCloth_SemiImplicit defaults
+	explicit ExplicitEuler(bool semi_implicit = false) : semi_implicit_(semi_implicit) {
+		if (semi_implicit_) {
+			substeps_ = 24;
+			stiffness_.kd_struct = stiffness_.kd_shear = stiffness_.kd_bend = -opencloth::Real(0.25);
+			stability_.shown[1] = false;		// explicit Euler next to it, for comparison
+			stability_.shown[stability::kSemiImplicit] = true;
+		}
+	}
+	const char* Name() const override { return semi_implicit_ ? "Semi-implicit Euler" : "Explicit Euler"; }
 	const char* Description() const override {
-		return "Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.";
+		return semi_implicit_ ? "Mass-spring cloth, semi-implicit (symplectic) Euler: the new velocity moves the particles."
+		                      : "Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.";
 	}
 
 	void Step(opencloth::Real dt) override {
@@ -39,7 +56,9 @@ public:
 		auto compute_forces = [&]() { opencloth::ComputeForces(p, springs_, forces_, mouse, f_); };
 		for (int s = 0; s < substeps; s++) {
 			compute_forces();
-			if (integrator_ == 0)
+			if (semi_implicit_)
+				opencloth::IntegrateSemiImplicitEuler(p, f_, h);
+			else if (integrator_ == 0)
 				opencloth::IntegrateExplicitEuler(p, f_, h);
 			else if (integrator_ == 1)
 				opencloth::IntegrateMidpoint(p, f_, h, compute_forces);
@@ -57,15 +76,20 @@ public:
 		const ImVec2 display = ImGui::GetIO().DisplaySize;
 		ImGui::SetNextWindowPos(ImVec2(std::max(420.0f, display.x - 770.0f), 10), ImGuiCond_FirstUseEver);
 		ImGui::SetNextWindowSize(ImVec2(760, 500), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("Explicit Euler: stability", &show_stability_)) {
+		const std::string title = std::string(Name()) + ": stability";
+		if (ImGui::Begin(title.c_str(), &show_stability_)) {
 			opencloth::Real re0, im0, re1, im1;
 			opencloth::StiffestMode(rates_, re0, im0, re1, im1);
 			const double h = 1.0 / 60 / Substeps();
 			stability_.Draw(ClothHw(), stability::ModePoints(h, re0, im0, re1, im1), "cloth (stiffest)");
 			ImGui::TextDisabled("The springs' rates: damping %.0f 1/s, stiffness w = %.0f rad/s; h = 1/60 s / %d substeps.",
 			                    double(rates_.damping), std::sqrt(double(rates_.stiffness)), Substeps());
-			ImGui::TextDisabled("Explicit Euler is stable from %d substeps (5 %% margin): the white squares inside the red disk.",
-			                    required_);
+			if (semi_implicit_)
+				ImGui::TextDisabled("Semi-implicit Euler is stable from %d substeps (5 %% margin): the white squares inside the purple "
+				                    "region.\nExplicit Euler would need %d.", required_, explicit_required_);
+			else
+				ImGui::TextDisabled("Explicit Euler is stable from %d substeps (5 %% margin): the white squares inside the red disk.",
+				                    required_);
 		}
 		ImGui::End();
 	}
@@ -80,7 +104,8 @@ protected:
 	// the springs' rates and the substeps explicit Euler needs for them
 	void UpdateRates() {
 		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
-		required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(rates_)));
+		explicit_required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(rates_)));
+		required_ = semi_implicit_ ? RequiredSubsteps(double(opencloth::SemiImplicitStableStep(rates_))) : explicit_required_;
 	}
 	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
 
@@ -92,8 +117,10 @@ protected:
 	}
 
 	void DrawSolverUI() override {
-		const char* integrators[] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)" };
-		ImGui::Combo("integrator", &integrator_, integrators, 3);
+		if (!semi_implicit_) {
+			const char* integrators[] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)" };
+			ImGui::Combo("integrator", &integrator_, integrators, 3);
+		}
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
 		AutoSubstepsUI(auto_substeps_, substeps_, required_);
 		if (SpringSliders(stiffness_)) {
@@ -107,7 +134,9 @@ protected:
 	}
 
 private:
-	// the defaults of OpenCloth_ExplicitEuler
+	bool semi_implicit_;
+	// the defaults of OpenCloth_ExplicitEuler (the constructor changes them for
+	// OpenCloth_SemiImplicit: 24 substeps, kd -0.25)
 	int integrator_ = 0;
 	int substeps_ = 48;
 	opencloth::SpringStiffness stiffness_;	// 500/-1, 500/-1, 600/-1
@@ -123,6 +152,7 @@ private:
 	bool auto_substeps_ = true;
 	opencloth::SpringRates rates_;
 	int required_ = 1;
+	int explicit_required_ = 1;		// what explicit Euler would need, for comparison
 	bool show_stability_ = false;
 	stability::StabilityPlot stability_;
 };
@@ -130,3 +160,4 @@ private:
 }	// namespace
 
 std::unique_ptr<Method> MakeExplicitEuler() { return std::unique_ptr<Method>(new ExplicitEuler()); }
+std::unique_ptr<Method> MakeSemiImplicitEuler() { return std::unique_ptr<Method>(new ExplicitEuler(true)); }

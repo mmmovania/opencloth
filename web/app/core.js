@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, Verlet, implicit Euler, Provot's strain limiting,
@@ -246,6 +246,16 @@ export function integrateExplicitEuler(p, f, dt) {
 		const s = dt / p.mass[i];
 		p.x[i] += dt * p.vx[i]; p.y[i] += dt * p.vy[i]; p.z[i] += dt * p.vz[i];
 		p.vx[i] += f.x[i] * s; p.vy[i] += f.y[i] * s; p.vz[i] += f.z[i] * s;
+	}
+}
+
+// semi-implicit (symplectic) Euler: v += dt f/m, then x += dt v_new. The same
+// steps as position Verlet, written with the velocity (opencloth::IntegrateSemiImplicitEuler).
+export function integrateSemiImplicitEuler(p, f, dt) {
+	for (let i = 0; i < p.n; i++) {
+		const s = dt / p.mass[i];
+		p.vx[i] += f.x[i] * s; p.vy[i] += f.y[i] * s; p.vz[i] += f.z[i] * s;
+		p.x[i] += dt * p.vx[i]; p.y[i] += dt * p.vy[i]; p.z[i] += dt * p.vz[i];
 	}
 }
 
@@ -1103,6 +1113,9 @@ export function verletStableStep(r) {
 	if (w2 <= 0) return d > 0 ? 2 / d : 1e30;
 	return (Math.sqrt(d * d + 4 * w2) - d) / w2;
 }
+// semi-implicit Euler takes Verlet's steps, so it has the same stable step
+// (opencloth::SemiImplicitStableStep)
+export const semiImplicitStableStep = verletStableStep;
 
 // ---------------------------------------------------------------- intersections
 // The edge-triangle pairs (sharing no particle) where a triangle edge

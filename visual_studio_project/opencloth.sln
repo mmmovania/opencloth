@@ -7,6 +7,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_App", "..\app\Ope
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_explicit_euler", "..\demos\explicit_euler\OpenCloth_Demo_explicit_euler.vcxproj", "{42965D65-CCCF-5BFC-B429-8E03248FD4C4}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_semi_implicit_euler", "..\demos\semi_implicit_euler\OpenCloth_Demo_semi_implicit_euler.vcxproj", "{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_verlet", "..\demos\verlet\OpenCloth_Demo_verlet.vcxproj", "{CD5D7386-1D8B-5843-9945-C83D5564ED9F}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_implicit_euler", "..\demos\implicit_euler\OpenCloth_Demo_implicit_euler.vcxproj", "{3E59140E-B3FE-5159-8672-AF8632F90D20}"
@@ -43,6 +45,10 @@ Global
 		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Debug|x64.Build.0 = Debug|x64
 		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Release|x64.ActiveCfg = Release|x64
 		{42965D65-CCCF-5BFC-B429-8E03248FD4C4}.Release|x64.Build.0 = Release|x64
+		{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}.Debug|x64.ActiveCfg = Debug|x64
+		{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}.Debug|x64.Build.0 = Debug|x64
+		{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}.Release|x64.ActiveCfg = Release|x64
+		{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}.Release|x64.Build.0 = Release|x64
 		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Debug|x64.ActiveCfg = Debug|x64
 		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Debug|x64.Build.0 = Debug|x64
 		{CD5D7386-1D8B-5843-9945-C83D5564ED9F}.Release|x64.ActiveCfg = Release|x64

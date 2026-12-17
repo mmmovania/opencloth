@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
@@ -99,6 +99,13 @@ void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
 		const Vec3 old_v = Vel(p, i);
 		SetVel(p, i, Vel(p, i) + At(f, i) * (dt / p.mass[i]));
 		SetPos(p, i, Pos(p, i) + dt * old_v);
+	}
+}
+
+void IntegrateSemiImplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
+	for (std::size_t i = 0; i < p.size(); i++) {
+		SetVel(p, i, Vel(p, i) + At(f, i) * (dt / p.mass[i]));
+		SetPos(p, i, Pos(p, i) + dt * Vel(p, i));
 	}
 }
 
@@ -395,6 +402,13 @@ Real ExplicitStableStep(const SpringRates& r) {
 	if (im0 == 0)
 		return re0 < 0 ? 2 / -re0 : Real(1e30);
 	return r.stiffness > 0 ? r.damping / r.stiffness : Real(1e30);
+}
+
+Real SemiImplicitStableStep(const SpringRates& r) {
+	const Real d = r.damping, w2 = r.stiffness;
+	if (w2 <= 0)
+		return d > 0 ? 2 / d : Real(1e30);
+	return (std::sqrt(d * d + 4 * w2) - d) / w2;
 }
 
 }	// namespace opencloth

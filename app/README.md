@@ -24,6 +24,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | Method | Solver | Defaults (from the standalone demo) |
 |---|---|---|
 | Explicit Euler | explicit Euler, midpoint or RK4, Provot strain limiting | 48 substeps (more if the cloth needs them, see below), ks 500/500/600 N/m, kd -1, air drag -1.25 /s |
+| Semi-implicit Euler | semi-implicit (symplectic) Euler: the new velocity moves the particles, Provot strain limiting. The same steps as Verlet | 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | Verlet | position Verlet, positions-only strain limiting | 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | Implicit Euler | backward Euler (Baraff and Witkin), conjugate gradients | 2 substeps per 1/60 s (the demo: 1), kd -2, no air drag |
 | PBD | position based dynamics, distance and triangle bending constraints | 10 iterations, stretch 1, bending 0.5 |
@@ -61,19 +62,24 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     and Baraff's course notes: on x' = w (-y, x) the exact solution goes round a circle, explicit
     Euler spirals out and implicit Euler spirals in (midpoint and RK4 for comparison), for a step
     of h w radians; "the cloth's" sets h w to a structural spring of the current cloth.
-* **Auto substeps** (explicit Euler, Verlet and GPU Mass Spring Verlet, on by default). The spring
+* **Auto substeps** (explicit and semi-implicit Euler, Verlet and GPU Mass Spring Verlet, on by default). The spring
   damping kd is per spring, so per kilogram it grows as the particles get lighter, as quads^2.
   A strongly damped mode lambda needs h |lambda| <= 2: with 48 substeps, explicit Euler blows up
   from 37 quads per side, and Verlet, with 24, from about 40 (at 58 it needs 47; strain limiting keeps
   it together, but it never settles). The app finds the springs' largest damping and stiffness rates
   (`opencloth::MaxSpringRates`, power iteration) and raises the substeps to the stable step
-  (`ExplicitStableStep`, `VerletStableStep`) with a 5 % margin; the note beside the checkbox
+  (`ExplicitStableStep`, `SemiImplicitStableStep`, `VerletStableStep`) with a 5 % margin; the note beside the checkbox
   says from how many substeps the cloth is stable.
-* **Explicit Euler: stability.** "plots: stability" opens the stability tab for explicit Euler.
+* **Explicit and semi-implicit Euler: stability.** "plots: stability" opens the stability tab for
+  explicit or semi-implicit Euler.
   Both it and implicit Euler's show the plane of h lambda with each integrator's region of
   stability (|R(h lambda)| <= 1: explicit Euler the disk round -1, implicit Euler everything
   outside the disk round 1), the circle test's point i h w, and the cloth's stiffest mode at one
-  substep (white squares): inside the region, the step is stable.
+  substep (white squares): inside the region, the step is stable. Semi-implicit Euler has no
+  R(h lambda), since it steps the position and the velocity one after the other: in the circle test
+  it stays on a closed curve up to h w = 2, and its region is that of a pair of modes a +- ib, the
+  circle (a - 2)^2 + b^2 = 8 left of the imaginary axis. With the default cloth it is stable from
+  12 substeps, where explicit Euler with the same springs needs 39.
 * **Mouse**: left drag on the cloth pulls a particle (a mouse spring for the force-based methods,
   a constraint for PBD; a pinned corner follows the mouse directly). Left drag elsewhere turns the
   camera, right or middle drag moves it, the wheel zooms.
@@ -124,4 +130,4 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
 `OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
-_Last modified: 16 December 2026_
+_Last modified: 17 December 2026_

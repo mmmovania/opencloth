@@ -5,6 +5,7 @@ One short program per method of `opencloth_core`: a window, the solver step and 
 | Demo | Method | Step (each 1/60 s) |
 |---|---|---|
 | [explicit_euler](explicit_euler/main.cpp) | Mass-spring, explicit (forward) Euler | 48 substeps: forces, `IntegrateExplicitEuler`, collisions, strain limiting |
+| [semi_implicit_euler](semi_implicit_euler/main.cpp) | Mass-spring, semi-implicit (symplectic) Euler | 24 substeps: forces, `IntegrateSemiImplicitEuler`, collisions, strain limiting |
 | [verlet](verlet/main.cpp) | Mass-spring, position Verlet | 24 substeps: forces, `IntegrateVerlet`, collisions, strain limiting on positions |
 | [implicit_euler](implicit_euler/main.cpp) | Mass-spring, implicit (backward) Euler (Baraff & Witkin) | 2 substeps: forces, `ImplicitEuler::Step` (conjugate gradients), collisions, strain limiting |
 | [pbd](pbd/main.cpp) | Position based dynamics (Müller et al.) | `PbdSolver`: `Predict`, `Project` (10 iterations), the ellipsoid, `Finish` |
@@ -35,4 +36,4 @@ In Visual Studio, they are the `OpenCloth_Demo_*` projects, `OpenCloth_PBD_GLSL(
 
 Copy a folder, change its `main.cpp`, and add `folder=Target` to `demo_targets` at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `visual_studio_project\opencloth.sln`.
 
-_Last modified: 16 December 2026_
+_Last modified: 17 December 2026_
