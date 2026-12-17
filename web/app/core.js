@@ -2,7 +2,7 @@
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
-// corotated FEM, meshless FEM, wind, Provot's strain limiting,
+// corotated FEM, meshless FEM, XPBD, wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -1870,6 +1870,116 @@ export class MeshlessFem {
 				volumeRatio: m3.det(j), angle: Math.acos(Math.max(-1, Math.min(1, (rotation[0] + rotation[4] + rotation[8] - 1) / 2))) });
 		}
 		return out;
+	}
+}
+
+// ---------------------------------------------------------------- XPBD
+// opencloth::XpbdSolver (#31): extended position based dynamics (Macklin et
+// al. 2016). Each spring is a constraint C = |x_a - x_b| - rest with
+// compliance 1/ks and damping beta = kd/ks (s); per constraint and iteration
+//   dlambda = (-C - a lambda - gamma grad C . (x - x_n)) / ((1 + gamma) sum w |grad C|^2 + a),
+// a = compliance / h^2, gamma = beta / h. Optionally PBD's triangle bending
+// with a stiffness of its own; the mouse a zero-length spring whose force
+// stays below maxForce.
+export class XpbdSolver {
+	constructor() {
+		this.gravity = [0, -9.81, 0];
+		this.iterations = 1;
+		this.distance = [];
+		this.bending = [];
+		this.predicted = null;
+	}
+	// springs: core.makeSprings()
+	init(springs) {
+		this.distance = [];
+		this.bending = [];
+		for (let s = 0; s < springs.count; s++) {
+			const ks = springs.ks[s];
+			this.distance.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], compliance: ks > 0 ? 1 / ks : 0, damping: ks > 0 ? -springs.kd[s] / ks : 0 });
+		}
+	}
+	addTriangleBending(cloth, k, beta) {
+		const p = cloth.particles, nb = cloth.bendingRest.length;
+		for (let t = 0; t < nb; t++) {
+			const a = cloth.bending[3 * t], b = cloth.bending[3 * t + 1], c = cloth.bending[3 * t + 2];
+			const ux = p.x[c] - (p.x[a] + p.x[b] + p.x[c]) / 3, uy = p.y[c] - (p.y[a] + p.y[b] + p.y[c]) / 3, uz = p.z[c] - (p.z[a] + p.z[b] + p.z[c]) / 3;
+			this.bending.push({ a, b, c, rest: len3(ux, uy, uz), compliance: k > 0 ? 1 / k : 0, damping: beta });
+		}
+	}
+	predict(p, h, external = null) {
+		const n = p.n, g = this.gravity;
+		if (!this.predicted || this.predicted.x.length !== n) this.predicted = makeVecArray(n);
+		const q = this.predicted;
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] > 0) {
+				let ax = g[0], ay = g[1], az = g[2];
+				if (external) { ax += external.x[i] * p.invMass[i]; ay += external.y[i] * p.invMass[i]; az += external.z[i] * p.invMass[i]; }
+				p.vx[i] += h * ax; p.vy[i] += h * ay; p.vz[i] += h * az;
+				q.x[i] = p.x[i] + h * p.vx[i]; q.y[i] = p.y[i] + h * p.vy[i]; q.z[i] = p.z[i] + h * p.vz[i];
+			} else { q.x[i] = p.x[i]; q.y[i] = p.y[i]; q.z[i] = p.z[i]; }
+		}
+		this.lambdaDistance = new Float64Array(this.distance.length);
+		this.lambdaBending = new Float64Array(this.bending.length);
+		this.lambdaMouse = 0;
+	}
+	// mouse: { index, target, ks, maxForce } (index -1: none); groundHeight or null
+	project(p, mouse, groundHeight, h) {
+		const q = this.predicted, h2 = h * h, w = p.invMass;
+		const solve = (idx, g, c, compliance, beta, lambdas, k) => {
+			const alpha = compliance / h2, gamma = beta / h;
+			let wsum = 0, drift = 0;
+			for (let m = 0; m < idx.length; m++) {
+				const i = idx[m], gm = g[m];
+				wsum += w[i] * (gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
+				drift += gm[0] * (q.x[i] - p.x[i]) + gm[1] * (q.y[i] - p.y[i]) + gm[2] * (q.z[i] - p.z[i]);
+			}
+			const denom = (1 + gamma) * wsum + alpha;
+			if (!(denom > 0)) return;
+			const dl = (-c - alpha * lambdas[k] - gamma * drift) / denom;
+			lambdas[k] += dl;
+			for (let m = 0; m < idx.length; m++) {
+				const i = idx[m];
+				if (w[i] > 0) { const s = w[i] * dl; q.x[i] += s * g[m][0]; q.y[i] += s * g[m][1]; q.z[i] += s * g[m][2]; }
+			}
+		};
+		for (let it = 0; it < this.iterations; it++) {
+			this.distance.forEach((d, k) => {
+				const dx = q.x[d.a] - q.x[d.b], dy = q.y[d.a] - q.y[d.b], dz = q.z[d.a] - q.z[d.b], l = len3(dx, dy, dz);
+				if (!(l > 1e-9)) return;
+				const n = [dx / l, dy / l, dz / l];
+				solve([d.a, d.b], [n, [-n[0], -n[1], -n[2]]], l - d.rest, d.compliance, d.damping, this.lambdaDistance, k);
+			});
+			this.bending.forEach((b, k) => {
+				const ux = q.x[b.c] - (q.x[b.a] + q.x[b.b] + q.x[b.c]) / 3, uy = q.y[b.c] - (q.y[b.a] + q.y[b.b] + q.y[b.c]) / 3,
+					uz = q.z[b.c] - (q.z[b.a] + q.z[b.b] + q.z[b.c]) / 3, l = len3(ux, uy, uz);
+				if (!(l > 0)) return;
+				const n = [ux / l, uy / l, uz / l], e = n.map((v) => -v / 3), mid = n.map((v) => (2 * v) / 3);
+				solve([b.a, b.b, b.c], [e, e, mid], l - b.rest, b.compliance, b.damping, this.lambdaBending, k);
+			});
+			if (mouse && mouse.index !== -1 && w[mouse.index] > 0) {
+				const m = mouse.index, dx = q.x[m] - mouse.target[0], dy = q.y[m] - mouse.target[1], dz = q.z[m] - mouse.target[2], l = len3(dx, dy, dz);
+				if (l > 1e-9) {
+					const alpha = (mouse.ks > 0 ? 1 / mouse.ks : 0) / h2, limit = mouse.maxForce * h2;
+					const next = Math.max(-limit, Math.min(limit, this.lambdaMouse + (-l - alpha * this.lambdaMouse) / (w[m] + alpha)));
+					const s = (w[m] * (next - this.lambdaMouse)) / l;
+					q.x[m] += s * dx; q.y[m] += s * dy; q.z[m] += s * dz;
+					this.lambdaMouse = next;
+				}
+			}
+			if (groundHeight !== null) collideGround(q, p.n, groundHeight);
+		}
+	}
+	finish(p, h) {
+		const q = this.predicted;
+		for (let i = 0; i < p.n; i++) {
+			if (p.invMass[i] > 0) { p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h; }
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+		}
+	}
+	maxStretch(p) {
+		let most = 0;
+		for (const d of this.distance) if (d.rest > 0) most = Math.max(most, (len3(p.x[d.a] - p.x[d.b], p.y[d.a] - p.y[d.b], p.z[d.a] - p.z[d.b]) - d.rest) / d.rest);
+		return most;
 	}
 }
 

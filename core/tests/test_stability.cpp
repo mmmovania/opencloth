@@ -29,7 +29,7 @@
 //
 // The no-intersection check (#48): after every step, the edges that properly
 // cross a triangle of the cloth (opencloth::CountIntersections). A method
-// with self-collision (PBD + self-collision) must have none at any step; for
+// with self-collision (PBD and XPBD + self-collision) must have none at any step; for
 // the others the table shows the most at any step, for information: nothing
 // keeps their cloth from passing through itself.
 //
@@ -38,6 +38,7 @@
 #include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/xpbd.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
 #include "opencloth/interaction.h"
@@ -230,6 +231,58 @@ struct PbdRun {
 		if (self_collision)
 			self.Resolve(Points{ p.x.data(), p.y.data(), p.z.data() }, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 		solver.Finish(p, kStep);
+	}
+};
+
+// XPBD (opencloth/xpbd.h) on the mass-spring methods' springs, with the
+// apps' defaults: 10 substeps of 2 iterations; contacts on the predicted
+// positions as for PBD, with Coulomb position friction, and self-collision as
+// PBD + self-collision has it
+struct XpbdRun {
+	Cloth cloth = MakeCloth();
+	XpbdSolver solver;
+	std::vector<Spring> springs;		// for the energy
+	Ellipsoid ellipsoid;
+	Ground ground;
+	bool self_collision = false;
+	SelfCollision self;
+	ContactMode contact;
+	explicit XpbdRun(const ContactMode& contact_, bool self_collision_ = false) : self_collision(self_collision_), contact(contact_) {
+		SpringStiffness k;
+		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25);
+		springs = MakeSprings(cloth, k);
+		solver.iterations = 2;
+		solver.Init(springs);
+		if (self_collision) self.Init(cloth);
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		const Real h = kStep / 10;
+		for (int sub = 0; sub < 10; sub++) {
+			solver.Predict(p, h);
+			solver.Project(p, mouse, ground, h);
+			Vec3Array& q = solver.predicted;
+			std::vector<Contact> contacts;
+			FindObstacleContacts(Ground(-Real(1e30)), &ellipsoid, contact.friction, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(),
+			                     contacts);
+			const Points start{ p.x.data(), p.y.data(), p.z.data() };
+			for (const Contact& c : contacts) {
+				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+				ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
+			}
+			if (self_collision)
+				self.Resolve(Points{ p.x.data(), p.y.data(), p.z.data() }, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			solver.Finish(p, h);
+		}
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
 	}
 };
 
@@ -465,6 +518,14 @@ int main() {
 		const PbdVelocity spv = { self_run, self_run.cloth };
 		Check(std::string("PBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
 		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(spv, nullptr); }, true);
+	}
+	for (const ContactMode& contact : kContacts) {
+		XpbdRun run(contact);
+		Check(std::string("XPBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &run.springs); });
+		XpbdRun self_run(contact, true);
+		Check(std::string("XPBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
+		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(self_run, &self_run.springs); }, true);
 	}
 	for (const ContactMode& contact : kContacts) {
 		FemRun run(contact);

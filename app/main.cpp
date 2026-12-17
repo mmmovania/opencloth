@@ -61,6 +61,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeMeshlessFem());
 	m.push_back(MakePbd());
 	m.push_back(MakePbdSelfCollision());
+	m.push_back(MakeXpbd());
 	m.push_back(MakeGpuPbd());
 	m.push_back(MakeGpuMassSpring());
 	m.push_back(MakeGpuImplicit());

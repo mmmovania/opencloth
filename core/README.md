@@ -248,6 +248,16 @@ constraint on every edge and a triangle bending constraint on every bending trip
 constraints, the mouse and the ground, `iterations` times), the caller's collisions on
 `predicted`, and `Finish()` (new velocities and positions).
 
+`#include "opencloth/xpbd.h"`: `XpbdSolver`, extended position based dynamics (#31; Macklin, Müller
+and Chentanez 2016, and "small steps", Macklin et al. 2019). `Init()` makes every spring of
+`MakeSprings()` a distance constraint with compliance 1/ks and damping beta = kd/ks;
+`AddTriangleBending()` adds PBD's triangle bending (`EvalBendingConstraint()` of `energy.h`) with a
+stiffness of its own. Each constraint keeps a Lagrange multiplier over a step's iterations, so the
+cloth settles where the springs' forces put it, whatever the iterations: as implicit Euler does on the
+same springs. A step is `Predict()` (gravity and external forces, predicted positions), `Project()`
+(the constraints, the mouse as a zero-length spring limited to its `max_force`, the ground),
+the caller's collisions on `predicted`, and `Finish()`. `MaxStretch()` gives the largest stretch.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -363,6 +373,11 @@ neighbours among those at the same distance), and the app's beam with its masses
 the edge-on skin friction against 1/2 rho C A u^2 and how they are shared, the same force from either
 side, none on fixed particles, a falling sheet's terminal speed sqrt(2 m g / (rho C_n A)) (to 0.5 %),
 repeatable gusts with the spread asked for, and every solver blown downwind.
+`tests/test_xpbd.cpp` checks XPBD: a mass on a spring settles at m g / k with 1 iteration or 50, and the
+multiplier is the spring's tension; a hanging cloth settles within 1 cm of implicit Euler's shape on the
+same springs with 20 or 100 iterations, or 20 small steps of one; one converged step from a stretched
+cloth within 10 % of implicit Euler's; rigid motion; damping; the mouse's force limit; and triangle
+bending holding a clamped cloth up. `test_stability` runs XPBD and XPBD with self-collision.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.

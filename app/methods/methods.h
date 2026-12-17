@@ -16,6 +16,7 @@ std::unique_ptr<Method> MakeCorotatedFem();
 std::unique_ptr<Method> MakeMeshlessFem();	// after Mueller et al., SCA 2004 (#58)
 std::unique_ptr<Method> MakePbd();
 std::unique_ptr<Method> MakePbdSelfCollision();	// PBD with opencloth::SelfCollision (#49)
+std::unique_ptr<Method> MakeXpbd();		// XPBD, Macklin et al. 2016 (#31)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
 std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)
 std::unique_ptr<Method> MakeGpuImplicit();	// GPU Implicit Euler (GLSL), after Rodriguez-Navarro and Susin, VRIPHYS 2006

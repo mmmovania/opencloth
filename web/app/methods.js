@@ -970,6 +970,102 @@ export class PbdSelfCollision extends Pbd {
 	}
 }
 
+// ---------------------------------------------------------------- XPBD
+// The C++ app's "XPBD" (#31, core.XpbdSolver): the mass-spring methods' springs
+// as constraints with their real stiffness (compliance 1/ks), small steps of
+// few iterations, optionally PBD's triangle bending, and self-collision as
+// PBD + self-collision has it.
+export class Xpbd extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.XpbdSolver();
+		this.substeps = 10;
+		this.iterations = 2;
+		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
+		this.bending = 'bending springs';
+		this.kTriangleBend = 2000;
+		this.betaTriangleBend = 0;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.self = new collision.SelfCollision();
+		this.selfCollision = false;
+		this.thickness = 0.01;
+		this.passes = 2;
+		this.stretch = 0;
+	}
+	get name() { return 'XPBD'; }
+	get description() { return 'Extended position based dynamics (Macklin et al. 2016): the springs as constraints with their real stiffness (compliance 1/k) and Lagrange multipliers; small steps of few iterations (Macklin et al. 2019).'; }
+	buildConstraints() {
+		const k = { ...this.stiffness }, triangle = this.bending !== 'bending springs';
+		if (triangle) k.ksBend = 0;
+		this.springs = core.makeSprings(this.cloth, k);		// also for the tests' spring energy
+		this.solver.init(this.springs);
+		if (triangle && this.cloth.bendingRest.length) this.solver.addTriangleBending(this.cloth, this.kTriangleBend, this.betaTriangleBend);
+	}
+	initSolver() {
+		this.buildConstraints();
+		const spacing = this.spacing();
+		this.self.init(this.cloth, null);
+		this.self.thickness = this.thickness;
+		this.self.passes = this.passes;
+		this.self.maxCorrection = 0.5 * spacing;
+	}
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, sv = this.solver;
+		sv.iterations = this.iterations;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
+		for (let s = 0; s < this.substeps; s++) {
+			sv.predict(p, h, this.windForces());
+			sv.project(p, mouse, 0, h);
+			// contacts on the predicted positions, with Coulomb friction on how far
+			// a particle slid (the scene's contact friction): the velocities come
+			// from the positions in finish()
+			const q = sv.predicted, start = { x: p.x, y: p.y, z: p.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
+			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
+			if (ClothMethod.scene.ellipsoid)
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q, p.n, hit, 1 + ClothMethod.scene.margin);
+			this.collideShape(q, hit, start);
+			for (const [i, nx, ny, nz] of hits) {
+				const pushed = Math.hypot(q.x[i] - before.x[i], q.y[i] - before.y[i], q.z[i] - before.z[i]);
+				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
+					velocity: [0, 0, 0] }, start, h, q);
+			}
+			if (this.selfCollision) this.stats = this.self.resolve({ x: p.x, y: p.y, z: p.z }, q, p.invMass);
+			sv.finish(p, h);
+		}
+		this.stretch = sv.maxStretch(p);
+	}
+	drawUI(folder) {
+		const rebuild = () => this.buildConstraints();
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(this, 'iterations', 1, 100, 1).name('iterations (per substep)');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear').onChange(rebuild);
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend').onChange(rebuild);
+		f.add(k, 'kdStruct', -5, 0, 0.01).name('kd structural').onChange(rebuild);
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear').onChange(rebuild);
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend').onChange(rebuild);
+		folder.add(this, 'bending', ['bending springs', "triangle bending (PBD's)"]).onChange(rebuild);
+		folder.add(this, 'kTriangleBend', 1, 1e5, 1).name('k triangle bending (N/m)').onChange(rebuild);
+		folder.add(this, 'betaTriangleBend', 0, 0.1, 0.0001).name('β triangle bending (s)').onChange(rebuild);
+		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		folder.add(this, 'selfCollision').name('self-collision');
+		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		const update = () => {
+			if (!note.isConnected) return;
+			note.textContent = `Each spring: compliance 1/ks, damping β = kd/ks (s). Largest stretch: ${(this.stretch * 100).toFixed(2)} %.`;
+			setTimeout(update, 250);
+		};
+		update();
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -1131,5 +1227,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd()];
 }

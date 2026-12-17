@@ -86,6 +86,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\tet_mesh.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\wind.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\xpbd.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\banded_cholesky.h" />
@@ -110,6 +111,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\stepping.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\tet_mesh.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\wind.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\xpbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\vec3.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -5,7 +5,7 @@
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method. Run with Node.js 18 or later:
+// method, and XPBD. Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
@@ -323,6 +323,19 @@ for (const number of [4, 5, 8, 10]) {
 		}
 	}
 	Object.assign(ClothMethod.wind, saved);
+}
+
+// ---------------------------------------------------------------- XPBD
+// core.XpbdSolver (#31), as core/tests/test_xpbd.cpp: a mass on a spring
+// settles at m g / k with 1 iteration or 50
+for (const iterations of [1, 50]) {
+	const p = { n: 2, x: new Float32Array([0, 0]), y: new Float32Array([0, -1]), z: new Float32Array(2), vx: new Float32Array(2), vy: new Float32Array(2),
+		vz: new Float32Array(2), mass: new Float32Array([0.1, 0.1]), invMass: new Float32Array([0, 10]) };
+	const x = new core.XpbdSolver();
+	x.iterations = iterations;
+	x.init({ count: 1, a: [0], b: [1], rest: [1], ks: [50], kd: [-0.5] });
+	for (let s = 0; s < 600; s++) { x.predict(p, 1 / 60); x.project(p, null, -100, 1 / 60); x.finish(p, 1 / 60); }
+	check(near(-p.y[1] - 1, (0.1 * 9.81) / 50, 1e-2), `XPBD, ${iterations} iteration(s): a spring stretches m g / k`);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

@@ -91,6 +91,7 @@
     <ClCompile Include="methods\corotated_fem_method.cpp" />
     <ClCompile Include="methods\meshless_fem_method.cpp" />
     <ClCompile Include="methods\pbd_method.cpp" />
+    <ClCompile Include="methods\xpbd_method.cpp" />
     <ClCompile Include="methods\gpu_verlet_method.cpp" />
   </ItemGroup>
   <ItemGroup>
