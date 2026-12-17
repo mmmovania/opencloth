@@ -33,13 +33,12 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 ## Features
 
-- **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
-- **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM and PBD solvers, wind, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
+- **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM and PBD solvers, wind, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
 - **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
 - **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
-- **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders (also in WebGL), and the 0.1 Verlet in GLSL, CUDA and OpenCL.
+- **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders (also in WebGL).
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
 
 ## Gallery
@@ -75,7 +74,7 @@ More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery
 
 ## Methods
 
-| Method | 0.1 demo (`v0.1_demos/`) | In the core, `demos/` and the app |
+| Method | 0.1 demo (in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos)) | In the core, `demos/` and the app |
 |---|---|---|
 | Explicit Euler, midpoint, RK4 | `OpenCloth_ExplicitEuler`, with wind: `_Wind`, textured and lit: `_TextureMapped_Lit` | ✓ |
 | Wind: an aerodynamic force on every triangle (pressure drag and skin friction), with gusts | `OpenCloth_ExplicitEuler_Wind` (the wind as an acceleration of every particle) | ✓ `opencloth/wind.h`; `demos/wind`; "Wind" in both apps, for every CPU method and the soft body |
@@ -90,7 +89,7 @@ More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery
 | Soft bodies: tetrahedral meshes | (the bodies of the two FEM demos below) | ✓ `opencloth/tet_mesh.h`; "soft body" in both apps, a beam of tetrahedra simulated by the mass-spring methods and PBD on its edges |
 | Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | ✓ `opencloth/corotated_fem.h`, for the soft body's tetrahedra (the 0.1 demo) and the cloth's triangles (Etzmuss et al. 2003); `demos/corotated_fem`; "Corotated FEM" in both apps |
 | Meshless FEM | `OpenCloth_MeshlessFEM` | ✓ `opencloth/meshless_fem.h` (Müller et al. 2004): the 0.1 demo's block of 250 phyxels, within 4 µm of the demo with its neighbour lists; `demos/meshless_fem`; "Meshless FEM" in both apps, for the soft body |
-| Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | |
+| Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | GLSL: GPU Mass Spring Verlet, below; CUDA and OpenCL planned for 0.6 |
 | GPU PBD: position-based Verlet in GLSL fragment shaders (Green, GDC 2003, after Jakobsen, GDC 2001) | | ✓ `demos/pbd_glsl` (`OpenCloth_PBD_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)); in both apps |
 | GPU Mass Spring Verlet: mass-spring forces and position Verlet in GLSL fragment shaders (after `OpenCloth_Verlet_GLSL(GPGPU)`) | | ✓ `demos/spring_verlet_glsl` (`OpenCloth_MassSpring_Verlet_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPUMassSpring.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUMassSpring.html)); in both apps |
 | Mass-spring in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | |
@@ -103,7 +102,7 @@ The wiki explains each method, with the equations and the code: see the [documen
 
 **In the browser:** open the [OpenCloth app in WebGL](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html). Nothing to install.
 
-**Windows, prebuilt:** clone or download the repository and run any executable in `bin/`. The DLLs, shaders and OpenCL kernel it needs are next to it. Start with `OpenCloth_App.exe`.
+**Windows, prebuilt:** clone or download the repository and run any executable in `bin/`. The DLL it needs is next to it. Start with `OpenCloth_App.exe`.
 
 **Any platform, from source:**
 
@@ -119,25 +118,22 @@ cmake --build build --config Release
 
 ### Visual Studio (Windows)
 
-There are two solutions in `visual_studio_project\`, for Visual Studio 2019 or later:
+`visual_studio_project\opencloth.sln`, for Visual Studio 2019 or later, has the OpenCloth app and the demos in `demos\`. The core, GLFW and Dear ImGui are built once as static libraries (the projects in the solution's `libraries` folder) and linked into each program.
 
-- `opencloth.sln`: the OpenCloth app and the demos in `demos\`. The core, GLFW and Dear ImGui are built once as static libraries (the projects in the solution's `libraries` folder) and linked into each program.
-- `opencloth_v0.1.sln`: the 0.1 demos.
+Open it, select **Release | x64** and build the solution. Every program is written to `bin\`, with the GLEW DLL it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
 
-Open one, select **Release | x64** and build the solution. Every program is written to `bin\`, with the DLLs, shaders and kernel it needs, so it runs straight away from Visual Studio or by double clicking. Debug builds get a `_d` suffix.
-
-The CUDA demo (in the 0.1 solution) needs a CUDA toolkit with its Visual Studio integration (the project uses the newest one it finds) and an NVIDIA GPU. Without CUDA the solution still loads and everything else builds.
+The 0.1 demos and their solution, `opencloth_v0.1.sln`, were removed after 0.4; they are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4).
 
 ### CMake (Windows, Linux, macOS)
 
-CMake uses the libraries it finds: the prebuilt freeglut and GLEW in `dep/` on Windows, system packages on Linux, Homebrew on macOS, and GLM, GLFW, Dear ImGui and ImPlot from `dep/`. Anything missing is downloaded from GitHub and built statically.
+CMake uses the libraries it finds: the prebuilt GLEW in `dep/` on Windows, system packages on Linux, Homebrew on macOS, and GLM, GLFW, Dear ImGui and ImPlot from `dep/`. Anything missing is downloaded from GitHub and built statically.
 
 ```sh
 # Ubuntu / Debian
-sudo apt install build-essential cmake git freeglut3-dev libglew-dev \
+sudo apt install build-essential cmake git libglew-dev \
                  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 # macOS (untested)
-brew install cmake freeglut glew
+brew install cmake glew
 ```
 
 | Option | Default | |
@@ -145,16 +141,15 @@ brew install cmake freeglut glew
 | `OPENCLOTH_APP` | `ON` | Build the OpenCloth app |
 | `OPENCLOTH_DEMOS` | `ON` | Build the demos in `demos/` |
 | `OPENCLOTH_BUILD_TESTS` | `ON` | Build the core's tests (`ctest --test-dir build`) |
-| `OPENCLOTH_DOUBLE` | `ON` | The core computes in double precision (`OFF`: float). The 0.1 demos always use the core in float |
-| `OPENCLOTH_CUDA` | `ON` | Build the CUDA demo when CUDA and OpenCL are found |
+| `OPENCLOTH_DOUBLE` | `ON` | The core computes in double precision (`OFF`: float); the tests run in both |
 | `OPENCLOTH_DOWNLOAD_DEPS` | `ON` | Download libraries that are not found |
-| `OPENCLOTH_FORCE_DOWNLOAD` | `OFF` | Download freeglut, GLEW and GLM even when local copies exist |
+| `OPENCLOTH_FORCE_DOWNLOAD` | `OFF` | Download GLEW and GLM even when local copies exist |
 
 More in the wiki's [Building and Running](https://github.com/mmmovania/opencloth/wiki/Building-and-Running).
 
 ### Running the tests
 
-The tests run without a window: the core's data structures, every solver against the 0.1 demos, and every method checked for NaNs, bounded energy and settling. They need only CMake and a C++ compiler (on Windows, use a *Developer Command Prompt for VS*):
+The tests run without a window: the core's data structures, every solver against values recorded from the 0.1 demos, and every method checked for NaNs, bounded energy and settling. They need only CMake and a C++ compiler (on Windows, use a *Developer Command Prompt for VS*):
 
 ```sh
 cmake -S core -B build-core
@@ -222,11 +217,10 @@ It builds on its own (`cmake -S core -B build-core`) and is documented in [core/
 core/                   opencloth_core: cloth data, solvers, picking, colliders, time stepping, tests
 app/                    the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
 demos/                  one short program per core method (GLFW, OpenGL 3.3)
-v0.1_demos/             the 0.1 demos, one program per method, and their shared helpers
 web/                    the WebGL demos and the OpenCloth app in the browser
 visual_studio_project/  the Visual Studio solutions and their shared settings
 bin/                    prebuilt 64-bit Windows executables
-dep/                    third-party libraries: freeglut, GLEW, GLM, GLFW, Dear ImGui, ImPlot
+dep/                    third-party libraries: GLEW, GLM, GLFW, Dear ImGui, ImPlot
 tools/                  the checks and git hooks
 ```
 
@@ -235,24 +229,6 @@ tools/                  the checks and git hooks
 **OpenCloth app:** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right or middle drag moves it, and the wheel zooms. Space pauses, S steps when paused, R resets. Everything else is in its panels.
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
-
-<details>
-<summary><b>Standalone demos</b></summary>
-
-| Input | Action |
-|---|---|
-| Left mouse drag | Rotate the camera |
-| Middle mouse drag | Zoom |
-| Left click on a point and drag | Pull the point with a damped spring, shown as a cyan line (the PBD demos move it directly; pinned points always move directly) |
-| Space (GPU Verlet) | Switch mode: CPU / GPU in the GLSL demo; CPU, CPU optimised, GLSL, CUDA, OpenCL in the CUDA demo |
-| Space (co-rotated FEM) | Toggle stiffness warping |
-| W (wind) | Toggle the wind |
-| M (texture mapped) | Toggle drawing the points |
-| PBD self-collision | R releases the pinned corners, C toggles self-collision, W wireframe, Space resets |
-| PBD with CCD | 1 hanging cloth (R releases it), 2 ribbon around a cylinder, 3 cloth on a rotating sphere, 4 falling ribbon; C self-collision, D broad-phase debug view, W wireframe, Space resets |
-| Meshless FEM | A / D select a particle, F forces, J Jacobians, X / S / E what is shown, `,` / `.` Young's modulus, `[` / `]` Poisson's ratio |
-
-</details>
 
 ## What's new in 0.4
 
@@ -291,7 +267,7 @@ Has OpenCloth helped your research or project? Please [let me know](https://gith
 
 Bug reports, questions and pull requests are welcome on the [issue tracker](https://github.com/mmmovania/opencloth/issues). Planned work is on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
 
-The tests make sure new methods do not break existing ones: every solver is checked against the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy, settling and, with self-collision, the cloth never passing through itself (`core/tests`, and `web/app/test_collision.mjs` and `web/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
+The tests make sure new methods do not break existing ones: every solver is checked against values recorded from the 0.1 demos, and every method is run without a window and checked for NaNs, bounded energy, settling and, with self-collision, the cloth never passing through itself (`core/tests`, and `web/app/test_collision.mjs` and `web/app/test_stability.mjs` for the web app). Run them with `sh tools/check.sh`, or let git run them before every commit:
 
 ```sh
 git config core.hooksPath tools/hooks      # once per clone; needs CMake on the PATH
@@ -301,6 +277,6 @@ The hook builds the core and runs its tests (about 10 s once built) when a commi
 
 ## License
 
-OpenCloth is released under the [BSD 2-Clause License](LICENSE). The libraries in `dep/` keep their own licences: freeglut (MIT/X), GLEW (modified BSD), GLM (MIT), GLFW (zlib/libpng), Dear ImGui (MIT) and ImPlot (MIT).
+OpenCloth is released under the [BSD 2-Clause License](LICENSE). The libraries in `dep/` keep their own licences: GLEW (modified BSD), GLM (MIT), GLFW (zlib/libpng), Dear ImGui (MIT) and ImPlot (MIT).
 
 _Last modified: 17 December 2026_

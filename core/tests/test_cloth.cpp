@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // test_cloth: checks MakeGrid() and the Cloth helpers. Run by ctest, or on its
 // own; it prints each failed check and returns 1 if any failed.
 //
@@ -26,7 +26,7 @@ static int checks = 0;
 static bool near(Real a, Real b, Real tol = Real(1e-5)) { return std::fabs(a - b) <= tol * (Real(1.0) + std::fabs(b)); }
 
 // ---------------------------------------------------------------- the demos' loops
-// copied from v0.1_demos/OpenCloth_PBD_SelfCollision_CCD/main.cpp (InitScene, ComputeMasses)
+// copied from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD (InitScene, ComputeMasses; in the v0.4 tag)
 struct DemoGrid {
 	std::vector<Real> px, py, pz, mass;
 	std::vector<std::pair<int, int>> links;		// distance constraints / springs

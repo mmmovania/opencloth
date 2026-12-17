@@ -1,7 +1,7 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // opencloth/grid_spring_verlet.h: mass-spring cloth with position Verlet as
 // fragment shaders compute it, after the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU)
-// (v0.1_demos/): every particle sums the forces of the springs to its grid
+// (in the v0.4 tag): every particle sums the forces of the springs to its grid
 // neighbours from the positions of the last step and moves on its own, since a
 // fragment can only write its own texel. This is the CPU version of the demo
 // demos/spring_verlet_glsl and of the apps' GPU Mass Spring Verlet methods

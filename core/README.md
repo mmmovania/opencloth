@@ -6,12 +6,11 @@ picking and dragging particles, the ground and ellipsoid colliders, and fixed ti
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
 
-All demos in `v0.1_demos/` keep their particles in it: the mass-spring, position based dynamics (PBD), CCD, FEM and
-GPU demos. The GPU demos pack the positions into RGBA floats for their textures, buffers
-and kernels. The FEM demos are not cloths: they use `ParticleData` and `Vec3Array` for
-their nodes, with their own tetrahedra or neighbours. Each demo builds its
-cloth with `MakeGrid()`, which creates the same data, in the same order, as the demos' own loops
-did.
+The app, `demos/` and the web app's port keep their particles in it. The FEM methods are not
+cloths: they use `ParticleData` and `Vec3Array` for their nodes, with their own tetrahedra or
+neighbours. `MakeGrid()` creates the same cloth data, in the same order, as the 0.1 demos' own
+loops did, so the tests can compare the solvers with values recorded from those demos (they are
+in the `v0.4` tag).
 
 ## Precision
 
@@ -20,10 +19,9 @@ Every number the core stores, computes or takes as a parameter is an `opencloth:
 (the narrow phase and continuous collision detection, coming in 0.3) needs double precision.
 
 CMake builds the core twice: `opencloth_core` in double (or float with `-DOPENCLOTH_DOUBLE=OFF`)
-for the app and `demos/`, and `opencloth_core_float` for the 0.1 demos, which read the core's
-arrays as `glm::vec3`s and copy them into float GPU buffers. Their Visual Studio projects define
-`OPENCLOTH_FLOAT` in `visual_studio_project/opencloth_v0.1_common.props`. Code that hands the
-core's numbers to OpenGL converts them to `float` itself.
+for the app and `demos/`, and `opencloth_core_float`, with which every test runs a second time. The
+0.1 demos used the float build, and in it the solvers give their results to the last bit. Code that
+hands the core's numbers to OpenGL converts them to `float` itself.
 
 ## What is in it
 
@@ -290,8 +288,7 @@ pbd.Finish(p, dt);
 `opencloth/vec3.h` also has `Cross`, `Normalize` and a `Mat3` (column major, `Inverse`,
 `Transpose`, `OuterProduct`) for the implicit solver and the PBD damping, computed as GLM does.
 
-The demos in `v0.1_demos/` keep their own copies of this code, as they were in 0.1, so each
-still reads as one file. New demos use the core's solvers.
+The demos in `demos/` use the core's solvers, each in one short file.
 
 ## Energies and constraints
 
@@ -318,28 +315,6 @@ Goodier 1970, Macklin et al. 2016, Servin et al. 2006, Müller et al. 2002, Irvi
 Damping is not an energy, so each solver keeps its own. `tests/test_energy.cpp` checks every
 gradient and Hessian against central differences, at rest, under a rigid rotation and against closed
 forms; implicit Euler and PBD give the same results as before to the last bit.
-
-## Using it from GLM code
-
-The 0.1 demos do their maths with GLM. `v0.1_demos/common/cloth_glm.h` (outside the core, since the core does not
-depend on GLM) lets them index the arrays as if they were `glm::vec3`s:
-
-```cpp
-#include "cloth_glm.h"
-opencloth::Vec3Span X = opencloth::Positions(cloth.particles), V = opencloth::Velocities(cloth.particles);
-X[i] += h * V.get(i);              // reads and writes x[i], y[i], z[i]
-X[i].y = 0;                        // one component
-glm::vec3 d = X[a] - X[b];
-float l = glm::length(X[a] - X[b]);
-```
-
-`X[i]` is a reference to the three floats; it converts to `glm::vec3` wherever one is expected.
-`ToCore()` and `ToGlm()` convert between `glm::vec3` or `glm::mat4` and the core's `Vec3` and `Mat4`,
-`MakeEllipsoid(transform, inverse)` builds the collider from a demo's matrices, and
-`Collide(collider, X[i])` pushes one particle out. GLM's
-function templates do not convert their arguments, so they take `X.get(i)` or `X[i].get()`. Every
-operation works on the components as GLM does, so the results are bit for bit those of a
-`std::vector<glm::vec3>`. `Copy()`, `Fill()` and `Snapshot()` copy, fill and save whole arrays.
 
 ## Orders
 

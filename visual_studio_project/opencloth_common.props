@@ -3,8 +3,7 @@
 <!-- The settings the projects of opencloth.sln share (the app, demos\ and the libraries in
      this folder): GLEW and GLM from dep\ and the core's headers. The core, GLFW and ImGui are
      static library projects here (opencloth_core, glfw, imgui), built once and linked by the
-     programs that reference them. 64-bit only.
-     The 0.1 demos have their own: opencloth_v0.1_common.props. -->
+     programs that reference them. 64-bit only. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros">

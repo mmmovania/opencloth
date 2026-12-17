@@ -1,7 +1,7 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // demos/spring_verlet_glsl (OpenCloth_MassSpring_Verlet_GLSL(GPGPU)):
 // mass-spring cloth with position Verlet simulated in GLSL fragment shaders,
-// after the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU) (v0.1_demos/). The cloth
+// after the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU) (in the v0.4 tag). The cloth
 // hangs from two corners and falls onto an ellipsoid; drag it with the left
 // mouse button.
 //
