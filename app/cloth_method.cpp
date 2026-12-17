@@ -211,36 +211,39 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	// a grey surface
 	const bool colored = ColorSprings(xyz_, lines_, line_colors_);
 
-	if (display.solid) {
-		// vertex normals: the sum of the adjacent triangles' area-weighted normals
-		normals_.assign(3 * n, 0.0f);
-		const std::vector<std::uint32_t>& t = cloth_.triangles;
-		for (std::size_t k = 0; k + 2 < t.size(); k += 3) {
-			const glm::vec3 a(xyz_[3 * t[k]], xyz_[3 * t[k] + 1], xyz_[3 * t[k] + 2]);
-			const glm::vec3 b(xyz_[3 * t[k + 1]], xyz_[3 * t[k + 1] + 1], xyz_[3 * t[k + 1] + 2]);
-			const glm::vec3 c(xyz_[3 * t[k + 2]], xyz_[3 * t[k + 2] + 1], xyz_[3 * t[k + 2] + 2]);
-			const glm::vec3 nrm = glm::cross(b - a, c - a);
-			for (int v = 0; v < 3; v++)
-				for (int d = 0; d < 3; d++)
-					normals_[3 * t[k + v] + d] += nrm[d];
+	// a method with a debug view of its elements draws them instead of the surface
+	if (!DrawElements(renderer, xyz_)) {
+		if (display.solid) {
+			// vertex normals: the sum of the adjacent triangles' area-weighted normals
+			normals_.assign(3 * n, 0.0f);
+			const std::vector<std::uint32_t>& t = cloth_.triangles;
+			for (std::size_t k = 0; k + 2 < t.size(); k += 3) {
+				const glm::vec3 a(xyz_[3 * t[k]], xyz_[3 * t[k] + 1], xyz_[3 * t[k] + 2]);
+				const glm::vec3 b(xyz_[3 * t[k + 1]], xyz_[3 * t[k + 1] + 1], xyz_[3 * t[k + 1] + 2]);
+				const glm::vec3 c(xyz_[3 * t[k + 2]], xyz_[3 * t[k + 2] + 1], xyz_[3 * t[k + 2] + 2]);
+				const glm::vec3 nrm = glm::cross(b - a, c - a);
+				for (int v = 0; v < 3; v++)
+					for (int d = 0; d < 3; d++)
+						normals_[3 * t[k + v] + d] += nrm[d];
+			}
+			// the wireframe is drawn over the surface: push the surface back a little
+			glEnable(GL_POLYGON_OFFSET_FILL);
+			glPolygonOffset(1.0f, 1.0f);
+			renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(),
+			              colored ? glm::vec4(0.35f, 0.35f, 0.38f, 1) : glm::vec4(0.85f, 0.45f, 0.25f, 1));
+			glDisable(GL_POLYGON_OFFSET_FILL);
 		}
-		// the wireframe is drawn over the surface: push the surface back a little
-		glEnable(GL_POLYGON_OFFSET_FILL);
-		glPolygonOffset(1.0f, 1.0f);
-		renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(),
-		              colored ? glm::vec4(0.35f, 0.35f, 0.38f, 1) : glm::vec4(0.85f, 0.45f, 0.25f, 1));
-		glDisable(GL_POLYGON_OFFSET_FILL);
-	}
 
-	if (colored) {
-		renderer.ColoredLines(lines_.data(), line_colors_.data(), lines_.size() / 3);
-	} else if (display.wireframe) {
-		// a soft body's surface edges only: the inner ones would hide it
-		const std::vector<std::uint32_t>& edges = surface_edges_.empty() ? cloth_.edges : surface_edges_;
-		lines_.clear();
-		for (std::uint32_t i : edges)
-			lines_.insert(lines_.end(), { xyz_[3 * i], xyz_[3 * i + 1], xyz_[3 * i + 2] });
-		renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.15f, 0.15f, 0.2f, 1));
+		if (colored) {
+			renderer.ColoredLines(lines_.data(), line_colors_.data(), lines_.size() / 3);
+		} else if (display.wireframe) {
+			// a soft body's surface edges only: the inner ones would hide it
+			const std::vector<std::uint32_t>& edges = surface_edges_.empty() ? cloth_.edges : surface_edges_;
+			lines_.clear();
+			for (std::uint32_t i : edges)
+				lines_.insert(lines_.end(), { xyz_[3 * i], xyz_[3 * i + 1], xyz_[3 * i + 2] });
+			renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.15f, 0.15f, 0.2f, 1));
+		}
 	}
 
 	if (display.points)

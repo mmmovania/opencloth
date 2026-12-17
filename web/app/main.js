@@ -125,7 +125,14 @@ class View {
 		this.springLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true }));
 		// lines a method adds (the BVH's boxes)
 		this.extraLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff }));
-		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint, this.springLines, this.extraLines]) {
+		// a method's elements, each in its colour (corotated FEM's debug view), their edges and rotation frames
+		this.elementMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({
+			vertexColors: true, side: THREE.DoubleSide, roughness: 0.9, flatShading: true,
+			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+		this.elementEdges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x1f1f29 }));
+		this.elementFrames = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true }));
+		for (const o of [this.surface, this.edges, this.points, this.dragLine, this.dragPoint, this.springLines, this.extraLines,
+			this.elementMesh, this.elementEdges, this.elementFrames]) {
 			o.frustumCulled = false;
 			this.group.add(o);
 		}
@@ -145,6 +152,7 @@ class View {
 		this.points.visible = this.display.particles;
 		this.springLines.visible = false;				// drawSpringColors() shows them
 		this.extraLines.visible = false;				// drawLines() shows them
+		this.elementMesh.visible = this.elementEdges.visible = this.elementFrames.visible = false;	// drawElements() shows them
 		if (this.gpuDrag) this.gpuDrag.visible = false;
 		this.surface.material.color.setHex(0xd97340);
 		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
@@ -215,6 +223,35 @@ class View {
 		geometry.setDrawRange(0, count);
 		this.extraLines.material.color.setRGB(...lines.color, THREE.SRGBColorSpace);
 		this.extraLines.visible = true;
+	}
+
+	// a method's elements instead of the surface and the edges (corotated FEM's
+	// debug view): { triangles: xyz per vertex, values: one per vertex (null:
+	// all orange; Infinity: magenta, an element inside out), lo, hi, edges:
+	// line points, frames: { points, colors } or null }, in the viridis colours
+	// from lo to hi. After drawCloth().
+	drawElements(data) {
+		if (!data) return;
+		const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+		const n = data.triangles.length / 3, colors = new Float32Array(3 * n), span = data.hi - data.lo;
+		for (let k = 0; k < n; k++) {
+			const v = data.values ? data.values[k] : null;
+			const c = v === null ? [0.85, 0.45, 0.25] : v === Infinity ? [1, 0, 1] : viridis(span > 0 ? (v - data.lo) / span : 0.5);
+			colors[3 * k] = c[0]; colors[3 * k + 1] = c[1]; colors[3 * k + 2] = c[2];
+		}
+		data.colors = colors;
+		const set = (object, attributes) => {
+			const g = new THREE.BufferGeometry();
+			for (const [name, array] of Object.entries(attributes)) g.setAttribute(name, new THREE.BufferAttribute(array, 3));
+			object.geometry.dispose();
+			object.geometry = g;
+			object.visible = true;
+		};
+		set(this.elementMesh, { position: data.triangles, color: data.colors.map(linear) });
+		this.elementMesh.geometry.computeVertexNormals();
+		if (this.display.edges) set(this.elementEdges, { position: data.edges });
+		if (data.frames) set(this.elementFrames, { position: data.frames.points, color: data.frames.colors.map(linear) });
+		this.surface.visible = this.edges.visible = false;
 	}
 
 	// springs in the colours of their values (methods.js: springColors()), over

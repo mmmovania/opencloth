@@ -13,6 +13,8 @@
 //     core solves to its tolerance and its block sags about 4 mm further.
 //   * the cantilever settles near its static sag, and a hanging cloth of
 //     triangles stays finite and settles
+//   * the debug view's element states: nothing at rest, the angle of a
+//     rigid turn, a stretch's strain and von Mises stress
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/corotated_fem.h"
@@ -263,12 +265,61 @@ static void TestCloth() {
 	CHECK(p.y[440] < Real(1.5) && worst < Real(1.2));
 }
 
+// the debug view's numbers: none at rest, the angle of a rigid turn, a
+// stretch's strain and stress
+static void TestElementStates() {
+	const TetBlockDesc d;
+	Cloth body = MakeTetBlock(d);
+	CorotatedFem fem;
+	const Real young = Real(1e4), poisson = Real(0.3);
+	fem.InitTets(body, young, poisson);
+	std::vector<CorotatedFem::ElementState> st;
+	fem.ElementStates(body.particles, st);
+	Real worst = 0;
+	for (const auto& e : st)
+		worst = std::fmax(worst, std::fabs(e.strain) + std::fabs(e.stress) / young + std::fabs(e.volume_ratio - 1) + e.angle);
+	CHECK(st.size() == body.num_tets() && worst < kEps * 10);
+	// turned rigidly by 0.7 rad: no strain, every element turned 0.7 rad
+	Rigid(body.particles, RotationAbout(Vec3(1, 1, 0), Real(0.7)), Vec3(1, 2, 3));
+	fem.ElementStates(body.particles, st);
+	Real strain = 0, angle_error = 0;
+	for (const auto& e : st) {
+		strain = std::fmax(strain, e.strain);
+		angle_error = std::fmax(angle_error, std::fabs(e.angle - Real(0.7)));
+	}
+	CHECK(strain < kEps * 10 && angle_error < kEps * 100);
+	// a cloth stretched by 1 % along x: strain 0.01 along x in every triangle;
+	// plane stress sigma_xx = (lambda + 2 mu) e, sigma_yy = lambda e, von
+	// Mises sqrt(sxx^2 - sxx syy + syy^2)
+	GridDesc g;
+	g.nx = g.ny = 4;
+	Cloth cloth = MakeGrid(g);
+	CorotatedFem membrane;
+	membrane.InitTriangles(cloth, young, poisson, 0, 0);
+	for (std::size_t i = 0; i < cloth.particles.size(); i++)
+		cloth.particles.x[i] = cloth.particles.x[i] * Real(1.01);
+	membrane.ElementStates(cloth.particles, st);
+	const Lame m = MembraneLameFromYoung(young, poisson);
+	const Real sxx = (m.lambda + 2 * m.mu) * Real(0.01), syy = m.lambda * Real(0.01);
+	const Real vm = std::sqrt(sxx * sxx - sxx * syy + syy * syy);
+	Real strain_error = 0, stress_error = 0;
+	for (const auto& e : st) {
+		strain_error = std::fmax(strain_error, std::fabs(e.strain - Real(0.01)));
+		stress_error = std::fmax(stress_error, std::fabs(e.stress - vm) / vm);
+		CHECK(std::fabs(e.volume_ratio - Real(1.01)) < Real(1e-4));
+	}
+	std::printf("element states: a 1 %% stretch gives strain %.4g (off by %.2g), von Mises %.4g N/m (off by %.2g)\n",
+	            double(st[0].strain), double(strain_error), double(st[0].stress), double(stress_error));
+	CHECK(strain_error < Real(1e-4) && stress_error < Real(1e-3));
+}
+
 int main() {
 	TestPolar();
 	TestRigid();
 	TestSmallStrain();
 	TestAgainstDemo();
 	TestCloth();
+	TestElementStates();
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
 	else

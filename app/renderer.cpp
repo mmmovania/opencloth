@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/renderer.cpp: see renderer.h
 #include "renderer.h"
 
@@ -61,6 +61,32 @@ const char* kLitFS =
 	"	frag_color = vec4(color.rgb * (0.3 + 0.7 * diffuse), color.a);\n"
 	"}\n";
 
+// the same with a colour per vertex (attribute 2)
+const char* kLitColoredVS =
+	"#version 330 core\n"
+	"layout(location = 0) in vec3 position;\n"
+	"layout(location = 1) in vec3 normal;\n"
+	"layout(location = 2) in vec3 color;\n"
+	"uniform mat4 mvp;\n"
+	"out vec3 world_normal;\n"
+	"out vec3 vertex_color;\n"
+	"void main() {\n"
+	"	world_normal = normal;\n"
+	"	vertex_color = color;\n"
+	"	gl_Position = mvp * vec4(position, 1.0);\n"
+	"}\n";
+const char* kLitColoredFS =
+	"#version 330 core\n"
+	"in vec3 world_normal;\n"
+	"in vec3 vertex_color;\n"
+	"uniform vec3 light_direction;\n"
+	"out vec4 frag_color;\n"
+	"void main() {\n"
+	"	float len = length(world_normal);\n"
+	"	float diffuse = len > 0.0 ? abs(dot(world_normal / len, light_direction)) : 1.0;\n"
+	"	frag_color = vec4(vertex_color * (0.35 + 0.65 * diffuse), 1.0);\n"
+	"}\n";
+
 GLuint Compile(GLenum type, const char* source) {
 	GLuint s = glCreateShader(type);
 	glShaderSource(s, 1, &source, nullptr);
@@ -105,17 +131,21 @@ bool Renderer::Init() {
 	flat_ = Link(kFlatVS, kFlatFS);
 	lit_ = Link(kLitVS, kLitFS);
 	colored_ = Link(kColoredVS, kColoredFS);
-	if (!flat_ || !lit_ || !colored_)
+	lit_colored_ = Link(kLitColoredVS, kLitColoredFS);
+	if (!flat_ || !lit_ || !colored_ || !lit_colored_)
 		return false;
 	glGenVertexArrays(1, &vao_);
 	glGenBuffers(1, &vbo_pos_);
 	glGenBuffers(1, &vbo_nrm_);
+	glGenBuffers(1, &vbo_col_);
 	glGenBuffers(1, &ebo_);
 	glBindVertexArray(vao_);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_pos_);
 	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_nrm_);
 	glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_col_);
+	glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
 	glBindVertexArray(0);
 	return true;
@@ -124,11 +154,13 @@ bool Renderer::Init() {
 void Renderer::Shutdown() {
 	glDeleteBuffers(1, &vbo_pos_);
 	glDeleteBuffers(1, &vbo_nrm_);
+	glDeleteBuffers(1, &vbo_col_);
 	glDeleteBuffers(1, &ebo_);
 	glDeleteVertexArrays(1, &vao_);
 	glDeleteProgram(flat_);
 	glDeleteProgram(lit_);
 	glDeleteProgram(colored_);
+	glDeleteProgram(lit_colored_);
 }
 
 void Renderer::SetCamera(const glm::mat4& view_projection) { view_projection_ = view_projection; }
@@ -196,6 +228,25 @@ void Renderer::Mesh(const float* xyz, const float* normals, std::size_t n,
 	glEnableVertexAttribArray(1);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(num_indices * sizeof(std::uint32_t)), indices, GL_STREAM_DRAW);
 	glDrawElements(GL_TRIANGLES, (GLsizei)num_indices, GL_UNSIGNED_INT, nullptr);
+	glBindVertexArray(0);
+}
+
+void Renderer::ColoredTriangles(const float* xyz, const float* normals, const float* rgb, std::size_t n) {
+	if (n == 0)
+		return;
+	const glm::vec3 light = glm::normalize(glm::vec3(0.3f, 1.0f, 0.6f));
+	glUseProgram(lit_colored_);
+	glUniformMatrix4fv(glGetUniformLocation(lit_colored_, "mvp"), 1, GL_FALSE, glm::value_ptr(view_projection_));
+	glUniform3fv(glGetUniformLocation(lit_colored_, "light_direction"), 1, glm::value_ptr(light));
+	glBindVertexArray(vao_);
+	Upload(vbo_pos_, xyz, 3 * n);
+	Upload(vbo_nrm_, normals, 3 * n);
+	Upload(vbo_col_, rgb, 3 * n);
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glEnableVertexAttribArray(2);
+	glDrawArrays(GL_TRIANGLES, 0, (GLsizei)n);
+	glDisableVertexAttribArray(2);
 	glBindVertexArray(0);
 }
 

@@ -80,6 +80,22 @@ public:
 	// the corotated elastic energy 1/2 sum (R^T x - xr)^T K (R^T x - xr)
 	Real ElasticEnergy(const ParticleData& p);
 
+	// What a debug view draws for each element (#57): its corners, its
+	// rotation R (from the polar decomposition, also with stiffness warping
+	// off; a triangle's third column is zero), the size of its corotated strain
+	// e = sym(R^T F) - I (Frobenius norm), the von Mises stress of the linear
+	// stress lambda tr(e) I + 2 mu e (Pa; N/m for a membrane, in plane stress),
+	// its plastic strain's size, its volume (area) over its rest volume (det F
+	// for a tetrahedron, negative when it is inside out), and how far it has
+	// turned from its rest orientation (radians).
+	struct ElementState {
+		int corners;
+		std::uint32_t v[4];
+		Mat3 rotation;
+		Real strain, stress, plastic, volume_ratio, angle;
+	};
+	void ElementStates(const ParticleData& p, std::vector<ElementState>& out) const;
+
 	int LastIterations() const { return iterations_; }
 	std::size_t NumElements() const { return elements_.size(); }
 

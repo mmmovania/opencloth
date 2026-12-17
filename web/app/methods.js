@@ -545,6 +545,8 @@ export class CorotatedFem extends ClothMethod {
 		this.solver = new core.CorotatedFem();
 		this.gravity = -9.81;
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		// the elements' debug view
+		this.elementsView = { colorBy: 'off', shrink: 0, frames: false, autoRange: true, from: 0, to: 1 };
 	}
 	get name() { return 'Corotated FEM'; }
 	get description() { return 'Corotated linear finite elements: tetrahedra for the soft body (as the 0.1 demo), triangles for the cloth (Etzmuss et al. 2003); implicit Euler with conjugate gradients.'; }
@@ -553,6 +555,75 @@ export class CorotatedFem extends ClothMethod {
 		const m = this.material();
 		if (this.softBody()) this.solver.initTets(this.cloth, m.young, m.poisson);
 		else this.solver.initTriangles(this.cloth, m.young, m.poisson, this.bend.ks, this.bend.kd);
+		// the tetrahedron each surface triangle belongs to, to colour the surface
+		this.surfaceOwner = null;
+		if (this.softBody()) {
+			const owner = new Map(), key = (a, b, c) => [a, b, c].sort((x, y) => x - y).join(','), t4 = this.cloth.tets;
+			for (let t = 0; t < t4.length / 4; t++)
+				for (let skip = 0; skip < 4; skip++) owner.set(key(...[0, 1, 2, 3].filter((c) => c !== skip).map((c) => t4[4 * t + c])), t);
+			const tri = this.cloth.triangles;
+			this.surfaceOwner = Int32Array.from({ length: tri.length / 3 }, (_, t) => owner.get(key(tri[3 * t], tri[3 * t + 1], tri[3 * t + 2])));
+		}
+	}
+	// the debug view: each element coloured by a quantity, shrunk towards its
+	// centre, with its rotation frame (as the C++ app)
+	render(view) {
+		super.render(view);
+		const ev = this.elementsView;
+		if (ev.colorBy === 'off' && ev.shrink <= 0 && !ev.frames) return;
+		const p = this.particles, states = this.solver.elementStates(p), at = (i) => [p.x[i], p.y[i], p.z[i]];
+		const value = (st) => ({ strain: st.strain, 'stress (von Mises)': st.stress, 'volume change': st.volumeRatio,
+			'plastic strain': st.plastic, rotation: (st.angle * 180) / Math.PI })[ev.colorBy];
+		const values = states.map((st) => (ev.colorBy === 'off' ? 0 : value(st)));
+		if (ev.colorBy !== 'off' && ev.autoRange && values.length) {
+			const sorted = Float32Array.from(values).sort();
+			ev.from = sorted[Math.floor((sorted.length * 2) / 100)];
+			ev.to = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * 98) / 100))];
+			if (ev.to <= ev.from) ev.to = ev.from + 1e-6;
+		}
+		const vOf = (k) => (ev.colorBy === 'off' ? null : states[k].corners === 4 && states[k].volumeRatio <= 0 ? Infinity : values[k]);
+		const tri = [], vals = [], edges = [];
+		const triangle = (a, b, c, v) => { tri.push(...a, ...b, ...c); vals.push(v, v, v); };
+		const edge = (a, b) => edges.push(...a, ...b);
+		const keep = 1 - ev.shrink;
+		if (ev.shrink <= 0 && this.surfaceOwner) {
+			const t3 = this.cloth.triangles;
+			for (let t = 0; t < t3.length / 3; t++) {
+				const [a, b, c] = [at(t3[3 * t]), at(t3[3 * t + 1]), at(t3[3 * t + 2])];
+				triangle(a, b, c, vOf(this.surfaceOwner[t]));
+				edge(a, b); edge(b, c); edge(c, a);
+			}
+		} else {
+			states.forEach((st, k) => {
+				const x = st.v.map(at), centre = [0, 1, 2].map((d) => x.reduce((s, q) => s + q[d], 0) / st.corners);
+				const y = x.map((q) => q.map((c, d) => centre[d] + keep * (c - centre[d]))), v = vOf(k);
+				if (st.corners === 4) {
+					triangle(y[0], y[2], y[1], v); triangle(y[0], y[1], y[3], v); triangle(y[0], y[3], y[2], v); triangle(y[1], y[2], y[3], v);
+					for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) edge(y[a], y[b]);
+				} else {
+					triangle(y[0], y[1], y[2], v);
+					edge(y[0], y[1]); edge(y[1], y[2]); edge(y[2], y[0]);
+				}
+			});
+		}
+		let frames = null;
+		if (ev.frames) {
+			const points = [], colors = [], len = 0.3 * this.spacing();
+			for (const st of states) {
+				const x = st.v.map(at), c = [0, 1, 2].map((d) => x.reduce((s, q) => s + q[d], 0) / st.corners), r = st.rotation;
+				const axes = [[r[0], r[3], r[6]], [r[1], r[4], r[7]]];
+				axes.push(st.corners === 4 ? [r[2], r[5], r[8]] : [axes[0][1] * axes[1][2] - axes[0][2] * axes[1][1], axes[0][2] * axes[1][0] - axes[0][0] * axes[1][2], axes[0][0] * axes[1][1] - axes[0][1] * axes[1][0]]);
+				axes.forEach((a, k) => {
+					points.push(...c, c[0] + len * a[0], c[1] + len * a[1], c[2] + len * a[2]);
+					const rgb = [k === 0 ? 1 : 0.2, k === 1 ? 1 : 0.2, k === 2 ? 1 : 0.2];
+					colors.push(...rgb, ...rgb);
+				});
+			}
+			frames = { points: Float32Array.from(points), colors: Float32Array.from(colors) };
+		}
+		view.drawElements({ triangles: Float32Array.from(tri), values: ev.colorBy === 'off' ? null : vals, lo: ev.from, hi: ev.to,
+			edges: Float32Array.from(edges), frames });
+		if (this.updateLegend) this.updateLegend();
 	}
 	step(dt) {
 		const p = this.particles, m = this.material(), h = dt / m.substeps, sv = this.solver;
@@ -592,6 +663,25 @@ export class CorotatedFem extends ClothMethod {
 		folder.$children.appendChild(info);
 		this.updateInfo = () => { info.textContent = `${this.solver.elements.length} elements; ${this.solver.iterations} CG iterations last step. Stiffness warping off: plain linear elasticity, which treats a rotation as a deformation.`; };
 		this.updateInfo();
+
+		// the elements' debug view
+		const ev = this.elementsView, f = folder.addFolder('Elements');
+		f.add(ev, 'colorBy', ['off', 'strain', 'stress (von Mises)', 'volume change', 'plastic strain', 'rotation']).name('colour by');
+		f.add(ev, 'shrink', 0, 0.9, 0.01).name('shrink');
+		f.add(ev, 'frames').name('rotation frames');
+		f.add(ev, 'autoRange').name('auto range (2nd to 98th percentile)');
+		const fromControl = f.add(ev, 'from').name('from'), toControl = f.add(ev, 'to').name('to');
+		const legend = document.createElement('div');
+		legend.className = 'note';
+		f.$children.appendChild(legend);
+		this.updateLegend = () => {
+			const units = { 'stress (von Mises)': this.softBody() ? ' Pa' : ' N/m', 'volume change': ' V/V0', rotation: '°' };
+			legend.textContent = ev.colorBy === 'off' ? 'Shrink shows the tetrahedra inside the beam; the frames are each element\'s rotation (x red, y green, z blue).'
+				: `Viridis (dark blue to yellow) from ${Number(ev.from.toPrecision(4))} to ${Number(ev.to.toPrecision(4))}${units[ev.colorBy] || ''}` +
+				(ev.colorBy === 'volume change' && this.softBody() ? '; magenta: inside out.' : '.');
+			if (ev.autoRange) { fromControl.updateDisplay(); toControl.updateDisplay(); }
+		};
+		this.updateLegend();
 	}
 }
 

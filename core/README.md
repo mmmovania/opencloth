@@ -219,7 +219,8 @@ rotation R (`PolarRotation()` in `energy.h`, the polar decomposition of F = Ds D
 K' = R K R^T, and takes one implicit Euler step (mass and stiffness damping, the bending springs'
 and the mouse's Jacobians) solved with block-Jacobi preconditioned conjugate gradients.
 `stiffness_warping = false` gives plain linear elasticity; `plasticity` the 0.1 demo's yield and
-creep. `ElasticForces()` and `ElasticEnergy()` for tests.
+creep. `ElasticForces()` and `ElasticEnergy()` for tests; `ElementStates()` gives each element's rotation,
+corotated strain, von Mises stress, plastic strain, volume ratio and turn angle, for a debug view.
 
 `#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
 constraint on every edge and a triangle bending constraint on every bending triple. A step is

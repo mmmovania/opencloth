@@ -368,4 +368,66 @@ Real CorotatedFem::ElasticEnergy(const ParticleData& p) {
 	return energy;
 }
 
+void CorotatedFem::ElementStates(const ParticleData& p, std::vector<ElementState>& out) const {
+	out.resize(elements_.size());
+	for (std::size_t k = 0; k < elements_.size(); k++) {
+		const Element& e = elements_[k];
+		ElementState& st = out[k];
+		st.corners = e.n;
+		for (int i = 0; i < e.n; i++) st.v[i] = e.v[i];
+		const Vec3 x0 = Pos(p, e.v[0]);
+		Real s[3][3];		// R^T F, d x d
+		int d;
+		if (e.n == 4) {
+			d = 3;
+			const Mat3 f = Mat3(Pos(p, e.v[1]) - x0, Pos(p, e.v[2]) - x0, Pos(p, e.v[3]) - x0) * e.dm_inv;
+			st.rotation = PolarRotation(f);
+			st.volume_ratio = Determinant(f);
+			const Mat3& q = st.rotation;
+			st.angle = std::acos(std::fmax(-Real(1.0), std::fmin(Real(1.0), (q.c[0].x + q.c[1].y + q.c[2].z - 1) / 2)));
+			const Mat3 rf = Transpose(st.rotation) * f;
+			for (int i = 0; i < 3; i++)
+				for (int j = 0; j < 3; j++)
+					s[i][j] = Row(rf, i).x * (j == 0) + Row(rf, i).y * (j == 1) + Row(rf, i).z * (j == 2);
+		} else {
+			d = 2;
+			const Vec3 d1 = Pos(p, e.v[1]) - x0, d2 = Pos(p, e.v[2]) - x0;
+			Vec3 f[2], r[2];
+			for (int j = 0; j < 2; j++)
+				f[j] = d1 * e.dm_inv.c[j].x + d2 * e.dm_inv.c[j].y;
+			PolarRotation(f, r);
+			st.rotation = Mat3(r[0], r[1], Vec3(0, 0, 0));
+			st.volume_ratio = Length(Cross(f[0], f[1]));
+			// the turn from the rest frame (t, s, n) to the current one (r0, r1, r0 x r1):
+			// the trace of R_current R_rest^T is the sum of the axes' dot products
+			const Vec3 t = e.frame.c[0], sd = e.frame.c[1];
+			const Real trace = Dot(r[0], t) + Dot(r[1], sd) + Dot(Cross(r[0], r[1]), Cross(t, sd));
+			st.angle = std::acos(std::fmax(-Real(1.0), std::fmin(Real(1.0), (trace - 1) / 2)));
+			for (int i = 0; i < 2; i++)
+				for (int j = 0; j < 2; j++)
+					s[i][j] = Dot(r[i], f[j]);
+		}
+		// the corotated strain and the linear stress
+		Real eps[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } }, tr = 0, norm = 0;
+		for (int i = 0; i < d; i++)
+			for (int j = 0; j < d; j++) {
+				eps[i][j] = Real(0.5) * (s[i][j] + s[j][i]) - (i == j ? Real(1.0) : Real(0.0));
+				norm += eps[i][j] * eps[i][j];
+			}
+		for (int i = 0; i < d; i++) tr += eps[i][i];
+		st.strain = std::sqrt(norm);
+		Real sig[3][3];
+		for (int i = 0; i < 3; i++)
+			for (int j = 0; j < 3; j++)
+				sig[i][j] = 2 * lame_.mu * eps[i][j] + (i == j && i < d ? lame_.lambda * tr : Real(0.0));
+		const Real vm2 = sig[0][0] * sig[0][0] + sig[1][1] * sig[1][1] + sig[2][2] * sig[2][2] - sig[0][0] * sig[1][1] -
+		                 sig[1][1] * sig[2][2] - sig[2][2] * sig[0][0] +
+		                 3 * (sig[0][1] * sig[0][1] + sig[1][2] * sig[1][2] + sig[0][2] * sig[0][2]);
+		st.stress = std::sqrt(std::fmax(vm2, Real(0.0)));
+		Real pl = 0;
+		for (int i = 0; i < 6; i++) pl += e.plastic[i] * e.plastic[i];
+		st.plastic = std::sqrt(pl);
+	}
+}
+
 }	// namespace opencloth

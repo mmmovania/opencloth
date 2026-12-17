@@ -1630,6 +1630,43 @@ export class CorotatedFem {
 			}
 		}
 	}
+	// what a debug view draws per element (opencloth::CorotatedFem::ElementStates):
+	// corners, rotation (9, row by row), strain, von Mises stress, plastic
+	// strain, volume (area) ratio and turn angle (radians)
+	elementStates(p) {
+		const pos = (i) => [p.x[i], p.y[i], p.z[i]], { lambda, mu } = this.lame;
+		return this.elements.map((e) => {
+			const x0 = pos(e.v[0]);
+			let r, s, d, volumeRatio, angle;
+			if (e.n === 4) {
+				d = 3;
+				const f = m3.mul(m3.cols(v3.sub(pos(e.v[1]), x0), v3.sub(pos(e.v[2]), x0), v3.sub(pos(e.v[3]), x0)), e.dmInv);
+				r = polarRotation(f); volumeRatio = m3.det(f);
+				const rf = m3.mul(m3.t(r), f);
+				s = [[rf[0], rf[1], rf[2]], [rf[3], rf[4], rf[5]], [rf[6], rf[7], rf[8]]];
+				angle = Math.acos(Math.max(-1, Math.min(1, (r[0] + r[4] + r[8] - 1) / 2)));
+			} else {
+				d = 2;
+				const d1 = v3.sub(pos(e.v[1]), x0), d2 = v3.sub(pos(e.v[2]), x0), di = e.dmInv;
+				const f0 = v3.add(v3.scale(d1, di[0]), v3.scale(d2, di[3])), f1 = v3.add(v3.scale(d1, di[1]), v3.scale(d2, di[4]));
+				const [r0, r1] = polarRotation2(f0, f1);
+				r = m3.cols(r0, r1, [0, 0, 0]); volumeRatio = v3.len(v3.cross(f0, f1));
+				s = [[v3.dot(r0, f0), v3.dot(r0, f1)], [v3.dot(r1, f0), v3.dot(r1, f1)]];
+				const t = m3.col(e.frame, 0), sd = m3.col(e.frame, 1);
+				const trace = v3.dot(r0, t) + v3.dot(r1, sd) + v3.dot(v3.cross(r0, r1), v3.cross(t, sd));
+				angle = Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2)));
+			}
+			const eps = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+			let tr = 0, norm = 0;
+			for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) { eps[i][j] = 0.5 * (s[i][j] + s[j][i]) - (i === j ? 1 : 0); norm += eps[i][j] ** 2; }
+			for (let i = 0; i < d; i++) tr += eps[i][i];
+			const sig = eps.map((row, i) => row.map((v, j) => 2 * mu * v + (i === j && i < d ? lambda * tr : 0)));
+			const vm2 = sig[0][0] ** 2 + sig[1][1] ** 2 + sig[2][2] ** 2 - sig[0][0] * sig[1][1] - sig[1][1] * sig[2][2] - sig[2][2] * sig[0][0] +
+				3 * (sig[0][1] ** 2 + sig[1][2] ** 2 + sig[0][2] ** 2);
+			return { corners: e.n, v: e.v, rotation: r, strain: Math.sqrt(norm), stress: Math.sqrt(Math.max(0, vm2)),
+				plastic: Math.hypot(...e.plastic), volumeRatio, angle };
+		});
+	}
 	elasticEnergy(p) {
 		this.updateRotations(p);
 		let energy = 0;

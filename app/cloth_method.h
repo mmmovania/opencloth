@@ -78,6 +78,10 @@ protected:
 	// grey and the springs in their colours, instead of the edges.
 	virtual bool ColorSprings(const std::vector<float>& /*xyz*/, std::vector<float>& /*line_xyz*/,
 	                          std::vector<float>& /*line_rgb*/) { return false; }
+	// a method can draw its elements itself (corotated FEM's debug view): from
+	// the positions xyz it draws them and returns true, instead of the surface
+	// and the edges
+	virtual bool DrawElements(Renderer& /*renderer*/, const std::vector<float>& /*xyz*/) { return false; }
 	// moves a pinned particle that is being dragged (it follows the mouse
 	// directly); Verlet also moves its previous position
 	virtual void MovePinned(int i, const opencloth::Vec3& p);
