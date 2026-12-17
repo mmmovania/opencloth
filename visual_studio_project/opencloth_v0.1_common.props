@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 16 December 2026 -->
+<!-- Last modified: 17 December 2026 -->
 <!-- The settings every 0.1 demo project shares (opencloth_v0.1.sln): freeglut, GLEW and
      GLM from dep\, common\, and the core library compiled into each demo, in float. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -45,6 +45,7 @@ if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
   </ItemDefinitionGroup>
   <!-- the cloth data shared by the demos (core\), compiled into every demo -->
   <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\banded_cholesky.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
@@ -52,6 +53,7 @@ if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\imex.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />

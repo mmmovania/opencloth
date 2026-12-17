@@ -38,6 +38,7 @@
 #include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/imex.h"
 #include "opencloth/interaction.h"
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_spring_verlet.h"
@@ -119,7 +120,7 @@ struct Method {
 };
 
 // the mass-spring methods share their set-up; 'integrator' 0 explicit Euler,
-// 1 midpoint, 2 RK4, 3 Verlet, 4 implicit Euler, 5 semi-implicit Euler
+// 1 midpoint, 2 RK4, 3 Verlet, 4 implicit Euler, 5 semi-implicit Euler, 6 IMEX
 struct MassSpringRun {
 	Cloth cloth = MakeCloth();
 	std::vector<Spring> springs;
@@ -127,6 +128,7 @@ struct MassSpringRun {
 	MouseDrag mouse;
 	Vec3Array f, v, x_last;
 	ImplicitEuler implicit;
+	Imex imex;
 	Ellipsoid ellipsoid;
 	Ground ground;
 	ContactMode contact;
@@ -136,15 +138,16 @@ struct MassSpringRun {
 	MassSpringRun(int integrator_, const ContactMode& contact_) : contact(contact_), integrator(integrator_) {
 		SpringStiffness k;		// the apps' defaults per method
 		if (integrator == 3 || integrator == 5) { k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25); }
-		if (integrator == 4) { k.kd_struct = k.kd_shear = k.kd_bend = -Real(2.0); }
+		if (integrator == 4 || integrator == 6) { k.kd_struct = k.kd_shear = k.kd_bend = -Real(2.0); }
 		springs = MakeSprings(cloth, k);
 		forces.damping = (integrator == 4) ? Real(0.0) : -Real(1.25);
 		// implicit Euler: 2 substeps, the apps' default (with one step a frame, as
 		// in the 0.1 demo, the falling cloth lands 0.15 m deep in the ellipsoid
 		// and gains energy when it is pushed out)
-		substeps = (integrator == 4) ? 2 : (integrator == 3 || integrator == 5) ? 24 : 48;
+		substeps = (integrator == 4) ? 2 : (integrator == 6) ? 8 : (integrator == 3 || integrator == 5) ? 24 : 48;
 		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
 		const ParticleData& p = cloth.particles;
+		if (integrator == 6) imex.Init(p, springs, kStep / Real(substeps));
 		x_last.x = p.x; x_last.y = p.y; x_last.z = p.z;
 	}
 
@@ -167,6 +170,7 @@ struct MassSpringRun {
 				break;
 			case 4: compute(); implicit.Step(p, springs, f, mouse, h); break;
 			case 5: compute(); IntegrateSemiImplicitEuler(p, f, h); break;
+			case 6: compute(); imex.Step(p, f, h); break;
 			}
 			// the ground and the ellipsoid as contacts (opencloth/contact.h): pushed
 			// out, then the velocity (Verlet: x - x_last) slides or stops
@@ -395,9 +399,9 @@ int main() {
 	std::printf("%d steps of 1/60 s per run; energy = kinetic + gravitational + spring (J); depth into the ellipsoid in its sphere space\n", kSteps);
 	std::printf("%-30s %7s %8s %7s %10s %9s %8s %9s\n", "method, contact", "start", "release", "end", "kinetic", "growth", "depth",
 	            "crossings");
-	const char* names[6] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)", "Verlet", "implicit Euler", "semi-implicit Euler" };
+	const char* names[7] = { "explicit Euler", "midpoint (RK2)", "Runge-Kutta (RK4)", "Verlet", "implicit Euler", "semi-implicit Euler", "IMEX" };
 	for (const ContactMode& contact : kContacts) {
-		for (int integrator = 0; integrator < 6; integrator++) {
+		for (int integrator = 0; integrator < 7; integrator++) {
 			if ((integrator == 1 || integrator == 2) && !contact.slide)
 				continue;
 			MassSpringRun run(integrator, contact);

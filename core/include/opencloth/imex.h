@@ -1,0 +1,74 @@
+// Last modified: 17 December 2026
+// opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
+// cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
+// Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
+// OpenCloth_IMEX.
+//
+// Implicit Euler solves (M - h^2 df/dx) dv = h f every step, with df/dx
+// changing as the springs turn. IMEX splits a spring's force into a linear
+// part, -ks (x_a - x_b), whose derivative never changes, and the rest, which
+// is treated explicitly. The linear part makes one constant matrix,
+//
+//     A = M + h^2 L,     L = the springs' ks-weighted Laplacian
+//                            (L(a, a) += ks, L(a, b) -= ks per spring),
+//
+// the same for x, y and z, so it is factored once (BandedCholesky) and each
+// step only filters the forces:
+//
+//     predictor   dv = h A^-1 f              (spreads each force over the cloth)
+//     corrector   v += dv - w x (x - x_g)    (w: the spurious rotation, below)
+//                 x += h v
+//
+// The filter treats every spring as if its rest length were zero, so it does
+// not know which way a spring points; on a cloth that turns, it adds angular
+// momentum that the forces never had. The corrector measures that angular
+// momentum about the centre of mass x_g, dL = sum (x_i - x_g) x h (f'_i - f_i)
+// with f' = M A^-1 f the filtered forces, and removes it as a rigid rotation,
+// w = I^-1 dL with I the cloth's inertia tensor. The cloth's angular momentum
+// then changes exactly as the true forces say.
+//
+// Fixed particles (inverse mass 0) neither move nor count in the corrector's
+// inertia; the filter keeps them as ordinary particles, as the 0.1 demo did.
+// A step of the 0.1 demo (8 substeps): ComputeForces, Imex::Step,
+// CollideGround, CollideEllipsoid (v = 0), LimitStrain.
+#pragma once
+
+#include "opencloth/banded_cholesky.h"
+#include "opencloth/cloth.h"
+#include "opencloth/mass_spring.h"
+
+#include <vector>
+
+namespace opencloth {
+
+class Imex {
+public:
+	bool correct_rotation = true;	// the corrector; off shows the rotation the filter adds
+
+	// the filter A = M + h^2 L for these particles' masses and springs, at step h
+	void Init(const ParticleData& p, const std::vector<Spring>& springs, Real h);
+	// One step: f must hold the forces of the current state (ComputeForces).
+	// Builds the filter again if h or the number of particles changed since
+	// Init (after a change of the springs' ks, call Init).
+	void Step(ParticleData& p, const Vec3Array& f, Real h);
+
+	// the filter's size, bandwidth and step, for display
+	std::size_t FilterSize() const { return filter_.size(); }
+	std::size_t FilterBandwidth() const { return filter_.bandwidth(); }
+	Real FilterStep() const { return h_; }
+	// the angular velocity the corrector removed in the last step (rad/s)
+	Vec3 LastCorrection() const { return last_w_; }
+
+private:
+	struct Link { int a, b; Real ks; };
+	std::vector<Link> links_;
+	std::vector<Real> mass_;
+	Real h_ = 0;
+	bool ready_ = false;
+	BandedCholesky filter_;
+	std::vector<Real> bx_, by_, bz_;	// the filtered forces per kg, then as forces
+	Vec3 last_w_;
+	void Build();
+};
+
+}	// namespace opencloth

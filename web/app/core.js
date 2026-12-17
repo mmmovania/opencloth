@@ -1,7 +1,8 @@
 // Last modified: 17 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
-// Euler / midpoint / RK4, Verlet, implicit Euler, Provot's strain limiting,
+// Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
+// Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -1116,6 +1117,119 @@ export function verletStableStep(r) {
 // semi-implicit Euler takes Verlet's steps, so it has the same stable step
 // (opencloth::SemiImplicitStableStep)
 export const semiImplicitStableStep = verletStableStep;
+
+// ---------------------------------------------------------------- IMEX
+// A symmetric positive definite matrix with its non-zeros within 'bandwidth'
+// of the diagonal, factored once as L L^T (opencloth::BandedCholesky), in
+// double precision. Row i of 'a' holds A(i, i - bw) .. A(i, i).
+export class BandedCholesky {
+	constructor(n, bandwidth) {
+		this.n = n;
+		this.bw = Math.min(bandwidth, Math.max(0, n - 1));
+		this.a = new Float64Array(n * (this.bw + 1));
+	}
+	at(i, j) { return i * (this.bw + 1) + (this.bw - (i - j)); }		// j <= i
+	add(i, j, v) { if (j > i) [i, j] = [j, i]; this.a[this.at(i, j)] += v; }
+	// L L^T = A in place; false if A is not positive definite
+	factor() {
+		const a = this.a, bw = this.bw;
+		for (let i = 0; i < this.n; i++) {
+			const first = Math.max(0, i - bw);
+			for (let j = first; j <= i; j++) {
+				let sum = a[this.at(i, j)];
+				for (let k = Math.max(first, j - bw); k < j; k++) sum -= a[this.at(i, k)] * a[this.at(j, k)];
+				if (j === i) { if (!(sum > 0)) return false; a[this.at(i, i)] = Math.sqrt(sum); }
+				else a[this.at(i, j)] = sum / a[this.at(j, j)];
+			}
+		}
+		return true;
+	}
+	// b = A^-1 b, in place
+	solve(b) {
+		const a = this.a, bw = this.bw, n = this.n;
+		for (let i = 0; i < n; i++) {
+			let sum = b[i];
+			for (let k = Math.max(0, i - bw); k < i; k++) sum -= a[this.at(i, k)] * b[k];
+			b[i] = sum / a[this.at(i, i)];
+		}
+		for (let i = n - 1; i >= 0; i--) {
+			let sum = b[i];
+			for (let k = i + 1, last = Math.min(n - 1, i + bw); k <= last; k++) sum -= a[this.at(k, i)] * b[k];
+			b[i] = sum / a[this.at(i, i)];
+		}
+	}
+}
+
+// Implicit-explicit integration (Desbrun, Schröder and Barr 1999,
+// opencloth::Imex): the forces filtered through the constant matrix
+// A = M + h^2 L (L the springs' ks-weighted Laplacian), factored once; then
+// the angular momentum the filter added removed as a rigid rotation about
+// the centre of mass; then x += h v.
+export class Imex {
+	constructor() { this.correctRotation = true; this.h = 0; this.lastCorrection = 0; }
+	init(p, springs, h) {
+		this.springs = springs; this.h = h; this.n = p.n;
+		let bw = 0;
+		for (let s = 0; s < springs.count; s++) bw = Math.max(bw, Math.abs(springs.a[s] - springs.b[s]));
+		const A = new BandedCholesky(p.n, bw);
+		for (let i = 0; i < p.n; i++) A.add(i, i, p.mass[i]);
+		for (let s = 0; s < springs.count; s++) {
+			const a = springs.a[s], b = springs.b[s], k = h * h * springs.ks[s];
+			A.add(a, a, k); A.add(b, b, k); A.add(a, b, -k);
+		}
+		A.factor();
+		this.filter = A;
+		this.fx = new Float64Array(p.n); this.fy = new Float64Array(p.n); this.fz = new Float64Array(p.n);
+	}
+	step(p, f, h) {
+		if (h !== this.h || p.n !== this.n) this.init(p, this.springs, h);
+		const n = p.n, fx = this.fx, fy = this.fy, fz = this.fz;
+		fx.set(f.x); fy.set(f.y); fz.set(f.z);
+		this.filter.solve(fx); this.filter.solve(fy); this.filter.solve(fz);
+		for (let i = 0; i < n; i++) {
+			const m = p.invMass[i] === 0 ? 0 : p.mass[i];
+			fx[i] *= m; fy[i] *= m; fz[i] *= m;
+			if (m === 0) continue;
+			const s = h / p.mass[i];
+			p.vx[i] += fx[i] * s; p.vy[i] += fy[i] * s; p.vz[i] += fz[i] * s;
+		}
+		let gx = 0, gy = 0, gz = 0, total = 0;
+		for (let i = 0; i < n; i++) { gx += p.mass[i] * p.x[i]; gy += p.mass[i] * p.y[i]; gz += p.mass[i] * p.z[i]; total += p.mass[i]; }
+		gx /= total; gy /= total; gz /= total;
+		let wx = 0, wy = 0, wz = 0;
+		if (this.correctRotation) {
+			// dL = sum r x h (f' - f), I = sum m (r.r 1 - r r^T), w = I^-1 dL
+			let lx = 0, ly = 0, lz = 0;
+			const I = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+			for (let i = 0; i < n; i++) {
+				if (p.invMass[i] === 0) continue;
+				const rx = p.x[i] - gx, ry = p.y[i] - gy, rz = p.z[i] - gz, m = p.mass[i];
+				const dx = h * (fx[i] - f.x[i]), dy = h * (fy[i] - f.y[i]), dz = h * (fz[i] - f.z[i]);
+				lx += ry * dz - rz * dy; ly += rz * dx - rx * dz; lz += rx * dy - ry * dx;
+				const rr = rx * rx + ry * ry + rz * rz;
+				I[0] += m * (rr - rx * rx); I[1] -= m * rx * ry; I[2] -= m * rx * rz;
+				I[4] += m * (rr - ry * ry); I[5] -= m * ry * rz; I[8] += m * (rr - rz * rz);
+			}
+			I[3] = I[1]; I[6] = I[2]; I[7] = I[5];
+			// the symmetric 3x3 solve by its adjugate
+			const c00 = I[4] * I[8] - I[5] * I[7], c01 = I[5] * I[6] - I[3] * I[8], c02 = I[3] * I[7] - I[4] * I[6];
+			const det = I[0] * c00 + I[1] * c01 + I[2] * c02;
+			if (det !== 0) {
+				const c11 = I[0] * I[8] - I[2] * I[6], c12 = I[2] * I[3] - I[0] * I[5], c22 = I[0] * I[4] - I[1] * I[3];
+				wx = (c00 * lx + c01 * ly + c02 * lz) / det;
+				wy = (c01 * lx + c11 * ly + c12 * lz) / det;
+				wz = (c02 * lx + c12 * ly + c22 * lz) / det;
+			}
+		}
+		this.lastCorrection = Math.sqrt(wx * wx + wy * wy + wz * wz);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			const rx = p.x[i] - gx, ry = p.y[i] - gy, rz = p.z[i] - gz;
+			p.vx[i] -= wy * rz - wz * ry; p.vy[i] -= wz * rx - wx * rz; p.vz[i] -= wx * ry - wy * rx;
+			p.x[i] += h * p.vx[i]; p.y[i] += h * p.vy[i]; p.z[i] += h * p.vz[i];
+		}
+	}
+}
 
 // ---------------------------------------------------------------- intersections
 // The edge-triangle pairs (sharing no particle) where a triangle edge

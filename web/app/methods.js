@@ -475,6 +475,45 @@ export class ImplicitEuler extends MassSpringMethod {
 	}
 }
 
+// implicit-explicit integration (OpenCloth_IMEX, Desbrun et al. 1999): the
+// forces filtered through one constant matrix, factored once (core.Imex)
+export class Imex extends MassSpringMethod {
+	constructor() {
+		super({ substeps: 8, damping: -1.25, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
+		this.solver = new core.Imex();
+	}
+	get name() { return 'IMEX'; }
+	get description() { return 'Mass-spring cloth, implicit-explicit (Desbrun et al. 1999): the forces filtered through one constant matrix, factored once, then the spurious rotation removed.'; }
+	// the springs changed: the filter A = M + h^2 L depends on their ks
+	springsChanged() { this.solver.init(this.particles, this.springs, 1 / 60 / this.substeps); }
+	step(dt) {
+		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
+		const v = core.velocitiesOf(p);
+		for (let s = 0; s < this.substeps; s++) {
+			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+			this.solver.step(p, this.f, h);		// builds the filter again when h changed
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+		}
+		if (this.updateInfo) this.updateInfo();
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 200, 1);
+		folder.add(this.solver, 'correctRotation').name('angular momentum correction');
+		const info = document.createElement('div');
+		info.className = 'note';
+		folder.$children.appendChild(info);
+		this.updateInfo = () => {
+			const f = this.solver.filter;
+			info.textContent = f ? `filter: ${f.n} × ${f.n}, bandwidth ${f.bw}, factored once for h = 1/${Math.round(1 / this.solver.h)} s; ` +
+				`rotation removed, last substep: ${this.solver.lastCorrection.toPrecision(2)} rad/s` : '';
+		};
+		this.updateInfo();
+		this.springUI(folder);
+	}
+}
+
 // ---------------------------------------------------------------- position based dynamics
 
 export class Pbd extends ClothMethod {
@@ -758,5 +797,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Pbd(), new PbdSelfCollision()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new Pbd(), new PbdSelfCollision()];
 }

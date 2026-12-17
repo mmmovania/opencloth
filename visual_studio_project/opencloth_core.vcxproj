@@ -67,12 +67,14 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="$(OpenClothRoot)core\src\banded_cholesky.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\imex.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
@@ -81,6 +83,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\banded_cholesky.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\broad_phase.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ccd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\cloth.h" />
@@ -88,6 +91,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\imex.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\interaction.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\jacobi_verlet.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mass_spring.h" />

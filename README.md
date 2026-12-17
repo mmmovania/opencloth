@@ -34,7 +34,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 ## Features
 
 - **Twelve methods, each a standalone demo.** Every method is one readable source file with the whole simulation, from explicit Euler to continuous collision detection.
-- **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
+- **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX and PBD solvers, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original demos to the last bit.
 - **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
 - **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
@@ -81,7 +81,7 @@ More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery
 | Semi-implicit (symplectic) Euler | `OpenCloth_SemiImplicit` | ✓ `demos/semi_implicit_euler`; in both apps, with its region of stability next to explicit Euler's |
 | Verlet | `OpenCloth_Verlet` | ✓ |
 | Implicit Euler (Baraff & Witkin) | `OpenCloth_ImplicitEuler` | ✓ |
-| Implicit-explicit, IMEX (Desbrun et al.) | `OpenCloth_IMEX` | |
+| Implicit-explicit, IMEX (Desbrun et al.) | `OpenCloth_IMEX` | ✓ `demos/imex`; in both apps, with the angular momentum correction as a switch |
 | Position based dynamics | `OpenCloth_PositionBasedDynamics` | ✓ |
 | PBD with self-collision (spatial hashing) | `OpenCloth_PBD_SelfCollision` | |
 | PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | ✓ `demos/self_collision` (`OpenCloth_Demo_self_collision`) and "PBD + self-collision" in the C++ and web apps, on the core (`web/app/collision.js` in the web app): CCD, a refitted BVH or a spatial hash; the demo's ten scenes in WebGL: `web/WebGLOpenClothSelfCollision.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) |
@@ -183,7 +183,7 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 **The GPU methods against their CPU versions.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` for GPU PBD and `openclothApp.checkGpu(120, 'springs')` for GPU Mass Spring Verlet and `openclothApp.checkGpu(120, 'implicit')` for GPU Implicit Euler (on the GPU pages: `openclothGpu.check(300)`) run the steps on the GPU and on the CPU from the same start and return the largest distance between them. GPU PBD: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). GPU Mass Spring Verlet runs without the ellipsoid, whose slide is chaotic for it: a fraction of a millimetre after 30 steps, a centimetre or two after 120 as the cloth lands, as far apart as the CPU in float and in double. GPU Implicit Euler: under a micrometre after a step, 2 mm after 120. They restart the simulation. The C++ demos do the same with `OpenCloth_PBD_GLSL_GPGPU --check 300` `OpenCloth_MassSpring_Verlet_GLSL_GPGPU --check 120` and `OpenCloth_ImplicitEuler_GLSL_GPGPU --check 120`.
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
-- `?method=N` in the address starts with method N: 0 explicit Euler, 1 semi-implicit Euler, 2 Verlet, 3 implicit Euler, 4 PBD, 5 PBD + self-collision, 6 GPU PBD, 7 GPU Mass Spring Verlet, 8 GPU Implicit Euler; `?shape=N` with still shape N (1 the table, 2 the torus).
+- `?method=N` in the address starts with method N: 0 explicit Euler, 1 semi-implicit Euler, 2 Verlet, 3 implicit Euler, 4 IMEX, 5 PBD, 6 PBD + self-collision, 7 GPU PBD, 8 GPU Mass Spring Verlet, 9 GPU Implicit Euler; `?shape=N` with still shape N (1 the table, 2 the torus).
 - After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library

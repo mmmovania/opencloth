@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler and position based dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX and position based dynamics demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -200,6 +200,15 @@ from the demos).
 | `ImplicitEuler` | Backward Euler (Baraff and Witkin), linearised once per step and solved for the new velocities with conjugate gradients, matrix-free, with the mouse spring implicit too. |
 | `LimitStrain()`, `LimitStrainPositions()` | Provot's strain limiting with the velocity correction, and the positions-only version for Verlet. |
 
+`#include "opencloth/imex.h"`: `Imex`, implicit-explicit integration (Desbrun, Schröder and Barr,
+Graphics Interface 1999). `Init()` builds the filter A = M + h^2 L from the springs' stiffness (L
+their Laplacian, as if they had no rest length) and factors it once; `Step()` filters the forces,
+dv = h A^-1 f, removes the angular momentum the filter added as a rigid rotation about the centre of
+mass (`correct_rotation`, on by default) and moves the particles. The factorization is
+`BandedCholesky` (`opencloth/banded_cholesky.h`): a grid cloth's springs join particles at most two
+rows apart, so A is banded, and a solve costs 2 n b against n^2 for the 0.1 demo's dense inverse
+(about 5 times fewer operations for a 20 x 20 cloth, 10 for 40 x 40).
+
 `#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
 constraint on every edge and a triangle bending constraint on every bending triple. A step is
 `Predict()` (velocity and centre-of-mass damping, predicted positions), `Project()` (the
@@ -313,14 +322,17 @@ crumpled cloth, and that the tree is balanced.
 `tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
 `ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre
 of mass, friction stops at most the sliding, and the closest points and normals of the narrow phase.
-`tests/test_solvers.cpp` runs the explicit Euler, semi-implicit Euler, Verlet, implicit Euler and PBD demos' scene (the
+`tests/test_solvers.cpp` runs the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX and PBD demos' scene (the
 hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
 positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. In float, with GCC and Clang
 they match to the last bit; the test allows 1 mm for compilers that round differently or fuse
 multiply-adds (about 0.4 mm at most with GCC's `-ffp-contract=fast`). In double the demos' float
 rounding is gone and contact with the ellipsoid amplifies the difference to about 2 mm, so the
 double test allows 1 cm. It also checks that semi-implicit Euler and Verlet take the same steps (their
-cloths differ by rounding only), and the stable step of semi-implicit Euler on a single spring.
+cloths differ by rounding only), and the stable step of semi-implicit Euler on a single spring. IMEX solves its filter with a banded
+Cholesky factorization where the 0.1 demo inverted the matrix, so it matches to rounding (a few
+micrometres), not to the last bit; the test also checks the factorization against a dense solve,
+and that IMEX's corrector makes the angular momentum change exactly as the true forces say.
 `tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
 falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
 every step all positions and velocities must be finite, no particle below the ground or deep in the

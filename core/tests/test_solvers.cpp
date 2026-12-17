@@ -1,6 +1,6 @@
 // Last modified: 17 December 2026
 // test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
-// implicit Euler and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
+// implicit Euler, IMEX and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
 // the positions are compared with reference_0_1.h, recorded from the demos.
 // The demos compute in float. In the float build (test_solvers_float) the
@@ -8,18 +8,23 @@
 // with; elsewhere (other rounding, fused multiply-adds) they may drift a
 // little, so the test allows 1 mm. In double (test_solvers) the demos' float
 // rounding is gone, and contact with the ellipsoid amplifies the difference to
-// about 2 mm after a second, so the test allows 1 cm. Also checks the 3x3
-// matrix helpers.
+// about 2 mm after a second, so the test allows 1 cm. IMEX solves its filter
+// with a banded Cholesky factorization where the demo inverted the matrix, so
+// it matches to rounding, not to the last bit. Also checks the 3x3 matrix
+// helpers, the banded Cholesky factorization and IMEX's corrector.
 //
 // Run by ctest, or on its own; prints the largest difference of each solver
 // and each failed check, and returns 1 if any failed.
 #include "opencloth/cloth.h"
+#include "opencloth/banded_cholesky.h"
 #include "opencloth/colliders.h"
+#include "opencloth/imex.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
 #include "opencloth/vec3.h"
 #include "reference_0_1.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -191,6 +196,34 @@ static Cloth RunImplicitEuler() {
 	return c;
 }
 
+// OpenCloth_IMEX: 8 substeps
+static Cloth RunImex() {
+	Cloth c = DemoCloth();
+	ParticleData& p = c.particles;
+	SpringStiffness k;
+	k.kd_struct = k.kd_shear = k.kd_bend = -Real(2.0);
+	const std::vector<Spring> springs = MakeSprings(c, k);
+	ForceParams fp;
+	fp.damping = -Real(1.25);
+	const MouseDrag mouse;
+	const Ground ground;
+	const Ellipsoid ellipsoid = DemoEllipsoid();
+	Vec3Array f;
+	const Real h = kFrame / 8;
+	Imex imex;
+	imex.Init(p, springs, h);
+	for (int frame = 0; frame < kFrames; frame++)
+		for (int s = 0; s < 8; s++) {
+			ComputeForces(p, springs, fp, mouse, f);
+			imex.Step(p, f, h);
+			OnGround(ground, p);
+			CollideEllipsoid(ellipsoid, p.x.data(), p.y.data(), p.z.data(), p.size(),
+			                 [&](std::size_t i) { ZeroVelocity(p, i); });
+			LimitStrain(p, springs, h);
+		}
+	return c;
+}
+
 // OpenCloth_PositionBasedDynamics: one step a frame, 10 iterations
 static Cloth RunPbd() {
 	Cloth c = DemoCloth();
@@ -292,6 +325,90 @@ static void TestSemiImplicitStableStep() {
 	CHECK(Oscillate(h * Real(1.05), Real(5.0), true) > Real(1e3));
 }
 
+// ---------------------------------------------------------------- IMEX
+
+// a banded matrix against the same matrix solved densely (Gauss-Jordan)
+static void TestBandedCholesky() {
+	const int n = 30, bw = 4;
+	std::vector<Real> dense(n * n, 0);
+	BandedCholesky m;
+	m.Init(n, bw);
+	unsigned seed = 7;
+	auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return Real((seed >> 8) % 1000) / Real(1000.0); };
+	for (int i = 0; i < n; i++) {
+		m.Add(i, i, Real(10.0));
+		dense[i * n + i] += Real(10.0);
+		for (int j = std::max(0, i - bw); j < i; j++) {
+			const Real v = rnd() - Real(0.5);
+			m.Add(i, j, v);
+			dense[i * n + j] += v;
+			dense[j * n + i] += v;
+		}
+	}
+	CHECK(m.Factor());
+	std::vector<Real> b(n), x(n);
+	for (int i = 0; i < n; i++) b[i] = x[i] = rnd();
+	m.Solve(x.data());
+	Real worst = 0;
+	for (int i = 0; i < n; i++) {		// A x = b
+		Real s = 0;
+		for (int j = 0; j < n; j++) s += dense[i * n + j] * x[j];
+		worst = std::fmax(worst, std::fabs(s - b[i]));
+	}
+	CHECK(worst < Real(1e-4));
+	BandedCholesky bad;		// not positive definite
+	bad.Init(2, 1);
+	bad.Add(0, 0, 1); bad.Add(1, 1, 1); bad.Add(0, 1, 2);
+	CHECK(!bad.Factor());
+}
+
+// IMEX's corrector: the cloth's angular momentum changes by h times the torque
+// of the true forces, whatever the filter added; without it, it does not
+static Vec3 AngularMomentum(const ParticleData& p, const Vec3& about) {
+	Vec3 l(0, 0, 0);
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (p.inv_mass[i] > 0)
+			l += p.mass[i] * Cross(Vec3(p.x[i], p.y[i], p.z[i]) - about, Vec3(p.vx[i], p.vy[i], p.vz[i]));
+	return l;
+}
+static void TestImexCorrector() {
+	for (int correct = 0; correct < 2; correct++) {
+		Cloth c = DemoCloth();
+		ParticleData& p = c.particles;
+		// a crumpled, stretched state, so that the springs pull every way
+		for (std::size_t i = 0; i < p.size(); i++) {
+			p.x[i] *= Real(1.3);
+			p.y[i] += Real(0.3) * std::sin(Real(i));
+			p.z[i] += Real(0.2) * std::cos(Real(3 * i));
+		}
+		const std::vector<Spring> springs = MakeSprings(c, SpringStiffness());
+		ForceParams fp;
+		fp.gravity = Vec3(0, 0, 0);
+		Vec3Array f;
+		ComputeForces(p, springs, fp, MouseDrag(), f);
+		Vec3 xg(0, 0, 0), torque(0, 0, 0);
+		Real total = 0;
+		for (std::size_t i = 0; i < p.size(); i++) { xg += p.mass[i] * Vec3(p.x[i], p.y[i], p.z[i]); total += p.mass[i]; }
+		xg = xg / total;
+		for (std::size_t i = 0; i < p.size(); i++)
+			if (p.inv_mass[i] > 0)
+				torque += Cross(Vec3(p.x[i], p.y[i], p.z[i]) - xg, Vec3(f.x[i], f.y[i], f.z[i]));
+		const Real h = Real(0.01);
+		Imex imex;
+		imex.correct_rotation = correct == 1;
+		imex.Init(p, springs, h);
+		const Vec3 before = AngularMomentum(p, xg);
+		imex.Step(p, f, h);
+		// the positions moved by h v: measure about the same centre, with the old positions
+		for (std::size_t i = 0; i < p.size(); i++) { p.x[i] -= h * p.vx[i]; p.y[i] -= h * p.vy[i]; p.z[i] -= h * p.vz[i]; }
+		const Vec3 change = AngularMomentum(p, xg) - before - h * torque;
+		const Real error = Length(change) / (h * Length(torque) + Real(1e-12));
+		std::printf("IMEX %s the corrector: angular momentum off by %g of h * torque\n", correct ? "with" : "without", error);
+		if (correct) CHECK(error < Real(1e-3));
+		else CHECK(error > Real(1e-2));
+	}
+}
+
 // ---------------------------------------------------------------- strain limit
 
 static void TestLimitStrain() {
@@ -316,10 +433,13 @@ int main() {
 	TestLimitStrain();
 	TestSemiImplicitStableStep();
 	TestSemiImplicitIsVerlet();
+	TestBandedCholesky();
+	TestImexCorrector();
 	Compare("explicit Euler", RunExplicitEuler(), reference_0_1::kExplicitEuler);
 	Compare("semi-implicit Euler", RunSemiImplicitEuler(), reference_0_1::kSemiImplicitEuler);
 	Compare("Verlet", RunVerlet(), reference_0_1::kVerlet);
 	Compare("implicit Euler", RunImplicitEuler(), reference_0_1::kImplicitEuler);
+	Compare("IMEX", RunImex(), reference_0_1::kImex);
 	Compare("PBD", RunPbd(), reference_0_1::kPbd);
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
