@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: BSD 2-Clause" src="https://img.shields.io/badge/license-BSD%202--Clause-blue.svg"></a>
-  <img alt="Version 0.3" src="https://img.shields.io/badge/version-0.3-orange.svg">
+  <img alt="Version 0.4" src="https://img.shields.io/badge/version-0.4-orange.svg">
   <img alt="C++14" src="https://img.shields.io/badge/C%2B%2B-14-00599C.svg">
   <img alt="OpenGL" src="https://img.shields.io/badge/OpenGL-5586A4.svg">
   <img alt="Platforms: Windows, Linux, macOS" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg">
@@ -253,6 +253,18 @@ tools/                  the checks and git hooks
 | Meshless FEM | A / D select a particle, F forces, J Jacobians, X / S / E what is shown, `,` / `.` Young's modulus, `[` / `]` Poisson's ratio |
 
 </details>
+
+## What's new in 0.4
+
+Every 0.1 method is now on the core, in both apps and with a short demo, checked against the 0.1 demo it comes from.
+
+- **Semi-implicit Euler**, with its region of stability, and **IMEX** (Desbrun et al. 1999, its filter factored once by a banded Cholesky factorization).
+- **Soft bodies:** a beam of tetrahedra in both apps, simulated by every CPU method.
+- **Corotated FEM** for tetrahedra and for cloth triangles, and **meshless FEM** (Müller et al. 2004), each with a debug view of its elements under Display.
+- **Wind:** a force on every triangle, with gusts, for every CPU method.
+- **A shared energy layer** (`opencloth/energy.h`): springs, bending, triangle and tetrahedron elements, each with energy, gradient, Hessian and constraint form, for the solvers of 0.45.
+
+**0.4 is the last release with the 0.1 demos.** From 0.45 on, `v0.1_demos/` and `opencloth_v0.1.sln` are no longer in the repository; every 0.1 method lives on in the core, the apps and `demos/`. The original demos stay available in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos) (and in `v0.1`, as first written).
 
 ## What's new in 0.3
 
