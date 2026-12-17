@@ -1,0 +1,279 @@
+// Last modified: 17 December 2026
+// opencloth/energy.cpp: see opencloth/energy.h.
+#include "opencloth/energy.h"
+
+#include <cmath>
+
+namespace opencloth {
+
+// ---------------------------------------------------------------- distance energies
+
+Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped) {
+	const Real l = Length(u);
+	if (l < Real(1e-6))
+		return Mat3(Real(0.0));
+	const Vec3 nrm = u / l;
+	const Mat3 nnt = OuterProduct(nrm, nrm);
+	Real t = Real(1.0) - rest / l;
+	if (clamped && t < Real(0.0))
+		t = Real(0.0);
+	return k * (nnt + t * (Mat3(Real(1.0)) - nnt));
+}
+
+void SpringGradient(const Vec3& a, const Vec3& b, Real rest, Real ks, Vec3 g[2]) {
+	const DistanceTerm t = EvalDistance(a - b, rest);
+	g[0] = (ks * t.c) * t.n;
+	g[1] = -g[0];
+}
+
+void SpringHessian(const Vec3& a, const Vec3& b, Real rest, Real ks, bool clamped, Mat3 h[2][2]) {
+	const Mat3 k = DistanceHessian(a - b, rest, ks, clamped);
+	h[0][0] = h[1][1] = k;
+	h[0][1] = h[1][0] = -k;
+}
+
+namespace {
+const Real kBendAlpha[3] = { -Real(1.0) / Real(3.0), -Real(1.0) / Real(3.0), Real(2.0) / Real(3.0) };
+}
+
+void BendingGradient(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real k, Vec3 g[3]) {
+	const DistanceTerm t = EvalDistance(BendingVector(a, b, c), rest);
+	const Vec3 du = (k * t.c) * t.n;
+	for (int i = 0; i < 3; i++)
+		g[i] = kBendAlpha[i] * du;
+}
+
+void BendingHessian(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real k, bool clamped, Mat3 h[3][3]) {
+	const Mat3 kb = DistanceHessian(BendingVector(a, b, c), rest, k, clamped);
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			h[i][j] = (kBendAlpha[i] * kBendAlpha[j]) * kb;
+}
+
+bool EvalBendingConstraint(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real& value, Vec3 g[3]) {
+	const DistanceTerm t = EvalDistance(BendingVector(a, b, c), rest);
+	value = t.c;
+	if (!(t.length > 0))
+		return false;
+	for (int i = 0; i < 3; i++)
+		g[i] = kBendAlpha[i] * t.n;
+	return true;
+}
+
+// ---------------------------------------------------------------- elements
+
+Lame LameFromYoung(Real young, Real poisson) {
+	Lame m;
+	m.mu = young / (Real(2.0) * (Real(1.0) + poisson));
+	m.lambda = young * poisson / ((Real(1.0) + poisson) * (Real(1.0) - Real(2.0) * poisson));
+	return m;
+}
+
+Lame MembraneLameFromYoung(Real young, Real poisson) {
+	Lame m;
+	m.mu = young / (Real(2.0) * (Real(1.0) + poisson));
+	m.lambda = young * poisson / (Real(1.0) - poisson * poisson);
+	return m;
+}
+
+bool MakeTriangleRest(const Vec3& x0, const Vec3& x1, const Vec3& x2, TriangleRest& rest) {
+	const Vec3 e1 = x1 - x0, e2 = x2 - x0;
+	const Real l1 = Length(e1);
+	if (!(l1 > 0))
+		return false;
+	const Vec3 t = e1 / l1;
+	const Real e2t = Dot(e2, t);
+	const Vec3 side = e2 - e2t * t;
+	const Real e2b = Length(side);
+	const Real det = l1 * e2b;		// Dm = [[l1, e2t], [0, e2b]]
+	if (!(det > Real(1e-5) * l1 * Length(e2)))		// sin(angle) > 1e-5
+		return false;
+	rest.dm_inv[0][0] = Real(1.0) / l1;
+	rest.dm_inv[0][1] = -e2t / det;
+	rest.dm_inv[1][0] = Real(0.0);
+	rest.dm_inv[1][1] = Real(1.0) / e2b;
+	rest.area = Real(0.5) * det;
+	return true;
+}
+
+void DeformationGradient(const TriangleRest& rest, const Vec3 x[3], Vec3 f[2]) {
+	const Vec3 d1 = x[1] - x[0], d2 = x[2] - x[0];
+	for (int j = 0; j < 2; j++)
+		f[j] = d1 * rest.dm_inv[0][j] + d2 * rest.dm_inv[1][j];
+}
+
+bool MakeTetRest(const Vec3& x0, const Vec3& x1, const Vec3& x2, const Vec3& x3, TetRest& rest) {
+	const Mat3 dm(x1 - x0, x2 - x0, x3 - x0);
+	const Real det = Determinant(dm);
+	if (!(det > 0))
+		return false;
+	rest.dm_inv = Inverse(dm);
+	rest.volume = det / Real(6.0);
+	return true;
+}
+
+Mat3 DeformationGradient(const TetRest& rest, const Vec3 x[4]) {
+	return Mat3(x[1] - x[0], x[2] - x[0], x[3] - x[0]) * rest.dm_inv;
+}
+
+namespace {
+
+// StVK on an element of k = 2 (triangle) or 3 (tetrahedron) edge vectors.
+// F and P are 3 x k (columns), Dm^-1 is k x k as dinv[row][column].
+struct Element {
+	int k;
+	Real dinv[3][3];
+	Real size;		// area or volume
+};
+
+Element FromRest(const TriangleRest& r) {
+	Element e;
+	e.k = 2;
+	for (int i = 0; i < 2; i++)
+		for (int j = 0; j < 2; j++)
+			e.dinv[i][j] = r.dm_inv[i][j];
+	e.size = r.area;
+	return e;
+}
+Element FromRest(const TetRest& r) {
+	Element e;
+	e.k = 3;
+	for (int j = 0; j < 3; j++) {		// Mat3 stores columns
+		e.dinv[0][j] = r.dm_inv.c[j].x;
+		e.dinv[1][j] = r.dm_inv.c[j].y;
+		e.dinv[2][j] = r.dm_inv.c[j].z;
+	}
+	e.size = r.volume;
+	return e;
+}
+
+// F = Ds Dm^-1, from the vertices x[0..k]
+void Gradient(const Element& e, const Vec3* x, Vec3 f[3]) {
+	for (int j = 0; j < e.k; j++) {
+		f[j] = Vec3(0, 0, 0);
+		for (int i = 0; i < e.k; i++)
+			f[j] += (x[i + 1] - x[0]) * e.dinv[i][j];
+	}
+}
+
+// the Green strain G = (F^T F - I)/2, k x k
+void Green(const Element& e, const Vec3 f[3], Real g[3][3]) {
+	for (int i = 0; i < e.k; i++)
+		for (int j = 0; j < e.k; j++)
+			g[i][j] = Real(0.5) * (Dot(f[i], f[j]) - (i == j ? Real(1.0) : Real(0.0)));
+}
+
+Real Energy(const Element& e, const Lame& m, const Vec3* x) {
+	Vec3 f[3];
+	Gradient(e, x, f);
+	Real g[3][3];
+	Green(e, f, g);
+	Real gg = 0, tr = 0;
+	for (int i = 0; i < e.k; i++) {
+		tr += g[i][i];
+		for (int j = 0; j < e.k; j++)
+			gg += g[i][j] * g[i][j];
+	}
+	return e.size * (m.mu * gg + Real(0.5) * m.lambda * tr * tr);
+}
+
+// the second Piola-Kirchhoff stress S = 2 mu G + lambda tr(G) I
+void Stress(const Element& e, const Lame& m, const Real g[3][3], Real s[3][3]) {
+	Real tr = 0;
+	for (int i = 0; i < e.k; i++)
+		tr += g[i][i];
+	for (int i = 0; i < e.k; i++)
+		for (int j = 0; j < e.k; j++)
+			s[i][j] = Real(2.0) * m.mu * g[i][j] + (i == j ? m.lambda * tr : Real(0.0));
+}
+
+// the vertex gradients from a 3 x k matrix P (columns): A P Dm^-T, vertex 0
+// minus the sum of the others
+void VertexGradients(const Element& e, const Vec3 p[3], Vec3* out) {
+	out[0] = Vec3(0, 0, 0);
+	for (int i = 0; i < e.k; i++) {
+		Vec3 col(0, 0, 0);		// column i of P Dm^-T: sum over j of P_j dinv[i][j]
+		for (int j = 0; j < e.k; j++)
+			col += p[j] * e.dinv[i][j];
+		out[i + 1] = e.size * col;
+		out[0] -= out[i + 1];
+	}
+}
+
+void EnergyGradient(const Element& e, const Lame& m, const Vec3* x, Vec3* out) {
+	Vec3 f[3];
+	Gradient(e, x, f);
+	Real g[3][3], s[3][3];
+	Green(e, f, g);
+	Stress(e, m, g, s);
+	Vec3 p[3];		// P = F S
+	for (int j = 0; j < e.k; j++) {
+		p[j] = Vec3(0, 0, 0);
+		for (int i = 0; i < e.k; i++)
+			p[j] += f[i] * s[i][j];
+	}
+	VertexGradients(e, p, out);
+}
+
+// the exact Hessian, one direction at a time: moving vertex v along axis c
+// changes F by dF, and the gradient by A dP Dm^-T with
+// dP = dF S + F dS, dS = 2 mu dG + lambda tr(dG) I, dG = (dF^T F + F^T dF)/2
+void EnergyHessian(const Element& e, const Lame& m, const Vec3* x, Mat3* h) {
+	const int nv = e.k + 1;
+	Vec3 f[3];
+	Gradient(e, x, f);
+	Real g[3][3], s[3][3];
+	Green(e, f, g);
+	Stress(e, m, g, s);
+	for (int v = 0; v < nv; v++)
+		for (int c = 0; c < 3; c++) {
+			// dDs: row c gets e_(v-1)^T (v >= 1) or -(1, .., 1) (v = 0); dF = dDs Dm^-1
+			Vec3 df[3];
+			for (int j = 0; j < e.k; j++) {
+				Real r = 0;
+				if (v > 0)
+					r = e.dinv[v - 1][j];
+				else
+					for (int i = 0; i < e.k; i++)
+						r -= e.dinv[i][j];
+				df[j] = Vec3(c == 0 ? r : Real(0.0), c == 1 ? r : Real(0.0), c == 2 ? r : Real(0.0));
+			}
+			Real dg[3][3], ds[3][3];
+			for (int i = 0; i < e.k; i++)
+				for (int j = 0; j < e.k; j++)
+					dg[i][j] = Real(0.5) * (Dot(df[i], f[j]) + Dot(f[i], df[j]));
+			Stress(e, m, dg, ds);
+			Vec3 dp[3];
+			for (int j = 0; j < e.k; j++) {
+				dp[j] = Vec3(0, 0, 0);
+				for (int i = 0; i < e.k; i++)
+					dp[j] += df[i] * s[i][j] + f[i] * ds[i][j];
+			}
+			Vec3 col[4];
+			VertexGradients(e, dp, col);
+			for (int i = 0; i < nv; i++)
+				h[i * nv + v].c[c] = col[i];		// d(dE/dx_i)/dx_v,c: column c of block (i, v)
+		}
+}
+
+}	// namespace
+
+Real StvkEnergy(const TriangleRest& rest, const Lame& m, const Vec3 x[3]) { return Energy(FromRest(rest), m, x); }
+void StvkGradient(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Vec3 g[3]) { EnergyGradient(FromRest(rest), m, x, g); }
+void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 h[3][3]) { EnergyHessian(FromRest(rest), m, x, &h[0][0]); }
+Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]) { return Energy(FromRest(rest), m, x); }
+void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]) { EnergyGradient(FromRest(rest), m, x, g); }
+void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]) { EnergyHessian(FromRest(rest), m, x, &h[0][0]); }
+
+// ---------------------------------------------------------------- energies as constraints
+
+bool EnergyConstraint(Real energy, const Vec3* gradient, int count, Real& value, Vec3* c_gradient) {
+	value = std::sqrt(std::fmax(Real(0.0), Real(2.0) * energy));
+	if (!(value > 0))
+		return false;
+	for (int i = 0; i < count; i++)
+		c_gradient[i] = gradient[i] / value;
+	return true;
+}
+
+}	// namespace opencloth

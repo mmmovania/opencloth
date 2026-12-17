@@ -50,6 +50,7 @@ if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
     <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\energy.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />

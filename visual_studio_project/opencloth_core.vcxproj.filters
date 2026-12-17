@@ -26,6 +26,9 @@
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\energy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -71,6 +74,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\energy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h">

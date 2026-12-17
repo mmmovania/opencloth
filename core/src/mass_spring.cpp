@@ -4,6 +4,8 @@
 // so that the results are the same to the last bit.
 #include "opencloth/mass_spring.h"
 
+#include "opencloth/energy.h"
+
 namespace opencloth {
 
 namespace {
@@ -232,20 +234,17 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 	kx_.resize(ns); kv_.resize(ns);
 	diag_.resize(n);
 	b_.resize(n); r_.resize(n); d_.resize(n); q_.resize(n); x_.resize(n);
-	const Mat3 identity(Real(1.0));
 
-	// per spring Jacobians
+	// per spring Jacobians: df/dx is minus the spring energy's Hessian
+	// (opencloth/energy.h), clamped: no term under compression, so that A stays
+	// positive definite
 	for (std::size_t s = 0; s < ns; s++) {
 		const Vec3 d = Pos(p, springs[s].a) - Pos(p, springs[s].b);
 		const Real l = Length(d);
 		if (l < Real(1e-6)) { kx_[s] = Mat3(Real(0.0)); kv_[s] = Mat3(Real(0.0)); continue; }
 		const Vec3 nrm = d / l;
-		const Mat3 nnt = OuterProduct(nrm, nrm);
-		Real t = Real(1.0) - springs[s].rest / l;
-		if (t < Real(0.0))
-			t = Real(0.0);	// no term under compression, so that A stays positive definite
-		kx_[s] = -springs[s].ks * (nnt + t * (identity - nnt));
-		kv_[s] = springs[s].kd * nnt;
+		kx_[s] = -DistanceHessian(d, springs[s].rest, springs[s].ks, true);
+		kv_[s] = springs[s].kd * OuterProduct(nrm, nrm);
 	}
 
 	// diagonal of A and b = M v + h f - h D v

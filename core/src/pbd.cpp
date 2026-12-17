@@ -1,7 +1,9 @@
-// Last modified: 15 December 2026
+// Last modified: 17 December 2026
 // opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
 // order of the PositionBasedDynamics demo's GLM code.
 #include "opencloth/pbd.h"
+
+#include "opencloth/energy.h"
 #include "opencloth/interaction.h"
 
 #include <cmath>
@@ -108,16 +110,16 @@ void PbdSolver::Predict(ParticleData& p, Real dt) {
 }
 
 void PbdSolver::ProjectDistance(const ParticleData& p, const DistanceConstraint& c) {
-	const Vec3 dir = Get(predicted, c.a) - Get(predicted, c.b);
-	const Real len = Length(dir);
-	if (len <= epsilon)
+	// C = |x_a - x_b| - rest, dC/dx_a = n, dC/dx_b = -n (opencloth/energy.h)
+	const DistanceTerm t = EvalDistance(Get(predicted, c.a) - Get(predicted, c.b), c.rest);
+	if (t.length <= epsilon)
 		return;
 	const Real w1 = p.inv_mass[c.a];
 	const Real w2 = p.inv_mass[c.b];
 	const Real inv_mass = w1 + w2;
 	if (inv_mass <= epsilon)
 		return;
-	const Vec3 dp = (Real(1.0) / inv_mass) * (len - c.rest) * (dir / len) * c.k_prime;
+	const Vec3 dp = (Real(1.0) / inv_mass) * t.c * t.n * c.k_prime;
 	if (w1 > Real(0.0))
 		Set(predicted, c.a, Get(predicted, c.a) - dp * w1);
 	if (w2 > Real(0.0))

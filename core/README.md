@@ -258,6 +258,26 @@ pbd.Finish(p, dt);
 The demos in `v0.1_demos/` keep their own copies of this code, as they were in 0.1, so each
 still reads as one file. New demos use the core's solvers.
 
+## Energies and constraints
+
+`#include "opencloth/energy.h"`: the elastic energies, written once for every solver. Each gives its
+energy, its gradient dE/dx_i per particle (the force is minus that), its Hessian as 3x3 blocks
+d2E/dx_i dx_j, and a constraint form C(x) with dC/dx_i for position based solvers.
+
+| | |
+|---|---|
+| `DistanceHessian()`, `EvalDistance()` | The distance energy E = k/2 (l - rest)^2, l the length of a combination u of particles: its 3x3 Hessian with respect to u, exact or clamped (the part across u dropped under compression, so that it stays positive definite), and C = l - rest with n = u/l. |
+| `SpringEnergy()`, `SpringGradient()`, `SpringHessian()` | A spring, u = x_a - x_b. Implicit Euler's df/dx is minus the clamped Hessian, and PBD's distance constraint is this C and n. |
+| `BendingEnergy()`, `BendingGradient()`, `BendingHessian()`, `EvalBendingConstraint()` | PBD's triangle bending (Kelager et al. 2010) as an energy: u = x_c - (x_a + x_b + x_c)/3, the middle particle's offset from the triangle's centre. |
+| `Lame`, `LameFromYoung()`, `MembraneLameFromYoung()` | Lame parameters from Young's modulus and Poisson's ratio, for a volume or for a membrane in plane stress. |
+| `TriangleRest`, `MakeTriangleRest()`, `TetRest`, `MakeTetRest()`, `DeformationGradient()` | An element's rest shape (Dm^-1 and its area or volume) and its deformation gradient F = Ds Dm^-1. |
+| `StvkEnergy()`, `StvkGradient()`, `StvkHessian()` | St. Venant-Kirchhoff elasticity of a triangle or a tetrahedron, with the exact Hessian. |
+| `EnergyConstraint()` | Any energy as a constraint, C = sqrt(2 E), dC/dx = (dE/dx)/C, as XPBD uses for finite elements. |
+
+Damping is not an energy, so each solver keeps its own. `tests/test_energy.cpp` checks every
+gradient and Hessian against central differences, at rest, under a rigid rotation and against closed
+forms; implicit Euler and PBD give the same results as before to the last bit.
+
 ## Using it from GLM code
 
 The 0.1 demos do their maths with GLM. `v0.1_demos/common/cloth_glm.h` (outside the core, since the core does not
@@ -311,6 +331,7 @@ ctest --test-dir build-core
 
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
+`tests/test_energy.cpp` checks the energies of `energy.h` (see above).
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
 `tests/test_ccd.cpp` checks the cubic's roots; a vertex falling through a triangle, a triangle rising
 through a vertex, an edge through an edge, a pair passing beside each other, a pair ending close, and a
@@ -329,9 +350,9 @@ they match to the last bit; the test allows 1 mm for compilers that round differ
 multiply-adds (about 0.4 mm at most with GCC's `-ffp-contract=fast`). In double the demos' float
 rounding is gone and contact with the ellipsoid amplifies the difference to about 2 mm, so the
 double test allows 1 cm. It also checks that semi-implicit Euler and Verlet take the same steps (their
-cloths differ by rounding only), and the stable step of semi-implicit Euler on a single spring. IMEX solves its filter with a banded
-Cholesky factorization where the 0.1 demo inverted the matrix, so it matches to rounding (a few
-micrometres), not to the last bit; the test also checks the factorization against a dense solve,
+cloths differ by rounding only), and the stable step of semi-implicit Euler on a single spring.
+IMEX solves its filter with a banded Cholesky factorization where the 0.1 demo inverted the matrix,
+so it matches to rounding (a few micrometres), not to the last bit; the test also checks the factorization against a dense solve,
 and that IMEX's corrector makes the angular momentum change exactly as the true forces say.
 `tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
 falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
