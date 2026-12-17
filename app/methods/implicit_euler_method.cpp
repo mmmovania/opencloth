@@ -137,7 +137,9 @@ public:
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
+		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
+			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
 			CollideScene();

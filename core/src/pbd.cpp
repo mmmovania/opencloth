@@ -57,7 +57,7 @@ void PbdSolver::Init(const Cloth& cloth, Real k_stretch, Real k_bend) {
 	}
 }
 
-void PbdSolver::Predict(ParticleData& p, Real dt) {
+void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	if (predicted.size() != n)
 		predicted.resize(n);
@@ -72,6 +72,8 @@ void PbdSolver::Predict(ParticleData& p, Real dt) {
 		v *= velocity_damping;
 		const Vec3 f = (p.inv_mass[i] > 0) ? gravity : Vec3(0, 0, 0);
 		v = v + f * dt;
+		if (external && p.inv_mass[i] > 0)
+			v += Vec3(external->x[i], external->y[i], external->z[i]) * (p.inv_mass[i] * dt);
 		SetVel(p, i, v);
 		xcm += (Pos(p, i) * p.mass[i]);
 		vcm += (v * p.mass[i]);

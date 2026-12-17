@@ -75,9 +75,10 @@ public:
 	// the same with each phyxel's neighbours given
 	void Init(ParticleData& p, Real density, const std::vector<std::vector<std::uint32_t>>& neighbours, Real total_mass = 0);
 
-	// One leapfrog step of h: gravity (an acceleration) on the free particles
-	// and the mouse spring; fixed particles do not move.
-	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h);
+	// One leapfrog step of h: gravity (an acceleration) on the free particles,
+	// the mouse spring and external forces (N, e.g. the wind of wind.h; the
+	// same at both force evaluations); fixed particles do not move.
+	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external = nullptr);
 
 	// What a debug view draws for each phyxel: its deformation gradient J, its
 	// rotation (polar decomposition of J), the size of its Green strain
@@ -104,7 +105,7 @@ private:
 	std::vector<Vec3> force_, acc0_;
 
 	Mat3 Jacobian(const ParticleData& p, std::size_t i) const;
-	void Forces(const ParticleData& p, const Vec3& gravity, const MouseDrag& mouse);
+	void Forces(const ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, const Vec3Array* external);
 };
 
 }	// namespace opencloth

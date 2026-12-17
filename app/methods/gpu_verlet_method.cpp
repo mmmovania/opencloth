@@ -40,6 +40,7 @@ namespace {
 class GpuMethod : public ClothMethod {
 protected:
 	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
+	bool HasWind() const override { return false; }		// not in the shaders yet
 public:
 	void Step(opencloth::Real dt) override {
 		// the ellipsoid of the scene; radius 0 when it is off

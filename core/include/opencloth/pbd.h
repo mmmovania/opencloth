@@ -69,8 +69,9 @@ public:
 	// 'iterations' first.
 	void Init(const Cloth& cloth, Real k_stretch, Real k_bend);
 
-	// gravity, damping and the predicted positions (fixed particles stay put)
-	void Predict(ParticleData& p, Real dt);
+	// gravity, damping and the predicted positions (fixed particles stay put);
+	// external: more forces (N) on the particles, e.g. the wind (wind.h)
+	void Predict(ParticleData& p, Real dt, const Vec3Array* external = nullptr);
 	// distance, bending, mouse and ground, 'iterations' times
 	void Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground);
 	// v = (predicted - x) / dt, x = predicted

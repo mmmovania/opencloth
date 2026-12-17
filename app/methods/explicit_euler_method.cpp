@@ -53,7 +53,11 @@ public:
 		mouse.spring = mouse_spring_;
 		const int substeps = Substeps();
 		const opencloth::Real h = dt / opencloth::Real(substeps);
-		auto compute_forces = [&]() { opencloth::ComputeForces(p, springs_, forces_, mouse, f_); };
+		AdvanceWind(dt);
+		auto compute_forces = [&]() {
+			forces_.external = WindForces();
+			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
+		};
 		for (int s = 0; s < substeps; s++) {
 			compute_forces();
 			if (semi_implicit_)

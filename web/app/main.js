@@ -15,7 +15,8 @@
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
 // the wheel zooms. Keys: Space pauses, S steps when paused, R resets.
 // URL: ?method=N starts with method N (0 = the first); ?shape=N with still
-// shape N (0 none, 1 the table, 2 the torus); ?body=1 with the soft body.
+// shape N (0 none, 1 the table, 2 the torus); ?body=1 with the soft body;
+// ?wind=S with the wind on at S m/s.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
@@ -87,7 +88,29 @@ class View {
 			scene.add(mesh);
 			return mesh;
 		});
+		// the wind's arrow (drawArrow())
+		this.arrow = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x66ccff }));
+		this.arrow.frustumCulled = false;
+		this.arrow.visible = false;
+		scene.add(this.arrow);
 		this.n = -1;
+	}
+
+	// an arrow from 'from' along 'v' with a head of four strokes; after drawCloth()
+	drawArrow(from, v) {
+		const to = from.map((c, k) => c + v[k]), len = Math.hypot(...v), points = [...from, ...to];
+		if (len > 1e-3) {
+			const d = v.map((c) => c / len), cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+			let side = cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]);
+			const sl = Math.hypot(...side);
+			side = side.map((c) => c / sl);
+			const up = cross(side, d);
+			for (const e of [side, side.map((c) => -c), up, up.map((c) => -c)]) points.push(...to, ...to.map((c, k) => c - 0.15 * d[k] + 0.08 * e[k]));
+		}
+		this.arrow.geometry.dispose();
+		this.arrow.geometry = new THREE.BufferGeometry();
+		this.arrow.geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+		this.arrow.visible = true;
 	}
 
 	build(cloth) {
@@ -152,6 +175,7 @@ class View {
 		this.points.visible = this.display.particles;
 		this.springLines.visible = false;				// drawSpringColors() shows them
 		this.extraLines.visible = false;				// drawLines() shows them
+		this.arrow.visible = false;						// drawArrow() shows it
 		this.elementMesh.visible = this.elementEdges.visible = this.elementFrames.visible = false;	// drawElements() shows them
 		if (this.gpuDrag) this.gpuDrag.visible = false;
 		this.surface.material.color.setHex(0xd97340);
@@ -178,6 +202,7 @@ class View {
 	// the dragged particle at dragPosition (or null)
 	drawGpu(method, dragPosition) {
 		this.group.visible = false;
+		this.arrow.visible = false;
 		if (this.gpuGroup !== method.group) {
 			if (this.gpuGroup) scene.remove(this.gpuGroup);
 			this.gpuGroup = method.group;
@@ -397,6 +422,21 @@ const note = document.createElement('div');
 note.className = 'note';
 note.textContent = 'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only, meshless FEM the soft body only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
 sceneFolder.$children.appendChild(note);
+
+// the wind (#59), shared by the methods; it does not restart them
+const wind = ClothMethod.wind, windFolder = gui.addFolder('Wind').close();
+windFolder.add(wind, 'on').name('wind');
+windFolder.add(wind, 'speed', 0, 20, 0.1).name('speed (m/s)');
+windFolder.add(wind, 'direction', -180, 180, 1).name('direction (°)');
+windFolder.add(wind, 'gusts', 0, 10, 0.1).name('gusts (m/s rms)');
+windFolder.add(wind, 'gustTime', 0.1, 5, 0.1).name('gust time (s)');
+windFolder.add(wind, 'normalDrag', 0, 2, 0.01).name('pressure drag Cₙ');
+windFolder.add(wind, 'tangentialDrag', 0, 0.2, 0.001).name('skin friction Cₜ');
+windFolder.add(wind, 'arrow');
+const windNote = document.createElement('div');
+windNote.className = 'note';
+windNote.textContent = 'Direction about the vertical: 0° blows along +z, off the held edge; 90° along +x. The force on each triangle: ½ ρ A (Cₙ |uₙ| uₙ + Cₜ |uₜ| uₜ), u the air\'s velocity relative to it. The GPU methods have no wind yet.';
+windFolder.$children.appendChild(windNote);
 
 const displayFolder = gui.addFolder('Display').close();
 displayFolder.add(view.display, 'surface');
@@ -868,6 +908,8 @@ window.addEventListener('resize', () => {
 const requested = Number(new URLSearchParams(window.location.search).get('method'));
 if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.length) app.current = requested;
 if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body = 'soft body (tetrahedra)'; showBody(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
+const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
+if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();

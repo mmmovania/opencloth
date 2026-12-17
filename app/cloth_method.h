@@ -13,6 +13,7 @@
 #include "opencloth/contact.h"
 #include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
+#include "opencloth/wind.h"
 
 #include <glm/glm.hpp>
 #include <vector>
@@ -47,6 +48,19 @@ public:
 	};
 	static Scene scene;				// changing it resets the method
 
+	// the wind (#59, opencloth/wind.h), shared by the methods; changing it
+	// does not reset them
+	struct WindSettings {
+		bool on = false;
+		float speed = 3.0f;			// the mean wind (m/s)
+		float direction = 0.0f;		// degrees about y: 0 blows along +z (off the held edge), 90 along +x
+		float gusts = 1.0f;			// m/s rms
+		float gust_time = 1.0f;		// s
+		float normal_drag = 1.0f, tangential_drag = 0.02f;
+		bool arrow = true;			// draw the air's velocity
+	};
+	static WindSettings wind;
+
 	struct Display {
 		bool solid = true;			// lit cloth surface
 		bool wireframe = true;		// the springs / constraints' edges
@@ -64,6 +78,8 @@ protected:
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }
+	// false for a method without the wind (the GPU methods, for now)
+	virtual bool HasWind() const { return true; }
 	// false for a method that simulates solids only (meshless FEM): it gets
 	// the soft body whatever the scene's body
 	virtual bool CanSimulateCloth() const { return true; }
@@ -90,6 +106,13 @@ protected:
 	// moves a pinned particle that is being dragged (it follows the mouse
 	// directly); Verlet also moves its previous position
 	virtual void MovePinned(int i, const opencloth::Vec3& p);
+
+	// the wind: AdvanceWind() once a step (the gusts move on), then
+	// WindForces() wherever the method takes its forces: the force on each
+	// particle (N), from the velocities v (Verlet's) or the particles' own, or
+	// null when the wind is off
+	void AdvanceWind(opencloth::Real dt);
+	const opencloth::Vec3Array* WindForces(const opencloth::Vec3Array* v = nullptr);
 
 	// the particle the mouse pulls (a free particle being dragged), or -1, and
 	// the mouse position in the world
@@ -143,4 +166,8 @@ private:
 	// drawing
 	std::vector<float> xyz_, normals_, lines_, line_colors_;
 	std::vector<std::uint32_t> surface_edges_;		// a soft body's: its surface's edges only
+	opencloth::Gusts gusts_;
+	opencloth::Vec3 air_ = opencloth::Vec3(0, 0, 0);	// the air's velocity this step
+	opencloth::Vec3Array wind_f_;
+	opencloth::Wind WindParams() const;
 };

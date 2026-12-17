@@ -373,7 +373,7 @@ if(OPENCLOTH_DEMOS)
 	# in Visual Studio, but CMake target names cannot contain brackets
 	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler semi_implicit_euler=OpenCloth_Demo_semi_implicit_euler
 		verlet=OpenCloth_Demo_verlet
-		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
+		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
 		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
 		self_collision=OpenCloth_Demo_self_collision)
 	foreach(pair ${demo_targets})

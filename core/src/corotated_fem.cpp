@@ -239,7 +239,7 @@ void CorotatedFem::MultiplyA(const ParticleData& p, const std::vector<Vec3>& x, 
 	}
 }
 
-void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h) {
+void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	UpdateRotations(p);
 	Assemble(p);
@@ -250,6 +250,8 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] > 0)
 			f[i] = p.mass[i] * gravity;
+		if (external && p.inv_mass[i] > 0)
+			f[i] += Vec3(external->x[i], external->y[i], external->z[i]);
 		Vec3 kx(0, 0, 0);
 		for (std::uint32_t k = start_[i]; k < start_[i + 1]; k++)
 			kx += kmat_[k] * Pos(p, col_[k]);

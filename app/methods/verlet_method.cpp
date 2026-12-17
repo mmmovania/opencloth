@@ -29,9 +29,11 @@ public:
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
 		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, required_);
+		AdvanceWind(dt);
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		for (int s = 0; s < substeps; s++) {
 			opencloth::VerletVelocities(p, x_last_, h, v_);
+			forces_.external = WindForces(&v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);
 			opencloth::IntegrateVerlet(p, x_last_, f_, h);
 			CollideSceneVerlet(x_last_, h);

@@ -70,9 +70,10 @@ public:
 	// its bending triples. Rest shape: the current positions.
 	void InitTriangles(const Cloth& cloth, Real young_thickness, Real poisson, Real ks_bend, Real kd_bend);
 
-	// one implicit step of h: gravity (an acceleration) on the free particles
-	// and the mouse spring; fixed particles (inverse mass 0) do not move
-	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h);
+	// one implicit step of h: gravity (an acceleration) on the free particles,
+	// the mouse spring and external forces (N, e.g. the wind of wind.h, taken
+	// explicitly); fixed particles (inverse mass 0) do not move
+	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external = nullptr);
 
 	// the elastic forces -K'x - f0 at the current positions (rotations
 	// measured now), for tests and drawing

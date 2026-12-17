@@ -9,6 +9,7 @@
 
 #include <GL/glew.h>
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
 
@@ -68,6 +69,29 @@ const std::vector<opencloth::Contact>& ClothMethod::SceneContacts(const openclot
 	return contacts_;
 }
 ClothMethod::Display ClothMethod::display;
+ClothMethod::WindSettings ClothMethod::wind;
+
+opencloth::Wind ClothMethod::WindParams() const {
+	opencloth::Wind w;
+	const float a = wind.direction * 3.14159265f / 180.0f;
+	w.velocity = opencloth::Vec3(wind.speed * std::sin(a), 0, wind.speed * std::cos(a));
+	w.normal_drag = wind.normal_drag;
+	w.tangential_drag = wind.tangential_drag;
+	w.gust_strength = wind.gusts;
+	w.gust_time = wind.gust_time;
+	return w;
+}
+
+void ClothMethod::AdvanceWind(opencloth::Real dt) {
+	air_ = wind.on && HasWind() ? gusts_.Advance(WindParams(), dt) : opencloth::Vec3(0, 0, 0);
+}
+
+const opencloth::Vec3Array* ClothMethod::WindForces(const opencloth::Vec3Array* v) {
+	if (!wind.on || !HasWind())
+		return nullptr;
+	opencloth::ComputeWindForces(cloth_.triangles, cloth_.particles, v, air_, WindParams(), wind_f_);
+	return &wind_f_;
+}
 
 void ClothMethod::Init() {
 	// the cloth of the 0.1 demos: horizontal at height size + 1, from x = -size/2
@@ -110,6 +134,8 @@ void ClothMethod::Init() {
 	ellipsoid_.radius = 1.0f;
 
 	drag_ = -1;
+	gusts_.Reset(1);
+	air_ = opencloth::Vec3(0, 0, 0);
 	InitSolver();
 }
 
@@ -249,6 +275,26 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	if (display.points)
 		renderer.Points(xyz_.data(), n, 4.0f, glm::vec4(1, 1, 1, 1));
 
+	// the air's velocity: an arrow half a metre above the middle of the held edge, 0.25 m per m/s
+	if (wind.on && wind.arrow && HasWind()) {
+		const glm::vec3 from(0.0f, scene.size + 1.5f, 0.0f);
+		const glm::vec3 u(float(air_.x), float(air_.y), float(air_.z));
+		const glm::vec3 to = from + 0.25f * u;
+		const float len = glm::length(u);
+		lines_.assign({ from.x, from.y, from.z, to.x, to.y, to.z });
+		if (len > 1e-3f) {
+			// the head: four strokes back from the tip, so that it shows from any side
+			const glm::vec3 d = u / len;
+			const glm::vec3 side = glm::normalize(glm::cross(d, std::fabs(d.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)));
+			const glm::vec3 up = glm::cross(side, d);
+			for (const glm::vec3& e : { side, -side, up, -up }) {
+				const glm::vec3 h = to - 0.15f * d + 0.08f * e;
+				lines_.insert(lines_.end(), { to.x, to.y, to.z, h.x, h.y, h.z });
+			}
+		}
+		renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.4f, 0.8f, 1.0f, 1));
+	}
+
 	// the dragged particle, and the mouse spring as a cyan line
 	if (drag_ != -1) {
 		const float* x = &xyz_[3 * drag_];
@@ -289,6 +335,22 @@ void ClothMethod::DrawUI() {
 		if (scene.shape != 0)
 			ImGui::TextDisabled("The GPU methods collide with the ellipsoid only.");
 		ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");
+	}
+	if (ImGui::CollapsingHeader("Wind")) {
+		ImGui::Checkbox("wind", &wind.on);
+		if (!HasWind())
+			ImGui::TextDisabled("The GPU methods have no wind yet.");
+		ImGui::SliderFloat("speed (m/s)", &wind.speed, 0.0f, 20.0f, "%.1f");
+		ImGui::SliderFloat("direction (deg)", &wind.direction, -180.0f, 180.0f, "%.0f");
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("About the vertical: 0 blows along +z, off the held edge; 90 along +x.");
+		ImGui::SliderFloat("gusts (m/s rms)", &wind.gusts, 0.0f, 10.0f, "%.1f");
+		ImGui::SliderFloat("gust time (s)", &wind.gust_time, 0.1f, 5.0f, "%.1f");
+		ImGui::SliderFloat("pressure drag C_n", &wind.normal_drag, 0.0f, 2.0f, "%.2f");
+		ImGui::SliderFloat("skin friction C_t", &wind.tangential_drag, 0.0f, 0.2f, "%.3f");
+		ImGui::Checkbox("arrow", &wind.arrow);
+		ImGui::TextDisabled("The force on each triangle: 1/2 rho A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's velocity relative to it.");
+		ImGui::TextDisabled("Air %.1f, %.1f, %.1f m/s now.", double(air_.x), double(air_.y), double(air_.z));
 	}
 	if (ImGui::CollapsingHeader("Display")) {
 		ImGui::Checkbox("surface", &display.solid);

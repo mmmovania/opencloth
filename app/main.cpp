@@ -307,8 +307,9 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N] [--wind m/s]\n", argv[0]);
 			return 1;
 		}
 	}

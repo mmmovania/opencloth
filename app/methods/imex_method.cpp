@@ -37,7 +37,9 @@ public:
 		mouse.spring = mouse_spring_;
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		imex_.correct_rotation = correct_rotation_;
+		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
+			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			imex_.Step(p, f_, h);		// builds the filter again when h changed
 			CollideScene();

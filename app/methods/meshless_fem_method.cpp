@@ -44,8 +44,9 @@ public:
 		mouse.spring = mouse_spring_;
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		Settings();
+		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h);
+			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene();
 		}
 	}

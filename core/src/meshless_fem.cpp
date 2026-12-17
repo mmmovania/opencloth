@@ -142,10 +142,11 @@ Mat3 MeshlessFem::Jacobian(const ParticleData& p, std::size_t i) const {
 	return j;
 }
 
-void MeshlessFem::Forces(const ParticleData& p, const Vec3& gravity, const MouseDrag& mouse) {
+void MeshlessFem::Forces(const ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	for (std::size_t i = 0; i < n; i++) {
 		force_[i] = p.inv_mass[i] > 0 ? p.mass[i] * gravity : Vec3(0, 0, 0);
+		if (external && p.inv_mass[i] > 0) force_[i] += Vec3(external->x[i], external->y[i], external->z[i]);
 		force_[i] -= (damping + mass_damping * p.mass[i]) * Vel(p, i);
 	}
 	for (std::size_t i = 0; i < n; i++) {
@@ -171,10 +172,10 @@ void MeshlessFem::Forces(const ParticleData& p, const Vec3& gravity, const Mouse
 	}
 }
 
-void MeshlessFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h) {
+void MeshlessFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	// x += h v + h^2/2 a, with a from the forces now
-	Forces(p, gravity, mouse);
+	Forces(p, gravity, mouse, external);
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] == 0) continue;
 		acc0_[i] = force_[i] / p.mass[i];
@@ -182,7 +183,7 @@ void MeshlessFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mo
 		p.x[i] = x.x; p.y[i] = x.y; p.z[i] = x.z;
 	}
 	// v += h/2 (a + a_new)
-	Forces(p, gravity, mouse);
+	Forces(p, gravity, mouse, external);
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] == 0) continue;
 		const Vec3 v = Vel(p, i) + (force_[i] / p.mass[i] + acc0_[i]) * (h * Real(0.5));

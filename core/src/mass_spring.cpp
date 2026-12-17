@@ -36,6 +36,8 @@ void ComputeForcesImpl(const ParticleData& p, VelocityOf vel, const std::vector<
 			fi += params.gravity * p.mass[i];
 		if (params.damping != Real(0.0))
 			fi += params.damping * p.mass[i] * vel(i);
+		if (params.external && p.inv_mass[i] > 0)
+			fi += At(*params.external, i);
 		Set(f, i, fi);
 	}
 	for (std::size_t s = 0; s < springs.size(); s++) {

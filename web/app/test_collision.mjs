@@ -4,7 +4,8 @@
 // the C++ core, and steps a few of the self-collision page's scenes; and the
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
-// the app's method. Run with Node.js 18 or later:
+// the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
+// method. Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
@@ -12,7 +13,7 @@
 import * as core from './core.js';
 import * as col from './collision.js';
 import { SelfCollisionDemo } from './self_collision_scenes.js';
-import { ClothMethod, MeshlessFem } from './methods.js';
+import { ClothMethod, MeshlessFem, makeMethods } from './methods.js';
 import { readFileSync } from 'node:fs';
 
 let checks = 0, failed = 0;
@@ -290,6 +291,38 @@ for (const number of [4, 5, 8, 10]) {
 	let speed = 0;
 	for (let i = 0; i < p.n; i++) speed = Math.max(speed, Math.hypot(p.vx[i], p.vy[i], p.vz[i]));
 	check(finite && speed < 0.1, `meshless FEM method: finite after a pull, settling (${speed.toFixed(3)} m/s)`);
+}
+
+// ---------------------------------------------------------------- wind
+// core.addWindForces and core.Gusts (#59), as core/tests/test_wind.cpp
+{
+	const p = { n: 4, x: [0, 1, 1, 0], y: [0, 0, 0, 0], z: [0, 0, 1, 1], vx: [0, 0, 0, 0], vy: [0, 0, 0, 0], vz: [0, 0, 0, 0], invMass: [1, 1, 1, 1] };
+	const w = core.defaultWind(), tri = [0, 1, 2, 0, 2, 3];
+	let f = core.computeWindForces(tri, p, null, [0, -4, 0], w, null);
+	const drag = 0.5 * 1.2 * 1 * 16, sum = (a) => a.reduce((s, v) => s + v, 0);
+	check(near(sum(f.y), -drag, 1e-6) && near(f.y[0], -drag / 3, 1e-6) && near(f.y[1], -drag / 6, 1e-6), 'wind: face-on, 1/2 rho C_n A u^2, a third per triangle on each corner');
+	f = core.computeWindForces(tri, p, null, [4, 0, 0], w, f);
+	check(near(sum(f.x), 0.5 * 1.2 * 0.02 * 16, 1e-6) && Math.abs(sum(f.y)) < 1e-6, 'wind: edge-on, the skin friction only');
+	const g = new core.Gusts(7), gw = { ...w, velocity: [3, 0, 0], gustStrength: 2, gustTime: 0.5 };
+	let a;
+	for (let k = 0; k < 3; k++) a = g.advance(gw, 1 / 60);
+	check(a[0] === 2.5152239774921377 && a[1] === -0.23225443321022943, 'gusts: the C++ core\'s numbers for the same seed');
+	// every CPU method in the wind for two seconds: finite, blown downwind (+z)
+	const saved = { ...ClothMethod.wind }, blown = new Map();
+	for (const on of [true, false]) {
+		Object.assign(ClothMethod.wind, { on, speed: 5, gusts: 1 });
+		for (const m of makeMethods()) {
+			if (!m.canSimulateCloth()) continue;
+			m.init();
+			for (let k = 0; k < 120; k++) m.step(1 / 60);
+			const q = m.particles;
+			let finite = true, z = 0;
+			for (let i = 0; i < q.n; i++) { finite = finite && [q.x[i], q.y[i], q.z[i]].every(Number.isFinite); z += q.z[i] / q.n; }
+			if (on) { check(finite, `${m.name} in the wind: finite`); blown.set(m.name, z); }
+			else check(blown.get(m.name) > z + 0.2, `${m.name}: blown downwind (mean z ${z.toFixed(2)} still, ${blown.get(m.name).toFixed(2)} in the wind)`);
+		}
+	}
+	Object.assign(ClothMethod.wind, saved);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

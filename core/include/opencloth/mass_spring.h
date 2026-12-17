@@ -53,6 +53,7 @@ std::vector<Spring> MakeSprings(const Cloth& cloth, const SpringStiffness& k);
 struct ForceParams {
 	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));	// acceleration (m/s^2), on particles that can move
 	Real damping = Real(0.0);						// air drag per kg (1/s, negative = drag), 0 = none
+	const Vec3Array* external = nullptr;			// more forces (N) on the particles that can move, e.g. the wind (wind.h)
 };
 
 // the mouse spring on one particle (index -1: none)

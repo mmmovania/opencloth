@@ -48,8 +48,9 @@ public:
 		const int substeps = SoftBody() ? body_.substeps : cloth_material_.substeps;
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		Settings();
+		AdvanceWind(dt);
 		for (int s = 0; s < substeps; s++) {
-			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h);
+			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene();
 		}
 	}

@@ -39,8 +39,9 @@ public:
 		mouse.k_prime = opencloth::IterationStiffness(k_mouse_, solver_.iterations);
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		opencloth::Vec3Array& q = solver_.predicted;
+		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			solver_.Predict(p, h);
+			solver_.Predict(p, h, WindForces());
 			solver_.Project(p, mouse, ground_);
 			// the ellipsoid's (and the still shape's) contacts, positions only: PBD takes the velocities from
 			// the positions in Finish(), so a particle pushed out slides along the

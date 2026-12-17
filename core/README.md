@@ -234,6 +234,16 @@ to the body's (the demo's 4 t block weighs 34 t, and is as much stiffer); `total
 masses and the volumes together. `PhyxelStates()` gives each phyxel's J, rotation, strain, von Mises
 stress, det J and turn angle, for a debug view.
 
+`#include "opencloth/wind.h"`: the wind (#59). `AddWindForces()` / `ComputeWindForces()` give each
+triangle the force 1/2 rho_air A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's velocity relative to the
+triangle (u_n across it, u_t along it), a third on each corner: pressure drag and skin friction, the
+same from either side (after Meyer et al. 2001 and Keckeisen et al. 2004). With still air it is air
+drag. `Gusts` adds an Ornstein-Uhlenbeck offset to the mean wind, from a seeded xorshift generator so
+that a run repeats. Every solver takes the forces: `ForceParams::external` for the mass-spring
+methods (and through them implicit Euler and IMEX), an `external` argument to `PbdSolver::Predict()`,
+`CorotatedFem::Step()` and `MeshlessFem::Step()`. The 0.1 demo `OpenCloth_ExplicitEuler_Wind` added
+the wind to gravity instead, the same acceleration on every particle.
+
 `#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
 constraint on every edge and a triangle bending constraint on every bending triple. A step is
 `Predict()` (velocity and centre-of-mass damping, predicted positions), `Project()` (the
@@ -374,6 +384,10 @@ no strain and do not move, that a uniform stretch gives every phyxel its J, stra
 least squares reproduces a linear displacement), the 0.1 demo's block against the demo after one second
 with the demo's neighbour lists (4 µm apart, 0.1 mm allowed) and with the core's own (5 cm: other
 neighbours among those at the same distance), and the app's beam with its masses scaled.
+`tests/test_wind.cpp` checks the wind: none in still air or with the air, the face-on pressure drag and
+the edge-on skin friction against 1/2 rho C A u^2 and how they are shared, the same force from either
+side, none on fixed particles, a falling sheet's terminal speed sqrt(2 m g / (rho C_n A)) (to 0.5 %),
+repeatable gusts with the spread asked for, and every solver blown downwind.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.

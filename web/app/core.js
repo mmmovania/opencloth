@@ -2,7 +2,7 @@
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
-// corotated FEM, meshless FEM, Provot's strain limiting,
+// corotated FEM, meshless FEM, wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -209,15 +209,17 @@ function addMouseForce(mouse, px, py, pz, vx, vy, vz, f, i) {
 
 // f = gravity (on particles that can move) + air drag + springs + mouse.
 // v: the velocities as a vec array (the particles' own: { x: p.vx, ... }).
-// forces: { gravity: [x, y, z], damping } (damping per kg, negative = drag).
+// forces: { gravity: [x, y, z], damping, external } (damping per kg, negative
+// = drag; external: a vec array of more forces in N, e.g. the wind, or null).
 // mouse: { index, target: [x, y, z], ks, kd, maxForce } (index -1: none).
 export function computeForces(p, v, springs, forces, mouse, f) {
-	const g = forces.gravity, d = forces.damping;
+	const g = forces.gravity, d = forces.damping, e = forces.external;
 	for (let i = 0; i < p.n; i++) {
 		const m = p.mass[i];
 		let fx = 0, fy = 0, fz = 0;
 		if (p.invMass[i] > 0) { fx = g[0] * m; fy = g[1] * m; fz = g[2] * m; }
 		if (d !== 0) { fx += d * m * v.x[i]; fy += d * m * v.y[i]; fz += d * m * v.z[i]; }
+		if (e && p.invMass[i] > 0) { fx += e.x[i]; fy += e.y[i]; fz += e.z[i]; }
 		f.x[i] = fx; f.y[i] = fy; f.z[i] = fz;
 	}
 	for (let s = 0; s < springs.count; s++) {
@@ -560,7 +562,7 @@ export class PbdSolver {
 		for (const c of this.bending) c.kPrime = kb;
 	}
 
-	predict(p, dt) {
+	predict(p, dt, external = null) {
 		const n = p.n, g = this.gravity;
 		let xcm = [0, 0, 0], vcm = [0, 0, 0], sumM = 0;
 		for (let i = 0; i < n; i++) {
@@ -568,6 +570,7 @@ export class PbdSolver {
 			p.vx[i] = p.vx[i] * this.velocityDamping + (free ? g[0] * dt : 0);
 			p.vy[i] = p.vy[i] * this.velocityDamping + (free ? g[1] * dt : 0);
 			p.vz[i] = p.vz[i] * this.velocityDamping + (free ? g[2] * dt : 0);
+			if (external && free) { const w = p.invMass[i] * dt; p.vx[i] += external.x[i] * w; p.vy[i] += external.y[i] * w; p.vz[i] += external.z[i] * w; }
 			xcm[0] += p.x[i] * m; xcm[1] += p.y[i] * m; xcm[2] += p.z[i] * m;
 			vcm[0] += p.vx[i] * m; vcm[1] += p.vy[i] * m; vcm[2] += p.vz[i] * m;
 			sumM += m;
@@ -1522,10 +1525,12 @@ export class CorotatedFem {
 		for (let k = 0; k < 3 * this.n; k++) f[k] -= this.f0[k];
 		return f;
 	}
-	// one implicit step: gravity [x, y, z] on the free particles, the mouse { index, target, ks, kd, maxForce }
-	step(p, gravity, mouse, h) {
+	// one implicit step: gravity [x, y, z] on the free particles, the mouse { index, target, ks, kd, maxForce },
+	// external forces (a vec array in N, e.g. the wind, or null)
+	step(p, gravity, mouse, h, external = null) {
 		const n = this.n, f = this.elasticForces(p);
 		for (let i = 0; i < n; i++) if (p.invMass[i] > 0) for (let r = 0; r < 3; r++) f[3 * i + r] += p.mass[i] * gravity[r];
+		if (external) for (let i = 0; i < n; i++) if (p.invMass[i] > 0) { f[3 * i] += external.x[i]; f[3 * i + 1] += external.y[i]; f[3 * i + 2] += external.z[i]; }
 		if (this.plasticity && this.tets) this.addPlasticity(p, h, f);
 		const A = this.amat, c = h * this.stiffnessDamping + h * h;
 		for (let k = 0; k < A.length; k++) A[k] = c * this.kmat[k];
@@ -1790,13 +1795,14 @@ export class MeshlessFem {
 		j[0] = j0; j[1] = j1; j[2] = j2; j[3] = j3; j[4] = j4; j[5] = j5; j[6] = j6; j[7] = j7; j[8] = j8;
 		return j;
 	}
-	forces(p, gravity, mouse) {
+	forces(p, gravity, mouse, external = null) {
 		const f = this.force, n = this.n, j = new Float64Array(9);
 		const d15 = this.young / (1 + this.poisson) / (1 - 2 * this.poisson);
 		const c0 = (1 - this.poisson) * d15, c1 = this.poisson * d15, c2 = this.young / 2 / (1 + this.poisson);
 		for (let i = 0; i < n; i++) {
 			const g = p.invMass[i] > 0 ? p.mass[i] : 0, c = this.damping + this.massDamping * p.mass[i];
 			f.x[i] = g * gravity[0] - c * p.vx[i]; f.y[i] = g * gravity[1] - c * p.vy[i]; f.z[i] = g * gravity[2] - c * p.vz[i];
+			if (external && p.invMass[i] > 0) { f.x[i] += external.x[i]; f.y[i] += external.y[i]; f.z[i] += external.z[i]; }
 		}
 		for (let i = 0; i < n; i++) {
 			this.jacobian(p, i, j);
@@ -1833,10 +1839,10 @@ export class MeshlessFem {
 		if (mouse && mouse.index !== -1) addMouseForce(mouse, p.x[mouse.index], p.y[mouse.index], p.z[mouse.index],
 			p.vx[mouse.index], p.vy[mouse.index], p.vz[mouse.index], f, mouse.index);
 	}
-	// one leapfrog step of h
-	step(p, gravity, mouse, h) {
+	// one leapfrog step of h; external: more forces (a vec array in N, e.g. the wind) or null
+	step(p, gravity, mouse, h, external = null) {
 		const f = this.force, a = this.acc0, n = this.n;
-		this.forces(p, gravity, mouse);
+		this.forces(p, gravity, mouse, external);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] === 0) continue;
 			a.x[i] = f.x[i] / p.mass[i]; a.y[i] = f.y[i] / p.mass[i]; a.z[i] = f.z[i] / p.mass[i];
@@ -1844,7 +1850,7 @@ export class MeshlessFem {
 			p.y[i] += h * p.vy[i] + a.y[i] * h * h * 0.5;
 			p.z[i] += h * p.vz[i] + a.z[i] * h * h * 0.5;
 		}
-		this.forces(p, gravity, mouse);
+		this.forces(p, gravity, mouse, external);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] === 0) continue;
 			p.vx[i] += (f.x[i] / p.mass[i] + a.x[i]) * h * 0.5;
@@ -1864,6 +1870,70 @@ export class MeshlessFem {
 				volumeRatio: m3.det(j), angle: Math.acos(Math.max(-1, Math.min(1, (rotation[0] + rotation[4] + rotation[8] - 1) / 2))) });
 		}
 		return out;
+	}
+}
+
+// ---------------------------------------------------------------- wind
+// opencloth/wind.h (#59): an aerodynamic force on every triangle,
+// f = 1/2 rho A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's velocity relative
+// to the triangle (u_n across it, u_t along it), a third on each corner; and
+// gusts, an Ornstein-Uhlenbeck offset to the mean wind from a seeded xorshift.
+
+export function defaultWind() {
+	return { velocity: [0, 0, 0], airDensity: 1.2, normalDrag: 1, tangentialDrag: 0.02, gustStrength: 0, gustTime: 1 };
+}
+
+// adds the force on the triangles to f (a vec array); v: the velocities (a vec
+// array, Verlet's) or null for p's own; fixed particles get none
+export function addWindForces(triangles, p, v, air, wind, f) {
+	const vx = v ? v.x : p.vx, vy = v ? v.y : p.vy, vz = v ? v.z : p.vz, half = 0.5 * wind.airDensity;
+	for (let t = 0; t + 2 < triangles.length; t += 3) {
+		const a = triangles[t], b = triangles[t + 1], c = triangles[t + 2];
+		const ex = p.x[b] - p.x[a], ey = p.y[b] - p.y[a], ez = p.z[b] - p.z[a];
+		const gx = p.x[c] - p.x[a], gy = p.y[c] - p.y[a], gz = p.z[c] - p.z[a];
+		let nx = ey * gz - ez * gy, ny = ez * gx - ex * gz, nz = ex * gy - ey * gx;
+		const twice = len3(nx, ny, nz);
+		if (!(twice > 0)) continue;
+		nx /= twice; ny /= twice; nz /= twice;
+		const ux = air[0] - (vx[a] + vx[b] + vx[c]) / 3, uy = air[1] - (vy[a] + vy[b] + vy[c]) / 3, uz = air[2] - (vz[a] + vz[b] + vz[c]) / 3;
+		const un = ux * nx + uy * ny + uz * nz, tx = ux - un * nx, ty = uy - un * ny, tz = uz - un * nz;
+		const k = half * 0.5 * twice, kn = k * wind.normalDrag * Math.abs(un) * un, kt = k * wind.tangentialDrag * len3(tx, ty, tz);
+		const fx = (kn * nx + kt * tx) / 3, fy = (kn * ny + kt * ty) / 3, fz = (kn * nz + kt * tz) / 3;
+		for (const i of [a, b, c]) if (p.invMass[i] > 0) { f.x[i] += fx; f.y[i] += fy; f.z[i] += fz; }
+	}
+}
+// the same into f, made the particles' size and zeroed first
+export function computeWindForces(triangles, p, v, air, wind, f) {
+	if (!f || f.x.length !== p.n) f = makeVecArray(p.n);
+	else { f.x.fill(0); f.y.fill(0); f.z.fill(0); }
+	addWindForces(triangles, p, v, air, wind, f);
+	return f;
+}
+
+export class Gusts {
+	constructor(seed = 1) { this.reset(seed); }
+	reset(seed = 1) { this.state = (seed >>> 0) || 1; this.offset = [0, 0, 0]; }
+	// about normal, mean 0, variance 1: four xorshift32 uniforms summed
+	normal() {
+		let sum = 0;
+		for (let k = 0; k < 4; k++) {
+			let x = this.state;
+			x ^= x << 13; x >>>= 0;
+			x ^= x >>> 17;
+			x ^= x << 5; x >>>= 0;
+			this.state = x;
+			sum += x / 4294967296;
+		}
+		return (sum - 2) * 1.7320508075688772;
+	}
+	// moves the offset on by dt; returns the air's velocity
+	advance(wind, dt) {
+		if (wind.gustStrength > 0 && wind.gustTime > 0 && dt > 0) {
+			const decay = Math.exp(-dt / wind.gustTime), spread = wind.gustStrength * Math.sqrt(Math.max(0, 1 - decay * decay));
+			const x = this.normal(), y = this.normal(), z = this.normal();
+			this.offset = [decay * this.offset[0] + spread * x, decay * this.offset[1] + spread * 0.5 * y, decay * this.offset[2] + spread * z];
+		} else if (!(wind.gustStrength > 0)) this.offset = [0, 0, 0];
+		return wind.velocity.map((w, k) => w + this.offset[k]);
 	}
 }
 

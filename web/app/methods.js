@@ -47,11 +47,27 @@ export class ClothMethod {
 		this.drag = -1;			// particle being dragged
 		this.dragDepth = 0;		// its distance from the camera along the ray
 		this.dragTarget = [0, 0, 0];
+		this.gusts = new core.Gusts(1);
+		this.air = [0, 0, 0];
 		this.initSolver();
 	}
 
 	// false for a method that simulates the grid cloth only (the GPU methods)
 	canSimulateSoftBody() { return true; }
+	// the wind (#59, core.addWindForces), shared by the methods: advanceWind(dt)
+	// once a step, windForces(v) where the forces are taken (null when off)
+	hasWind() { return true; }		// false: the GPU methods, for now
+	windParams() {
+		const w = ClothMethod.wind, a = (w.direction * Math.PI) / 180;
+		return { ...core.defaultWind(), velocity: [w.speed * Math.sin(a), 0, w.speed * Math.cos(a)], normalDrag: w.normalDrag,
+			tangentialDrag: w.tangentialDrag, gustStrength: w.gusts, gustTime: w.gustTime };
+	}
+	advanceWind(dt) { this.air = ClothMethod.wind.on && this.hasWind() ? this.gusts.advance(this.windParams(), dt) : [0, 0, 0]; }
+	windForces(v = null) {
+		if (!ClothMethod.wind.on || !this.hasWind()) return null;
+		this.windF = core.computeWindForces(this.cloth.triangles, this.particles, v, this.air, this.windParams(), this.windF);
+		return this.windF;
+	}
 	// false for a method that simulates solids only (meshless FEM): it gets the soft body
 	canSimulateCloth() { return true; }
 	softBody() { return this.canSimulateSoftBody() && (ClothMethod.scene.body === 'soft body (tetrahedra)' || !this.canSimulateCloth()); }
@@ -126,7 +142,12 @@ export class ClothMethod {
 		[p.vx[i], p.vy[i], p.vz[i]] = core.contactVelocity(p.vx[i], p.vy[i], p.vz[i], nx, ny, nz, sc.friction);
 	}
 
-	render(view) { view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget); }
+	render(view) {
+		view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget);
+		// the air's velocity: an arrow half a metre above the middle of the held edge, 0.25 m per m/s
+		if (ClothMethod.wind.on && ClothMethod.wind.arrow && this.hasWind() && view.drawArrow)
+			view.drawArrow([0, ClothMethod.scene.size + 1.5, 0], this.air.map((u) => 0.25 * u));
+	}
 }
 
 // shared by all methods, so they can be compared; changing quads or gsm restarts.
@@ -136,6 +157,10 @@ ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 's
 	body: 'cloth', density: 15 };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)
 ClothMethod.softBodyCell = 0.2;
+// the wind: speed (m/s), direction (degrees about y: 0 blows along +z, off the
+// held edge, 90 along +x), gusts (m/s rms) lasting gustTime (s), the drag
+// coefficients; changing it does not reset the methods
+ClothMethod.wind = { on: false, speed: 3, direction: 0, gusts: 1, gustTime: 1, normalDrag: 1, tangentialDrag: 0.02, arrow: true };
 
 // The still shapes (#30), built once, as the C++ app's: a table under the
 // cloth's free side, as boxes (a triangle mesh collider), and a torus lying
@@ -257,7 +282,8 @@ export class ExplicitEuler extends MassSpringMethod {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
-		const forces = () => core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+		this.advanceWind(dt);
+		const forces = () => { this.forces.external = this.windForces(); core.computeForces(p, v, this.springs, this.forces, mouse, this.f); };
 		for (let s = 0; s < substeps; s++) {
 			forces();
 			if (this.integrator === 'midpoint (RK2)') core.integrateMidpoint(p, this.f, h, forces);
@@ -299,7 +325,9 @@ export class SemiImplicitEuler extends ExplicitEuler {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
+		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
+			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			core.integrateSemiImplicitEuler(p, this.f, h);
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
@@ -336,8 +364,10 @@ export class Verlet extends MassSpringMethod {
 	step(dt) {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps, xl = this.xLast;
+		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
 			core.verletVelocities(p, xl, h, this.v);
+			this.forces.external = this.windForces(this.v);
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
 			core.integrateVerlet(p, xl, this.f, h);
 			// Verlet keeps the velocity as x - x_last: the contact acts on that
@@ -459,7 +489,9 @@ export class ImplicitEuler extends MassSpringMethod {
 	step(dt) {
 		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
 		const v = core.velocitiesOf(p);
+		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
+			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.springs, this.f, mouse, h);
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
@@ -507,7 +539,9 @@ export class Imex extends MassSpringMethod {
 	step(dt) {
 		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
 		const v = core.velocitiesOf(p);
+		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
+			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.f, h);		// builds the filter again when h changed
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
@@ -631,8 +665,9 @@ export class CorotatedFem extends ClothMethod {
 		const p = this.particles, m = this.material(), h = dt / m.substeps, sv = this.solver;
 		sv.massDamping = m.massDamping; sv.stiffnessDamping = m.stiffnessDamping;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
 		for (let s = 0; s < m.substeps; s++) {
-			sv.step(p, [0, this.gravity, 0], mouse, h);
+			sv.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 		}
@@ -722,8 +757,9 @@ export class MeshlessFem extends ClothMethod {
 		const p = this.particles, m = this.material, h = dt / m.substeps;
 		this.settings();
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
 		for (let s = 0; s < m.substeps; s++) {
-			this.solver.step(p, [0, this.gravity, 0], mouse, h);
+			this.solver.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 		}
@@ -823,8 +859,9 @@ export class Pbd extends ClothMethod {
 	step(dt) {
 		const p = this.particles, h = dt / this.substeps, q = () => this.solver.predicted;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, kPrime: core.iterationStiffness(this.kMouse, this.solver.iterations) };
+		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
-			this.solver.predict(p, h);
+			this.solver.predict(p, h, this.windForces());
 			this.solver.project(p, mouse, 0);
 			// PBD takes the velocities from the positions in finish(), so a
 			// particle pushed out slides along the surface whatever is set here
@@ -942,6 +979,7 @@ export class PbdSelfCollision extends Pbd {
 // There are no forces or masses: stiffness comes from the constraints, and
 // a particle pushed out of the ellipsoid keeps the velocity along it.
 export class GpuVerletReference extends ClothMethod {
+	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }		// textures of a grid
 	constructor() {
 		super();
@@ -1000,6 +1038,7 @@ export class GpuVerletReference extends ClothMethod {
 // of a fine grid: "auto substeps" raises the substeps to core.verletStableStep
 // of the springs' largest rates, with a 5 % margin.
 export class GpuSpringReference extends MassSpringMethod {
+	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }
 	constructor() {
 		super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } });
@@ -1045,6 +1084,7 @@ export class GpuSpringReference extends MassSpringMethod {
 // the grid, matrix-free, with the paper's conjugate gradients
 // (core.GridImplicitEuler). The springs and defaults of implicit Euler.
 export class GpuImplicitReference extends MassSpringMethod {
+	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }
 	constructor() {
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });

@@ -57,6 +57,14 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     particle cannot pass through its top in one step), or a torus, a signed distance field built
     from its mesh (`opencloth/mesh_collider.h`). The cloth keeps the margin, in metres, off it,
     with the same contact and friction. The GPU methods collide with the ellipsoid only.
+* **Wind** (#59, `opencloth/wind.h`), shared by the methods, and not restarting them: on or off, the
+  mean **speed** (3 m/s by default) and **direction** (degrees about the vertical: 0 blows along +z,
+  off the held edge), **gusts** (m/s rms, 1 by default) lasting about the **gust time**, and the
+  drag coefficients. Each triangle feels 1/2 rho A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's
+  velocity relative to it (u_n across it, u_t along it), a third on each corner, so the cloth catches
+  the wind like a sail face-on and hardly edge-on. Every CPU method takes it where it takes its
+  forces (PBD in its prediction, the FEM methods in their steps), for the cloth and the soft body's
+  surface; the GPU methods have none yet. An arrow above the held edge shows the air's velocity.
 * **Display**: the cloth's surface, its edges and its particles.
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**: the simulation time of every frame for the current method, and the mean time per
@@ -109,7 +117,8 @@ by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
 
 For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--shape N`
-starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body.
+starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
+the wind on at S m/s.
 
 ## The code
 
