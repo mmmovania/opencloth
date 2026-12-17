@@ -1231,6 +1231,107 @@ export class Imex {
 	}
 }
 
+// ---------------------------------------------------------------- soft bodies
+// A box of nx x ny x nz cubes, five tetrahedra each, as the 0.1 demo
+// OpenCloth_CoRotated_Linear_FEM builds it (opencloth::MakeTetBlock):
+// particle (i, j, k), i along x, j along z, k along y, has index
+// (i (nz + 1) + j) (ny + 1) + k. Returned as a cloth with 'tets' (4 per
+// tetrahedron, positive volume), its surface as 'triangles' (facing out),
+// the tetrahedra's edges as 'edges' (structural), no bending, and lumped
+// masses from the density.
+export function makeTetBlock({ nx = 10, ny = 3, nz = 3, cell = [0.1, 0.1, 0.1], origin = [0, 0.5, -0.15], density = 1000 } = {}) {
+	const n = (nx + 1) * (ny + 1) * (nz + 1), idx = (i, j, k) => (i * (nz + 1) + j) * (ny + 1) + k;
+	const p = {
+		n,
+		x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n),
+		vx: new Float32Array(n), vy: new Float32Array(n), vz: new Float32Array(n),
+		mass: new Float32Array(n), invMass: new Float32Array(n),
+	};
+	for (let i = 0; i <= nx; i++)
+		for (let j = 0; j <= nz; j++)
+			for (let k = 0; k <= ny; k++) {
+				const q = idx(i, j, k);
+				p.x[q] = origin[0] + cell[0] * i; p.y[q] = origin[1] + cell[1] * k; p.z[q] = origin[2] + cell[2] * j;
+			}
+	const tets = [];
+	for (let i = 0; i < nx; i++)
+		for (let j = 0; j < nz; j++)
+			for (let k = 0; k < ny; k++) {
+				const p0 = idx(i, j, k), p1 = p0 + 1, p3 = idx(i + 1, j, k), p2 = p3 + 1;
+				const p7 = idx(i + 1, j + 1, k), p6 = p7 + 1, p4 = idx(i, j + 1, k), p5 = p4 + 1;
+				if ((i + j + k) % 2 === 1) tets.push(p1, p2, p6, p3, p3, p6, p4, p7, p1, p4, p6, p5, p1, p3, p4, p0, p1, p6, p4, p3);
+				else tets.push(p2, p0, p5, p1, p2, p7, p0, p3, p2, p5, p7, p6, p0, p7, p5, p4, p2, p0, p7, p5);
+			}
+	const body = { particles: p, tets: Uint32Array.from(tets), pinned: [], bending: new Uint32Array(0), bendingRest: new Float32Array(0) };
+	for (let t = 0; t < tets.length / 4; t++)
+		if (tetVolume(p, body.tets, t) < 0) [body.tets[4 * t + 2], body.tets[4 * t + 3]] = [body.tets[4 * t + 3], body.tets[4 * t + 2]];
+	body.triangles = tetSurface(body.tets);
+	body.edges = tetEdges(body.tets);
+	body.edgeKind = new Uint8Array(body.edges.length / 2);
+	body.edgeRest = new Float32Array(body.edges.length / 2);
+	computeRestLengths(body);
+	setMassesFromDensity(body, density);
+	return body;
+}
+
+// the faces that belong to one tetrahedron only, facing out (opencloth::TetSurface)
+export function tetSurface(tets) {
+	const faces = new Map();
+	for (let t = 0; t < tets.length; t += 4) {
+		const [a, b, c, d] = [tets[t], tets[t + 1], tets[t + 2], tets[t + 3]];
+		for (const f of [[a, c, b], [a, b, d], [a, d, c], [b, c, d]]) {
+			const key = [...f].sort((x, y) => x - y).join(',');
+			const e = faces.get(key);
+			if (e) e.count++; else faces.set(key, { f, count: 1 });
+		}
+	}
+	const out = [];
+	for (const { f, count } of faces.values()) if (count === 1) out.push(...f);		// Map keeps the first appearance's order
+	return Uint32Array.from(out);
+}
+
+// the tetrahedra's unique edges as (lower, higher) pairs (opencloth::TetEdges)
+export function tetEdges(tets) {
+	const seen = new Set(), out = [];
+	for (let t = 0; t < tets.length; t += 4)
+		for (let i = 0; i < 4; i++)
+			for (let j = i + 1; j < 4; j++) {
+				const a = Math.min(tets[t + i], tets[t + j]), b = Math.max(tets[t + i], tets[t + j]), key = a * 4294967296 + b;
+				if (!seen.has(key)) { seen.add(key); out.push(a, b); }
+			}
+	return Uint32Array.from(out);
+}
+
+// the unique edges of a triangle list (opencloth::UniqueTriangleEdges)
+export function uniqueTriangleEdges(triangles) {
+	const seen = new Set(), out = [];
+	for (let t = 0; t < triangles.length; t += 3)
+		for (let k = 0; k < 3; k++) {
+			const u = triangles[t + k], v = triangles[t + (k + 1) % 3], a = Math.min(u, v), b = Math.max(u, v), key = a * 4294967296 + b;
+			if (!seen.has(key)) { seen.add(key); out.push(a, b); }
+		}
+	return Uint32Array.from(out);
+}
+
+export function tetVolume(p, tets, t) {
+	const i0 = tets[4 * t], i1 = tets[4 * t + 1], i2 = tets[4 * t + 2], i3 = tets[4 * t + 3];
+	const ax = p.x[i1] - p.x[i0], ay = p.y[i1] - p.y[i0], az = p.z[i1] - p.z[i0];
+	const bx = p.x[i2] - p.x[i0], by = p.y[i2] - p.y[i0], bz = p.z[i2] - p.z[i0];
+	const cx = p.x[i3] - p.x[i0], cy = p.y[i3] - p.y[i0], cz = p.z[i3] - p.z[i0];
+	return (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+}
+
+// lumped masses: each tetrahedron gives a quarter of density x volume to each corner; pins stay
+export function setMassesFromDensity(body, density) {
+	const p = body.particles;
+	p.mass.fill(0);
+	for (let t = 0; t < body.tets.length / 4; t++) {
+		const share = 0.25 * density * tetVolume(p, body.tets, t);
+		for (let k = 0; k < 4; k++) p.mass[body.tets[4 * t + k]] += share;
+	}
+	for (let i = 0; i < p.n; i++) p.invMass[i] = p.mass[i] > 0 && !body.pinned.includes(i) ? 1 / p.mass[i] : 0;
+}
+
 // ---------------------------------------------------------------- intersections
 // The edge-triangle pairs (sharing no particle) where a triangle edge
 // properly crosses a triangle of the cloth: none for a cloth free of

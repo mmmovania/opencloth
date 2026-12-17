@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -38,6 +38,8 @@ namespace {
 
 // what the two share: the GPU cloth, drawing, picking and the timer
 class GpuMethod : public ClothMethod {
+protected:
+	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
 public:
 	void Step(opencloth::Real dt) override {
 		// the ellipsoid of the scene; radius 0 when it is off

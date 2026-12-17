@@ -40,6 +40,12 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 * **Pause / Step / Reset**: also Space, S (when paused) and R.
 * **Scene**: the number of quads per side and the fabric weight (both restart the simulation),
   and whether the ellipsoid is there. The scene is shared by all methods, so they can be compared.
+  * **body**: the cloth, or a soft body (#56): a beam of 10 x 3 x 3 cubes of 20 cm cut into 450
+    tetrahedra (`opencloth/tet_mesh.h`), held at its x = -1 end over the ellipsoid, with its
+    **density** (15 kg/m^3 by default, about expanded polystyrene). The mass-spring methods put
+    springs on its tetrahedra's edges and PBD distance constraints, so it sags and wobbles as a
+    spring network does; the finite element methods (#57, #58) will simulate it as a solid. Only its
+    surface's edges are drawn. The GPU methods simulate the cloth only.
   * **ellipsoid contact**: "slide" (the default) removes the part of a particle's velocity that
     goes into the ellipsoid and reduces the part along it by the **contact friction**; "stop" sets
     the whole velocity to zero, as the 0.1 demos do, which makes the cloth stick to the ellipsoid.
@@ -90,7 +96,7 @@ by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
 
 For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--shape N`
-starts with still shape N (1 the table, 2 the torus).
+starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body.
 
 ## The code
 

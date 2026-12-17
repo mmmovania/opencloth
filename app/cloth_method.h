@@ -1,7 +1,8 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
-// demos (a cloth held at two corners above an ellipsoid and the ground),
-// drawing it, and picking and dragging particles. Each method adds its solver:
+// demos (a cloth held at two corners above an ellipsoid and the ground), or
+// a soft body made of tetrahedra (#56), drawing it, and picking and dragging
+// particles. Each method adds its solver:
 // InitSolver(), Step() and DrawSolverUI().
 #pragma once
 
@@ -37,6 +38,12 @@ public:
 		// its mesh). The cloth keeps 'margin' metres off it. The GPU methods
 		// collide with the ellipsoid only.
 		int shape = 0;
+		// what is simulated: 0 the cloth, 1 a soft body, a beam of 10 x 3 x 3
+		// cubes of 20 cm cut into tetrahedra (opencloth/tet_mesh.h), held at its
+		// x = -1 end over the ellipsoid. The springs and constraints are its
+		// tetrahedra's edges; the GPU methods simulate the cloth only.
+		int body = 0;
+		float density = 15.0f;		// the soft body's (kg/m^3; expanded polystyrene is about 15 to 30)
 	};
 	static Scene scene;				// changing it resets the method
 
@@ -54,6 +61,15 @@ public:
 	int NumParticles() const override { return (int)cloth_.particles.size(); }
 
 protected:
+	// false for a method that simulates the grid cloth only (the GPU methods):
+	// it gets the cloth whatever the scene's body
+	virtual bool CanSimulateSoftBody() const { return true; }
+	// whether this method is simulating the soft body
+	bool SoftBody() const { return scene.body == 1 && CanSimulateSoftBody(); }
+	// the distance between neighbouring particles at rest (m)
+	float Spacing() const { return SoftBody() ? kSoftBodyCell : scene.size / float(scene.quads); }
+	static constexpr float kSoftBodyCell = 0.2f;
+
 	virtual void InitSolver() = 0;
 	virtual void DrawSolverUI() = 0;
 	// a method can colour the springs: from the positions xyz (x, y, z per
@@ -117,4 +133,5 @@ private:
 
 	// drawing
 	std::vector<float> xyz_, normals_, lines_, line_colors_;
+	std::vector<std::uint32_t> surface_edges_;		// a soft body's: its surface's edges only
 };

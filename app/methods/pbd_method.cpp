@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -140,7 +140,7 @@ protected:
 		CreateSelfCollision();
 	}
 	void CreateSelfCollision() {
-		const float spacing = scene.size / float(scene.quads);
+		const float spacing = Spacing();
 		std::unique_ptr<opencloth::BroadPhase> broad;
 		if (broad_phase_ == 1)
 			broad.reset(new opencloth::HashBroadPhase(2 * spacing));		// cells of twice the spacing, as the 0.1 demo

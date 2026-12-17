@@ -35,12 +35,26 @@ export class ClothMethod {
 		this.cloth = core.makeGrid({ quads: sc.quads, size: sc.size, origin: [-sc.size / 2, sc.size + 1, 0], gsm: sc.gsm });
 		core.pin(this.cloth, 0);
 		core.pin(this.cloth, sc.quads);
+		if (this.softBody()) {
+			// the soft body (#56): a beam of 10 x 3 x 3 cubes of 20 cm cut into
+			// tetrahedra, from x = -1 to 1 over the ellipsoid, held at its x = -1 end
+			const cell = ClothMethod.softBodyCell;
+			this.cloth = core.makeTetBlock({ cell: [cell, cell, cell], origin: [-1, 3.2, -0.3], density: sc.density });
+			for (let j = 0; j <= 3; j++) for (let k = 0; k <= 3; k++) core.pin(this.cloth, j * 4 + k);
+			this.cloth.surfaceEdges = core.uniqueTriangleEdges(this.cloth.triangles);
+		}
 		this.ellipsoid = ellipsoidMatrices();
 		this.drag = -1;			// particle being dragged
 		this.dragDepth = 0;		// its distance from the camera along the ray
 		this.dragTarget = [0, 0, 0];
 		this.initSolver();
 	}
+
+	// false for a method that simulates the grid cloth only (the GPU methods)
+	canSimulateSoftBody() { return true; }
+	softBody() { return ClothMethod.scene.body === 'soft body (tetrahedra)' && this.canSimulateSoftBody(); }
+	// the distance between neighbouring particles at rest (m)
+	spacing() { const sc = ClothMethod.scene; return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads; }
 
 	get particles() { return this.cloth.particles; }
 	numParticles() { return this.cloth.particles.n; }
@@ -57,8 +71,7 @@ export class ClothMethod {
 
 	onMouse(type, origin, dir) {
 		if (type === 'press') {
-			const sc = ClothMethod.scene;
-			const hit = core.pickOnRay(this.particles, origin, dir, (0.5 * sc.size) / sc.quads);	// half a grid spacing
+			const hit = core.pickOnRay(this.particles, origin, dir, 0.5 * this.spacing());	// half a grid spacing
 			if (!hit) return false;
 			this.drag = hit.index;
 			this.dragDepth = hit.depth;
@@ -117,7 +130,10 @@ export class ClothMethod {
 // shared by all methods, so they can be compared; changing quads or gsm restarts.
 // margin: the cloth keeps this fraction of the radius away from the ellipsoid,
 // so its triangles do not cut into it between the particles.
-ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none' };
+ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none',
+	body: 'cloth', density: 15 };
+// the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)
+ClothMethod.softBodyCell = 0.2;
 
 // The still shapes (#30), built once, as the C++ app's: a table under the
 // cloth's free side, as boxes (a triangle mesh collider), and a torus lying
@@ -590,7 +606,7 @@ export class PbdSelfCollision extends Pbd {
 		this.createSelfCollision();
 	}
 	createSelfCollision() {
-		const sc = ClothMethod.scene, spacing = sc.size / sc.quads;
+		const spacing = this.spacing();
 		// the hash's cells: twice the particle spacing, as the 0.1 demo
 		this.self.init(this.cloth, this.broadPhase === 'spatial hash' ? new collision.HashBroadPhase(2 * spacing) : null);
 		this.self.thickness = this.thickness;
@@ -651,6 +667,7 @@ export class PbdSelfCollision extends Pbd {
 // There are no forces or masses: stiffness comes from the constraints, and
 // a particle pushed out of the ellipsoid keeps the velocity along it.
 export class GpuVerletReference extends ClothMethod {
+	canSimulateSoftBody() { return false; }		// textures of a grid
 	constructor() {
 		super();
 		this.solver = new core.JacobiVerlet();
@@ -708,6 +725,7 @@ export class GpuVerletReference extends ClothMethod {
 // of a fine grid: "auto substeps" raises the substeps to core.verletStableStep
 // of the springs' largest rates, with a 5 % margin.
 export class GpuSpringReference extends MassSpringMethod {
+	canSimulateSoftBody() { return false; }
 	constructor() {
 		super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } });
 		this.solver = new core.GridSpringVerlet();
@@ -752,6 +770,7 @@ export class GpuSpringReference extends MassSpringMethod {
 // the grid, matrix-free, with the paper's conjugate gradients
 // (core.GridImplicitEuler). The springs and defaults of implicit Euler.
 export class GpuImplicitReference extends MassSpringMethod {
+	canSimulateSoftBody() { return false; }
 	constructor() {
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.GridImplicitEuler();

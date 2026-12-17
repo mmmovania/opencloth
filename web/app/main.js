@@ -15,7 +15,7 @@
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
 // the wheel zooms. Keys: Space pauses, S steps when paused, R resets.
 // URL: ?method=N starts with method N (0 = the first); ?shape=N with still
-// shape N (0 none, 1 the table, 2 the torus).
+// shape N (0 none, 1 the table, 2 the torus); ?body=1 with the soft body.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
@@ -94,6 +94,7 @@ class View {
 		this.group.clear();
 		const p = cloth.particles;
 		this.n = p.n;
+		this.built = cloth;
 		this.position = new THREE.BufferAttribute(new Float32Array(3 * p.n), 3);
 		this.position.setUsage(THREE.DynamicDrawUsage);
 
@@ -108,7 +109,7 @@ class View {
 
 		const edges = new THREE.BufferGeometry();
 		edges.setAttribute('position', this.position);
-		edges.setIndex(new THREE.BufferAttribute(cloth.edges, 1));
+		edges.setIndex(new THREE.BufferAttribute(cloth.surfaceEdges || cloth.edges, 1));	// a soft body's surface edges only
 		this.edges = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x26263a }));
 
 		const points = new THREE.BufferGeometry();
@@ -135,7 +136,7 @@ class View {
 		const p = cloth.particles;
 		this.group.visible = true;
 		if (this.gpuGroup) this.gpuGroup.visible = false;
-		if (p.n !== this.n) this.build(cloth);
+		if (p.n !== this.n || cloth !== this.built) this.build(cloth);
 		const a = this.position.array;
 		for (let i = 0; i < p.n; i++) { a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i]; }
 		this.position.needsUpdate = true;
@@ -341,8 +342,15 @@ gui.$children.appendChild(statsLine);
 
 const sceneFolder = gui.addFolder('Scene');
 const sc = ClothMethod.scene;
-sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
-sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
+const showBody = () => {
+	const soft = sc.body !== 'cloth';
+	quadsControl.show(!soft); gsmControl.show(!soft); densityControl.show(soft);
+};
+sceneFolder.add(sc, 'body', ['cloth', 'soft body (tetrahedra)']).onChange(() => { showBody(); reset(); });
+const quadsControl = sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
+const gsmControl = sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
+const densityControl = sceneFolder.add(sc, 'density', 2, 200, 1).name('density (kg/m³)').onFinishChange(reset);
+showBody();
 sceneFolder.add(sc, 'ellipsoid').onChange(reset);
 sceneFolder.add(sc, 'shape', sceneShapes().names).name('still shape').onChange(reset);
 sceneFolder.add(sc, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
@@ -350,7 +358,7 @@ sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction');
 sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin');
 const note = document.createElement('div');
 note.className = 'note';
-note.textContent = 'Quads, fabric, the ellipsoid and the shape restart the simulation. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
+note.textContent = 'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra with springs or constraints on their edges; the GPU methods simulate the cloth only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
 sceneFolder.$children.appendChild(note);
 
 const displayFolder = gui.addFolder('Display').close();
@@ -816,6 +824,7 @@ window.addEventListener('resize', () => {
 // ---------------------------------------------------------------- start
 const requested = Number(new URLSearchParams(window.location.search).get('method'));
 if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.length) app.current = requested;
+if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body = 'soft body (tetrahedra)'; showBody(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();

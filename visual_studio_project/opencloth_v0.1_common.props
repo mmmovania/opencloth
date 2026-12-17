@@ -60,5 +60,6 @@ if exist "$(ProjectDir)*.cl" xcopy /y "$(ProjectDir)*.cl" "$(OutDir)."</Command>
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\tet_mesh.cpp" />
   </ItemGroup>
 </Project>

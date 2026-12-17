@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // opencloth/cloth.h: the cloth data shared by the solvers, with no OpenGL and no
 // other dependency than the C++ standard library.
 //
@@ -6,8 +6,9 @@
 //                  per component (structure of arrays), so a solver loop or a
 //                  GPU buffer reads one contiguous array per quantity
 //   Cloth          the particles plus the mesh: edges (structural and shear
-//                  links with their rest lengths), triangles, bending triples
-//                  and the list of pinned particles
+//                  links with their rest lengths), triangles, bending triples,
+//                  tetrahedra (a soft body, opencloth/tet_mesh.h) and the list
+//                  of pinned particles
 //   MakeGrid()     builds a rectangular cloth of nx x ny quads in any plane
 //
 // The particle, edge, triangle and bending orders are those the demos use, so a
@@ -83,6 +84,15 @@ struct Cloth {
 	std::vector<std::uint32_t> bending;
 	std::vector<Real> bending_rest;		// distance between the two ends at rest (m)
 
+	// tetrahedra, for a volumetric (soft) body: tetrahedron t is tets[4t] ..
+	// tets[4t+3], with positive volume (x3 on the side of x0 x1 x2 that
+	// (x1 - x0) x (x2 - x0) points to). Empty for a cloth. A body made by
+	// MakeTetBlock() has its surface in 'triangles' (facing outwards) and the
+	// tetrahedra's edges in 'edges', so everything that works on a cloth's
+	// particles, edges and triangles (collision, picking, drawing, springs and
+	// distance constraints) works on it too.
+	std::vector<std::uint32_t> tets;
+
 	// particles held still: inverse mass 0, mass kept for Unpin()
 	std::vector<std::uint32_t> pinned;
 
@@ -90,6 +100,7 @@ struct Cloth {
 	std::size_t num_edges() const { return edge_kind.size(); }
 	std::size_t num_triangles() const { return triangles.size() / 3; }
 	std::size_t num_bending() const { return bending_rest.size(); }
+	std::size_t num_tets() const { return tets.size() / 4; }
 
 	// pins particle i (does nothing if it is already pinned)
 	void Pin(std::uint32_t i);
@@ -100,8 +111,8 @@ struct Cloth {
 	// recomputes edge_rest and bending_rest from the current positions
 	void ComputeRestLengths();
 
-	// adds another cloth's particles, links, triangles, bending triples and
-	// pins after this one's (its indices shifted by num_particles()): several
+	// adds another cloth's particles, links, triangles, bending triples,
+	// tetrahedra and pins after this one's (its indices shifted by num_particles()): several
 	// pieces of cloth in one, for scenes where they collide with each other
 	void Append(const Cloth& other);
 };

@@ -1,10 +1,11 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
 #include "renderer.h"
 
 #include "opencloth/interaction.h"
+#include "opencloth/tet_mesh.h"
 
 #include <GL/glew.h>
 #include <algorithm>
@@ -83,6 +84,20 @@ void ClothMethod::Init() {
 	cloth_ = opencloth::MakeGrid(grid);
 	cloth_.Pin(0);
 	cloth_.Pin(scene.quads);
+	surface_edges_.clear();
+	if (SoftBody()) {
+		// the soft body: a beam 2 m long and 0.6 m square, from x = -1 to 1 over
+		// the ellipsoid, held at its x = -1 end
+		opencloth::TetBlockDesc d;
+		d.cell[0] = d.cell[1] = d.cell[2] = kSoftBodyCell;
+		d.origin[0] = -1.0f; d.origin[1] = 3.2f; d.origin[2] = -0.3f;
+		d.density = scene.density;
+		cloth_ = opencloth::MakeTetBlock(d);
+		for (int j = 0; j <= d.nz; j++)
+			for (int k = 0; k <= d.ny; k++)
+				cloth_.Pin(opencloth::TetBlockIndex(d, 0, j, k));
+		surface_edges_ = opencloth::UniqueTriangleEdges(cloth_.triangles);
+	}
 
 	// the demos' ellipsoid: a unit sphere moved to (0, 2, 0), turned 45 degrees
 	// about x and flattened to half its depth
@@ -109,7 +124,7 @@ bool ClothMethod::OnMouse(const MouseEvent& event) {
 	const opencloth::Vec3 dir = ToCore(event.direction);
 	if (event.type == MouseEvent::Press) {
 		// within half a grid spacing of the ray
-		const float radius = 0.5f * scene.size / float(scene.quads);
+		const float radius = 0.5f * Spacing();
 		opencloth::Real depth = 0;
 		drag_ = opencloth::PickParticleOnRay(cloth_.particles, origin, dir, radius, &depth);
 		if (drag_ == -1)
@@ -220,12 +235,11 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	if (colored) {
 		renderer.ColoredLines(lines_.data(), line_colors_.data(), lines_.size() / 3);
 	} else if (display.wireframe) {
+		// a soft body's surface edges only: the inner ones would hide it
+		const std::vector<std::uint32_t>& edges = surface_edges_.empty() ? cloth_.edges : surface_edges_;
 		lines_.clear();
-		for (std::size_t e = 0; e < cloth_.num_edges(); e++)
-			for (int k = 0; k < 2; k++) {
-				const std::uint32_t i = cloth_.edges[2 * e + k];
-				lines_.insert(lines_.end(), { xyz_[3 * i], xyz_[3 * i + 1], xyz_[3 * i + 2] });
-			}
+		for (std::uint32_t i : edges)
+			lines_.insert(lines_.end(), { xyz_[3 * i], xyz_[3 * i + 1], xyz_[3 * i + 2] });
 		renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.15f, 0.15f, 0.2f, 1));
 	}
 
@@ -244,8 +258,18 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 void ClothMethod::DrawUI() {
 	if (ImGui::CollapsingHeader("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
 		bool changed = false;
-		changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
-		changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
+		const char* bodies[] = { "cloth", "soft body (tetrahedra)" };
+		changed |= ImGui::Combo("body", &scene.body, bodies, 2);
+		if (scene.body == 0) {
+			changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
+			changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
+		} else {
+			changed |= ImGui::SliderFloat("density (kg/m^3)", &scene.density, 2.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+			if (CanSimulateSoftBody())
+				ImGui::TextDisabled("%d tetrahedra; springs or constraints on their edges.", int(cloth_.num_tets()));
+			else
+				ImGui::TextDisabled("This method simulates the cloth only.");
+		}
 		changed |= ImGui::Checkbox("ellipsoid", &scene.ellipsoid);
 		const char* shapes[] = { "none", "table (triangle mesh)", "torus (distance field)" };
 		changed |= ImGui::Combo("still shape", &scene.shape, shapes, 3);
@@ -255,7 +279,7 @@ void ClothMethod::DrawUI() {
 		ImGui::Combo("ellipsoid contact", &scene.contact, contacts, 2);
 		ImGui::SliderFloat("contact friction", &scene.friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderFloat("collision margin", &scene.margin, 0.0f, 0.2f, "%.3f");
-		ImGui::TextDisabled("Quads, fabric, the ellipsoid and the shape restart the simulation.");
+		ImGui::TextDisabled("The body, quads, fabric, density, the ellipsoid and the shape restart the simulation.");
 		if (scene.shape != 0)
 			ImGui::TextDisabled("The GPU methods collide with the ellipsoid only.");
 		ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");

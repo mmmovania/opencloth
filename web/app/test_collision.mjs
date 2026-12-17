@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
 // the C++ core, and steps a few of the self-collision page's scenes. Run with
@@ -187,6 +187,30 @@ for (const number of [4, 5, 8, 10]) {
 	let finite = true;
 	for (let i = 0; i < p.n; i++) if (!Number.isFinite(p.x[i] + p.y[i] + p.z[i])) finite = false;
 	check(finite && core.countIntersections(d.scene.cloth, p) === 0, `scene ${number} (${d.scene.name}): finite, no crossings`);
+}
+
+// ---------------------------------------------------------------- soft bodies
+// core.makeTetBlock (#56), as core/tests/test_tet_mesh.cpp: the 0.1 demo's block
+{
+	const b = core.makeTetBlock(), p = b.particles;
+	check(p.n === 176 && b.tets.length === 4 * 450 && b.triangles.length === 3 * 276 && b.edges.length === 2 * 763,
+		'tetrahedral block: 176 particles, 450 tetrahedra, 276 surface triangles, 763 edges (as the C++ core)');
+	let smallest = Infinity, total = 0, mass = 0;
+	for (let t = 0; t < 450; t++) { const v = core.tetVolume(p, b.tets, t); smallest = Math.min(smallest, v); total += v; }
+	for (let i = 0; i < p.n; i++) mass += p.mass[i];
+	check(smallest > 0 && near(total, 0.09, 1e-5) && near(mass, 90, 1e-4), 'tetrahedral block: positive volumes filling the box, mass density x volume');
+	// closed and oriented: every directed surface edge once, and its reverse once
+	const directed = new Map();
+	for (let t = 0; t < b.triangles.length; t += 3)
+		for (let k = 0; k < 3; k++) { const key = `${b.triangles[t + k]},${b.triangles[t + (k + 1) % 3]}`; directed.set(key, (directed.get(key) || 0) + 1); }
+	let closed = true;
+	for (const [key, count] of directed) { const [u, v] = key.split(','); if (count !== 1 || directed.get(`${v},${u}`) !== 1) closed = false; }
+	let enclosed = 0;
+	for (let t = 0; t < b.triangles.length; t += 3) {
+		const [i, j, k] = [b.triangles[t], b.triangles[t + 1], b.triangles[t + 2]];
+		enclosed += (p.x[i] * (p.y[j] * p.z[k] - p.z[j] * p.y[k]) + p.y[i] * (p.z[j] * p.x[k] - p.x[j] * p.z[k]) + p.z[i] * (p.x[j] * p.y[k] - p.y[j] * p.x[k])) / 6;
+	}
+	check(closed && near(enclosed, 0.09, 1e-5), 'tetrahedral block: the surface is closed, faces outwards and encloses the box');
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

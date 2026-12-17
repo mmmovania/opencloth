@@ -89,6 +89,7 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | For solvers that iterate, such as PBD: `Gather(x0, x1, margin)` finds the pairs closer than `thickness + margin` at the predicted positions, `ApplyGathered()` keeps them apart inside the solver's iterations (with its constraints and colliders, so that layers of cloth stack up instead of sinking into each other), and `ApplyGatheredFriction()` adds Coulomb friction between them; `Resolve()` afterwards still checks the motion. `demos/self_collision` steps this way. |
 | | `CountIntersections(mesh, x)`: the edges that properly cross a triangle; none for a cloth free of self-intersection. |
 | `opencloth/mesh_collider.h` | Still shapes to collide with (#30). `TriangleMesh` (read from OBJ with `ReadObj` / `LoadObj`, or `BoxMesh`, `TorusMesh`, joined with `Append`). `MeshCollider`: a BVH over its triangles; a particle moving from `x0` to `x1` gets an obstacle contact if it ends closer than the thickness to the surface or its path crossed a triangle, so it cannot pass through a thin wall in one step; open meshes work too. `SdfCollider`: the signed distance on a grid, trilinear in between, built from any distance function (`BoxSdf`, `TorusSdf`, `SphereSdf`) or from a closed mesh (the nearest triangle through `Bvh::Nearest`, the sign from a ray's crossings); one lookup a particle, pushed out along the gradient. Both give the obstacle contacts of `contact.h`, so the friction functions take them. |
+| `opencloth/tet_mesh.h` | Volumetric (soft) bodies (#56). A body is a `Cloth` with tetrahedra (`Cloth::tets`, four indices each, positive volume), its surface in `triangles` (facing out) and the tetrahedra's edges in `edges`, so collision, picking, drawing, springs and distance constraints work on it as on a cloth. `MakeTetBlock(TetBlockDesc)`: a box of nx x ny x nz cubes, five tetrahedra each, in the particle order of the 0.1 demo `OpenCloth_CoRotated_Linear_FEM` (its 10 x 3 x 3 block by default), with lumped masses from the density. `TetSurface()`, `TetEdges()`, `TetVolume()`, `TotalVolume()`, `SetMassesFromDensity()`. |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
 
 ```cpp
@@ -336,6 +337,9 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 `tests/test_energy.cpp` checks the energies of `energy.h` (see above).
+`tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
+masses, a closed surface whose edges are each used once in each direction and which encloses the
+box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
 `tests/test_ccd.cpp` checks the cubic's roots; a vertex falling through a triangle, a triangle rising
 through a vertex, an edge through an edge, a pair passing beside each other, a pair ending close, and a

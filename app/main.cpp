@@ -13,6 +13,7 @@
 //   --frames N           quit after N frames, stepping exactly 1/60 s per frame
 //   --screenshot FILE    save the last frame as a PPM image
 //   --shape N            the still shape: 0 none, 1 the table (a mesh), 2 the torus (a distance field)
+//   --body N             what is simulated: 0 the cloth, 1 the soft body (tetrahedra)
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -303,8 +304,9 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N]\n", argv[0]);
 			return 1;
 		}
 	}

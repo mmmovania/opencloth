@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 17 December 2026
 // opencloth/cloth.cpp: see opencloth/cloth.h
 #include "opencloth/cloth.h"
 
@@ -92,6 +92,7 @@ void Cloth::Append(const Cloth& other) {
 	for (std::uint32_t i : other.triangles) triangles.push_back(i + offset);
 	for (std::uint32_t i : other.bending) bending.push_back(i + offset);
 	bending_rest.insert(bending_rest.end(), other.bending_rest.begin(), other.bending_rest.end());
+	for (std::uint32_t i : other.tets) tets.push_back(i + offset);
 	for (std::uint32_t i : other.pinned) pinned.push_back(i + offset);
 }
 
