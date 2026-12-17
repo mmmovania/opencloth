@@ -274,6 +274,10 @@ d2E/dx_i dx_j, and a constraint form C(x) with dC/dx_i for position based solver
 | `StvkEnergy()`, `StvkGradient()`, `StvkHessian()` | St. Venant-Kirchhoff elasticity of a triangle or a tetrahedron, with the exact Hessian. |
 | `EnergyConstraint()` | Any energy as a constraint, C = sqrt(2 E), dC/dx = (dE/dx)/C, as XPBD uses for finite elements. |
 
+The references for each formula (Baraff and Witkin 1998, Choi and Ko 2002, Müller et al. 2007,
+Kelager et al. 2010, Sifakis and Barbič 2012, Bonet and Wood 2008, Volino et al. 2009, Timoshenko and
+Goodier 1970, Macklin et al. 2016, Servin et al. 2006) are listed in `energy.h`.
+
 Damping is not an energy, so each solver keeps its own. `tests/test_energy.cpp` checks every
 gradient and Hessian against central differences, at rest, under a rigid rotation and against closed
 forms; implicit Euler and PBD give the same results as before to the last bit.

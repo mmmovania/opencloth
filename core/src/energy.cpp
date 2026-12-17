@@ -1,5 +1,6 @@
 // Last modified: 17 December 2026
-// opencloth/energy.cpp: see opencloth/energy.h.
+// opencloth/energy.cpp: see opencloth/energy.h; the numbers in brackets are
+// its references.
 #include "opencloth/energy.h"
 
 #include <cmath>
@@ -8,6 +9,8 @@ namespace opencloth {
 
 // ---------------------------------------------------------------- distance energies
 
+// the spring's Jacobian df/dx = -K of implicit cloth (Baraff and Witkin [1];
+// for springs, Choi and Ko [2]), clamped under compression as Choi and Ko do
 Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped) {
 	const Real l = Length(u);
 	if (l < Real(1e-6))
@@ -32,6 +35,8 @@ void SpringHessian(const Vec3& a, const Vec3& b, Real rest, Real ks, bool clampe
 	h[0][1] = h[1][0] = -k;
 }
 
+// Kelager et al. [4]: the middle particle's offset from the centre, so
+// du/dx = alpha I with alpha = (-1/3, -1/3, 2/3)
 namespace {
 const Real kBendAlpha[3] = { -Real(1.0) / Real(3.0), -Real(1.0) / Real(3.0), Real(2.0) / Real(3.0) };
 }
@@ -118,7 +123,10 @@ Mat3 DeformationGradient(const TetRest& rest, const Vec3 x[4]) {
 
 namespace {
 
-// StVK on an element of k = 2 (triangle) or 3 (tetrahedron) edge vectors.
+// StVK on an element of k = 2 (triangle) or 3 (tetrahedron) edge vectors,
+// following Sifakis and Barbic [5]: F = Ds Dm^-1, G = (F^T F - I)/2,
+// P = F S with S = 2 mu G + lambda tr(G) I, gradient A P Dm^-T (their forces
+// are minus that), and the Hessian from the differentials dF, dG, dS, dP.
 // F and P are 3 x k (columns), Dm^-1 is k x k as dinv[row][column].
 struct Element {
 	int k;
@@ -267,6 +275,7 @@ void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][
 
 // ---------------------------------------------------------------- energies as constraints
 
+// XPBD [9]: E = 1/2 C^T alpha^-1 C, here one C with alpha = 1
 bool EnergyConstraint(Real energy, const Vec3* gradient, int count, Real& value, Vec3* c_gradient) {
 	value = std::sqrt(std::fmax(Real(0.0), Real(2.0) * energy));
 	if (!(value > 0))

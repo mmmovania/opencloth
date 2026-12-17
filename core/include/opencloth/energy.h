@@ -48,6 +48,48 @@
 //
 // Damping is not an energy: each solver keeps its own (spring damping kd,
 // air drag, PBD's velocity damping).
+//
+// References
+//  [1] D. Baraff and A. Witkin, "Large Steps in Cloth Simulation", SIGGRAPH
+//      1998, pp. 43-54: implicit Euler with the forces' Jacobian df/dx, the
+//      Hessian of the energy with its sign changed.
+//  [2] K.-J. Choi and H.-S. Ko, "Stable but Responsive Cloth", ACM
+//      Transactions on Graphics 21(3) (SIGGRAPH 2002), pp. 604-611: a
+//      spring's Jacobian; its term (1 - rest/|u|)(I - n n^T) makes the
+//      implicit system indefinite under compression, and dropping it there
+//      (the clamped Hessian) keeps it stable.
+//  [3] M. Mueller, B. Heidelberger, M. Hennix and J. Ratcliff, "Position
+//      Based Dynamics", Journal of Visual Communication and Image
+//      Representation 18(2), 2007, pp. 109-118: constraints C(x) and their
+//      gradients; the distance constraint C = |x_a - x_b| - rest.
+//  [4] M. Kelager, S. Niebe and K. Erleben, "A Triangle Bending Constraint
+//      Model for Position-Based Dynamics", VRIPHYS 2010, pp. 31-37: the
+//      triangle bending constraint, u = x_c - (x_a + x_b + x_c)/3.
+//  [5] E. Sifakis and J. Barbic, "FEM Simulation of 3D Deformable Solids: A
+//      Practitioner's Guide to Theory, Discretization and Model Reduction",
+//      SIGGRAPH 2012 Course, part one (Sifakis), sections 3 and 4: the
+//      deformation gradient F = Ds Dm^-1, the Green strain, the StVK energy
+//      density and its stress P, the forces -A P Dm^-T of a linear
+//      tetrahedron (section 4.2), and the force differentials from dF that
+//      give the Hessian.
+//  [6] J. Bonet and R. D. Wood, "Nonlinear Continuum Mechanics for Finite
+//      Element Analysis", 2nd edition, Cambridge University Press, 2008: the
+//      St. Venant-Kirchhoff material and the Lame parameters from Young's
+//      modulus and Poisson's ratio.
+//  [7] P. Volino, N. Magnenat-Thalmann and F. Faure, "A Simple Approach to
+//      Nonlinear Tensile Stiffness for Accurate Cloth Simulation", ACM
+//      Transactions on Graphics 28(4), 2009, article 105: StVK membrane
+//      elements for cloth, each triangle measured in its own plane.
+//  [8] S. Timoshenko and J. N. Goodier, "Theory of Elasticity", 3rd edition,
+//      McGraw-Hill, 1970: plane stress, from which the membrane's lambda
+//      E nu / (1 - nu^2) = 2 mu lambda / (lambda + 2 mu).
+//  [9] M. Macklin, M. Mueller and N. Chentanez, "XPBD: Position-Based
+//      Simulation of Compliant Constrained Dynamics", Motion in Games (MIG)
+//      2016: an energy U = 1/2 C^T alpha^-1 C as constraints with compliance
+//      alpha, so C = sqrt(2 E) with alpha = 1 for any E >= 0.
+// [10] M. Servin, C. Lacoursiere and N. Melin, "Interactive Simulation of
+//      Elastic Deformable Materials", SIGRAD 2006, pp. 22-32: continuum
+//      elasticity written as constraints with compliance.
 #pragma once
 
 #include "opencloth/real.h"
@@ -56,6 +98,7 @@
 namespace opencloth {
 
 // ---------------------------------------------------------------- distance energies
+// [1], [2], [3], [4] above.
 // |u|, C = |u| - rest and n = u/|u|, for E = k/2 C^2 (n is not finite when u = 0)
 struct DistanceTerm {
 	Real length;
@@ -73,8 +116,8 @@ inline Real DistanceEnergy(const Vec3& u, Real rest, Real k) {
 	const Real c = Length(u) - rest;
 	return Real(0.5) * k * c * c;
 }
-// d2E/du2 = k (n n^T + (1 - rest/|u|) (I - n n^T)); clamped: the second term
-// only when stretched. Zero when |u| < 1e-6.
+// d2E/du2 = k (n n^T + (1 - rest/|u|) (I - n n^T)) [1]; clamped: the second
+// term only when stretched [2]. Zero when |u| < 1e-6.
 Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped);
 
 // a spring between a and b: E = ks/2 (|a - b| - rest)^2
@@ -83,7 +126,7 @@ void SpringGradient(const Vec3& a, const Vec3& b, Real rest, Real ks, Vec3 g[2])
 // h[i][j] = d2E/dx_i dx_j: h[0][0] = h[1][1] = K, h[0][1] = h[1][0] = -K
 void SpringHessian(const Vec3& a, const Vec3& b, Real rest, Real ks, bool clamped, Mat3 h[2][2]);
 
-// triangle bending (Kelager et al. 2010) on the triple (a, b, c), c the middle
+// triangle bending [4] on the triple (a, b, c), c the middle
 // particle: u = c - (a + b + c)/3, E = k/2 (|u| - rest)^2
 inline Vec3 BendingVector(const Vec3& a, const Vec3& b, const Vec3& c) { return c - (a + b + c) / Real(3.0); }
 inline Real BendingEnergy(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real k) {
@@ -95,17 +138,19 @@ void BendingHessian(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real
 bool EvalBendingConstraint(const Vec3& a, const Vec3& b, const Vec3& c, Real rest, Real& value, Vec3 g[3]);
 
 // ---------------------------------------------------------------- elements
+// [5], [6], [7], [8] above.
 // Lame parameters (Pa for a volume, N/m for a membrane)
 struct Lame {
 	Real mu, lambda;
 };
-// from Young's modulus (Pa) and Poisson's ratio, for a volume
+// from Young's modulus (Pa) and Poisson's ratio, for a volume [6]:
+// mu = E / (2 (1 + nu)), lambda = E nu / ((1 + nu)(1 - 2 nu))
 Lame LameFromYoung(Real young, Real poisson);
 // for a membrane in plane stress: 'young' is Young's modulus times the
-// thickness (N/m); lambda becomes 2 mu lambda / (lambda + 2 mu) = E nu / (1 - nu^2)
+// thickness (N/m); lambda becomes 2 mu lambda / (lambda + 2 mu) = E nu / (1 - nu^2) [8]
 Lame MembraneLameFromYoung(Real young, Real poisson);
 
-// a triangle's rest shape in its own plane: Dm = [[|e1|, e2.t], [0, e2.b]]
+// a triangle's rest shape in its own plane [7]: Dm = [[|e1|, e2.t], [0, e2.b]]
 // (e1 = x1 - x0, e2 = x2 - x0, t along e1, b normal to it in the plane)
 struct TriangleRest {
 	Real dm_inv[2][2];	// [row][column]
@@ -113,7 +158,7 @@ struct TriangleRest {
 };
 // false for a degenerate triangle
 bool MakeTriangleRest(const Vec3& x0, const Vec3& x1, const Vec3& x2, TriangleRest& rest);
-// F = Ds Dm^-1, 3 x 2, as its two columns
+// F = Ds Dm^-1 [5], 3 x 2, as its two columns
 void DeformationGradient(const TriangleRest& rest, const Vec3 x[3], Vec3 f[2]);
 
 // a tetrahedron's rest shape: Dm = [x1 - x0, x2 - x0, x3 - x0]
@@ -126,7 +171,7 @@ struct TetRest {
 bool MakeTetRest(const Vec3& x0, const Vec3& x1, const Vec3& x2, const Vec3& x3, TetRest& rest);
 Mat3 DeformationGradient(const TetRest& rest, const Vec3 x[4]);
 
-// St. Venant-Kirchhoff
+// St. Venant-Kirchhoff [5], [6]: E = A (mu G:G + lambda/2 tr(G)^2)
 Real StvkEnergy(const TriangleRest& rest, const Lame& m, const Vec3 x[3]);
 void StvkGradient(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Vec3 g[3]);
 void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 h[3][3]);
@@ -135,7 +180,7 @@ void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]);
 
 // ---------------------------------------------------------------- energies as constraints
-// C = sqrt(2 E), dC/dx_i = (dE/dx_i) / C, so that k/2 C^2 with k = 1 is E;
+// [9], [10]: C = sqrt(2 E), dC/dx_i = (dE/dx_i) / C, so that k/2 C^2 with k = 1 is E;
 // false when E is 0 (C is then 0 and its gradient undefined)
 bool EnergyConstraint(Real energy, const Vec3* gradient, int count, Real& value, Vec3* c_gradient);
 
