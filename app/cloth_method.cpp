@@ -293,6 +293,7 @@ void ClothMethod::DrawUI() {
 		ImGui::Checkbox("edges", &display.wireframe);
 		ImGui::SameLine();
 		ImGui::Checkbox("particles", &display.points);
+		DrawDisplayUI();
 	}
 	if (ImGui::CollapsingHeader("Solver", ImGuiTreeNodeFlags_DefaultOpen))
 		DrawSolverUI();

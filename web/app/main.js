@@ -403,9 +403,15 @@ displayFolder.add(view.display, 'surface');
 displayFolder.add(view.display, 'edges');
 displayFolder.add(view.display, 'particles');
 
-let solverFolder = null;
+let solverFolder = null, methodDisplayFolder = null;
 function buildSolverUI() {
 	if (solverFolder) solverFolder.destroy();
+	if (methodDisplayFolder) { methodDisplayFolder.destroy(); methodDisplayFolder = null; }
+	// a method's own display settings (corotated FEM's elements), under Display
+	if (app.method.drawDisplayUI) {
+		methodDisplayFolder = displayFolder.addFolder(app.method.displayTitle || 'Method');
+		app.method.drawDisplayUI(methodDisplayFolder);
+	}
 	solverFolder = gui.addFolder('Solver');
 	app.method.drawUI(solverFolder);
 	description.textContent = app.method.description;

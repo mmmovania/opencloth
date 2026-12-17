@@ -88,7 +88,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   it stays on a closed curve up to h w = 2, and its region is that of a pair of modes a +- ib, the
   circle (a - 2)^2 + b^2 = 8 left of the imaginary axis. With the default cloth it is stable from
   12 substeps, where explicit Euler with the same springs needs 39.
-* **Corotated FEM: elements** (a debug view of the finite elements, cloth and soft body). **Colour
+* **Display > Elements**, for Corotated FEM (a debug view of the finite elements, cloth and soft body). **Colour
   by** each element's corotated strain, von Mises stress (Pa, or N/m for the membranes), volume
   change (magenta: a tetrahedron inside out), plastic strain or rotation angle, in the viridis colours
   over the 2nd to 98th percentile (or a range you set), with a colour bar. **Shrink** draws each

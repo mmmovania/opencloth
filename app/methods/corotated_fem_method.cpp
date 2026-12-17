@@ -10,7 +10,7 @@
 // elasticity treats a rotated element as deformed, so the beam grows and
 // the cloth balloons as soon as they turn.
 //
-// "Elements" is a debug view of the finite elements: each coloured by its
+// "Elements", under Display, is a debug view of the finite elements: each coloured by its
 // strain, stress, volume change, plastic strain or rotation (with a colour
 // bar), shrunk towards its centre so that the tetrahedra inside the beam show,
 // and its rotation frame drawn at its centre.
@@ -209,11 +209,11 @@ protected:
 		ImGui::TextDisabled("%d elements; %d CG iterations last step", int(fem_.NumElements()), fem_.LastIterations());
 		ImGui::SliderFloat("gravity (m/s^2)", &gravity_, -20.0f, 0.0f, "%.2f");
 		MouseSliders(mouse_spring_);
-		DrawElementsUI();
 	}
 
-	void DrawElementsUI() {
-		ImGui::SeparatorText("Elements");
+	// the elements' debug view, under Display
+	void DrawDisplayUI() override {
+		ImGui::SeparatorText("Elements (corotated FEM)");
 		const char* modes[] = { "off", "strain", "stress (von Mises)", "volume change", "plastic strain", "rotation" };
 		ImGui::Combo("colour by", &color_by_, modes, 6);
 		ImGui::SliderFloat("shrink", &shrink_, 0.0f, 0.9f, "%.2f");

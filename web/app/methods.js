@@ -636,6 +636,27 @@ export class CorotatedFem extends ClothMethod {
 		}
 		if (this.updateInfo) this.updateInfo();
 	}
+	// the elements' debug view, under Display (main.js)
+	get displayTitle() { return 'Elements (corotated FEM)'; }
+	drawDisplayUI(folder) {
+		const ev = this.elementsView, f = folder;
+		f.add(ev, 'colorBy', ['off', 'strain', 'stress (von Mises)', 'volume change', 'plastic strain', 'rotation']).name('colour by');
+		f.add(ev, 'shrink', 0, 0.9, 0.01).name('shrink');
+		f.add(ev, 'frames').name('rotation frames');
+		f.add(ev, 'autoRange').name('auto range (2nd to 98th percentile)');
+		const fromControl = f.add(ev, 'from').name('from'), toControl = f.add(ev, 'to').name('to');
+		const legend = document.createElement('div');
+		legend.className = 'note';
+		f.$children.appendChild(legend);
+		this.updateLegend = () => {
+			const units = { 'stress (von Mises)': this.softBody() ? ' Pa' : ' N/m', 'volume change': ' V/V0', rotation: '°' };
+			legend.textContent = ev.colorBy === 'off' ? 'Shrink shows the tetrahedra inside the beam; the frames are each element\'s rotation (x red, y green, z blue).'
+				: `Viridis (dark blue to yellow) from ${Number(ev.from.toPrecision(4))} to ${Number(ev.to.toPrecision(4))}${units[ev.colorBy] || ''}` +
+				(ev.colorBy === 'volume change' && this.softBody() ? '; magenta: inside out.' : '.');
+			if (ev.autoRange) { fromControl.updateDisplay(); toControl.updateDisplay(); }
+		};
+		this.updateLegend();
+	}
 	drawUI(folder) {
 		const m = this.material(), rebuild = () => this.initSolver();
 		folder.add(m, 'substeps', 1, 20, 1);
@@ -664,24 +685,6 @@ export class CorotatedFem extends ClothMethod {
 		this.updateInfo = () => { info.textContent = `${this.solver.elements.length} elements; ${this.solver.iterations} CG iterations last step. Stiffness warping off: plain linear elasticity, which treats a rotation as a deformation.`; };
 		this.updateInfo();
 
-		// the elements' debug view
-		const ev = this.elementsView, f = folder.addFolder('Elements');
-		f.add(ev, 'colorBy', ['off', 'strain', 'stress (von Mises)', 'volume change', 'plastic strain', 'rotation']).name('colour by');
-		f.add(ev, 'shrink', 0, 0.9, 0.01).name('shrink');
-		f.add(ev, 'frames').name('rotation frames');
-		f.add(ev, 'autoRange').name('auto range (2nd to 98th percentile)');
-		const fromControl = f.add(ev, 'from').name('from'), toControl = f.add(ev, 'to').name('to');
-		const legend = document.createElement('div');
-		legend.className = 'note';
-		f.$children.appendChild(legend);
-		this.updateLegend = () => {
-			const units = { 'stress (von Mises)': this.softBody() ? ' Pa' : ' N/m', 'volume change': ' V/V0', rotation: '°' };
-			legend.textContent = ev.colorBy === 'off' ? 'Shrink shows the tetrahedra inside the beam; the frames are each element\'s rotation (x red, y green, z blue).'
-				: `Viridis (dark blue to yellow) from ${Number(ev.from.toPrecision(4))} to ${Number(ev.to.toPrecision(4))}${units[ev.colorBy] || ''}` +
-				(ev.colorBy === 'volume change' && this.softBody() ? '; magenta: inside out.' : '.');
-			if (ev.autoRange) { fromControl.updateDisplay(); toControl.updateDisplay(); }
-		};
-		this.updateLegend();
 	}
 }
 
