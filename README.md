@@ -1,103 +1,42 @@
 <h1 align="center">OpenCloth</h1>
 
 <p align="center">
-  <b>Cloth simulation methods in C++ and OpenGL, from mass-spring systems to position based dynamics, written to be read.</b>
+  <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, with continuous collision detection, written to be read.</b>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: BSD 2-Clause" src="https://img.shields.io/badge/license-BSD%202--Clause-blue.svg"></a>
   <img alt="Version 0.4" src="https://img.shields.io/badge/version-0.4-orange.svg">
   <img alt="C++14" src="https://img.shields.io/badge/C%2B%2B-14-00599C.svg">
-  <img alt="OpenGL" src="https://img.shields.io/badge/OpenGL-5586A4.svg">
-  <img alt="Platforms: Windows, Linux, macOS" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg">
+  <img alt="OpenGL 3.3 and WebGL" src="https://img.shields.io/badge/OpenGL%203.3%20%7C%20WebGL-5586A4.svg">
+  <img alt="Platforms: Windows, Linux, macOS, browser" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20browser-lightgrey.svg">
 </p>
 
 <p align="center">
-  <img width="800" alt="The OpenCloth app" src="https://github.com/user-attachments/assets/536767c6-5bb0-46f2-9c5c-154db4872714" />
+  <img width="800" alt="The OpenCloth app: XPBD draping a cloth over a torus, with its panel and every method's time per step side by side" src="docs/images/app.jpg" />
+  <br><sub>The OpenCloth app: thirteen methods on the same scene, here XPBD draping a cloth over a torus, with every method's cost side by side.</sub>
 </p>
 
 <p align="center">
-  <a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html">Live WebGL demo</a> ·
+  <a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html"><b>Try it in the browser</b></a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki">Documentation</a> ·
+  <a href="https://github.com/mmmovania/opencloth/releases">Releases</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Release-History">Release history</a> ·
   <a href="https://github.com/mmmovania/opencloth/wiki/Roadmap">Roadmap</a>
 </p>
 
-## About
+## At a glance
 
-OpenCloth implements the classic cloth simulation algorithms as simply as possible, so that students, researchers and engine developers can see exactly what it takes to get a cloth simulation running, and then re-implement a technique in their own engine, on another platform or with another graphics API.
-
-I started OpenCloth in 2011, during my PhD at Nanyang Technological University. More than a decade later I am revisiting it: the existing methods have been reviewed and corrected, and the project is growing into an open-source cloth simulation library that can be used as middleware, with current methods such as XPBD and Vertex Block Descent on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
-
-*— Muhammad Mobeen Movania*
-
-## Features
-
-- **A core library without OpenGL.** `opencloth_core` holds the cloth data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD and XPBD solvers, wind, picking, colliders and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
-- **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
-- **The OpenCloth app.** One window with the core's methods: switch between them, change their parameters while they run, drag the cloth and compare their timings. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
-- **Small demos on the core.** `demos/` has one short program per core method, a window and the solver step and nothing else, to read and learn from.
-- **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m and fixed 1/60 s steps, so parameters compare between methods and with the literature.
-- **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders (also in WebGL).
-- **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
-
-## Gallery
-
-<table>
-<tr>
-<td align="center"><img width="405" alt="The OpenCloth app: PBD with self-collision, its panel and timing plots" src="docs/images/app-self-collision.jpg" /><br><sub>The OpenCloth app (C++): PBD + self-collision</sub></td>
-<td align="center"><img width="405" alt="The OpenCloth app in the browser, with the BVH shown" src="docs/images/web-app.jpg" /><br><sub>The app in WebGL, the BVH shown (<a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html">live</a>)</sub></td>
-</tr>
-</table>
-
-Self-collision (`demos/self_collision`, and in the browser: [WebGLOpenClothSelfCollision.html](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)): continuous collision detection keeps the cloth from ever passing through itself.
-
-<table>
-<tr>
-<td align="center"><img width="270" alt="A falling ribbon coiled into a pile" src="docs/images/self-collision-ribbon-pile.jpg" /><br><sub>Falling ribbon</sub></td>
-<td align="center"><img width="270" alt="Cloth wound round a spinning sphere" src="docs/images/self-collision-spinning-sphere.jpg" /><br><sub>Cloth on a spinning sphere</sub></td>
-<td align="center"><img width="270" alt="Ten sheets stacked over a sphere" src="docs/images/self-collision-ten-sheets.jpg" /><br><sub>Ten sheets</sub></td>
-</tr>
-<tr>
-<td align="center"><img width="270" alt="A small cloth resting on a sheet held at its corners" src="docs/images/self-collision-cloth-on-cloth.jpg" /><br><sub>Cloth on cloth</sub></td>
-<td align="center"><img width="270" alt="A ribbon twisted from its lower end" src="docs/images/self-collision-twisting-ribbon.jpg" /><br><sub>Twisting ribbon</sub></td>
-<td align="center"><img width="270" alt="A ribbon braided between two turning cylinders" src="docs/images/self-collision-two-cylinders.jpg" /><br><sub>Ribbon between two cylinders</sub></td>
-</tr>
-<tr>
-<td align="center"><img width="270" alt="A cylinder winding up a ribbon sling" src="docs/images/self-collision-sling.jpg" /><br><sub>Cylinder winding up a sling</sub></td>
-<td align="center"><img width="270" alt="PBD cloth over the ellipsoid, from demos/pbd" src="docs/images/demo-pbd.jpg" /><br><sub>Small demo on the core (PBD)</sub></td>
-<td align="center"><img width="270" alt="Implicit Euler in GLSL fragment shaders" src="docs/images/gpu-implicit-euler.jpg" /><br><sub>GPU Implicit Euler (GLSL)</sub></td>
-</tr>
-</table>
-
-More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery).
-
-## Methods
-
-| Method | 0.1 demo (in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos)) | In the core, `demos/` and the app |
-|---|---|---|
-| Explicit Euler, midpoint, RK4 | `OpenCloth_ExplicitEuler`, with wind: `_Wind`, textured and lit: `_TextureMapped_Lit` | ✓ |
-| Wind: an aerodynamic force on every triangle (pressure drag and skin friction), with gusts | `OpenCloth_ExplicitEuler_Wind` (the wind as an acceleration of every particle) | ✓ `opencloth/wind.h`; `demos/wind`; "Wind" in both apps, for every CPU method and the soft body |
-| Semi-implicit (symplectic) Euler | `OpenCloth_SemiImplicit` | ✓ `demos/semi_implicit_euler`; in both apps, with its region of stability next to explicit Euler's |
-| Verlet | `OpenCloth_Verlet` | ✓ |
-| Implicit Euler (Baraff & Witkin) | `OpenCloth_ImplicitEuler` | ✓ |
-| Implicit-explicit, IMEX (Desbrun et al.) | `OpenCloth_IMEX` | ✓ `demos/imex`; in both apps, with the angular momentum correction as a switch |
-| Position based dynamics | `OpenCloth_PositionBasedDynamics` | ✓ |
-| PBD with self-collision (spatial hashing) | `OpenCloth_PBD_SelfCollision` | |
-| PBD with continuous collision detection | `OpenCloth_PBD_SelfCollision_CCD` | ✓ `demos/self_collision` (`OpenCloth_Demo_self_collision`) and "PBD + self-collision" in the C++ and web apps, on the core (`web/app/collision.js` in the web app): CCD, a refitted BVH or a spatial hash; the demo's ten scenes in WebGL: `web/WebGLOpenClothSelfCollision.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) |
-| XPBD and small steps (Macklin et al. 2016, 2019): the springs as constraints with their real stiffness | | ✓ `opencloth/xpbd.h`; `demos/xpbd`; "XPBD" in both apps, with self-collision as an option |
-| Colliders: triangle meshes (OBJ, with paths through a triangle caught) and signed distance fields | | ✓ `opencloth/mesh_collider.h`; a table and a torus in `demos/self_collision` (scenes 9 and 0) and as the "still shape" in both apps |
-| Soft bodies: tetrahedral meshes | (the bodies of the two FEM demos below) | ✓ `opencloth/tet_mesh.h`; "soft body" in both apps, a beam of tetrahedra simulated by the mass-spring methods and PBD on its edges |
-| Co-rotated linear FEM | `OpenCloth_CoRotated_Linear_FEM` | ✓ `opencloth/corotated_fem.h`, for the soft body's tetrahedra (the 0.1 demo) and the cloth's triangles (Etzmuss et al. 2003); `demos/corotated_fem`; "Corotated FEM" in both apps |
-| Meshless FEM | `OpenCloth_MeshlessFEM` | ✓ `opencloth/meshless_fem.h` (Müller et al. 2004): the 0.1 demo's block of 250 phyxels, within 4 µm of the demo with its neighbour lists; `demos/meshless_fem`; "Meshless FEM" in both apps, for the soft body |
-| Verlet on the GPU: GLSL, CUDA, OpenCL | `OpenCloth_Verlet_GLSL(GPGPU)`, `OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU` | GLSL: GPU Mass Spring Verlet, below; CUDA and OpenCL planned for 0.6 |
-| GPU PBD: position-based Verlet in GLSL fragment shaders (Green, GDC 2003, after Jakobsen, GDC 2001) | | ✓ `demos/pbd_glsl` (`OpenCloth_PBD_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)); in both apps |
-| GPU Mass Spring Verlet: mass-spring forces and position Verlet in GLSL fragment shaders (after `OpenCloth_Verlet_GLSL(GPGPU)`) | | ✓ `demos/spring_verlet_glsl` (`OpenCloth_MassSpring_Verlet_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPUMassSpring.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUMassSpring.html)); in both apps |
-| Mass-spring in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | |
-| GPU Implicit Euler: backward Euler and conjugate gradients in GLSL fragment shaders (Rodriguez-Navarro and Susin, VRIPHYS 2006), with Baraff and Witkin's springs | | ✓ `demos/implicit_glsl` (`OpenCloth_ImplicitEuler_GLSL(GPGPU)`); in WebGL: `web/WebGLOpenClothGPUImplicit.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUImplicit.html)); in both apps |
-| The OpenCloth app in WebGL: the core methods (with PBD + self-collision) and the three GPU methods | `web/WebGLOpenClothApp.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html)) | ✓ |
-
-The wiki explains each method, with the equations and the code: see the [documentation](https://github.com/mmmovania/opencloth/wiki).
+| | |
+|---|---|
+| **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, Verlet, implicit Euler (Baraff and Witkin), IMEX (Desbrun et al.) |
+| **Constraints** | position based dynamics, XPBD and small steps (Macklin et al.) |
+| **Finite elements** | corotated linear FEM for tetrahedra and cloth membranes, meshless FEM (Müller et al.) |
+| **On the GPU** | position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients, in GLSL and WebGL |
+| **Collision** | a refitted BVH or a spatial hash, continuous collision detection with a fail-safe, triangle meshes and signed distance fields, Coulomb friction: stacks of cloth that never pass through themselves |
+| **Scenes** | cloth or a soft body (a beam of tetrahedra), an ellipsoid, a table or a torus, wind with gusts, the mouse |
+| **Run it** | [in the browser](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html), from the prebuilt Windows executables in `bin/`, or built with CMake or Visual Studio on Windows, Linux and macOS |
+| **Trust it** | every solver checked against the original 0.1 demos, every method run without a window and checked for NaNs, bounded energy and settling, in double and float; the same for the web app |
 
 ## Quick start
 
@@ -114,6 +53,85 @@ cmake -S . -B build
 cmake --build build --config Release
 ./build/bin/OpenCloth_App          # build/bin/Release/ with Visual Studio
 ```
+
+## About
+
+OpenCloth implements cloth simulation algorithms as simply as possible, so that students, researchers and engine developers can see exactly what it takes to get a cloth simulation running, and then re-implement a technique in their own engine, on another platform or with another graphics API. Each method comes three ways: in the core library, as a short demo that does nothing else, and in the app next to every other method, with its parameters on sliders. The [wiki](https://github.com/mmmovania/opencloth/wiki) explains each one, with the equations, the code and the references.
+
+I started OpenCloth in 2011, during my PhD at Nanyang Technological University. More than a decade later I am revisiting it: the original methods have been reviewed, corrected and moved into a tested core library, and the project is growing into an open-source cloth simulation library that can be used as middleware, with current methods: XPBD is in, and Vertex Block Descent and Projective Dynamics are next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
+
+*— Muhammad Mobeen Movania*
+
+## Features
+
+- **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD and XPBD solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
+- **The OpenCloth app.** One window with every method on the same scene: switch between them, change their parameters while they run, drag the cloth, add wind, and compare their timings side by side. Debug views show each finite element's strain, stress, volume change and rotation, and each integrator's region of stability. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
+- **Small demos on the core.** `demos/` has one short program per method, a window and the solver step and nothing else, to read and learn from.
+- **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
+- **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m, Young's modulus in Pa, wind in m/s and fixed 1/60 s steps, so parameters compare between methods and with the literature.
+- **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders, also in WebGL, each checked against its CPU version.
+- **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
+
+## Gallery
+
+<table>
+<tr>
+<td align="center"><img width="270" alt="A beam of tetrahedra coloured by von Mises stress, with each element's rotation frame" src="docs/images/method-corotated-fem.jpg" /><br><sub>Corotated FEM: the beam's stress</sub></td>
+<td align="center"><img width="270" alt="A cloth of triangle membranes coloured by area change" src="docs/images/method-corotated-fem-cloth.jpg" /><br><sub>Corotated FEM: cloth membranes</sub></td>
+<td align="center"><img width="270" alt="A beam of phyxels coloured by rotation, with the links to their neighbours" src="docs/images/method-meshless-fem.jpg" /><br><sub>Meshless FEM: phyxels and neighbours</sub></td>
+</tr>
+<tr>
+<td align="center"><img width="270" alt="A cloth held at two corners blown by the wind" src="docs/images/method-xpbd-wind.jpg" /><br><sub>XPBD in the wind</sub></td>
+<td align="center"><img width="270" alt="A cloth falling onto a table, with self-collision" src="docs/images/method-table.jpg" /><br><sub>PBD + self-collision on a table</sub></td>
+<td align="center"><img width="270" alt="Implicit Euler in GLSL fragment shaders" src="docs/images/gpu-implicit-euler.jpg" /><br><sub>GPU Implicit Euler (GLSL)</sub></td>
+</tr>
+</table>
+
+Self-collision (`demos/self_collision`, and in the browser: [WebGLOpenClothSelfCollision.html](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)): continuous collision detection keeps the cloth from ever passing through itself.
+
+<table>
+<tr>
+<td align="center"><img width="270" alt="A falling ribbon coiled into a pile" src="docs/images/self-collision-ribbon-pile.jpg" /><br><sub>Falling ribbon</sub></td>
+<td align="center"><img width="270" alt="Cloth wound round a spinning sphere" src="docs/images/self-collision-spinning-sphere.jpg" /><br><sub>Cloth on a spinning sphere</sub></td>
+<td align="center"><img width="270" alt="Ten sheets stacked over a sphere" src="docs/images/self-collision-ten-sheets.jpg" /><br><sub>Ten sheets</sub></td>
+</tr>
+<tr>
+<td align="center"><img width="270" alt="A small cloth resting on a sheet held at its corners" src="docs/images/self-collision-cloth-on-cloth.jpg" /><br><sub>Cloth on cloth</sub></td>
+<td align="center"><img width="270" alt="A ribbon twisted from its lower end" src="docs/images/self-collision-twisting-ribbon.jpg" /><br><sub>Twisting ribbon</sub></td>
+<td align="center"><img width="270" alt="A ribbon braided between two turning cylinders" src="docs/images/self-collision-two-cylinders.jpg" /><br><sub>Ribbon between two cylinders</sub></td>
+</tr>
+</table>
+
+<p align="center"><img width="600" alt="The OpenCloth app in the browser, with the BVH shown" src="docs/images/web-app.jpg" /><br><sub>The same app in WebGL, here with the BVH of self-collision drawn (<a href="https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html">live</a>)</sub></p>
+
+More in the [wiki's gallery](https://github.com/mmmovania/opencloth/wiki/Gallery).
+
+## Methods
+
+Every method is in the core library, in both apps (C++ and WebGL) and, unless noted, in a short demo in `demos/`. The 0.1 demos they came from are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos).
+
+| Method | In OpenCloth | From the 0.1 demo |
+|---|---|---|
+| Explicit Euler, midpoint, RK4 | `opencloth/mass_spring.h`; `demos/explicit_euler`; auto substeps from the springs' stiffest modes, and the region of stability | `OpenCloth_ExplicitEuler` |
+| Semi-implicit (symplectic) Euler | `opencloth/mass_spring.h`; `demos/semi_implicit_euler`; its region of stability next to explicit Euler's | `OpenCloth_SemiImplicit` |
+| Verlet | `opencloth/mass_spring.h`; `demos/verlet` | `OpenCloth_Verlet` |
+| Implicit Euler (Baraff and Witkin 1998) | `opencloth/mass_spring.h`; `demos/implicit_euler`; its df/dx and df/dv as heatmaps | `OpenCloth_ImplicitEuler` |
+| Implicit-explicit, IMEX (Desbrun et al. 1999) | `opencloth/imex.h`; `demos/imex`; the angular momentum correction as a switch | `OpenCloth_IMEX` |
+| Corotated linear FEM | `opencloth/corotated_fem.h`, for the soft body's tetrahedra (with plasticity) and the cloth's triangles (Etzmuss et al. 2003); `demos/corotated_fem`; the elements' debug view | `OpenCloth_CoRotated_Linear_FEM` |
+| Meshless FEM (Müller et al. 2004) | `opencloth/meshless_fem.h`; within 4 µm of the 0.1 demo with its neighbour lists; `demos/meshless_fem`; for the soft body | `OpenCloth_MeshlessFEM` |
+| Position based dynamics (Müller et al. 2007) | `opencloth/pbd.h`; `demos/pbd` | `OpenCloth_PositionBasedDynamics` |
+| PBD + self-collision: continuous collision detection, a refitted BVH or a spatial hash | `opencloth/ccd.h`, `broad_phase.h`; `demos/self_collision` with ten scenes, also in WebGL ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) | `OpenCloth_PBD_SelfCollision`, `_CCD` |
+| XPBD and small steps (Macklin et al. 2016, 2019): the springs as constraints with their real stiffness | `opencloth/xpbd.h`; `demos/xpbd`; self-collision as an option | |
+| GPU PBD: position-based Verlet in GLSL (Green, GDC 2003, after Jakobsen 2001) | `demos/pbd_glsl`; in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)) | |
+| GPU Mass Spring Verlet: mass-spring forces and position Verlet in GLSL | `demos/spring_verlet_glsl`; in WebGL: `web/WebGLOpenClothGPUMassSpring.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUMassSpring.html)) | `OpenCloth_Verlet_GLSL(GPGPU)`; its CUDA and OpenCL versions (`OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU`) are planned for 0.6 |
+| GPU Implicit Euler: conjugate gradients in GLSL (Rodriguez-Navarro and Susin, VRIPHYS 2006) | `demos/implicit_glsl`; in WebGL: `web/WebGLOpenClothGPUImplicit.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUImplicit.html)) | |
+| Wind: pressure drag and skin friction on every triangle, with gusts | `opencloth/wind.h`; `demos/wind`; for every CPU method and the soft body | `OpenCloth_ExplicitEuler_Wind` (the wind as an acceleration of every particle) |
+| Soft bodies: tetrahedral meshes | `opencloth/tet_mesh.h`; a beam of 450 tetrahedra, simulated by every CPU method (springs or constraints on its edges, or finite elements) | the bodies of the two FEM demos |
+| Colliders: triangle meshes (OBJ, with paths through a triangle caught) and signed distance fields | `opencloth/mesh_collider.h`; a table and a torus in `demos/self_collision` and as the "still shape" in both apps | |
+| Energies and constraints shared by the solvers: springs, bending, StVK triangles and tetrahedra | `opencloth/energy.h`, each with energy, gradient, Hessian and constraint form | |
+| Mass-spring cloth in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | the WebGL demos of 0.1 |
+
+The wiki explains each method, with the equations and the code: see the [documentation](https://github.com/mmmovania/opencloth/wiki).
 
 ## Building
 
@@ -210,6 +228,20 @@ for (const Contact& c : contacts) {           // pushed out, then slides with fr
 LimitStrain(p, springs, h);
 ```
 
+The same cloth with XPBD, on the same springs (their stiffness becomes the constraints' compliance):
+
+```cpp
+#include "opencloth/xpbd.h"
+
+XpbdSolver xpbd;
+xpbd.iterations = 2;                          // per substep; 10 substeps a frame
+xpbd.Init(springs);                           // compliance 1/ks, damping kd/ks
+xpbd.Predict(p, h);                           // v += h g, predicted = x + h v
+xpbd.Project(p, MouseDrag(), Ground(), h);    // the constraints, 'iterations' times
+// ... contacts on xpbd.predicted, as above, with ApplyContactPosition ...
+xpbd.Finish(p, h);                            // v = (predicted - x) / h, x = predicted
+```
+
 It builds on its own (`cmake -S core -B build-core`) and is documented in [core/README.md](core/README.md). The demos in [demos/](demos/README.md) show how to put the pieces together, one short file per method; the app's methods do the same with every parameter on a slider (see [app/README.md](app/README.md)).
 
 ## Repository layout
@@ -231,7 +263,14 @@ tools/                  the checks and git hooks
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
-## What's new in 0.4
+## In progress: 0.45, new solvers
+
+- **XPBD** and small steps (Macklin et al. 2016, 2019): the mass-spring methods' springs as constraints with their real stiffness, so the cloth stretches as much as its springs say whatever the iterations (6.3 % on the hanging cloth, as implicit Euler on the same springs, where PBD goes from 39 % to 2 % as it is given 5 to 100 iterations). In the core, both apps and `demos/xpbd`, with self-collision as an option.
+- **The timing plot** compares every method side by side, each with its time per step; `OpenCloth_App --compare N` runs them all in turn.
+- **The 0.1 demos have left the repository**: every method in them is in the core, the apps and `demos/`. They are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos).
+- Next: strain based dynamics, Vertex Block Descent, Projective Dynamics, and a comparison of the solvers (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
+
+## What was new in 0.4
 
 Every 0.1 method is now on the core, in both apps and with a short demo, checked against the 0.1 demo it comes from.
 
@@ -243,7 +282,8 @@ Every 0.1 method is now on the core, in both apps and with a short demo, checked
 
 **0.4 is the last release with the 0.1 demos.** From 0.45 on, `v0.1_demos/` and `opencloth_v0.1.sln` are no longer in the repository; every 0.1 method lives on in the core, the apps and `demos/`. The original demos stay available in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos) (and in `v0.1`, as first written).
 
-## What's new in 0.3
+<details>
+<summary><b>What was new in 0.3</b></summary>
 
 - **Collision in the core:** one contact representation for every solver, a refitted BVH and a spatial hash (with a benchmark), vertex–triangle and edge–edge proximity, continuous collision detection and a fail-safe, all tested in both precisions; the stability tests count self-intersections after every step, and the methods with self-collision must have none. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
 - **Self-collision:** "PBD + self-collision" in both apps, with the BVH shown, and `demos/self_collision` with ten scenes: a falling ribbon, a cloth on a spinning sphere, ten sheets, cloth on cloth, twisting ribbons, a ribbon sling, a table and a torus. Stacks hold: close pairs are kept apart inside PBD's iterations, with Coulomb friction between layers. Also in the browser ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)).
@@ -252,6 +292,8 @@ Every 0.1 method is now on the core, in both apps and with a short demo, checked
 - **Stable steps and stability plots:** auto substeps from the springs' stiffest modes, and each integrator's region of stability with the cloth's modes.
 - **Double precision** by default in the core, with every test in both precisions.
 - **The web app** has everything the C++ app has, the collision code included (`web/app/collision.js`).
+
+</details>
 
 The full list, and the changes of 0.2 and 0.1, are in the [release history](https://github.com/mmmovania/opencloth/wiki/Release-History).
 

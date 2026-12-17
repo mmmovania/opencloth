@@ -69,7 +69,8 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 * **Display**: the cloth's surface, its edges and its particles.
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**: the simulation time of every frame for the current method, and the mean time per
-  1/60 s step of every method that has run, side by side.
+  1/60 s step of every method that has run, side by side: a horizontal bar each, with its time in ms
+  (the GPU methods report the GPU's own time). `--compare N` fills it for every method at once.
 * **Implicit Euler: derivatives and stability.** Under **Derivatives** in its solver settings:
   * **color springs by** df/dx or df/dv: each spring in the colour of the size (Frobenius norm)
     of its 3x3 block in the solver's matrix, over a grey surface, with a colour scale. The auto
@@ -119,7 +120,8 @@ by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
 For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--shape N`
 starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
-the wind on at S m/s.
+the wind on at S m/s, and `--compare N` first runs every method for N frames in turn, so that the
+timing plot compares them, before the start method's frames.
 
 ## The code
 

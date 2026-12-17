@@ -199,8 +199,8 @@ struct App {
 	}
 
 	void DrawTiming(float window_width, float window_height) {
-		ImGui::SetNextWindowPos(ImVec2(window_width - 590, window_height - 430), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(580, 420), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(window_width - 590, window_height - 560), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(580, 550), ImGuiCond_FirstUseEver);
 		ImGui::Begin("Timing");
 		const Timing& t = timing[current];
 		ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
@@ -219,8 +219,8 @@ struct App {
 			ImPlot::EndPlot();
 		}
 
-		// every method side by side (0 for those that have not run yet)
-		// the names as labels, short: without "(...)", wrapped
+		// every method side by side, a horizontal bar each with its time (none
+		// for those that have not run yet); the names without "(...)"
 		std::vector<double> means, positions;
 		std::vector<std::string> names;
 		std::vector<const char*> labels;
@@ -229,47 +229,33 @@ struct App {
 			std::string name = methods[i]->Name();
 			const std::size_t bracket = name.find(" (");
 			if (bracket != std::string::npos) name.resize(bracket);
-			// words joined on a line up to 8 characters ("GPU Mass\nSpring\nVerlet")
-			std::size_t line = 0;
-			for (std::size_t c = 0; c < name.size(); c++) {
-				if (name[c] != ' ')
-					continue;
-				const std::size_t next = name.find(' ', c + 1);
-				if ((next == std::string::npos ? name.size() : next) - line > 8) {
-					name[c] = '\n';
-					line = c + 1;
-				}
-			}
-			// a line still too long breaks after a hyphen ("self-\ncollision")
-			for (std::size_t start = 0; start < name.size();) {
-				std::size_t end = name.find('\n', start);
-				if (end == std::string::npos) end = name.size();
-				const std::size_t hyphen = name.find('-', start);
-				if (end - start > 8 && hyphen != std::string::npos && hyphen + 1 < end) {
-					name.insert(hyphen + 1, "\n");
-					end = hyphen + 1;
-				}
-				start = end + 1;
-			}
 			names.push_back(name);
 			means.push_back(timing[i].MeanPerStep());
 		}
 		for (const std::string& n : names)
 			labels.push_back(n.c_str());
-		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, 165), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
-			// room above the highest bar; each method in its colour
+		const float row = ImGui::GetTextLineHeight() + 2;
+		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, row * float(methods.size()) + 60), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
+			// room right of the longest bar for its time; each method in its colour
 			double top = 0;
 			for (double m : means) top = std::max(top, m);
 			std::vector<ImU32> colors;
 			for (std::size_t i = 0; i < methods.size(); i++) colors.push_back(MethodColor(i));
-			ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_NoGridLines, 0);
-			ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, double(methods.size()) - 0.5, ImPlotCond_Always);
-			ImPlot::SetupAxisLimits(ImAxis_Y1, 0, top > 0 ? top * 1.15 : 1.0, ImPlotCond_Always);
-			ImPlot::SetupAxisTicks(ImAxis_X1, positions.data(), (int)positions.size(), labels.data());
+			ImPlot::SetupAxes("ms", nullptr, 0, ImPlotAxisFlags_NoGridLines | ImPlotAxisFlags_Invert);
+			ImPlot::SetupAxisLimits(ImAxis_X1, 0, top > 0 ? top * 1.3 : 1.0, ImPlotCond_Always);
+			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.5, double(methods.size()) - 0.5, ImPlotCond_Always);
+			ImPlot::SetupAxisTicks(ImAxis_Y1, positions.data(), (int)positions.size(), labels.data());
 			ImPlotSpec bars;
 			bars.FillColors = colors.data();
 			bars.LineColors = colors.data();
-			ImPlot::PlotBars("mean", positions.data(), means.data(), (int)means.size(), 0.6, bars);
+			bars.Flags = ImPlotBarsFlags_Horizontal;
+			ImPlot::PlotBars("mean", means.data(), positions.data(), (int)means.size(), 0.7, bars);
+			for (std::size_t i = 0; i < methods.size(); i++)
+				if (means[i] > 0) {
+					char text[32];
+					std::snprintf(text, sizeof(text), "%.2f", means[i]);
+					ImPlot::PlotText(text, means[i], double(i), ImVec2(4 + 0.5f * ImGui::CalcTextSize(text).x, 0));
+				}
 			ImPlot::EndPlot();
 		}
 		if (ImGui::Button("Clear timings"))
@@ -300,7 +286,7 @@ void GlfwError(int code, const char* message) { std::fprintf(stderr, "GLFW error
 }	// namespace
 
 int main(int argc, char** argv) {
-	int start_method = 0, max_frames = 0;
+	int start_method = 0, max_frames = 0, compare_frames = 0;
 	std::string screenshot;
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--method") && i + 1 < argc) start_method = std::atoi(argv[++i]);
@@ -308,9 +294,10 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N] [--wind m/s]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -352,8 +339,12 @@ int main(int argc, char** argv) {
 		return 1;
 
 	App app;
-	if (start_method >= 0 && start_method < (int)app.methods.size())
-		app.current = start_method;
+	if (start_method < 0 || start_method >= (int)app.methods.size())
+		start_method = 0;
+	// --compare N: every method runs N frames in turn (filling the timing
+	// plots), then the start method; the frames count from there
+	const int compare_total = compare_frames > 0 ? compare_frames * int(app.methods.size()) : 0;
+	app.current = compare_total ? 0 : start_method;
 	app.method().Init();
 
 	double last = glfwGetTime();
@@ -374,6 +365,8 @@ int main(int argc, char** argv) {
 		ImGui_ImplGlfw_NewFrame();
 		ImGui::NewFrame();
 
+		if (compare_total && frame <= compare_total && frame % compare_frames == 0)
+			app.Select(frame < compare_total ? frame / compare_frames : start_method);
 		app.HandleInput(pixel_scale);
 		app.Simulate(frame_seconds);
 		app.DrawPanel();
@@ -390,7 +383,7 @@ int main(int argc, char** argv) {
 		ImGui::Render();
 		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-		const bool last_frame = max_frames && frame + 1 >= max_frames;
+		const bool last_frame = max_frames && frame + 1 >= max_frames + compare_total;
 		if (last_frame && !screenshot.empty() && !SavePPM(screenshot.c_str(), fb_w, fb_h))
 			std::fprintf(stderr, "Could not write %s\n", screenshot.c_str());
 		glfwSwapBuffers(window);
