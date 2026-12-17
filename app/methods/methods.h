@@ -13,6 +13,7 @@ std::unique_ptr<Method> MakeVerlet();
 std::unique_ptr<Method> MakeImplicitEuler();
 std::unique_ptr<Method> MakeImex();
 std::unique_ptr<Method> MakeCorotatedFem();
+std::unique_ptr<Method> MakeMeshlessFem();	// after Mueller et al., SCA 2004 (#58)
 std::unique_ptr<Method> MakePbd();
 std::unique_ptr<Method> MakePbdSelfCollision();	// PBD with opencloth::SelfCollision (#49)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003

@@ -395,7 +395,7 @@ sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction');
 sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin');
 const note = document.createElement('div');
 note.className = 'note';
-note.textContent = 'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
+note.textContent = 'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only, meshless FEM the soft body only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
 sceneFolder.$children.appendChild(note);
 
 const displayFolder = gui.addFolder('Display').close();

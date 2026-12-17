@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM and position based dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM and position based dynamics demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -222,6 +222,18 @@ and the mouse's Jacobians) solved with block-Jacobi preconditioned conjugate gra
 creep. `ElasticForces()` and `ElasticEnergy()` for tests; `ElementStates()` gives each element's rotation,
 corotated strain, von Mises stress, plastic strain, volume ratio and turn angle, for a debug view.
 
+`#include "opencloth/meshless_fem.h"`: `MeshlessFem`, meshless finite elements (#58), after Müller,
+Keiser, Nealen, Pauly, Gross and Alexa, "Point Based Animation of Elastic, Plastic and Melting
+Objects" (SCA 2004), as the 0.1 demo `OpenCloth_MeshlessFEM`. `Init()` takes the particles as
+phyxels: each one's k nearest neighbours (`NearestNeighbours()`, ties by index, or lists of your
+own), the poly6 kernel weights over three times their mean distance, the masses, densities and
+volumes, and the moment matrices. `Step()` is a leapfrog step: each phyxel's deformation gradient
+J = I + sum (u_j - u_i) d_j^T by moving least squares, the strain J^T J - I, the stress, the elastic
+and volume-conserving forces on it and its neighbours. With ten neighbours the masses do not add up
+to the body's (the demo's 4 t block weighs 34 t, and is as much stiffer); `total_mass` scales the
+masses and the volumes together. `PhyxelStates()` gives each phyxel's J, rotation, strain, von Mises
+stress, det J and turn angle, for a debug view.
+
 `#include "opencloth/pbd.h"`: `PbdSolver`, position based dynamics. `Init()` puts a distance
 constraint on every edge and a triangle bending constraint on every bending triple. A step is
 `Predict()` (velocity and centre-of-mass damping, predicted positions), `Project()` (the
@@ -357,6 +369,11 @@ warping (and do without), that small strains give the linear (St. Venant-Kirchho
 demo's block against the demo after one second (4 mm apart, 1 cm allowed: the demo stopped its conjugate gradients
 after 20 iterations, which damps the swing), the settled sag against a beam, and a hanging cloth of
 triangles.
+`tests/test_meshless_fem.cpp` checks the nearest neighbours, that phyxels at rest or moved rigidly have
+no strain and do not move, that a uniform stretch gives every phyxel its J, strain and stress (moving
+least squares reproduces a linear displacement), the 0.1 demo's block against the demo after one second
+with the demo's neighbour lists (4 µm apart, 0.1 mm allowed) and with the core's own (5 cm: other
+neighbours among those at the same distance), and the app's beam with its masses scaled.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.

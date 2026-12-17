@@ -64,8 +64,11 @@ protected:
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }
+	// false for a method that simulates solids only (meshless FEM): it gets
+	// the soft body whatever the scene's body
+	virtual bool CanSimulateCloth() const { return true; }
 	// whether this method is simulating the soft body
-	bool SoftBody() const { return scene.body == 1 && CanSimulateSoftBody(); }
+	bool SoftBody() const { return CanSimulateSoftBody() && (scene.body == 1 || !CanSimulateCloth()); }
 	// the distance between neighbouring particles at rest (m)
 	float Spacing() const { return SoftBody() ? kSoftBodyCell : scene.size / float(scene.quads); }
 	static constexpr float kSoftBodyCell = 0.2f;

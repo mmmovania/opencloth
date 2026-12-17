@@ -89,6 +89,7 @@
     <ClCompile Include="methods\implicit_euler_method.cpp" />
     <ClCompile Include="methods\imex_method.cpp" />
     <ClCompile Include="methods\corotated_fem_method.cpp" />
+    <ClCompile Include="methods\meshless_fem_method.cpp" />
     <ClCompile Include="methods\pbd_method.cpp" />
     <ClCompile Include="methods\gpu_verlet_method.cpp" />
   </ItemGroup>

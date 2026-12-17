@@ -52,7 +52,9 @@ export class ClothMethod {
 
 	// false for a method that simulates the grid cloth only (the GPU methods)
 	canSimulateSoftBody() { return true; }
-	softBody() { return ClothMethod.scene.body === 'soft body (tetrahedra)' && this.canSimulateSoftBody(); }
+	// false for a method that simulates solids only (meshless FEM): it gets the soft body
+	canSimulateCloth() { return true; }
+	softBody() { return this.canSimulateSoftBody() && (ClothMethod.scene.body === 'soft body (tetrahedra)' || !this.canSimulateCloth()); }
 	// the distance between neighbouring particles at rest (m)
 	spacing() { const sc = ClothMethod.scene; return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads; }
 
@@ -688,6 +690,121 @@ export class CorotatedFem extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- meshless finite elements
+
+// core.MeshlessFem (#58), after Mueller et al. 2004, as the C++ app's: the
+// soft body's particles as phyxels, ten neighbours each, 16 leapfrog steps a
+// frame. Solids only: with the cloth scene it shows the soft body.
+export class MeshlessFem extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.MeshlessFem();
+		this.material = { substeps: 16, young: 3e4, poisson: 0.33, volumeStiffness: 100, massDamping: 1, neighbours: 10 };
+		this.gravity = -9.81;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.phyxelView = { colorBy: 'off', links: false, frames: false, autoRange: true, from: 0, to: 1 };
+	}
+	get name() { return 'Meshless FEM'; }
+	get description() { return 'Meshless finite elements (Mueller et al. 2004, as the 0.1 demo): the soft body\'s particles as phyxels, each deformation fitted to its nearest neighbours; leapfrog steps. Solids only.'; }
+	canSimulateCloth() { return false; }
+	settings() {
+		const m = this.material, sv = this.solver;
+		sv.young = m.young; sv.poisson = m.poisson; sv.volumeStiffness = m.volumeStiffness; sv.damping = 0; sv.massDamping = m.massDamping;
+	}
+	initSolver() {
+		this.settings();
+		const p = this.particles;
+		let total = 0;
+		for (let i = 0; i < p.n; i++) total += p.mass[i];
+		this.solver.init(p, ClothMethod.scene.density, this.material.neighbours, total);
+	}
+	step(dt) {
+		const p = this.particles, m = this.material, h = dt / m.substeps;
+		this.settings();
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		for (let s = 0; s < m.substeps; s++) {
+			this.solver.step(p, [0, this.gravity, 0], mouse, h);
+			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+		}
+	}
+	// the debug view: the surface coloured by each phyxel's value, the links to
+	// its neighbours, its rotation frame (as the C++ app)
+	render(view) {
+		super.render(view);
+		const pv = this.phyxelView;
+		if (pv.colorBy === 'off' && !pv.links && !pv.frames) return;
+		const p = this.particles, states = this.solver.phyxelStates(p), at = (i) => [p.x[i], p.y[i], p.z[i]];
+		const value = (st) => ({ strain: st.strain, 'stress (von Mises)': st.stress, 'volume change': st.volumeRatio, rotation: (st.angle * 180) / Math.PI })[pv.colorBy];
+		const values = states.map((st) => (pv.colorBy === 'off' ? 0 : value(st)));
+		if (pv.colorBy !== 'off' && pv.autoRange && values.length) {
+			const sorted = Float32Array.from(values).sort();
+			pv.from = sorted[Math.floor((sorted.length * 2) / 100)];
+			pv.to = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * 98) / 100))];
+			if (pv.to <= pv.from) pv.to = pv.from + 1e-6;
+		}
+		const vOf = (i) => (pv.colorBy === 'off' ? null : states[i].volumeRatio <= 0 ? Infinity : values[i]);
+		const tri = [], vals = [], edges = [], t3 = this.cloth.triangles;
+		for (let t = 0; t < t3.length / 3; t++) {
+			const v = [t3[3 * t], t3[3 * t + 1], t3[3 * t + 2]];
+			v.forEach((i) => { tri.push(...at(i)); vals.push(vOf(i)); });
+			if (!pv.links) for (let k = 0; k < 3; k++) edges.push(...at(v[k]), ...at(v[(k + 1) % 3]));
+		}
+		if (pv.links) this.solver.neighbours.forEach((list, i) => list.forEach((j) => edges.push(...at(i), ...at(j))));
+		let frames = null;
+		if (pv.frames) {
+			const points = [], colors = [], len = 0.3 * this.spacing();
+			states.forEach((st, i) => {
+				const c = at(i), r = st.rotation;
+				for (let a = 0; a < 3; a++) {
+					points.push(...c, c[0] + len * r[a], c[1] + len * r[3 + a], c[2] + len * r[6 + a]);
+					const rgb = [a === 0 ? 1 : 0.2, a === 1 ? 1 : 0.2, a === 2 ? 1 : 0.2];
+					colors.push(...rgb, ...rgb);
+				}
+			});
+			frames = { points: Float32Array.from(points), colors: Float32Array.from(colors) };
+		}
+		view.drawElements({ triangles: Float32Array.from(tri), values: pv.colorBy === 'off' ? null : vals, lo: pv.from, hi: pv.to,
+			edges: Float32Array.from(edges), frames });
+		if (this.updateLegend) this.updateLegend();
+	}
+	// the phyxels' debug view, under Display (main.js)
+	get displayTitle() { return 'Phyxels (meshless FEM)'; }
+	drawDisplayUI(folder) {
+		const pv = this.phyxelView, f = folder;
+		f.add(pv, 'colorBy', ['off', 'strain', 'stress (von Mises)', 'volume change', 'rotation']).name('colour by');
+		f.add(pv, 'links').name('neighbour links');
+		f.add(pv, 'frames').name('rotation frames');
+		f.add(pv, 'autoRange').name('auto range (2nd to 98th percentile)');
+		const fromControl = f.add(pv, 'from').name('from'), toControl = f.add(pv, 'to').name('to');
+		const legend = document.createElement('div');
+		legend.className = 'note';
+		f.$children.appendChild(legend);
+		this.updateLegend = () => {
+			const units = { 'stress (von Mises)': ' Pa', 'volume change': ' V/V0', rotation: '°' };
+			legend.textContent = pv.colorBy === 'off' ? 'The links join each phyxel to the neighbours its deformation is fitted to; the frames are each phyxel\'s rotation (x red, y green, z blue).'
+				: `Viridis (dark blue to yellow) from ${Number(pv.from.toPrecision(4))} to ${Number(pv.to.toPrecision(4))}${units[pv.colorBy] || ''}` +
+				(pv.colorBy === 'volume change' ? '; magenta: inside out.' : '.');
+			if (pv.autoRange) { fromControl.updateDisplay(); toControl.updateDisplay(); }
+		};
+		this.updateLegend();
+	}
+	drawUI(folder) {
+		const m = this.material;
+		folder.add(m, 'substeps', 1, 64, 1);
+		folder.add(m, 'young', 1e3, 1e6).name("Young's modulus (Pa)");
+		folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
+		folder.add(m, 'volumeStiffness', 0, 1e4).name('volume stiffness kv');
+		folder.add(m, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
+		folder.add(m, 'neighbours', 4, 26, 1).onFinishChange(() => this.init());
+		folder.add(this, 'gravity', -20, 0, 0.01).name('gravity (m/s²)');
+		const info = document.createElement('div');
+		info.className = 'note';
+		info.textContent = `${this.solver.n} phyxels. Solids only: with the cloth scene it shows the soft body. Leapfrog is explicit: too few substeps for the stiffness and it blows up. Changing the neighbours restarts.`;
+		folder.$children.appendChild(info);
+	}
+}
+
 // ---------------------------------------------------------------- position based dynamics
 
 export class Pbd extends ClothMethod {
@@ -974,5 +1091,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new Pbd(), new PbdSelfCollision()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision()];
 }

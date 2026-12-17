@@ -2,7 +2,7 @@
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
-// corotated FEM, Provot's strain limiting,
+// corotated FEM, meshless FEM, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -1678,6 +1678,195 @@ export class CorotatedFem {
 	}
 }
 // the mouse spring's force (velocity included) and Jacobians at particle i
+// ---------------------------------------------------------------- meshless finite elements
+// opencloth::MeshlessFem (#58), after Mueller et al., "Point Based Animation
+// of Elastic, Plastic and Melting Objects", SCA 2004: each particle (phyxel)
+// fits the displacements of its k nearest neighbours by moving least
+// squares, J = I + sum_j (u_j - u_i) d_j^T; strain J^T J - I, stress C e,
+// forces (F_e + F_v) d_j on the neighbours; leapfrog steps.
+
+// the k nearest particles to each, nearest first, ties by index
+export function nearestNeighbours(p, k) {
+	const out = [];
+	for (let i = 0; i < p.n; i++) {
+		const d = [];
+		for (let j = 0; j < p.n; j++)
+			if (j !== i) d.push([len3(p.x[j] - p.x[i], p.y[j] - p.y[i], p.z[j] - p.z[i]), j]);
+		d.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+		out.push(d.slice(0, Math.max(0, k)).map((e) => e[1]));
+	}
+	return out;
+}
+
+// sigma = C e (row-major 3x3), isotropic
+function meshlessStress(e, young, poisson) {
+	const d15 = young / (1 + poisson) / (1 - 2 * poisson), d0 = (1 - poisson) * d15, d1 = poisson * d15, d2 = young / 2 / (1 + poisson);
+	const s = new Array(9).fill(0);
+	s[0] = d0 * e[0] + d1 * e[4] + d1 * e[8];
+	s[4] = d1 * e[0] + d0 * e[4] + d1 * e[8];
+	s[8] = d1 * e[0] + d1 * e[4] + d0 * e[8];
+	s[1] = s[3] = d2 * e[1];
+	s[5] = s[7] = d2 * e[5];
+	s[2] = s[6] = d2 * e[2];
+	return s;
+}
+
+export class MeshlessFem {
+	constructor() {
+		this.young = 1.5e6; this.poisson = 0.4; this.volumeStiffness = 100; this.damping = 500; this.massDamping = 0;
+		this.neighbours = []; this.n = 0;
+	}
+	// the particles' current positions as the rest shape; neighbours: k or the
+	// lists; sets the masses (fixed particles stay fixed), scaled with the
+	// volumes to totalMass if it is > 0
+	init(p, density, neighbours = 10, totalMass = 0) {
+		const n = p.n;
+		this.n = n;
+		this.neighbours = typeof neighbours === 'number' ? nearestNeighbours(p, neighbours) : neighbours.map((l) => Array.from(l));
+		this.rest = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		const rx = this.rest.x, ry = this.rest.y, rz = this.rest.z, nb = this.neighbours;
+		const r = new Float64Array(n), h = new Float64Array(n);
+		for (let i = 0; i < n; i++) {
+			let sum = 0;
+			for (const j of nb[i]) sum += len3(rx[j] - rx[i], ry[j] - ry[i], rz[j] - rz[i]);
+			r[i] = nb[i].length ? sum / nb[i].length : 1;
+			h[i] = 3 * r[i];
+		}
+		this.weight = nb.map((list, i) => {
+			const factor = 315 / (64 * Math.PI * h[i] ** 9), h2 = h[i] * h[i];
+			return list.map((j) => factor * (h2 - ((rx[j] - rx[i]) ** 2 + (ry[j] - ry[i]) ** 2 + (rz[j] - rz[i]) ** 2)) ** 3);
+		});
+		let scale = 0, counted = 0;
+		for (let i = 0; i < n; i++) {
+			let sum = 0;
+			nb[i].forEach((j, m) => { sum += r[j] ** 3 * this.weight[i][m]; });
+			if (sum > 0) { scale += 1 / sum; counted++; }
+		}
+		scale = counted ? scale / counted : 1;
+		const mass = new Float64Array(n);
+		let total = 0;
+		for (let i = 0; i < n; i++) { mass[i] = scale * r[i] ** 3 * density; total += mass[i]; }
+		this.volume = new Float64Array(n);
+		for (let i = 0; i < n; i++) {
+			let rho = 0;
+			nb[i].forEach((j, m) => { rho += mass[j] * this.weight[i][m]; });
+			this.volume[i] = rho > 0 ? mass[i] / rho : 0;
+		}
+		const factor = totalMass > 0 ? totalMass / total : 1;
+		for (let i = 0; i < n; i++) {
+			this.volume[i] *= factor;
+			const fixed = p.invMass[i] === 0;
+			p.mass[i] = mass[i] * factor;
+			p.invMass[i] = fixed ? 0 : 1 / p.mass[i];
+		}
+		// the moment matrices, d_j and d_i
+		this.d = []; this.di = [];
+		for (let i = 0; i < n; i++) {
+			const a = new Array(9).fill(0), xs = nb[i].map((j) => [rx[j] - rx[i], ry[j] - ry[i], rz[j] - rz[i]]);
+			xs.forEach((x, m) => { const w = this.weight[i][m]; for (let row = 0; row < 3; row++) for (let c = 0; c < 3; c++) a[3 * row + c] += x[row] * x[c] * w; });
+			const tr = a[0] + a[4] + a[8];
+			let inv;
+			if (Math.abs(m3.det(a)) > 1e-6 * tr * tr * tr) inv = m3.inv(a);
+			else { const e = 1e-3 * tr + 1e-12; inv = m3.inv([a[0] + e, a[1], a[2], a[3], a[4] + e, a[5], a[6], a[7], a[8] + e]); }
+			const di = [0, 0, 0];
+			this.d.push(xs.map((x, m) => { const dj = m3.vec(inv, v3.scale(x, this.weight[i][m])); di[0] -= dj[0]; di[1] -= dj[1]; di[2] -= dj[2]; return dj; }));
+			this.di.push(di);
+		}
+		this.force = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		this.acc0 = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+	}
+	// J (row-major): I + sum_j (u_j - u_i) d_j^T, into j (9 numbers)
+	jacobian(p, i, j = new Array(9)) {
+		const rx = this.rest.x, ry = this.rest.y, rz = this.rest.z, list = this.neighbours[i], d = this.d[i];
+		const uix = p.x[i] - rx[i], uiy = p.y[i] - ry[i], uiz = p.z[i] - rz[i];
+		let j0 = 1, j1 = 0, j2 = 0, j3 = 0, j4 = 1, j5 = 0, j6 = 0, j7 = 0, j8 = 1;
+		for (let m = 0; m < list.length; m++) {
+			const k = list[m], dm = d[m];
+			const ux = p.x[k] - rx[k] - uix, uy = p.y[k] - ry[k] - uiy, uz = p.z[k] - rz[k] - uiz;
+			j0 += ux * dm[0]; j1 += ux * dm[1]; j2 += ux * dm[2];
+			j3 += uy * dm[0]; j4 += uy * dm[1]; j5 += uy * dm[2];
+			j6 += uz * dm[0]; j7 += uz * dm[1]; j8 += uz * dm[2];
+		}
+		j[0] = j0; j[1] = j1; j[2] = j2; j[3] = j3; j[4] = j4; j[5] = j5; j[6] = j6; j[7] = j7; j[8] = j8;
+		return j;
+	}
+	forces(p, gravity, mouse) {
+		const f = this.force, n = this.n, j = new Float64Array(9);
+		const d15 = this.young / (1 + this.poisson) / (1 - 2 * this.poisson);
+		const c0 = (1 - this.poisson) * d15, c1 = this.poisson * d15, c2 = this.young / 2 / (1 + this.poisson);
+		for (let i = 0; i < n; i++) {
+			const g = p.invMass[i] > 0 ? p.mass[i] : 0, c = this.damping + this.massDamping * p.mass[i];
+			f.x[i] = g * gravity[0] - c * p.vx[i]; f.y[i] = g * gravity[1] - c * p.vy[i]; f.z[i] = g * gravity[2] - c * p.vz[i];
+		}
+		for (let i = 0; i < n; i++) {
+			this.jacobian(p, i, j);
+			const [a0, a1, a2, a3, a4, a5, a6, a7, a8] = j;
+			// e = J^T J - I (symmetric), sigma = C e
+			const exx = a0 * a0 + a3 * a3 + a6 * a6 - 1, eyy = a1 * a1 + a4 * a4 + a7 * a7 - 1, ezz = a2 * a2 + a5 * a5 + a8 * a8 - 1;
+			const exy = a0 * a1 + a3 * a4 + a6 * a7, eyz = a1 * a2 + a4 * a5 + a7 * a8, exz = a0 * a2 + a3 * a5 + a6 * a8;
+			const sxx = c0 * exx + c1 * eyy + c1 * ezz, syy = c1 * exx + c0 * eyy + c1 * ezz, szz = c1 * exx + c1 * eyy + c0 * ezz;
+			const sxy = c2 * exy, syz = c2 * eyz, sxz = c2 * exz;
+			// F_e = -2 V J sigma, F_v = -V kv (det J - 1) cof(J); t = F_e + F_v
+			const v = this.volume[i], det = a0 * (a4 * a8 - a5 * a7) - a1 * (a3 * a8 - a5 * a6) + a2 * (a3 * a7 - a4 * a6);
+			const ke = -2 * v, kv = -v * this.volumeStiffness * (det - 1);
+			const t0 = ke * (a0 * sxx + a1 * sxy + a2 * sxz) + kv * (a4 * a8 - a5 * a7);
+			const t1 = ke * (a0 * sxy + a1 * syy + a2 * syz) + kv * (a5 * a6 - a3 * a8);
+			const t2 = ke * (a0 * sxz + a1 * syz + a2 * szz) + kv * (a3 * a7 - a4 * a6);
+			const t3 = ke * (a3 * sxx + a4 * sxy + a5 * sxz) + kv * (a2 * a7 - a1 * a8);
+			const t4 = ke * (a3 * sxy + a4 * syy + a5 * syz) + kv * (a0 * a8 - a2 * a6);
+			const t5 = ke * (a3 * sxz + a4 * syz + a5 * szz) + kv * (a1 * a6 - a0 * a7);
+			const t6 = ke * (a6 * sxx + a7 * sxy + a8 * sxz) + kv * (a1 * a5 - a2 * a4);
+			const t7 = ke * (a6 * sxy + a7 * syy + a8 * syz) + kv * (a2 * a3 - a0 * a5);
+			const t8 = ke * (a6 * sxz + a7 * syz + a8 * szz) + kv * (a0 * a4 - a1 * a3);
+			const list = this.neighbours[i], d = this.d[i];
+			for (let m = 0; m < list.length; m++) {
+				const k = list[m], dm = d[m];
+				f.x[k] += t0 * dm[0] + t1 * dm[1] + t2 * dm[2];
+				f.y[k] += t3 * dm[0] + t4 * dm[1] + t5 * dm[2];
+				f.z[k] += t6 * dm[0] + t7 * dm[1] + t8 * dm[2];
+			}
+			const di = this.di[i];
+			f.x[i] += t0 * di[0] + t1 * di[1] + t2 * di[2];
+			f.y[i] += t3 * di[0] + t4 * di[1] + t5 * di[2];
+			f.z[i] += t6 * di[0] + t7 * di[1] + t8 * di[2];
+		}
+		if (mouse && mouse.index !== -1) addMouseForce(mouse, p.x[mouse.index], p.y[mouse.index], p.z[mouse.index],
+			p.vx[mouse.index], p.vy[mouse.index], p.vz[mouse.index], f, mouse.index);
+	}
+	// one leapfrog step of h
+	step(p, gravity, mouse, h) {
+		const f = this.force, a = this.acc0, n = this.n;
+		this.forces(p, gravity, mouse);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			a.x[i] = f.x[i] / p.mass[i]; a.y[i] = f.y[i] / p.mass[i]; a.z[i] = f.z[i] / p.mass[i];
+			p.x[i] += h * p.vx[i] + a.x[i] * h * h * 0.5;
+			p.y[i] += h * p.vy[i] + a.y[i] * h * h * 0.5;
+			p.z[i] += h * p.vz[i] + a.z[i] * h * h * 0.5;
+		}
+		this.forces(p, gravity, mouse);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			p.vx[i] += (f.x[i] / p.mass[i] + a.x[i]) * h * 0.5;
+			p.vy[i] += (f.y[i] / p.mass[i] + a.y[i]) * h * 0.5;
+			p.vz[i] += (f.z[i] / p.mass[i] + a.z[i]) * h * 0.5;
+		}
+	}
+	// each phyxel's J, rotation, strain |J^T J - I| / 2, von Mises stress, det J, angle
+	phyxelStates(p) {
+		const out = [];
+		for (let i = 0; i < this.n; i++) {
+			const j = this.jacobian(p, i), rotation = polarRotation(j);
+			const e = m3.mul(m3.t(j), j); e[0] -= 1; e[4] -= 1; e[8] -= 1;
+			const s = meshlessStress(e, this.young, this.poisson);
+			const vm2 = s[0] ** 2 + s[4] ** 2 + s[8] ** 2 - s[0] * s[4] - s[4] * s[8] - s[8] * s[0] + 3 * (s[1] ** 2 + s[5] ** 2 + s[2] ** 2);
+			out.push({ jacobian: j, rotation, strain: 0.5 * Math.sqrt(e.reduce((sum, v) => sum + v * v, 0)), stress: Math.sqrt(Math.max(0, vm2)),
+				volumeRatio: m3.det(j), angle: Math.acos(Math.max(-1, Math.min(1, (rotation[0] + rotation[4] + rotation[8] - 1) / 2))) });
+		}
+		return out;
+	}
+}
+
 function core_mouse(mouse, p, i) {
 	const f = { x: [0], y: [0], z: [0] };
 	addMouseForce(mouse, p.x[i], p.y[i], p.z[i], p.vx[i], p.vy[i], p.vz[i], f, 0);

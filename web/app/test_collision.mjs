@@ -1,8 +1,10 @@
 // Last modified: 17 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
-// the C++ core, and steps a few of the self-collision page's scenes. Run with
-// Node.js 18 or later:
+// the C++ core, and steps a few of the self-collision page's scenes; and the
+// soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
+// demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
+// the app's method. Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
@@ -10,6 +12,8 @@
 import * as core from './core.js';
 import * as col from './collision.js';
 import { SelfCollisionDemo } from './self_collision_scenes.js';
+import { ClothMethod, MeshlessFem } from './methods.js';
+import { readFileSync } from 'node:fs';
 
 let checks = 0, failed = 0;
 function check(ok, what) {
@@ -211,6 +215,81 @@ for (const number of [4, 5, 8, 10]) {
 		enclosed += (p.x[i] * (p.y[j] * p.z[k] - p.z[j] * p.y[k]) + p.y[i] * (p.z[j] * p.x[k] - p.x[j] * p.z[k]) + p.z[i] * (p.x[j] * p.y[k] - p.y[j] * p.x[k])) / 6;
 	}
 	check(closed && near(enclosed, 0.09, 1e-5), 'tetrahedral block: the surface is closed, faces outwards and encloses the box');
+}
+
+// ---------------------------------------------------------------- meshless FEM
+// core.MeshlessFem (#58) on the 0.1 demo's block with the demo's neighbour
+// lists, against OpenCloth_MeshlessFEM after one second (the C++ core's
+// reference, read from core/tests/reference_0_1.h)
+{
+	const header = readFileSync(new URL('../../core/tests/reference_0_1.h', import.meta.url), 'utf8');
+	const array = (name) => header.slice(header.indexOf(name)).split(';')[0].split('=')[1].match(/-?[\d.]+(e-?\d+)?/g).map(Number);
+	const nbFlat = array('kMeshlessNeighbours[250][10]'), samples = array('kMeshlessSamples[10]'), ref = array('kMeshlessFem[10][3]');
+	const block = () => {
+		const p = { n: 250, x: new Float32Array(250), y: new Float32Array(250), z: new Float32Array(250), vx: new Float32Array(250),
+			vy: new Float32Array(250), vz: new Float32Array(250), mass: new Float32Array(250), invMass: new Float32Array(250) };
+		let n = 0;
+		for (let k = 0; k < 5; k++) for (let j = 0; j < 5; j++) for (let i = 0; i < 10; i++, n++) {
+			p.x[n] = Math.fround(Math.fround(i / 9) * 4); p.y[n] = Math.fround(((j / 4) * 2 - 1) * 0.5 + 4); p.z[n] = Math.fround(((k / 4) * 2 - 1) * 0.5);
+			p.mass[n] = 1; p.invMass[n] = p.x[n] === 0 ? 0 : 1;
+		}
+		return p;
+	};
+	const run = (neighbours) => {
+		const p = block(), f = new core.MeshlessFem();
+		f.init(p, 1000, neighbours);
+		for (let s = 0; s < 600; s++) f.step(p, [0, -9.81, 0], null, 1 / 600);
+		return samples.reduce((worst, i, s) => Math.max(worst, Math.hypot(p.x[i] - ref[3 * s], p.y[i] - ref[3 * s + 1], p.z[i] - ref[3 * s + 2])), 0);
+	};
+	const lists = Array.from({ length: 250 }, (_, i) => nbFlat.slice(10 * i, 10 * i + 10));
+	const demo = run(lists), own = run(10);
+	check(demo < 1e-4, `meshless FEM with the demo's neighbours: ${demo.toExponential(2)} m from the 0.1 demo`);
+	check(own < 0.06, `meshless FEM with its own neighbours (ties by index): ${own.toFixed(3)} m from the 0.1 demo`);
+	// the forces turn with the body (the volume force uses cof J, as the C++ core)
+	const c = Math.cos(1.2), sn = Math.sin(1.2), ax = [-1, 2, 1].map((v) => v / Math.sqrt(6));
+	const rot = (v) => {	// Rodrigues
+		const d = ax[0] * v[0] + ax[1] * v[1] + ax[2] * v[2], cr = [ax[1] * v[2] - ax[2] * v[1], ax[2] * v[0] - ax[0] * v[2], ax[0] * v[1] - ax[1] * v[0]];
+		return v.map((x, k) => x * c + cr[k] * sn + ax[k] * d * (1 - c));
+	};
+	const moves = [0, 1].map((turn) => {
+		const p = block(), f = new core.MeshlessFem();
+		p.invMass.fill(1);
+		Object.assign(f, { young: 1e4, poisson: 0.3, volumeStiffness: 1e5, damping: 0 });
+		f.init(p, 1000, 10);
+		const start = [];
+		for (let i = 0; i < p.n; i++) {
+			let x = [p.x[i] * 0.8, 4 + (p.y[i] - 4) * 1.1, p.z[i]];
+			if (turn) x = rot(x);
+			[p.x[i], p.y[i], p.z[i]] = x;
+			start.push([p.x[i], p.y[i], p.z[i]]);
+		}
+		f.step(p, [0, 0, 0], null, 1e-2);
+		return start.map((x, i) => [p.x[i] - x[0], p.y[i] - x[1], p.z[i] - x[2]]);
+	});
+	let worst = 0, largest = 0;
+	moves[0].forEach((m, i) => { largest = Math.max(largest, Math.hypot(...m)); const t = rot(m); worst = Math.max(worst, Math.hypot(t[0] - moves[1][i][0], t[1] - moves[1][i][1], t[2] - moves[1][i][2])); });
+	check(largest > 0 && worst < 1e-3 * largest, `meshless FEM: a squeezed block turned moves as the unturned one turned (${(worst / largest).toExponential(1)})`);
+	const nb = core.nearestNeighbours({ n: 5, x: [0, 1, 3, 4, 1.5], y: [0, 0, 0, 0, 0], z: [0, 0, 0, 0, 0] }, 3);
+	check(nb[4].join() === '1,0,2' && nb[0].join() === '1,4,2', 'nearest neighbours: nearest first, ties by index');
+}
+// the app's method: the beam, pulled at its tip and let go, stays finite and settles
+{
+	const m = new MeshlessFem();
+	ClothMethod.scene.body = 'cloth';		// solids only: it simulates the beam anyway
+	m.init();
+	const p = m.particles;
+	let total = 0;
+	for (let i = 0; i < p.n; i++) total += p.mass[i];
+	check(p.n === 176 && near(total, 0.72 * ClothMethod.scene.density, 1e-5), 'meshless FEM method: the beam, weighing what it should');
+	let finite = true;
+	for (let k = 0; k < 360 && finite; k++) {
+		if (k >= 60 && k < 120) { m.drag = 175; m.dragTarget = [1.2, 3.8, 0.4]; } else m.drag = -1;
+		m.step(1 / 60);
+		for (let i = 0; i < p.n; i++) finite = finite && [p.x[i], p.y[i], p.z[i], p.vx[i], p.vy[i], p.vz[i]].every(Number.isFinite);
+	}
+	let speed = 0;
+	for (let i = 0; i < p.n; i++) speed = Math.max(speed, Math.hypot(p.vx[i], p.vy[i], p.vz[i]));
+	check(finite && speed < 0.1, `meshless FEM method: finite after a pull, settling (${speed.toFixed(3)} m/s)`);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

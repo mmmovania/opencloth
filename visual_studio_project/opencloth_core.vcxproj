@@ -81,6 +81,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\tet_mesh.cpp" />
@@ -101,6 +102,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\jacobi_verlet.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mass_spring.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mesh_collider.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\proximity.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\real.h" />

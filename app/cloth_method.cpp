@@ -266,7 +266,10 @@ void ClothMethod::DrawUI() {
 		if (scene.body == 0) {
 			changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
 			changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
-		} else {
+			if (!CanSimulateCloth())
+				ImGui::TextDisabled("This method simulates the soft body only.");
+		}
+		if (scene.body == 1 || !CanSimulateCloth()) {
 			changed |= ImGui::SliderFloat("density (kg/m^3)", &scene.density, 2.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 			if (CanSimulateSoftBody())
 				ImGui::TextDisabled("%d tetrahedra (the mass-spring methods and PBD use their edges).", int(cloth_.num_tets()));
