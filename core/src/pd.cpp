@@ -1,0 +1,303 @@
+// Last modified: 19 December 2026
+// opencloth/pd.cpp: see opencloth/pd.h.
+#include "opencloth/pd.h"
+
+#include "opencloth/energy.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace opencloth {
+
+namespace {
+inline Vec3 Get(const Vec3Array& a, std::size_t i) { return Vec3(a.x[i], a.y[i], a.z[i]); }
+inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[i] = v.y; a.z[i] = v.z; }
+inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Vec3(p.x[i], p.y[i], p.z[i]); }
+}	// namespace
+
+void PdSolver::Clear() {
+	springs.clear();
+	elements.clear();
+	dirty_ = true;
+}
+
+void PdSolver::AddSprings(const std::vector<Spring>& s) {
+	for (const Spring& sp : s)
+		if (sp.ks > 0) springs.push_back(PdSpring{ sp.a, sp.b, sp.rest, sp.ks });
+	dirty_ = true;
+}
+
+void PdSolver::AddTriangles(const Cloth& cloth, Real mu) {
+	const ParticleData& p = cloth.particles;
+	for (std::size_t t = 0; t < cloth.num_triangles(); t++) {
+		PdElement e = PdElement();
+		e.corners = 3;
+		for (int k = 0; k < 3; k++) e.v[k] = int(cloth.triangles[3 * t + std::size_t(k)]);
+		TriangleRest rest;
+		if (!MakeTriangleRest(Pos(p, std::size_t(e.v[0])), Pos(p, std::size_t(e.v[1])), Pos(p, std::size_t(e.v[2])), rest))
+			continue;
+		for (int j = 0; j < 2; j++) {
+			e.c[0][j] = -(rest.dm_inv[0][j] + rest.dm_inv[1][j]);
+			e.c[1][j] = rest.dm_inv[0][j];
+			e.c[2][j] = rest.dm_inv[1][j];
+		}
+		e.weight = 2 * mu * rest.area;
+		elements.push_back(e);
+	}
+	dirty_ = true;
+}
+
+void PdSolver::AddTets(const Cloth& cloth, Real mu) {
+	const ParticleData& p = cloth.particles;
+	for (std::size_t t = 0; t < cloth.num_tets(); t++) {
+		PdElement e = PdElement();
+		e.corners = 4;
+		for (int k = 0; k < 4; k++) e.v[k] = int(cloth.tets[4 * t + std::size_t(k)]);
+		TetRest rest;
+		if (!MakeTetRest(Pos(p, std::size_t(e.v[0])), Pos(p, std::size_t(e.v[1])), Pos(p, std::size_t(e.v[2])), Pos(p, std::size_t(e.v[3])),
+		                 rest))
+			continue;
+		for (int j = 0; j < 3; j++) {
+			// Dm^-1 (row i, column j) is column j's component i
+			const Real d[3] = { rest.dm_inv.c[j].x, rest.dm_inv.c[j].y, rest.dm_inv.c[j].z };
+			e.c[0][j] = -(d[0] + d[1] + d[2]);
+			for (int i = 0; i < 3; i++) e.c[i + 1][j] = d[i];
+		}
+		e.weight = 2 * mu * rest.volume;
+		elements.push_back(e);
+	}
+	dirty_ = true;
+}
+
+bool PdSolver::Factor(const ParticleData& p, Real h) {
+	const std::size_t n = p.size();
+	index_.assign(n, -1);
+	particle_.clear();
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) {
+			index_[i] = int(particle_.size());
+			particle_.push_back(int(i));
+		}
+	// the matrix's entries, (particle, particle, value) with a <= b counted once
+	struct Entry { int a, b; Real v; };
+	std::vector<Entry> entries;
+	for (const PdSpring& s : springs) {
+		entries.push_back(Entry{ s.a, s.a, s.weight });
+		entries.push_back(Entry{ s.b, s.b, s.weight });
+		entries.push_back(Entry{ s.a, s.b, -s.weight });
+	}
+	for (const PdElement& e : elements) {
+		const int cols = e.corners - 1;
+		for (int k = 0; k < e.corners; k++)
+			for (int l = k; l < e.corners; l++) {
+				Real v = 0;
+				for (int j = 0; j < cols; j++) v += e.c[k][j] * e.c[l][j];
+				entries.push_back(Entry{ e.v[k], e.v[l], e.weight * v });
+			}
+	}
+	// the bandwidth, over the free particles' rows
+	std::size_t bw = 0;
+	for (const Entry& en : entries) {
+		const int ra = index_[std::size_t(en.a)], rb = index_[std::size_t(en.b)];
+		if (ra >= 0 && rb >= 0) bw = std::max(bw, std::size_t(std::abs(ra - rb)));
+	}
+	matrix_.Init(particle_.size(), bw);
+	for (std::size_t r = 0; r < particle_.size(); r++)
+		matrix_.Add(r, r, p.mass[std::size_t(particle_[r])] / (h * h));
+	for (const Entry& en : entries) {
+		const int ra = index_[std::size_t(en.a)], rb = index_[std::size_t(en.b)];
+		if (ra >= 0 && rb >= 0)
+			matrix_.Add(std::size_t(ra), std::size_t(rb), en.v);
+	}
+	mass_ = p.mass;
+	h_ = h;
+	dirty_ = false;
+	factorizations_++;
+	return matrix_.Factor();
+}
+
+bool PdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external, const MouseDrag& mouse) {
+	const std::size_t n = p.size();
+	bool ok = true;
+	bool refactor = dirty_ || h != h_ || mass_ != p.mass || index_.size() != n;
+	for (std::size_t i = 0; i < n && !refactor; i++)
+		refactor = (p.inv_mass[i] > 0) != (index_[i] >= 0);
+	if (refactor) ok = Factor(p, h);
+	y_.resize(n);
+	for (std::size_t i = 0; i < n; i++) {
+		Vec3 x = Pos(p, i);
+		if (p.inv_mass[i] > 0) {
+			Vec3 a = gravity;
+			if (external) a += Get(*external, i) * p.inv_mass[i];
+			if (int(i) == mouse.index) a += mouse.spring.Force(x, Vec3(p.vx[i], p.vy[i], p.vz[i]), mouse.target) * p.inv_mass[i];
+			x = x + h * Vec3(p.vx[i], p.vy[i], p.vz[i]) + (h * h) * a;
+		}
+		Set(y_, i, x);
+	}
+	positions = y_;
+	return ok;
+}
+
+void PdSolver::Columns(const PdElement& e, const Vec3Array& x, Vec3 f[3]) const {
+	for (int j = 0; j < e.corners - 1; j++) {
+		f[j] = Vec3(0, 0, 0);
+		for (int k = 0; k < e.corners; k++) f[j] += e.c[k][j] * Get(x, std::size_t(e.v[k]));
+	}
+}
+
+// the local step: each constraint's projection p at x, as w A^T (p - A y)
+// into b (per particle). The global step then solves for x - y, which is
+// small, rather than for x: in float that keeps the rounding of
+// m/h^2 y + w A^T p (large, nearly cancelling) out of the positions. The
+// pinned particles' x - y is 0, so they drop out.
+void PdSolver::Project(const Vec3Array& x) {
+	const std::size_t n = x.size();
+	bx_.assign(n, 0); by_.assign(n, 0); bz_.assign(n, 0);
+	auto add = [&](int i, const Vec3& v) { bx_[std::size_t(i)] += v.x; by_[std::size_t(i)] += v.y; bz_[std::size_t(i)] += v.z; };
+	for (const PdSpring& s : springs) {
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real l = Length(d);
+		const Vec3 target = l > Real(1e-12) ? (s.rest / l) * d : Vec3(s.rest, 0, 0);
+		const Vec3 r = s.weight * (target - (Get(y_, std::size_t(s.a)) - Get(y_, std::size_t(s.b))));
+		add(s.a, r);
+		add(s.b, -r);
+	}
+	for (const PdElement& e : elements) {
+		Vec3 f[3], r[3], fy[3];
+		Columns(e, x, f);
+		Columns(e, y_, fy);
+		if (e.corners == 3) {
+			PolarRotation(f, r);
+		} else {
+			const Mat3 rot = PolarRotation(Mat3(f[0], f[1], f[2]));
+			for (int j = 0; j < 3; j++) r[j] = rot.c[j];
+		}
+		for (int k = 0; k < e.corners; k++) {
+			Vec3 sum(0, 0, 0);
+			for (int j = 0; j < e.corners - 1; j++) sum += e.c[k][j] * (r[j] - fy[j]);
+			add(e.v[k], e.weight * sum);
+		}
+	}
+}
+
+void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
+	const std::size_t n = p.size(), m = particle_.size();
+	std::vector<Real> rx(m), ry(m), rz(m);
+	const bool chebyshev = rho > 0;
+	if (chebyshev) { prev1_ = positions; prev2_ = positions; }
+	Real omega = 1;
+	for (int it = 0; it < iterations; it++) {
+		Project(positions);
+		for (std::size_t r = 0; r < m; r++) {
+			const std::size_t i = std::size_t(particle_[r]);
+			rx[r] = bx_[i]; ry[r] = by_[i]; rz[r] = bz_[i];
+		}
+		// (M / h^2 + L) (x - y) = sum w A^T (p - A y)
+		matrix_.Solve(rx.data());
+		matrix_.Solve(ry.data());
+		matrix_.Solve(rz.data());
+		for (std::size_t r = 0; r < m; r++) {
+			const std::size_t i = std::size_t(particle_[r]);
+			positions.x[i] = y_.x[i] + rx[r]; positions.y[i] = y_.y[i] + ry[r]; positions.z[i] = y_.z[i] + rz[r];
+		}
+		if (!chebyshev) continue;
+		const int k = it - chebyshev_delay;		// Wang 2015: from the delay on
+		omega = k < 0 ? Real(1.0) : (k == 0 ? Real(2.0) / (Real(2.0) - rho * rho) : Real(4.0) / (Real(4.0) - rho * rho * omega));
+		for (std::size_t i = 0; i < n; i++) {
+			if (!(p.inv_mass[i] > 0)) continue;
+			const Vec3 x = omega * (Get(positions, i) - Get(prev2_, i)) + Get(prev2_, i);
+			Set(prev2_, i, Get(prev1_, i));
+			Set(prev1_, i, x);
+			Set(positions, i, x);
+		}
+	}
+}
+
+void PdSolver::Finish(ParticleData& p, Real h) {
+	const Real inv_h = Real(1.0) / h;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		if (!(p.inv_mass[i] > 0)) continue;		// the caller moves the pinned ones
+		p.vx[i] = (positions.x[i] - p.x[i]) * inv_h;
+		p.vy[i] = (positions.y[i] - p.y[i]) * inv_h;
+		p.vz[i] = (positions.z[i] - p.z[i]) * inv_h;
+		p.x[i] = positions.x[i]; p.y[i] = positions.y[i]; p.z[i] = positions.z[i];
+	}
+}
+
+Real PdSolver::ElasticEnergy(const Vec3Array& x) const {
+	Real g = 0;
+	for (const PdSpring& s : springs) {
+		const Real c = Length(Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b))) - s.rest;
+		g += Real(0.5) * s.weight * c * c;
+	}
+	for (const PdElement& e : elements) {
+		Vec3 f[3], r[3];
+		Columns(e, x, f);
+		if (e.corners == 3) {
+			PolarRotation(f, r);
+		} else {
+			const Mat3 rot = PolarRotation(Mat3(f[0], f[1], f[2]));
+			for (int j = 0; j < 3; j++) r[j] = rot.c[j];
+		}
+		for (int j = 0; j < e.corners - 1; j++) {
+			const Vec3 d = f[j] - r[j];
+			g += Real(0.5) * e.weight * Dot(d, d);
+		}
+	}
+	return g;
+}
+
+Real PdSolver::IncrementalPotential(const ParticleData& p, const Vec3Array& x, Real h) const {
+	Real g = ElasticEnergy(x);
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (p.inv_mass[i] > 0) {
+			const Vec3 d = Get(x, i) - Get(y_, i);
+			g += p.mass[i] / (2 * h * h) * Dot(d, d);
+		}
+	return g;
+}
+
+void PdSolver::PotentialGradient(const ParticleData& p, const Vec3Array& x, Real h, Vec3Array& out) const {
+	const std::size_t n = p.size();
+	out.resize(n);
+	auto add = [&](int i, const Vec3& v) { Set(out, std::size_t(i), Get(out, std::size_t(i)) + v); };
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) Set(out, i, (p.mass[i] / (h * h)) * (Get(x, i) - Get(y_, i)));
+	for (const PdSpring& s : springs) {
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real l = Length(d);
+		if (!(l > 0)) continue;
+		const Vec3 g = (s.weight * (l - s.rest) / l) * d;
+		add(s.a, g);
+		add(s.b, -g);
+	}
+	// |F - R(F)|^2 / 2: its gradient with respect to F is F - R (R's own change
+	// does not count: R is the nearest rotation), then through F = sum x_k c_k^T
+	for (const PdElement& e : elements) {
+		Vec3 f[3], r[3];
+		Columns(e, x, f);
+		if (e.corners == 3) {
+			PolarRotation(f, r);
+		} else {
+			const Mat3 rot = PolarRotation(Mat3(f[0], f[1], f[2]));
+			for (int j = 0; j < 3; j++) r[j] = rot.c[j];
+		}
+		for (int k = 0; k < e.corners; k++) {
+			Vec3 sum(0, 0, 0);
+			for (int j = 0; j < e.corners - 1; j++) sum += e.c[k][j] * (f[j] - r[j]);
+			add(e.v[k], e.weight * sum);
+		}
+	}
+	for (std::size_t i = 0; i < n; i++)
+		if (!(p.inv_mass[i] > 0)) Set(out, i, Vec3(0, 0, 0));
+}
+
+Real PdSolver::MaxStretch(const ParticleData& p) const {
+	Real most = 0;
+	for (const PdSpring& s : springs)
+		if (s.rest > 0) most = std::fmax(most, (Length(Pos(p, std::size_t(s.a)) - Pos(p, std::size_t(s.b))) - s.rest) / s.rest);
+	return most;
+}
+
+}	// namespace opencloth

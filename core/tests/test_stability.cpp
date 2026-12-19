@@ -40,6 +40,7 @@
 #include "opencloth/contact.h"
 #include "opencloth/sbd.h"
 #include "opencloth/vbd.h"
+#include "opencloth/pd.h"
 #include "opencloth/xpbd.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
@@ -378,6 +379,58 @@ struct VbdRun {
 	}
 };
 
+// projective dynamics (opencloth/pd.h) with the apps' defaults: the
+// mass-spring methods' springs, or strain constraints on the triangles (1000
+// N/m) with the bending springs; 10 substeps of 2 iterations; contacts on the
+// solved positions with Coulomb friction, as XPBD's
+struct PdRun {
+	Cloth cloth = MakeCloth();
+	PdSolver solver;
+	std::vector<Spring> springs;		// for the energy
+	Ellipsoid ellipsoid;
+	Ground ground;
+	ContactMode contact;
+	PdRun(const ContactMode& contact_, bool strain) : contact(contact_) {
+		SpringStiffness k;
+		if (strain) {
+			solver.AddTriangles(cloth, MembraneLameFromYoung(1000, Real(0.3)).mu);
+			k.ks_struct = k.ks_shear = 0;
+			for (const Spring& s : MakeSprings(cloth, k))
+				if (s.ks > 0) springs.push_back(s);
+		} else {
+			springs = MakeSprings(cloth, k);
+		}
+		solver.AddSprings(springs);
+		solver.iterations = 2;
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		const Real h = kStep / 10;
+		for (int sub = 0; sub < 10; sub++) {
+			solver.Predict(p, h, nullptr, mouse);
+			solver.Solve(p, h);
+			Vec3Array& q = solver.positions;
+			std::vector<Contact> contacts;
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+			const Points start{ p.x.data(), p.y.data(), p.z.data() };
+			for (const Contact& c : contacts) {
+				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+				ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
+			}
+			solver.Finish(p, h);
+		}
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // GPU PBD's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
 // defaults, 4 substeps of 20 Jacobi passes. Its contacts are positions only, so
 // it runs once.
@@ -639,6 +692,24 @@ int main() {
 				                           Vec3(q.x[std::size_t(t.v[2])], q.y[std::size_t(t.v[2])], q.z[std::size_t(t.v[2])]) };
 				      e.spring += double(StvkEnergy(t.rest, t.lame, xs));
 			      }
+			      return e;
+		      });
+	}
+	for (const ContactMode& contact : kContacts) {
+		PdRun run(contact, false);
+		Check(std::string("PD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &run.springs); });
+		PdRun strain_run(contact, true);
+		Check(std::string("PD (strain), contact ") + contact.name, contact.slide, strain_run.cloth, strain_run.ellipsoid,
+		      [&](int k) { strain_run.Step(k); }, [&]() {
+			      Energy e = MeasureEnergy(strain_run, &strain_run.springs);
+			      const ParticleData& q = strain_run.cloth.particles;
+			      Vec3Array x;
+			      x.resize(q.size());
+			      for (std::size_t i = 0; i < q.size(); i++) x.set(i, q.x[i], q.y[i], q.z[i]);
+			      PdSolver only = strain_run.solver;		// the strain constraints' energy alone
+			      only.springs.clear();
+			      e.spring += double(only.ElasticEnergy(x));
 			      return e;
 		      });
 	}

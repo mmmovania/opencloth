@@ -1,7 +1,7 @@
 <h1 align="center">OpenCloth</h1>
 
 <p align="center">
-  <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, strain based dynamics and vertex block descent, with continuous collision detection, written to be read.</b>
+  <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, strain based dynamics, vertex block descent and projective dynamics, with continuous collision detection, written to be read.</b>
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 |---|---|
 | **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, Verlet, implicit Euler (Baraff and Witkin), IMEX (Desbrun et al.) |
 | **Constraints** | position based dynamics, XPBD and small steps (Macklin et al.), strain based dynamics (Müller et al.) |
-| **Optimisation** | vertex block descent (Chen et al. 2024): implicit Euler's step as an energy minimum, one particle at a time, on springs or StVK elements |
+| **Optimisation** | vertex block descent (Chen et al. 2024): implicit Euler's step as an energy minimum, one particle at a time, on springs or StVK elements; projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): local projections and one prefactored global matrix |
 | **Finite elements** | corotated linear FEM for tetrahedra and cloth membranes, meshless FEM (Müller et al.) |
 | **On the GPU** | position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients, in GLSL and WebGL |
 | **Collision** | a refitted BVH or a spatial hash, continuous collision detection with a fail-safe, triangle meshes and signed distance fields, Coulomb friction: stacks of cloth that never pass through themselves |
@@ -59,13 +59,13 @@ cmake --build build --config Release
 
 OpenCloth implements cloth simulation algorithms as simply as possible, so that students, researchers and engine developers can see exactly what it takes to get a cloth simulation running, and then re-implement a technique in their own engine, on another platform or with another graphics API. Each method comes three ways: in the core library, as a short demo that does nothing else, and in the app next to every other method, with its parameters on sliders. The [wiki](https://github.com/mmmovania/opencloth/wiki) explains each one, with the equations, the code and the references.
 
-I started OpenCloth in 2011, during my PhD at Nanyang Technological University. More than a decade later I am revisiting it: the original methods have been reviewed, corrected and moved into a tested core library, and the project is growing into an open-source cloth simulation library that can be used as middleware, with current methods: XPBD, strain based dynamics and Vertex Block Descent are in, and Projective Dynamics is next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
+I started OpenCloth in 2011, during my PhD at Nanyang Technological University. More than a decade later I am revisiting it: the original methods have been reviewed, corrected and moved into a tested core library, and the project is growing into an open-source cloth simulation library that can be used as middleware, with current methods: XPBD, strain based dynamics, Vertex Block Descent and Projective Dynamics are in, and a comparison of the solvers is next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap).
 
 *— Muhammad Mobeen Movania*
 
 ## Features
 
-- **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD, XPBD, strain based dynamics and vertex block descent solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
+- **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD, XPBD, strain based dynamics, vertex block descent and projective dynamics solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
 - **The OpenCloth app.** One window with every method on the same scene: switch between them, change their parameters while they run, drag the cloth, add wind, and compare their timings side by side. Debug views show each finite element's strain, stress, volume change and rotation, and each integrator's region of stability. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per method, a window and the solver step and nothing else, to read and learn from.
 - **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
@@ -130,6 +130,7 @@ Every method is in the core library, in both apps (C++ and WebGL) and, unless no
 | XPBD and small steps (Macklin et al. 2016, 2019): the springs as constraints with their real stiffness | `opencloth/xpbd.h`; `demos/xpbd`; self-collision as an option | |
 | Strain based dynamics (Müller et al. 2014): PBD on the strain tensor, each stretch, shear and the area or volume with its own stiffness | `opencloth/sbd.h`; `demos/sbd`; for the cloth's triangles and the soft body's tetrahedra | the author's Game Engine Gems 3 chapter (2016) |
 | Vertex block descent (Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, a Newton step per particle on its 3 x 3 block, the particles coloured to be independent; Chebyshev acceleration | `opencloth/vbd.h`; `demos/vbd`; on the springs or on StVK triangles and tetrahedra, contacts as penalty energies with friction; the colours under Display | |
+| Projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): implicit Euler's step by local projections (each spring to its rest length, each element to its nearest rotation) and a global solve with one matrix, factored once | `opencloth/pd.h`; `demos/pd`; on the springs or on strain constraints on triangles and tetrahedra; Chebyshev acceleration (Wang 2015) | |
 | GPU PBD: position-based Verlet in GLSL (Green, GDC 2003, after Jakobsen 2001) | `demos/pbd_glsl`; in WebGL: `web/WebGLOpenClothGPU.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPU.html)) | |
 | GPU Mass Spring Verlet: mass-spring forces and position Verlet in GLSL | `demos/spring_verlet_glsl`; in WebGL: `web/WebGLOpenClothGPUMassSpring.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUMassSpring.html)) | `OpenCloth_Verlet_GLSL(GPGPU)`; its CUDA and OpenCL versions (`OpenCloth_Verlet_CUDA_GLSL_OPENCL_CPU`) are planned for 0.6 |
 | GPU Implicit Euler: conjugate gradients in GLSL (Rodriguez-Navarro and Susin, VRIPHYS 2006) | `demos/implicit_glsl`; in WebGL: `web/WebGLOpenClothGPUImplicit.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUImplicit.html)) | |
@@ -207,7 +208,7 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 **The GPU methods against their CPU versions.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` for GPU PBD and `openclothApp.checkGpu(120, 'springs')` for GPU Mass Spring Verlet and `openclothApp.checkGpu(120, 'implicit')` for GPU Implicit Euler (on the GPU pages: `openclothGpu.check(300)`) run the steps on the GPU and on the CPU from the same start and return the largest distance between them. GPU PBD: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). GPU Mass Spring Verlet runs without the ellipsoid, whose slide is chaotic for it: a fraction of a millimetre after 30 steps, a centimetre or two after 120 as the cloth lands, as far apart as the CPU in float and in double. GPU Implicit Euler: under a micrometre after a step, 2 mm after 120. They restart the simulation. The C++ demos do the same with `OpenCloth_PBD_GLSL_GPGPU --check 300` `OpenCloth_MassSpring_Verlet_GLSL_GPGPU --check 120` and `OpenCloth_ImplicitEuler_GLSL_GPGPU --check 120`.
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
-- `?method=N` in the address starts with method N: 0 explicit Euler, 1 semi-implicit Euler, 2 Verlet, 3 implicit Euler, 4 IMEX, 5 corotated FEM, 6 meshless FEM, 7 PBD, 8 PBD + self-collision, 9 XPBD, 10 SBD, 11 VBD, 12 GPU PBD, 13 GPU Mass Spring Verlet, 14 GPU Implicit Euler; `?shape=N` with still shape N (1 the table, 2 the torus); `?body=1` with the soft body (a beam of tetrahedra); `?wind=S` with the wind on at S m/s.
+- `?method=N` in the address starts with method N: 0 explicit Euler, 1 semi-implicit Euler, 2 Verlet, 3 implicit Euler, 4 IMEX, 5 corotated FEM, 6 meshless FEM, 7 PBD, 8 PBD + self-collision, 9 XPBD, 10 SBD, 11 VBD, 12 PD, 13 GPU PBD, 14 GPU Mass Spring Verlet, 15 GPU Implicit Euler; `?shape=N` with still shape N (1 the table, 2 the torus); `?body=1` with the soft body (a beam of tetrahedra); `?wind=S` with the wind on at S m/s.
 - After a push, the [live version](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html) can take a few minutes to update; Ctrl+F5 there too.
 
 ## Using the core library
@@ -265,6 +266,20 @@ vbd.Solve(p, MouseDrag(), h);                 // a Newton step per particle, col
 vbd.Finish(p, h);                             // v = (positions - x) / h, x = positions
 ```
 
+Projective dynamics solves the same step with one matrix, factored once:
+
+```cpp
+#include "opencloth/pd.h"
+
+PdSolver pd;
+pd.iterations = 2;                            // local and global steps per substep
+pd.AddSprings(springs);                       // or AddTriangles / AddTets: strain constraints
+pd.Predict(p, h);                             // y; the matrix M/h^2 + L factored the first time
+pd.Solve(p, h);                               // project every constraint, then three solves
+// ... contacts on pd.positions, as for XPBD ...
+pd.Finish(p, h);                              // v = (positions - x) / h, x = positions
+```
+
 It builds on its own (`cmake -S core -B build-core`) and is documented in [core/README.md](core/README.md). The demos in [demos/](demos/README.md) show how to put the pieces together, one short file per method; the app's methods do the same with every parameter on a slider (see [app/README.md](app/README.md)).
 
 ## Repository layout
@@ -291,9 +306,10 @@ tools/                  the checks and git hooks
 - **XPBD** and small steps (Macklin et al. 2016, 2019): the mass-spring methods' springs as constraints with their real stiffness, so the cloth stretches as much as its springs say whatever the iterations (6.3 % on the hanging cloth, as implicit Euler on the same springs, where PBD goes from 39 % to 2 % as it is given 5 to 100 iterations). In the core, both apps and `demos/xpbd`, with self-collision as an option.
 - **Strain based dynamics** (Müller et al. 2014, after the author's Game Engine Gems 3 chapter): PBD on each triangle's or tetrahedron's strain tensor, so a cloth can be soft across its weft and stiff along its warp, or keep its area while it shears. In the core, both apps and `demos/sbd`.
 - **Vertex block descent** (Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, found one particle at a time by a Newton step on its own 3 x 3 block, the particles coloured so that those of a colour are independent. On the mass-spring springs or StVK triangles and tetrahedra, with Rayleigh damping, Chebyshev acceleration and contacts as penalty energies with friction; a converged step is the minimum Newton's method finds, to 1e-14 m. In the core, both apps (with the colours under Display) and `demos/vbd`.
+- **Projective dynamics** (Liu et al. 2013, Bouaziz et al. 2014): implicit Euler's step by a local step, each spring projected to its rest length and each triangle or tetrahedron to its nearest rotation, and a global step, one linear system whose matrix never changes and is factored once (the banded Cholesky factorization IMEX uses). On the springs a converged step is VBD's to 1e-14 m: two solvers, one minimum. Chebyshev acceleration (Wang 2015) as an option. In the core, both apps and `demos/pd`.
 - **The timing plot** compares every method side by side, a horizontal bar each with its time per step, in both apps; `OpenCloth_App --compare N` runs them all in turn.
 - **The 0.1 demos have left the repository**: every method in them is in the core, the apps and `demos/`. They are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos).
-- Next: Projective Dynamics, and a comparison of the solvers (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
+- Next: a comparison of the solvers (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
 
 ## What was new in 0.4
 

@@ -59,6 +59,9 @@
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\pd.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\sbd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -128,6 +131,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pd.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\sbd.h">

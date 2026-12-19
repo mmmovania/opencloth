@@ -3,7 +3,7 @@
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
 // corotated FEM, meshless FEM, XPBD, strain based dynamics, vertex block
-// descent, wind, Provot's strain limiting,
+// descent, projective dynamics, wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -2454,6 +2454,178 @@ export class VbdSolver {
 		}
 	}
 	// the largest stretch of the springs at p
+	maxStretch(p) {
+		let most = 0;
+		for (const s of this.springs) if (s.rest > 0) most = Math.max(most, (len3(p.x[s.a] - p.x[s.b], p.y[s.a] - p.y[s.b], p.z[s.a] - p.z[s.b]) - s.rest) / s.rest);
+		return most;
+	}
+}
+
+// ---------------------------------------------------------------- projective dynamics
+// opencloth::PdSolver (#33, Liu et al. 2013, Bouaziz et al. 2014): implicit
+// Euler's step by a local step (each spring projected to its rest length,
+// each triangle or tetrahedron's F to its nearest rotation) and a global
+// step, (M/h^2 + sum w A^T A)(x - y) = sum w A^T (p - A y), with one matrix
+// factored once (BandedCholesky). Springs weigh ks; elements 2 mu times their
+// area or volume. Pinned particles stay where they are put. Chebyshev
+// acceleration (Wang 2015) with rho > 0, after chebyshevDelay iterations.
+export class PdSolver {
+	constructor() {
+		this.gravity = [0, -9.81, 0];
+		this.iterations = 10;
+		this.rho = 0;
+		this.chebyshevDelay = 4;
+		this.factorizations = 0;
+		this.clear();
+	}
+	clear() { this.springs = []; this.elements = []; this.dirty = true; }
+	addSprings(springs) {
+		for (let s = 0; s < springs.count; s++) if (springs.ks[s] > 0) this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], weight: springs.ks[s] });
+		this.dirty = true;
+	}
+	// mu: N/m for the triangles, Pa for the tetrahedra
+	addTriangles(cloth, mu) { this.addElements(cloth.particles, cloth.triangles, 3, mu); }
+	addTets(cloth, mu) { this.addElements(cloth.particles, cloth.tets, 4, mu); }
+	addElements(p, list, corners, mu) {
+		for (let t = 0; t < list.length / corners; t++) {
+			const v = Array.from(list.slice(corners * t, corners * t + corners)), rest = stvkRest(v.map((i) => [p.x[i], p.y[i], p.z[i]]));
+			if (!rest) continue;
+			const k = rest.k, c = [];
+			for (let q = 0; q < corners; q++) {
+				const row = [];
+				for (let j = 0; j < k; j++) {
+					if (q > 0) row.push(rest.dinv[q - 1][j]);
+					else { let sum = 0; for (let i = 0; i < k; i++) sum -= rest.dinv[i][j]; row.push(sum); }
+				}
+				c.push(row);
+			}
+			this.elements.push({ v, c, weight: 2 * mu * rest.size });
+		}
+		this.dirty = true;
+	}
+	factor(p, h) {
+		const n = p.n;
+		this.index = new Int32Array(n).fill(-1);
+		this.particle = [];
+		for (let i = 0; i < n; i++) if (p.invMass[i] > 0) { this.index[i] = this.particle.length; this.particle.push(i); }
+		const entries = [];
+		for (const s of this.springs) entries.push([s.a, s.a, s.weight], [s.b, s.b, s.weight], [s.a, s.b, -s.weight]);
+		for (const e of this.elements)
+			for (let k = 0; k < e.v.length; k++)
+				for (let l = k; l < e.v.length; l++) {
+					let v = 0;
+					for (let j = 0; j < e.c[k].length; j++) v += e.c[k][j] * e.c[l][j];
+					entries.push([e.v[k], e.v[l], e.weight * v]);
+				}
+		let bw = 0;
+		for (const [a, b] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) bw = Math.max(bw, Math.abs(this.index[a] - this.index[b]));
+		this.matrix = new BandedCholesky(this.particle.length, bw);
+		this.particle.forEach((i, r) => this.matrix.add(r, r, p.mass[i] / (h * h)));
+		for (const [a, b, v] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) this.matrix.add(this.index[a], this.index[b], v);
+		this.mass = Float64Array.from(p.mass);
+		this.h = h;
+		this.dirty = false;
+		this.factorizations++;
+		return this.matrix.factor();
+	}
+	// mouse: { index, target, ks, kd, maxForce } or null, a force on y
+	predict(p, h, external = null, mouse = null) {
+		const n = p.n;
+		let refactor = this.dirty || h !== this.h || !this.index || this.index.length !== n;
+		for (let i = 0; i < n && !refactor; i++) refactor = p.mass[i] !== this.mass[i] || (p.invMass[i] > 0) !== (this.index[i] >= 0);
+		if (refactor) this.factor(p, h);
+		if (!this.y || this.y.x.length !== n) {
+			this.y = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+			this.positions = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		}
+		const y = this.y, g = this.gravity, h2 = h * h;
+		for (let i = 0; i < n; i++) {
+			if (!(p.invMass[i] > 0)) { y.x[i] = p.x[i]; y.y[i] = p.y[i]; y.z[i] = p.z[i]; continue; }
+			let ax = g[0], ay = g[1], az = g[2];
+			if (external) { ax += external.x[i] * p.invMass[i]; ay += external.y[i] * p.invMass[i]; az += external.z[i] * p.invMass[i]; }
+			if (mouse && i === mouse.index) {
+				const { f } = core_mouse(mouse, p, i);
+				ax += f[0] * p.invMass[i]; ay += f[1] * p.invMass[i]; az += f[2] * p.invMass[i];
+			}
+			y.x[i] = p.x[i] + h * p.vx[i] + h2 * ax; y.y[i] = p.y[i] + h * p.vy[i] + h2 * ay; y.z[i] = p.z[i] + h * p.vz[i] + h2 * az;
+		}
+		this.positions.x.set(y.x); this.positions.y.set(y.y); this.positions.z.set(y.z);
+	}
+	columns(e, x) {
+		const f = [];
+		for (let j = 0; j < e.c[0].length; j++) {
+			const col = [0, 0, 0];
+			e.v.forEach((i, k) => { const c = e.c[k][j]; col[0] += c * x.x[i]; col[1] += c * x.y[i]; col[2] += c * x.z[i]; });
+			f.push(col);
+		}
+		return f;
+	}
+	rotation(f) {
+		if (f.length === 2) return polarRotation2(f[0], f[1]);
+		const r = polarRotation(m3.cols(f[0], f[1], f[2]));
+		return [m3.col(r, 0), m3.col(r, 1), m3.col(r, 2)];
+	}
+	solve(p) {
+		const n = p.n, m = this.particle.length, q = this.positions, y = this.y;
+		const b = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+		const cheb = this.rho > 0, rho2 = this.rho * this.rho;
+		let prev1, prev2, omega = 1;
+		if (cheb) { prev1 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; prev2 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; }
+		const r = [new Float64Array(m), new Float64Array(m), new Float64Array(m)];
+		for (let it = 0; it < this.iterations; it++) {
+			// local: w A^T (p - A y) for each constraint's projection p at the positions
+			for (const a of b) a.fill(0);
+			for (const s of this.springs) {
+				const dx = q.x[s.a] - q.x[s.b], dy = q.y[s.a] - q.y[s.b], dz = q.z[s.a] - q.z[s.b], l = len3(dx, dy, dz), k = l > 1e-12 ? s.rest / l : 0;
+				const t = [s.weight * (k * dx - (y.x[s.a] - y.x[s.b])), s.weight * (k * dy - (y.y[s.a] - y.y[s.b])), s.weight * (k * dz - (y.z[s.a] - y.z[s.b]))];
+				for (let d = 0; d < 3; d++) { b[d][s.a] += t[d]; b[d][s.b] -= t[d]; }
+			}
+			for (const e of this.elements) {
+				const rot = this.rotation(this.columns(e, q)), fy = this.columns(e, y);
+				e.v.forEach((i, k) => {
+					for (let d = 0; d < 3; d++) {
+						let sum = 0;
+						for (let j = 0; j < rot.length; j++) sum += e.c[k][j] * (rot[j][d] - fy[j][d]);
+						b[d][i] += e.weight * sum;
+					}
+				});
+			}
+			// global: three solves with the one factored matrix
+			for (let d = 0; d < 3; d++) {
+				this.particle.forEach((i, row) => { r[d][row] = b[d][i]; });
+				this.matrix.solve(r[d]);
+			}
+			this.particle.forEach((i, row) => { q.x[i] = y.x[i] + r[0][row]; q.y[i] = y.y[i] + r[1][row]; q.z[i] = y.z[i] + r[2][row]; });
+			if (!cheb) continue;
+			const k = it - this.chebyshevDelay;
+			omega = k < 0 ? 1 : k === 0 ? 2 / (2 - rho2) : 4 / (4 - rho2 * omega);
+			for (let i = 0; i < n; i++) {
+				if (!(p.invMass[i] > 0)) continue;
+				for (const c of ['x', 'y', 'z']) {
+					const v = omega * (q[c][i] - prev2[c][i]) + prev2[c][i];
+					prev2[c][i] = prev1[c][i]; prev1[c][i] = v; q[c][i] = v;
+				}
+			}
+		}
+	}
+	finish(p, h) {
+		const q = this.positions;
+		for (let i = 0; i < p.n; i++) {
+			if (!(p.invMass[i] > 0)) continue;
+			p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h;
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+		}
+	}
+	// the constraints' energy at x: springs ks/2 (l - rest)^2, elements w/2 |F - R|^2
+	elasticEnergy(x) {
+		let e = 0;
+		for (const s of this.springs) { const c = len3(x.x[s.a] - x.x[s.b], x.y[s.a] - x.y[s.b], x.z[s.a] - x.z[s.b]) - s.rest; e += 0.5 * s.weight * c * c; }
+		for (const el of this.elements) {
+			const f = this.columns(el, x), r = this.rotation(f);
+			f.forEach((col, j) => { const d = v3.sub(col, r[j]); e += 0.5 * el.weight * v3.dot(d, d); });
+		}
+		return e;
+	}
 	maxStretch(p) {
 		let most = 0;
 		for (const s of this.springs) if (s.rest > 0) most = Math.max(most, (len3(p.x[s.a] - p.x[s.b], p.y[s.a] - p.y[s.b], p.z[s.a] - p.z[s.b]) - s.rest) / s.rest);

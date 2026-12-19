@@ -75,6 +75,9 @@
     <ClCompile Include="methods\vbd_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>
+    <ClCompile Include="methods\pd_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
     <ClCompile Include="methods\gpu_verlet_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>

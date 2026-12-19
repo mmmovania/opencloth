@@ -21,7 +21,7 @@
 // core.countIntersections); "PBD + self-collision" (#50) must have none, for
 // the other methods it is for information.
 import { countIntersections } from './core.js';
-import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, PbdSelfCollision, Xpbd, Sbd, Vbd, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
+import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, PbdSelfCollision, Xpbd, Sbd, Vbd, Pd, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 const STEP = 1 / 60, STEPS = 600, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
@@ -53,6 +53,7 @@ function energy(m) {
 			const stretch = Math.hypot(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]) - s.rest[k];
 			spring += 0.5 * s.ks[k] * stretch * stretch;
 		}
+	else if (m.solver && m.solver.elasticEnergy) spring = m.solver.elasticEnergy(p);		// PD's strain constraints and bending
 	return { kinetic, total: kinetic + gravity + spring };
 }
 
@@ -108,7 +109,8 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 	const methods = [['explicit Euler', () => new ExplicitEuler()], ['semi-implicit Euler', () => new SemiImplicitEuler()], ['Verlet', () => new Verlet()],
 		['implicit Euler', () => new ImplicitEuler()], ['IMEX', () => new Imex()], ['corotated FEM', () => new CorotatedFem()], ['PBD', () => new Pbd()], ['PBD + self-collision', () => new PbdSelfCollision()],
 		['XPBD', () => new Xpbd()], ['XPBD + self-collision', () => { const m = new Xpbd(); m.selfCollision = true; return m; }], ['SBD', () => new Sbd()],
-		['VBD', () => new Vbd()], ['VBD (StVK)', () => { const m = new Vbd(); m.material = 'StVK (triangles or tetrahedra)'; return m; }]];
+		['VBD', () => new Vbd()], ['VBD (StVK)', () => { const m = new Vbd(); m.material = 'StVK (triangles or tetrahedra)'; return m; }],
+		['PD', () => new Pd()], ['PD (strain)', () => { const m = new Pd(); m.material = 'strain (triangles or tetrahedra)'; return m; }]];
 	if (label === 'slide')
 		methods.splice(1, 0,
 			['midpoint (RK2)', () => { const m = new ExplicitEuler(); m.integrator = 'midpoint (RK2)'; return m; }],

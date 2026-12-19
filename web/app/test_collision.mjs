@@ -5,7 +5,8 @@
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method, XPBD, SBD and VBD; and core.VbdSolver (as core/tests/test_vbd.cpp).
+// method, XPBD, SBD, VBD and PD; and core.VbdSolver and core.PdSolver (as
+// core/tests/test_vbd.cpp and test_pd.cpp).
 // Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
@@ -466,6 +467,61 @@ for (const iterations of [1, 50]) {
 	}
 	const slide = 4 / (2 * 0.5 * 9.81);
 	check(Math.abs(p.x[0] / slide - 1) < 0.1 && Math.abs(p.vx[0]) < 1e-3, `VBD: friction 0.5 stops a particle at 2 m/s after ${p.x[0].toFixed(3)} m (v²/(2 μ g) = ${slide.toFixed(3)} m)`);
+}
+
+// ---------------------------------------------------------------- projective dynamics
+// core.PdSolver (#33), as core/tests/test_pd.cpp: on the springs, a converged
+// step is VBD's; the matrix is factored once; a spring loses implicit
+// Euler's energy; a cloth or body moving with no gravity keeps its shape
+{
+	const stretched = () => {
+		const c = core.makeGrid({ quads: 10, size: 2 });
+		core.pin(c, 0); core.pin(c, 10);
+		for (let i = 0; i < c.particles.n; i++) c.particles.x[i] *= 1.1;
+		return c;
+	};
+	const k = { ksStruct: 500, kdStruct: 0, ksShear: 500, kdShear: 0, ksBend: 600, kdBend: 0 };
+	const a = stretched(), pd = new core.PdSolver();
+	pd.iterations = 3000;
+	pd.addSprings(core.makeSprings(a, k));
+	pd.predict(a.particles, 1 / 60);
+	pd.solve(a.particles);
+	const b = stretched(), v = new core.VbdSolver();
+	v.init = 'inertia + acceleration';
+	v.iterations = 3000;
+	v.addSprings(core.makeSprings(b, k));
+	v.build(b.particles.n);
+	v.predict(b.particles, 1 / 60);
+	v.contacts = [];
+	v.solve(b.particles, null, 1 / 60);
+	let apart = 0;
+	for (let i = 0; i < a.particles.n; i++) apart = Math.max(apart, Math.hypot(pd.positions.x[i] - v.positions.x[i], pd.positions.y[i] - v.positions.y[i], pd.positions.z[i] - v.positions.z[i]));
+	check(apart < 2e-5, `PD: on the springs, a converged step is VBD's (${apart.toExponential(2)} m apart)`);
+	for (let s = 0; s < 20; s++) { pd.iterations = 2; pd.predict(a.particles, 1 / 60); pd.solve(a.particles); pd.finish(a.particles, 1 / 60); }
+	check(pd.factorizations === 1, 'PD: the global matrix is factored once');
+
+	const p = { n: 2, x: new Float32Array(2), y: new Float32Array([0, -1.1]), z: new Float32Array(2), vx: new Float32Array(2), vy: new Float32Array(2),
+		vz: new Float32Array(2), mass: new Float32Array([0.1, 0.1]), invMass: new Float32Array([0, 10]) };
+	const sp = new core.PdSolver();
+	sp.gravity = [0, 0, 0];
+	sp.iterations = 50;
+	sp.springs.push({ a: 0, b: 1, rest: 1, weight: 50 });
+	for (let s = 0; s < 1200; s++) { sp.predict(p, 1 / 600); sp.solve(p); sp.finish(p, 1 / 600); }
+	const st = -p.y[1] - 1, e = 0.5 * 0.1 * p.vy[1] ** 2 + 0.5 * 50 * st * st, expected = 0.25 * Math.pow(1 / (1 + 500 / 360000), 1200);
+	check(Math.abs(e / expected - 1) < 0.05, `PD: a spring loses implicit Euler's energy, ${e.toFixed(4)} J of ${expected.toFixed(4)}`);
+
+	for (const tets of [false, true]) {
+		const c = tets ? core.makeTetBlock({ nx: 4, ny: 2, nz: 2, cell: [0.2, 0.2, 0.2], density: 15 }) : core.makeGrid({ quads: 8, size: 2 });
+		const q = c.particles, s = new core.PdSolver();
+		for (let i = 0; i < q.n; i++) { q.invMass[i] = 1 / q.mass[i]; q.vx[i] = 1; q.vy[i] = 2; q.vz[i] = -3; }
+		const x0 = Float64Array.from(q.x);
+		if (tets) s.addTets(c, 1e4); else s.addTriangles(c, 500);
+		s.gravity = [0, 0, 0];
+		for (let k2 = 0; k2 < 60; k2++) { s.predict(q, 1 / 60); s.solve(q); s.finish(q, 1 / 60); }
+		let worst = 0;
+		for (let i = 0; i < q.n; i++) worst = Math.max(worst, Math.abs(q.x[i] - x0[i] - 1), Math.abs(q.vy[i] - 2));
+		check(worst < 1e-4, `PD: a ${tets ? 'soft body of tetrahedra' : 'cloth of triangles'} moving with no gravity keeps its shape and momentum`);
+	}
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

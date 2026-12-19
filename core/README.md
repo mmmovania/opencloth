@@ -281,6 +281,17 @@ inertia, inertia and acceleration, or adaptive, in `positions`), the caller's ob
 mouse as a zero-length spring limited to its `max_force`), and `Finish()`. `IncrementalPotential()` and
 `PotentialGradient()` give G and its gradient, for the tests.
 
+`#include "opencloth/pd.h"`: `PdSolver`, projective dynamics (#33; Liu, Bargteil, O'Brien and Kavan
+2013, and Bouaziz, Martin, Liu, Kavan and Pauly 2014). Every energy is a weighted distance to a set,
+w/2 |A x - p|^2: `AddSprings()` (A x = x_a - x_b, p of the rest length, weight ks: the mass-spring
+spring), `AddTriangles()` and `AddTets()` (A x = F, p its nearest rotation, `PolarRotation()`;
+weight 2 mu times the area or volume: the shear part of corotated elasticity). `Solve()` alternates
+the local step (every p, on its own) and the global step (M/h^2 + sum w A^T A)(x - y) =
+sum w A^T (p - A y), whose matrix depends on the masses, h and the constraints only: `Predict()`
+factors it (`BandedCholesky`) when one of them changed, and each iteration is three solves. Pinned
+particles stay where the caller puts them. The mouse is a force on y; contacts are the caller's, on
+`positions`; Chebyshev acceleration (Wang 2015) with `rho` > 0 after `chebyshev_delay` iterations.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -426,6 +437,15 @@ friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the groun
 Rayleigh damping leaves alone (it damps the relative motion only).
 
 `test_stability` runs VBD on the springs and on StVK triangles.
+
+`tests/test_pd.cpp` checks projective dynamics on springs, triangle strain and tetrahedron strain: a
+step solved to convergence is the minimum of G (its gradient about 1e-11 m g) and G never goes up;
+on the springs a converged step is VBD's to 1e-14 m; Chebyshev acceleration gets nearer in the same
+iterations; the matrix is factored once, and again only when a particle is pinned or unpinned or h
+changes, and a pinned corner moved by the caller pulls the cloth along; a hanging cloth settles where
+implicit Euler's does; a spring loses exactly implicit Euler's energy; rigid motion; the mouse.
+
+`test_stability` runs PD on the springs and on strain constraints.
 
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the

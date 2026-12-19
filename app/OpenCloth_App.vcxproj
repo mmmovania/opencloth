@@ -94,6 +94,7 @@
     <ClCompile Include="methods\xpbd_method.cpp" />
     <ClCompile Include="methods\sbd_method.cpp" />
     <ClCompile Include="methods\vbd_method.cpp" />
+    <ClCompile Include="methods\pd_method.cpp" />
     <ClCompile Include="methods\gpu_verlet_method.cpp" />
   </ItemGroup>
   <ItemGroup>

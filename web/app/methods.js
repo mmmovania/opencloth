@@ -1291,6 +1291,125 @@ export class Vbd extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- projective dynamics
+// The C++ app's "PD" (#33, core.PdSolver): local projections and a global
+// solve with one prefactored matrix; the springs, or strain constraints on
+// the triangles (the soft body: tetrahedra) with the bending springs.
+// Contacts on the solved positions with Coulomb friction, as XPBD's.
+export class Pd extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.PdSolver();
+		this.substeps = 10;
+		this.iterations = 2;
+		this.material = 'mass-spring (the springs)';
+		this.stiffness = { ksStruct: 500, kdStruct: 0, ksShear: 500, kdShear: 0, ksBend: 600, kdBend: 0 };
+		this.clothMaterial = { young: 1000, poisson: 0.3 };
+		this.body = { young: 3e4, poisson: 0.33 };
+		this.ksBend = 600;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.self = new collision.SelfCollision();
+		this.selfCollision = false;
+		this.thickness = 0.01;
+		this.stretch = 0;
+	}
+	get name() { return 'PD'; }
+	get description() { return 'Projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): implicit Euler\'s step by local projections (each spring to its rest length, each element to a rotation) and a global solve with one matrix, factored once.'; }
+	initSolver() {
+		const p = this.particles;
+		this.rest = { ...this.cloth, particles: { ...p, x: p.x.slice(), y: p.y.slice(), z: p.z.slice() } };
+		this.build();
+		this.self.init(this.cloth, null);
+		this.self.thickness = this.thickness;
+		this.self.maxCorrection = 0.5 * this.spacing();
+	}
+	build() {
+		const sv = this.solver, rest = this.rest;
+		sv.clear();
+		this.springs = null;
+		if (this.material === 'mass-spring (the springs)') {
+			this.springs = core.makeSprings(rest, this.stiffness);
+			sv.addSprings(this.springs);
+		} else if (this.softBody()) {
+			sv.addTets(rest, core.lameFromYoung(this.body.young, this.body.poisson).mu);
+		} else {
+			const m = this.clothMaterial;
+			sv.addTriangles(rest, core.lameFromYoung(m.young, m.poisson, true).mu);
+			sv.addSprings(core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: this.ksBend, kdBend: 0 }));
+		}
+	}
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, sv = this.solver;
+		sv.iterations = this.iterations;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
+		for (let s = 0; s < this.substeps; s++) {
+			sv.predict(p, h, this.windForces(), mouse.index !== -1 ? mouse : null);
+			sv.solve(p);
+			// contacts on the solved positions, with Coulomb friction on the slide (as XPBD's)
+			const q = sv.positions, start = { x: p.x, y: p.y, z: p.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
+			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
+			core.collideGround(q, p.n, 0);
+			if (ClothMethod.scene.ellipsoid)
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q, p.n, hit, 1 + ClothMethod.scene.margin);
+			this.collideShape(q, hit, start);
+			for (const [i, nx, ny, nz] of hits) {
+				const pushed = Math.hypot(q.x[i] - before.x[i], q.y[i] - before.y[i], q.z[i] - before.z[i]);
+				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
+					velocity: [0, 0, 0] }, start, h, q);
+			}
+			if (this.selfCollision) this.stats = this.self.resolve(start, q, p.invMass);
+			sv.finish(p, h);
+		}
+		const c = this.cloth;
+		let most = 0;
+		for (let e = 0; e < c.edgeRest.length; e++) {
+			const a = c.edges[2 * e], b = c.edges[2 * e + 1], r = c.edgeRest[e];
+			if (r > 0) most = Math.max(most, (Math.sqrt((p.x[a] - p.x[b]) ** 2 + (p.y[a] - p.y[b]) ** 2 + (p.z[a] - p.z[b]) ** 2) - r) / r);
+		}
+		this.stretch = most;
+	}
+	drawUI(folder) {
+		const sv = this.solver, springs = 'mass-spring (the springs)', groups = [];
+		const show = () => {
+			const which = this.material === springs ? 'springs' : this.softBody() ? 'body' : 'cloth';
+			for (const [c, w] of groups) c.show(w === which);
+		};
+		const rebuild = () => this.build();
+		folder.add(this, 'material', [springs, 'strain (triangles or tetrahedra)']).onChange(() => { rebuild(); show(); });
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(this, 'iterations', 1, 100, 1).name('iterations (per substep)');
+		folder.add(sv, 'rho', 0, 0.99, 0.01).name('Chebyshev ρ');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear').onChange(rebuild);
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend').onChange(rebuild);
+		groups.push([f, 'springs']);
+		groups.push([folder.add(this.body, 'young', 1e3, 1e7, 1e3).name("Young's modulus (Pa)").onChange(rebuild), 'body']);
+		groups.push([folder.add(this.body, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onChange(rebuild), 'body']);
+		const m = this.clothMaterial;
+		groups.push([folder.add(m, 'young', 10, 1e5, 10).name("Young's modulus × thickness (N/m)").onChange(rebuild), 'cloth']);
+		groups.push([folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onChange(rebuild), 'cloth']);
+		groups.push([folder.add(this, 'ksBend', 10, 5000, 1).name('ks bend (N/m)').onChange(rebuild), 'cloth']);
+		show();
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		folder.add(this, 'selfCollision').name('self-collision');
+		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		const update = () => {
+			if (!note.isConnected) return;
+			const mtx = sv.matrix;
+			note.textContent = `No damping but implicit Euler's own. Matrix: ${mtx ? mtx.n : 0} rows, bandwidth ${mtx ? mtx.bw : 0}, factored ${sv.factorizations} times; largest stretch: ${(this.stretch * 100).toFixed(2)} %.`;
+			setTimeout(update, 250);
+		};
+		update();
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -1452,5 +1571,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Pd()];
 }
