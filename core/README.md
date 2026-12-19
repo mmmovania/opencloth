@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM and position based dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, position based dynamics, strain based dynamics, vertex block descent, projective dynamics demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
