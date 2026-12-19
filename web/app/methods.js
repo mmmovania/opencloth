@@ -1130,10 +1130,13 @@ export class Sbd extends ClothMethod {
 // y as penalty energies, and what is still inside after the solve is pushed
 // out. "show the colours" draws each particle's colour.
 export class Vbd extends ClothMethod {
-	constructor() {
+	constructor(augmented = false) {
 		super();
 		this.solver = new core.VbdSolver();
-		this.substeps = 10;
+		this.augmented = augmented;
+		this.solver.augmented = augmented;
+		this.inextensible = true;
+		this.substeps = augmented ? 20 : 10;
 		this.iterations = 2;
 		this.material = 'mass-spring (the springs)';
 		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
@@ -1147,8 +1150,11 @@ export class Vbd extends ClothMethod {
 		this.showColours = false;
 		this.stretch = 0;
 	}
-	get name() { return 'VBD'; }
-	get description() { return 'Vertex block descent (Chen et al. 2024): implicit Euler\'s step as the minimum of the incremental potential, one particle at a time by a Newton step on its 3 x 3 block, the particles coloured to be independent.'; }
+	get name() { return this.augmented ? 'AVBD' : 'VBD'; }
+	get description() {
+		if (this.augmented) return 'Augmented vertex block descent (Giles et al. 2025): VBD with an augmented Lagrangian, so that springs can be hard (an inextensible cloth), stiff springs converge, and contacts are hard with Coulomb friction.';
+		return 'Vertex block descent (Chen et al. 2024): implicit Euler\'s step as the minimum of the incremental potential, one particle at a time by a Newton step on its 3 x 3 block, the particles coloured to be independent.';
+	}
 	initSolver() {
 		const p = this.particles;
 		this.rest = { ...this.cloth, particles: { ...p, x: p.x.slice(), y: p.y.slice(), z: p.z.slice() } };	// the cloth as it was made
@@ -1164,6 +1170,8 @@ export class Vbd extends ClothMethod {
 		if (this.material === 'mass-spring (the springs)') {
 			this.springs = core.makeSprings(rest, this.stiffness);
 			sv.addSprings(this.springs);
+			// AVBD: the edges' springs hard (an inextensible cloth), the bending ones ramped
+			if (this.augmented && this.inextensible) for (let e = 0; e < rest.edgeRest.length; e++) sv.springs[e].hard = true;
 		} else if (this.softBody()) {
 			this.springs = null;
 			sv.addTets(rest, core.lameFromYoung(this.body.young, this.body.poisson), this.body.beta);
@@ -1252,7 +1260,13 @@ export class Vbd extends ClothMethod {
 		folder.add(this, 'material', [springs, 'StVK (triangles or tetrahedra)']).onChange(() => { rebuild(); show(); });
 		folder.add(this, 'substeps', 1, 50, 1);
 		folder.add(this, 'iterations', 1, 100, 1).name('iterations (per substep)');
-		folder.add(sv, 'rho', 0, 0.99, 0.01).name('Chebyshev ρ');
+		if (this.augmented) {
+			folder.add(this, 'inextensible').name('inextensible (hard structural and shear springs)').onChange(rebuild);
+			folder.add(sv.avbd, 'alpha', 0, 1, 0.01).name('α (error left)');
+			folder.add(sv.avbd, 'beta', 1, 1e6, 1).name('β (k ramp, N/m per m)');
+			folder.add(sv.avbd, 'gamma', 0.5, 1, 0.001).name('γ (warm start)');
+			folder.add(sv.avbd, 'kStart', 0.01, 100, 0.01).name('k start (× m/h²)');
+		} else folder.add(sv, 'rho', 0, 0.99, 0.01).name('Chebyshev ρ');
 		folder.add(sv, 'init', ['previous', 'inertia', 'inertia + acceleration', 'adaptive']).name('initial guess');
 		folder.add(sv, 'projectHessians').name('blocks made positive semidefinite');
 		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
@@ -1272,8 +1286,10 @@ export class Vbd extends ClothMethod {
 		groups.push([folder.add(m, 'beta', 0, 0.05, 0.0001).name('Rayleigh damping β (s)').onChange(rebuild), 'cloth']);
 		groups.push([folder.add(this, 'ksBend', 10, 5000, 1).name('ks bend (N/m)').onChange(rebuild), 'cloth']);
 		show();
-		folder.add(sv, 'contactStiffness', 1e3, 1e7, 1e3).name('contact stiffness (N/m)');
-		folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction ε_v (m/s)');
+		if (!this.augmented) {
+			folder.add(sv, 'contactStiffness', 1e3, 1e7, 1e3).name('contact stiffness (N/m)');
+			folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction ε_v (m/s)');
+		}
 		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
@@ -1289,6 +1305,14 @@ export class Vbd extends ClothMethod {
 		};
 		update();
 	}
+}
+
+// ---------------------------------------------------------------- augmented vertex block descent
+// The C++ app's "AVBD" (#62): core.VbdSolver with 'augmented', the edges'
+// springs hard (an inextensible cloth), the bending springs ramped up to
+// their ks, contacts hard with the friction cone; 20 substeps of 2 iterations.
+export class Avbd extends Vbd {
+	constructor() { super(true); }
 }
 
 // ---------------------------------------------------------------- projective dynamics
@@ -1571,5 +1595,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Pd()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd()];
 }

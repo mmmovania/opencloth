@@ -33,6 +33,8 @@ void VbdSolver::Clear() {
 	colour_.clear();
 	has_last_v_ = false;
 	n_ = 0;
+	spring_k_.clear(); spring_lambda_.clear(); spring_c0_.clear();
+	contact_state_.clear(); last_contact_state_.clear(); last_contact_start_.clear();
 }
 
 void VbdSolver::AddSprings(const std::vector<Spring>& s) {
@@ -121,6 +123,12 @@ void VbdSolver::Build(std::size_t n) {
 		if (colours.size() <= std::size_t(c)) colours.resize(std::size_t(c) + 1);
 		colours[std::size_t(c)].push_back(int(i));
 	}
+	// AVBD: the springs' penalties start in Predict(), from k_start
+	spring_k_.assign(springs.size(), Real(0.0));
+	spring_lambda_.assign(springs.size(), Real(0.0));
+	spring_c0_.assign(springs.size(), Real(0.0));
+	last_contact_state_.clear();
+	last_contact_start_.clear();
 }
 
 void VbdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external) {
@@ -162,6 +170,24 @@ void VbdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external
 	for (std::size_t i = 0; i < n; i++)
 		Set(last_v_, i, Vel(p, i));
 	has_last_v_ = true;
+	if (!augmented)
+		return;
+	// AVBD's warm start (the paper's eq. 19): lambda = alpha gamma lambda,
+	// k = max(gamma k, k_start m / h^2), m the ends' mean mass; and each hard
+	// spring's error at the start
+	if (spring_k_.size() != springs.size()) Build(n);
+	for (std::size_t k = 0; k < springs.size(); k++) {
+		const VbdSpring& sp = springs[k];
+		const Real k0 = avbd.k_start * Real(0.5) * (p.mass[std::size_t(sp.a)] + p.mass[std::size_t(sp.b)]) / (h * h);
+		if (sp.hard) {
+			spring_lambda_[k] *= avbd.alpha * avbd.gamma;
+			spring_k_[k] = std::fmin(avbd.k_max, std::fmax(avbd.gamma * spring_k_[k], k0));
+			spring_c0_[k] = Length(Pos(p, std::size_t(sp.a)) - Pos(p, std::size_t(sp.b))) - sp.rest;
+		} else {
+			spring_lambda_[k] = 0;
+			spring_k_[k] = std::fmin(sp.ks, std::fmax(avbd.gamma * spring_k_[k], k0));
+		}
+	}
 }
 
 void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real h, int i) {
@@ -181,8 +207,31 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 			const VbdSpring& s = springs[std::size_t(ref.index)];
 			const std::size_t other = std::size_t(ref.corner == 0 ? s.b : s.a);
 			const Vec3 xo = Get(positions, other);
-			SpringTerms(x, xo, s.rest, s.ks, g, he);
 			beta = s.beta;
+			if (augmented && s.hard) {
+				// AVBD's hard constraint C = |x - x_o| - rest - alpha C_start, its
+				// energy k/2 C^2 + lambda C: the gradient (k C + lambda) n, the Hessian
+				// k n n^T plus the geometric term |k C + lambda| (I - n n^T) / l,
+				// each column replaced by its norm on the diagonal (eq. 17)
+				const Vec3 u = x - xo;
+				const Real l = Length(u);
+				if (!(l > Real(1e-9))) continue;
+				const Vec3 n = u / l;
+				const std::size_t k = std::size_t(ref.index);
+				const Real c = l - s.rest - avbd.alpha * spring_c0_[k];
+				const Real lam = spring_k_[k] * c + spring_lambda_[k];
+				if (!(lam > 0)) continue;		// it pulls only: slack, it lets the cloth buckle
+				g = lam * n;
+				he = spring_k_[k] * OuterProduct(n, n);
+				const Real geo = std::fabs(lam) / l;
+				he.c[0].x += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.x * n.x));
+				he.c[1].y += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.y * n.y));
+				he.c[2].z += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.z * n.z));
+				beta = 0;
+			} else {
+				// AVBD: a finite spring's stiffness ramps up to its ks (eq. 16)
+				SpringTerms(x, xo, s.rest, augmented ? spring_k_[std::size_t(ref.index)] : s.ks, g, he);
+			}
 			if (beta > 0) {
 				// along the spring only, as the spring's own damping kd: beta ks n n^T
 				// on the two ends' relative displacement
@@ -240,6 +289,34 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 	// the obstacles: penalty energies with friction
 	for (int k = contact_start_[ui]; k < contact_start_[ui + 1]; k++) {
 		const Contact& c = contacts[std::size_t(contact_list_[std::size_t(k)])];
+		if (augmented) {
+			// AVBD: a hard inequality C = n . (x - target) - alpha C_start >= 0,
+			// lambda <= 0 pushing out; friction a hard constraint on the sliding
+			// u, its lambda in the cone |lambda_t| <= mu |lambda_n|
+			const ContactState& st = contact_state_[std::size_t(k)];
+			const Real cn = Dot(c.n, x - c.target) - avbd.alpha * st.c0;
+			const Real lam_n = st.k_n * cn + st.lambda_n;
+			if (!(lam_n < 0)) continue;		// letting go
+			const Mat3 nn = OuterProduct(c.n, c.n), tangent = Mat3(Real(1.0)) - nn;
+			f -= lam_n * c.n;
+			hess += st.k_n * nn;
+			if (!(c.friction > 0) && !c.stop) continue;
+			const Vec3 u = tangent * (dx - h * c.velocity);
+			Vec3 lam_t = st.k_t * u + st.lambda_t;
+			const Real bound = c.stop ? Real(1e30) : -c.friction * lam_n, lt = Length(lam_t);
+			Real kt = st.k_t;
+			if (lt > bound) {
+				// sliding: the force on the cone, and in the Hessian its secant
+				// stiffness |lambda_t| / |u| (the paper's rescaling, eq. 14), so the
+				// step is not held back as if it were sticking
+				lam_t = (bound / lt) * lam_t;
+				const Real ul = Length(u);
+				kt = ul > Real(1e-12) ? std::fmin(st.k_t, bound / ul) : st.k_t;
+			}
+			f -= lam_t;
+			hess += kt * tangent;
+			continue;
+		}
 		const Real depth = Dot(c.n, c.target - x);
 		if (!(depth > 0)) continue;
 		const Real kc = contact_stiffness, lambda = kc * depth;
@@ -283,7 +360,34 @@ void VbdSolver::Solve(const ParticleData& p, const MouseDrag& mouse, Real h) {
 				contact_list_[std::size_t(fill[std::size_t(c.i[0])]++)] = int(k);
 		}
 	}
-	const bool chebyshev = rho > 0;
+	if (augmented) {
+		// each contact's state, warm started from the same particle's contact
+		// of the last step (the k-th of its contacts), else from k_start m / h^2
+		contact_state_.assign(contact_list_.size(), ContactState());
+		const bool warm = last_contact_start_.size() == n + 1;
+		for (std::size_t i = 0; i < n; i++)
+			for (int k = contact_start_[i]; k < contact_start_[i + 1]; k++) {
+				ContactState& st = contact_state_[std::size_t(k)];
+				const Real k0 = avbd.k_start * p.mass[i] / (h * h);
+				const int slot = k - contact_start_[i], old = warm ? last_contact_start_[i] + slot : -1;
+				if (warm && old < last_contact_start_[i + 1]) {
+					const ContactState& o = last_contact_state_[std::size_t(old)];
+					// gamma only, not alpha gamma as the paper's eq. 19: a contact has
+					// no error from before the step to keep (its C_start is 0 unless the
+					// particle starts inside), and alpha would drop half of the weight a
+					// resting particle needs, so that it sinks until k C makes it up
+					st.lambda_n = avbd.gamma * o.lambda_n;
+					st.lambda_t = avbd.gamma * o.lambda_t;
+					st.k_n = std::fmax(avbd.gamma * o.k_n, k0);
+					st.k_t = std::fmax(avbd.gamma * o.k_t, k0);
+				} else {
+					st.k_n = st.k_t = k0;
+				}
+				const Contact& c = contacts[std::size_t(contact_list_[std::size_t(k)])];
+				st.c0 = std::fmin(Real(0.0), Dot(c.n, Pos(p, i) - c.target));		// already inside at the start
+			}
+	}
+	const bool chebyshev = rho > 0 && !augmented;
 	if (chebyshev) {
 		prev1_ = positions;
 		prev2_ = positions;
@@ -294,6 +398,7 @@ void VbdSolver::Solve(const ParticleData& p, const MouseDrag& mouse, Real h) {
 			for (int i : colour)
 				if (p.inv_mass[std::size_t(i)] > 0)
 					UpdateVertex(p, mouse, h, i);
+		if (augmented) DualUpdate(p, h);
 		if (!chebyshev) continue;
 		omega = it == 0 ? Real(1.0) : (it == 1 ? Real(2.0) / (Real(2.0) - rho * rho) : Real(4.0) / (Real(4.0) - rho * rho * omega));
 		for (std::size_t i = 0; i < n; i++) {
@@ -304,6 +409,58 @@ void VbdSolver::Solve(const ParticleData& p, const MouseDrag& mouse, Real h) {
 			Set(positions, i, x);
 		}
 	}
+	if (augmented) {
+		last_contact_state_ = contact_state_;
+		last_contact_start_ = contact_start_;
+	}
+}
+
+// AVBD's dual step (eqs. 11 to 13, 16), after each iteration: a hard
+// constraint's lambda = k C + lambda (a contact's clamped to pushing, its
+// friction to the cone), and its k += beta |C| while lambda is inside its
+// bounds; a finite spring's k += beta |C|, up to its ks
+void VbdSolver::DualUpdate(const ParticleData& p, Real h) {
+	for (std::size_t k = 0; k < springs.size(); k++) {
+		const VbdSpring& sp = springs[k];
+		const Real l = Length(Get(positions, std::size_t(sp.a)) - Get(positions, std::size_t(sp.b)));
+		if (sp.hard) {
+			// an inequality, l <= rest: lambda >= 0, tension only
+			const Real c = l - sp.rest - avbd.alpha * spring_c0_[k];
+			const Real lam = spring_k_[k] * c + spring_lambda_[k];
+			spring_lambda_[k] = std::fmax(Real(0.0), lam);
+			if (lam > 0) spring_k_[k] = std::fmin(avbd.k_max, spring_k_[k] + avbd.beta * std::fabs(c));
+		} else if (spring_k_[k] < sp.ks) {
+			spring_k_[k] = std::fmin(sp.ks, spring_k_[k] + avbd.beta * std::fabs(l - sp.rest));
+		}
+	}
+	const std::size_t n = p.size();
+	for (std::size_t i = 0; i < n; i++)
+		for (int k = contact_start_[i]; k < contact_start_[i + 1]; k++) {
+			ContactState& st = contact_state_[std::size_t(k)];
+			const Contact& c = contacts[std::size_t(contact_list_[std::size_t(k)])];
+			const Vec3 x = Get(positions, i);
+			const Real cn = Dot(c.n, x - c.target) - avbd.alpha * st.c0;
+			const Real lam_n = st.k_n * cn + st.lambda_n;
+			st.lambda_n = std::fmin(Real(0.0), lam_n);
+			if (lam_n < 0) st.k_n = std::fmin(avbd.k_max, st.k_n + avbd.beta * std::fabs(cn));
+			if (!(c.friction > 0) && !c.stop) continue;
+			const Mat3 tangent = Mat3(Real(1.0)) - OuterProduct(c.n, c.n);
+			const Vec3 u = tangent * (x - Pos(p, i) - h * c.velocity);
+			Vec3 lam_t = st.k_t * u + st.lambda_t;
+			const Real bound = c.stop ? Real(1e30) : -c.friction * st.lambda_n, lt = Length(lam_t);
+			if (lt > bound) {
+				lam_t = lt > 0 ? (bound / lt) * lam_t : Vec3(0, 0, 0);		// sliding: on the cone
+			} else {
+				st.k_t = std::fmin(avbd.k_max, st.k_t + avbd.beta * Length(u));		// sticking
+			}
+			st.lambda_t = lam_t;
+		}
+}
+
+Real VbdSolver::ContactForce(std::size_t c) const {
+	for (std::size_t k = 0; k < contact_list_.size() && k < contact_state_.size(); k++)
+		if (std::size_t(contact_list_[k]) == c) return -contact_state_[k].lambda_n;
+	return 0;
 }
 
 void VbdSolver::Finish(ParticleData& p, Real h) {

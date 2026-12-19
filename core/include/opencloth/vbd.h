@@ -64,6 +64,48 @@
 // from two corners ends 28 J above the energy it started with, where without
 // it, it loses 1 J): it is for many iterations a step. The apps leave it off.
 //
+// Augmented VBD (AVBD, 'augmented'), after C. Giles, E. Diaz and C. Yuksel,
+// "Augmented Vertex Block Descent", ACM Transactions on Graphics 44(4)
+// (SIGGRAPH 2025), article 90. Each constraint C gets a penalty stiffness k
+// and a Lagrange multiplier lambda, its energy k/2 C^2 + lambda C, and after
+// each iteration (the dual step)
+//   lambda = k C + lambda,   k += beta |C|   (up to k_max)
+// so that k grows only where the error stays, and lambda carries the force
+// the constraint needs whatever k is. beta is the paper's 10: a ramp much
+// faster makes k thousands of times the particles' m/h^2 within a step,
+// where an overloaded cloth (the mouse pulling 500 N against its pins) then
+// gains energy. That gives:
+//   hard springs     a VbdSpring with 'hard': |x_a - x_b| <= rest, an
+//                    inequality (lambda >= 0, tension only), so the cloth is
+//                    inextensible but buckles freely: an inextensible
+//                    cloth cannot follow a doubly curved surface without
+//                    folding, and as an equality the constraints would fight
+//                    the contacts. Its Hessian is k n n^T plus the geometric
+//                    term's column norms |lambda+| / l (eq. 17)
+//   ramped springs   a finite spring's k starts at k_start m/h^2 and ramps
+//                    up to its ks (eq. 16): with springs of 10^7 N/m on 7 g
+//                    particles VBD's steps do not converge and its cloth
+//                    gains energy; AVBD's never does
+//   hard contacts    C = n . (x - target) >= 0 with lambda <= 0, and Coulomb
+//                    friction as a constraint on the sliding with |lambda_t|
+//                    <= mu |lambda_n| (the friction cone): a particle on a
+//                    slope with tan(angle) < mu holds still, with no creep
+// Each step warm starts from the last (eq. 19): lambda = alpha gamma lambda
+// (with gamma alone a hard spring's tension builds up step after step, and
+// an overloaded cloth gains energy),
+// k = max(gamma k, k_start m / h^2), so a constraint starts as stiff as its
+// particles' inertia (the paper leaves k_start open; in N/m, one value would
+// not suit a 7 g particle of cloth and a 1 kg one); a hard constraint's
+// error at the start of the step is corrected by 1 - alpha of it (C - alpha
+// C_start, eq. 18; alpha 0.9: with 0.5 or 0.8, when the mouse let go of a
+// cloth it had pulled with 500 N, correcting the stretch left gave the cloth
+// up to 18 J). A contact keeps its state from the step before while it
+// touches the same particle, its lambda warm started with gamma alone (it has
+// no error from before the step to leave; with alpha a resting particle
+// would lose part of its support every step and sink). In a slide, the
+// friction's Hessian takes the secant stiffness |lambda_t| / |u| (eq. 14).
+// Chebyshev acceleration is not used with it.
+//
 // A step:
 //
 //   vbd.Predict(p, h, external);   // y, and the initial guess in vbd.positions
@@ -88,6 +130,16 @@ struct VbdSpring {
 	Real rest;		// m
 	Real ks;		// N/m
 	Real beta;		// Rayleigh damping (s)
+	bool hard = false;	// AVBD: a hard constraint |x_a - x_b| <= rest (ks and beta unused)
+};
+
+// the augmented Lagrangian of AVBD (Giles, Diaz and Yuksel 2025), see below
+struct AvbdParams {
+	Real alpha = Real(0.9);		// the part of a hard constraint's error at the start of a step left for later (1: none corrected now)
+	Real beta = Real(10);		// stiffness ramp: k += beta |C| an iteration (N/m per m), the paper's
+	Real gamma = Real(0.99);	// warm start: lambda = alpha gamma lambda, k = max(gamma k, k_start m / h^2)
+	Real k_start = Real(1.0);	// the penalty a constraint starts with, times its particles' m / h^2
+	Real k_max = Real(1e9);		// and the most it grows to
 };
 
 struct VbdTriangle {
@@ -121,6 +173,8 @@ public:
 	bool project_hessians = true;	// each block made positive semidefinite
 	Real contact_stiffness = Real(1e4);	// k_c (N/m)
 	Real friction_epsilon = Real(0.01);	// eps_v (m/s): slower sliding is (smoothly) static
+	bool augmented = false;			// AVBD: hard springs, ramped stiffness, contacts as hard constraints
+	AvbdParams avbd;
 
 	std::vector<VbdSpring> springs;
 	std::vector<VbdTriangle> triangles;
@@ -160,6 +214,12 @@ public:
 	void PotentialGradient(const ParticleData& p, const Vec3Array& x, Real h, Vec3Array& g) const;
 	// the largest stretch of the springs at p, (l - rest) / rest
 	Real MaxStretch(const ParticleData& p) const;
+	// AVBD: a spring's penalty stiffness k and multiplier lambda now (N/m, N)
+	Real SpringPenalty(std::size_t s) const { return s < spring_k_.size() ? spring_k_[s] : Real(0.0); }
+	Real SpringLambda(std::size_t s) const { return s < spring_lambda_.size() ? spring_lambda_[s] : Real(0.0); }
+	// AVBD: the force each obstacle contact of the last step pushed with (N),
+	// in the order of 'contacts' (0 for a contact that let go)
+	Real ContactForce(std::size_t c) const;
 	const Vec3Array& Inertia() const { return y_; }
 
 private:
@@ -173,7 +233,18 @@ private:
 	bool has_last_v_ = false;
 	std::size_t n_ = 0;
 
+	// AVBD's state: per spring, its penalty k, multiplier lambda and error at
+	// the start of the step; per contact (in the order of contact_list_), the
+	// normal's and the friction's, and the start-of-step error; and the last
+	// step's, to warm start from
+	std::vector<Real> spring_k_, spring_lambda_, spring_c0_;
+	struct ContactState { Real k_n = 0, lambda_n = 0, k_t = 0, c0 = 0; Vec3 lambda_t; };
+	std::vector<ContactState> contact_state_, last_contact_state_;
+	std::vector<int> last_contact_start_;
+
 	void UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real h, int i);
+	// AVBD: the multipliers and penalties after an iteration
+	void DualUpdate(const ParticleData& p, Real h);
 };
 
 }	// namespace opencloth

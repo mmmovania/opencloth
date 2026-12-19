@@ -2275,11 +2275,16 @@ export class VbdSolver {
 		this.projectHessians = true;
 		this.contactStiffness = 1e4;
 		this.frictionEpsilon = 0.01;
+		// AVBD (#62, opencloth::VbdSolver's 'augmented'): hard springs (spring.hard:
+		// l <= rest), finite ones ramped up to ks, contacts hard with a friction cone
+		this.augmented = false;
+		this.avbd = { alpha: 0.9, beta: 10, gamma: 0.99, kStart: 1, kMax: 1e9 };
 		this.clear();
 	}
 	clear() {
 		this.springs = []; this.triangles = []; this.tets = []; this.contacts = [];
 		this.colours = []; this.colour = new Int32Array(0); this.n = 0; this.lastV = null;
+		this.lastContacts = new Map();
 	}
 	// springs: core.makeSprings()
 	addSprings(springs) {
@@ -2322,6 +2327,8 @@ export class VbdSolver {
 			this.colour[i] = c;
 			(this.colours[c] = this.colours[c] || []).push(i);
 		}
+		for (const sp of this.springs) { sp.k = 0; sp.lambda = 0; sp.c0 = 0; }		// AVBD: started in predict()
+		this.lastContacts = new Map();
 	}
 	predict(p, h, external = null) {
 		const n = p.n, g = this.gravity;
@@ -2350,18 +2357,45 @@ export class VbdSolver {
 			q.x[i] = ix + h2 * s * ax; q.y[i] = iy + h2 * s * ay; q.z[i] = iz + h2 * s * az;
 		}
 		this.lastV = { x: Float64Array.from(p.vx), y: Float64Array.from(p.vy), z: Float64Array.from(p.vz) };
+		if (!this.augmented) return;
+		// AVBD's warm start: lambda = alpha gamma lambda, k = max(gamma k, k_start m/h^2)
+		const av = this.avbd;
+		for (const sp of this.springs) {
+			const k0 = (av.kStart * 0.5 * (p.mass[sp.a] + p.mass[sp.b])) / (h * h);
+			if (sp.hard) {
+				sp.lambda *= av.alpha * av.gamma;
+				sp.k = Math.min(av.kMax, Math.max(av.gamma * sp.k, k0));
+				sp.c0 = len3(p.x[sp.a] - p.x[sp.b], p.y[sp.a] - p.y[sp.b], p.z[sp.a] - p.z[sp.b]) - sp.rest;
+			} else {
+				sp.lambda = 0;
+				sp.k = Math.min(sp.ks, Math.max(av.gamma * sp.k, k0));
+			}
+		}
 	}
 	// contacts: [{ i, n: [x, y, z], target: [x, y, z], friction, stop }], found at
 	// solver.y; mouse: { index, target, ks, maxForce } (index -1: none)
 	solve(p, mouse, h) {
-		const n = p.n, q = this.positions, byParticle = new Map();
+		const n = p.n, q = this.positions, byParticle = new Map(), av = this.avbd;
 		for (const c of this.contacts) { if (!byParticle.has(c.i)) byParticle.set(c.i, []); byParticle.get(c.i).push(c); }
-		const cheb = this.rho > 0, rho2 = this.rho * this.rho;
+		if (this.augmented) {
+			// each contact's state, warm started from the same particle's contact of the last step
+			for (const [i, list] of byParticle) {
+				const old = this.lastContacts.get(i) || [], k0 = (av.kStart * p.mass[i]) / (h * h);
+				list.forEach((c, slot) => {
+					const o = old[slot];
+					c.state = o ? { kN: Math.max(av.gamma * o.kN, k0), lambdaN: av.gamma * o.lambdaN, kT: Math.max(av.gamma * o.kT, k0), lambdaT: o.lambdaT.map((v) => av.gamma * v) }
+						: { kN: k0, lambdaN: 0, kT: k0, lambdaT: [0, 0, 0] };
+					c.state.c0 = Math.min(0, c.n[0] * (p.x[i] - c.target[0]) + c.n[1] * (p.y[i] - c.target[1]) + c.n[2] * (p.z[i] - c.target[2]));
+				});
+			}
+		}
+		const cheb = this.rho > 0 && !this.augmented, rho2 = this.rho * this.rho;
 		let prev1, prev2, omega = 1;
 		if (cheb) { prev1 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; prev2 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; }
 		for (let it = 0; it < this.iterations; it++) {
 			for (const colour of this.colours)
 				for (const i of colour) if (p.invMass[i] > 0) this.updateVertex(p, mouse, h, i, byParticle.get(i));
+			if (this.augmented) this.dualUpdate(p, h, byParticle);
 			if (!cheb) continue;
 			omega = it === 0 ? 1 : it === 1 ? 2 / (2 - rho2) : 4 / (4 - rho2 * omega);
 			for (let i = 0; i < n; i++) {
@@ -2371,6 +2405,36 @@ export class VbdSolver {
 				prev1.x[i] = q.x[i] = x; prev1.y[i] = q.y[i] = y; prev1.z[i] = q.z[i] = z;
 			}
 		}
+		if (this.augmented) this.lastContacts = new Map([...byParticle].map(([i, list]) => [i, list.map((c) => c.state)]));
+	}
+	// AVBD's dual step: a hard spring's lambda = max(0, k C + lambda) and its k
+	// ramped while it pulls; a finite spring's k ramped up to ks; a contact's
+	// lambda clamped to pushing, its friction to the cone
+	dualUpdate(p, h, byParticle) {
+		const q = this.positions, av = this.avbd;
+		for (const sp of this.springs) {
+			const l = len3(q.x[sp.a] - q.x[sp.b], q.y[sp.a] - q.y[sp.b], q.z[sp.a] - q.z[sp.b]);
+			if (sp.hard) {
+				const c = l - sp.rest - av.alpha * sp.c0, lam = sp.k * c + sp.lambda;
+				sp.lambda = Math.max(0, lam);
+				if (lam > 0) sp.k = Math.min(av.kMax, sp.k + av.beta * Math.abs(c));
+			} else if (sp.k < sp.ks) sp.k = Math.min(sp.ks, sp.k + av.beta * Math.abs(l - sp.rest));
+		}
+		for (const [i, list] of byParticle)
+			for (const c of list) {
+				const st = c.state, nrm = c.n;
+				const cn = nrm[0] * (q.x[i] - c.target[0]) + nrm[1] * (q.y[i] - c.target[1]) + nrm[2] * (q.z[i] - c.target[2]) - av.alpha * st.c0;
+				const lamN = st.kN * cn + st.lambdaN;
+				st.lambdaN = Math.min(0, lamN);
+				if (lamN < 0) st.kN = Math.min(av.kMax, st.kN + av.beta * Math.abs(cn));
+				if (!(c.friction > 0) && !c.stop) continue;
+				const dx = [q.x[i] - p.x[i], q.y[i] - p.y[i], q.z[i] - p.z[i]], dn = v3.dot(dx, nrm), u = v3.sub(dx, v3.scale(nrm, dn));
+				let lt = v3.add(v3.scale(u, st.kT), st.lambdaT);
+				const bound = c.stop ? 1e30 : -c.friction * st.lambdaN, ll = v3.len(lt);
+				if (ll > bound) lt = ll > 0 ? v3.scale(lt, bound / ll) : [0, 0, 0];
+				else st.kT = Math.min(av.kMax, st.kT + av.beta * v3.len(u));
+				st.lambdaT = lt;
+			}
 	}
 	updateVertex(p, mouse, h, i, contacts) {
 		const q = this.positions, x = [q.x[i], q.y[i], q.z[i]], dx = [x[0] - p.x[i], x[1] - p.y[i], x[2] - p.z[i]];
@@ -2384,11 +2448,23 @@ export class VbdSolver {
 				const s = this.springs[index], o = corner === 0 ? s.b : s.a;
 				const ux = x[0] - q.x[o], uy = x[1] - q.y[o], uz = x[2] - q.z[o], l = len3(ux, uy, uz);
 				if (!(l > 1e-6)) continue;
-				const nx = ux / l, ny = uy / l, nz = uz / l, c = s.ks * (l - s.rest), t = Math.max(0, 1 - s.rest / l);
-				g = [c * nx, c * ny, c * nz];
+				const nx = ux / l, ny = uy / l, nz = uz / l;
 				const nn = [nx * nx, nx * ny, nx * nz, ny * nx, ny * ny, ny * nz, nz * nx, nz * ny, nz * nz];
-				he = nn.map((v, k) => s.ks * (v + t * ((k % 4 === 0 ? 1 : 0) - v)));
-				beta = s.beta;
+				if (this.augmented && s.hard) {
+					// AVBD's hard spring, l <= rest: (k C + lambda) n while it pulls
+					const lam = s.k * (l - s.rest - this.avbd.alpha * s.c0) + s.lambda;
+					if (!(lam > 0)) continue;
+					g = [lam * nx, lam * ny, lam * nz];
+					he = nn.map((v) => s.k * v);
+					const geo = lam / l;
+					he[0] += geo * Math.sqrt(Math.max(0, 1 - nx * nx)); he[4] += geo * Math.sqrt(Math.max(0, 1 - ny * ny)); he[8] += geo * Math.sqrt(Math.max(0, 1 - nz * nz));
+					beta = 0;
+				} else {
+					const ks = this.augmented ? s.k : s.ks, c = ks * (l - s.rest), t = Math.max(0, 1 - s.rest / l);
+					g = [c * nx, c * ny, c * nz];
+					he = nn.map((v, k) => ks * (v + t * ((k % 4 === 0 ? 1 : 0) - v)));
+					beta = s.beta;
+				}
 				if (beta > 0) {
 					// along the spring only (its own damping kd), on the ends' relative displacement
 					damp = nn.map((v) => s.ks * v);
@@ -2424,7 +2500,28 @@ export class VbdSolver {
 				}
 			}
 		}
-		if (contacts)
+		if (contacts && this.augmented)
+			for (const c of contacts) {
+				// AVBD: hard, lambda <= 0 pushing out; friction in the cone, its Hessian
+				// the secant stiffness while it slides
+				const st = c.state, nrm = c.n;
+				const cn = nrm[0] * (x[0] - c.target[0]) + nrm[1] * (x[1] - c.target[1]) + nrm[2] * (x[2] - c.target[2]) - this.avbd.alpha * st.c0;
+				const lamN = st.kN * cn + st.lambdaN;
+				if (!(lamN < 0)) continue;
+				let lt = [0, 0, 0], kt = 0;
+				if (c.friction > 0 || c.stop) {
+					const dn = v3.dot(dx, nrm), u = v3.sub(dx, v3.scale(nrm, dn));
+					lt = v3.add(v3.scale(u, st.kT), st.lambdaT);
+					const bound = c.stop ? 1e30 : -c.friction * lamN, ll = v3.len(lt), ul = v3.len(u);
+					kt = st.kT;
+					if (ll > bound) { lt = v3.scale(lt, bound / ll); kt = ul > 1e-12 ? Math.min(st.kT, bound / ul) : st.kT; }
+				}
+				for (let r = 0; r < 3; r++) {
+					f[r] += -lamN * nrm[r] - lt[r];
+					for (let col = 0; col < 3; col++) H[3 * r + col] += st.kN * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
+				}
+			}
+		else if (contacts)
 			for (const c of contacts) {
 				const nrm = c.n, depth = nrm[0] * (c.target[0] - x[0]) + nrm[1] * (c.target[1] - x[1]) + nrm[2] * (c.target[2] - x[2]);
 				if (!(depth > 0)) continue;

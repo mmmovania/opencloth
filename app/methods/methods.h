@@ -19,6 +19,7 @@ std::unique_ptr<Method> MakePbdSelfCollision();	// PBD with opencloth::SelfColli
 std::unique_ptr<Method> MakeXpbd();		// XPBD, Macklin et al. 2016 (#31)
 std::unique_ptr<Method> MakeSbd();		// strain based dynamics, Mueller et al. 2014 (#61)
 std::unique_ptr<Method> MakeVbd();		// vertex block descent, Chen et al. 2024 (#32)
+std::unique_ptr<Method> MakeAvbd();		// augmented vertex block descent, Giles et al. 2025 (#62)
 std::unique_ptr<Method> MakePd();		// projective dynamics, Liu et al. 2013, Bouaziz et al. 2014 (#33)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
 std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)

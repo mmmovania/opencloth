@@ -7,6 +7,11 @@
 // methods' springs, or StVK triangles (the soft body: StVK tetrahedra) with
 // the bending springs; the obstacles are penalty energies with friction.
 // Display > Vertex colours (VBD) shows the colours.
+//
+// "AVBD" is the same solver with 'augmented' on (Giles, Diaz and Yuksel,
+// SIGGRAPH 2025, #62): the structural and shear springs hard (an
+// inextensible cloth, a checkbox), the others ramped up to their ks, and the
+// obstacles' contacts hard with a friction cone; 20 substeps of 2 iterations.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -25,8 +30,15 @@ namespace {
 
 class Vbd : public ClothMethod {
 public:
-	const char* Name() const override { return "VBD"; }
+	explicit Vbd(bool augmented) : augmented_(augmented) {
+		solver_.augmented = augmented;
+		if (augmented) substeps_ = 20;
+	}
+	const char* Name() const override { return augmented_ ? "AVBD" : "VBD"; }
 	const char* Description() const override {
+		if (augmented_)
+			return "Augmented vertex block descent (Giles et al. 2025): VBD with an augmented Lagrangian, so that springs can be hard "
+			       "(an inextensible cloth), stiff springs converge, and contacts are hard with Coulomb friction.";
 		return "Vertex block descent (Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, "
 		       "one particle at a time by a Newton step on its 3 x 3 block, the particles coloured to be independent.";
 	}
@@ -83,6 +95,10 @@ protected:
 		solver_.Clear();
 		if (material_ == 0) {
 			solver_.AddSprings(opencloth::MakeSprings(rest, stiffness_));
+			// AVBD: the edges' springs (structural and shear; the soft body's
+			// tetrahedra's edges) hard, the bending springs ramped
+			if (augmented_ && inextensible_)
+				for (std::size_t e = 0; e < cloth_.num_edges(); e++) solver_.springs[e].hard = true;
 		} else if (SoftBody()) {
 			solver_.AddTets(rest, opencloth::LameFromYoung(body_.young, body_.poisson), body_.beta);
 		} else {
@@ -120,10 +136,23 @@ protected:
 		ImGui::SliderInt("iterations", &iterations_, 1, 100);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Per substep: sweeps over the colours. Cut short, a step is still stable.");
-		SliderReal("Chebyshev rho", &solver_.rho, 0.0f, 0.99f, "%.2f");
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("The acceleration's estimate of the spectral radius (0: off). It gets nearer the minimum in the same iterations,\n"
-			                  "but with a few iterations a step it overshoots and the cloth gains energy.");
+		if (augmented_) {
+			if (material_ == 0) {
+				rebuild |= ImGui::Checkbox("inextensible (hard structural and shear springs)", &inextensible_);
+				if (ImGui::IsItemHovered())
+					ImGui::SetTooltip("Each a hard constraint l <= rest: no stretch at all, whatever ks; the bending springs stay springs.");
+			}
+			SliderReal("alpha (error left)", &solver_.avbd.alpha, 0.0f, 1.0f, "%.2f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("The part of a hard constraint's error at the start of a step left for later.");
+			SliderReal("beta (k ramp, N/m per m)", &solver_.avbd.beta, 1.0f, 1e6f, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("gamma (warm start)", &solver_.avbd.gamma, 0.5f, 1.0f, "%.3f");
+			SliderReal("k start (x m/h^2)", &solver_.avbd.k_start, 0.01f, 100.0f, "%.3g", ImGuiSliderFlags_Logarithmic);
+		} else {
+			SliderReal("Chebyshev rho", &solver_.rho, 0.0f, 0.99f, "%.2f");
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("The acceleration's estimate of the spectral radius (0: off). It gets nearer the minimum in the same iterations,\n"
+				                  "but with a few iterations a step it overshoots and the cloth gains energy.");
+		}
 		const char* inits[] = { "previous position", "inertia", "inertia + acceleration", "adaptive" };
 		int init = int(solver_.init);
 		if (ImGui::Combo("initial guess", &init, inits, 4))
@@ -146,10 +175,14 @@ protected:
 		}
 		if (rebuild)
 			Build();
-		SliderReal("contact stiffness (N/m)", &solver_.contact_stiffness, 1e3f, 1e7f, "%.3g", ImGuiSliderFlags_Logarithmic);
-		SliderReal("friction eps_v (m/s)", &solver_.friction_epsilon, 0.001f, 1.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("Sliding slower than this is (smoothly) held by static friction.");
+		if (augmented_) {
+			ImGui::TextDisabled("Contacts: hard, with the Coulomb friction cone.");
+		} else {
+			SliderReal("contact stiffness (N/m)", &solver_.contact_stiffness, 1e3f, 1e7f, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("friction eps_v (m/s)", &solver_.friction_epsilon, 0.001f, 1.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Sliding slower than this is (smoothly) held by static friction.");
+		}
 		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0f, 0.0f, "%.2f");
 		MouseSliders(mouse_spring_);
 		ImGui::Text("%d colours; largest stretch: %.2f %%", solver_.NumColours(), double(stretch_) * 100.0);
@@ -241,8 +274,12 @@ private:
 
 	bool show_colours_ = false;
 	std::vector<float> tri_xyz_, tri_nrm_, tri_rgb_;
+
+	bool augmented_ = false;
+	bool inextensible_ = true;		// AVBD: the edges' springs hard
 };
 
 }	// namespace
 
-std::unique_ptr<Method> MakeVbd() { return std::unique_ptr<Method>(new Vbd()); }
+std::unique_ptr<Method> MakeVbd() { return std::unique_ptr<Method>(new Vbd(false)); }
+std::unique_ptr<Method> MakeAvbd() { return std::unique_ptr<Method>(new Vbd(true)); }

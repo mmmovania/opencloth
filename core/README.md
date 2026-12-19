@@ -281,6 +281,15 @@ inertia, inertia and acceleration, or adaptive, in `positions`), the caller's ob
 mouse as a zero-length spring limited to its `max_force`), and `Finish()`. `IncrementalPotential()` and
 `PotentialGradient()` give G and its gradient, for the tests.
 
+With `augmented` it is augmented vertex block descent (#62; Giles, Diaz and Yuksel 2025): every
+constraint C gets a penalty k and a multiplier lambda, its energy k/2 C^2 + lambda C, and after every
+iteration lambda = k C + lambda and k += beta |C| (`AvbdParams`: alpha, beta, gamma, k_start as a
+multiple of the particles' m/h^2, k_max). A `VbdSpring` with `hard` is the constraint
+|x_a - x_b| <= rest (tension only: an inextensible cloth that folds freely); a finite spring's k
+ramps up to its ks; an obstacle's contact is hard, lambda <= 0, with Coulomb friction as a constraint
+on the sliding in the cone |lambda_t| <= mu |lambda_n|. Each step warm starts from the last;
+`SpringPenalty()`, `SpringLambda()` and `ContactForce()` show the state.
+
 `#include "opencloth/pd.h"`: `PdSolver`, projective dynamics (#33; Liu, Bargteil, O'Brien and Kavan
 2013, and Bouaziz, Martin, Liu, Kavan and Pauly 2014). Every energy is a weighted distance to a set,
 w/2 |A x - p|^2: `AddSprings()` (A x = x_a - x_b, p of the rest length, weight ks: the mass-spring
@@ -437,6 +446,15 @@ friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the groun
 Rayleigh damping leaves alone (it damps the relative motion only).
 
 `test_stability` runs VBD on the springs and on StVK triangles.
+
+`tests/test_avbd.cpp` checks augmented vertex block descent: with nothing hard and every spring below
+k_start it is VBD to the last bit; a pendulum on a hard rod keeps its length within 0.01 % and never
+gains energy, a chain of ten hard links within 2 %; springs of 10^7 N/m make VBD's cloth gain energy
+and never AVBD's; an inextensible hanging cloth stretches less than 1 %; a 1 kg particle rests on the
+ground pushed by exactly its weight, with no penetration (a penalty of 10^4 N/m lets it sink 8 mm); a
+particle on a 20 degree slope holds with friction 0.5 and slides with 0.2 as g (sin - mu cos) says
+(to 0.1 %), and one sliding on the ground stops after v^2 / (2 mu g) (0.5 %). `test_stability` runs
+AVBD with an inextensible cloth.
 
 `tests/test_pd.cpp` checks projective dynamics on springs, triangle strain and tetrahedron strain: a
 step solved to convergence is the minimum of G (its gradient about 1e-11 m g) and G never goes up;

@@ -5,8 +5,9 @@
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method, XPBD, SBD, VBD and PD; and core.VbdSolver and core.PdSolver (as
-// core/tests/test_vbd.cpp and test_pd.cpp).
+// method, XPBD, SBD, VBD, AVBD and PD; and core.VbdSolver (also augmented)
+// and core.PdSolver (as core/tests/test_vbd.cpp, test_avbd.cpp and
+// test_pd.cpp).
 // Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
@@ -467,6 +468,59 @@ for (const iterations of [1, 50]) {
 	}
 	const slide = 4 / (2 * 0.5 * 9.81);
 	check(Math.abs(p.x[0] / slide - 1) < 0.1 && Math.abs(p.vx[0]) < 1e-3, `VBD: friction 0.5 stops a particle at 2 m/s after ${p.x[0].toFixed(3)} m (v²/(2 μ g) = ${slide.toFixed(3)} m)`);
+}
+
+// ---------------------------------------------------------------- augmented vertex block descent
+// core.VbdSolver with 'augmented' (#62), as core/tests/test_avbd.cpp: a
+// pendulum on a hard rod keeps its length and gains no energy; a 1 kg
+// particle rests on the ground with no penetration; on a 20 degree slope
+// friction 0.5 holds it, 0.2 lets it slide g (sin - mu cos) t^2 / 2
+{
+	const one = (mass, x, vx) => ({ n: 1, x: new Float32Array([x]), y: new Float32Array(1), z: new Float32Array(1), vx: new Float32Array([vx]), vy: new Float32Array(1),
+		vz: new Float32Array(1), mass: new Float32Array([mass]), invMass: new Float32Array([1 / mass]) });
+	const plane = (v, point, n, mu) => {
+		const y = [v.y.x[0], v.y.y[0], v.y.z[0]], d = v3dot(n, y.map((c, k) => c - point[k]));
+		v.contacts = d < 0 ? [{ i: 0, n, target: y.map((c, k) => c - d * n[k]), friction: mu, stop: false }] : [];
+	};
+	const v3dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+	{
+		const p = { n: 2, x: new Float32Array([0, 0.1]), y: new Float32Array(2), z: new Float32Array(2), vx: new Float32Array(2), vy: new Float32Array(2),
+			vz: new Float32Array(2), mass: new Float32Array([0.01, 0.01]), invMass: new Float32Array([0, 100]) };
+		const v = new core.VbdSolver();
+		v.augmented = true; v.iterations = 4;
+		v.springs.push({ a: 0, b: 1, rest: 0.1, ks: 0, beta: 0, hard: true });
+		v.build(2);
+		const energy = () => 0.5 * 0.01 * (p.vx[1] ** 2 + p.vy[1] ** 2) + 0.01 * 9.81 * p.y[1];
+		const e0 = energy();
+		let gain = 0, error = 0;
+		for (let s = 0; s < 6000; s++) {
+			v.predict(p, 1 / 600); v.contacts = []; v.solve(p, null, 1 / 600); v.finish(p, 1 / 600);
+			gain = Math.max(gain, energy() - e0);
+			error = Math.max(error, Math.abs(Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0]) - 0.1) / 0.1);
+		}
+		check(error < 2e-4 && gain < 1e-6, `AVBD: a pendulum on a hard rod keeps its length (${(error * 100).toFixed(4)} %) and gains no energy`);
+	}
+	{
+		const p = one(1, 0, 0), v = new core.VbdSolver();
+		p.y[0] = 0.1;
+		v.augmented = true; v.iterations = 4; v.build(1);
+		let depth = 0;
+		for (let s = 0; s < 600; s++) {
+			v.predict(p, 1 / 600); plane(v, [0, 0, 0], [0, 1, 0], 0); v.solve(p, null, 1 / 600);
+			if (s > 300) depth = Math.max(depth, -v.positions.y[0]);
+			v.finish(p, 1 / 600);
+		}
+		check(depth < 1e-5, `AVBD: 1 kg rests on the ground ${depth.toExponential(2)} m deep`);
+	}
+	const slope = (mu) => {
+		const th = 0.35, n = [-Math.sin(th), Math.cos(th), 0], p = one(0.01, 0, 0), v = new core.VbdSolver();
+		v.augmented = true; v.iterations = 4; v.build(1);
+		for (let s = 0; s < 600; s++) { v.predict(p, 1 / 600); plane(v, [0, 0, 0], n, mu); v.solve(p, null, 1 / 600); v.finish(p, 1 / 600); }
+		return Math.hypot(p.x[0], p.y[0]);
+	};
+	const expected = 0.5 * 9.81 * (Math.sin(0.35) - 0.2 * Math.cos(0.35));
+	check(slope(0.5) < 1e-4, 'AVBD: friction 0.5 holds a particle on a 20 degree slope');
+	check(Math.abs(slope(0.2) / expected - 1) < 0.05, `AVBD: friction 0.2 lets it slide ${slope(0.2).toFixed(3)} m in 1 s (${expected.toFixed(3)} m)`);
 }
 
 // ---------------------------------------------------------------- projective dynamics

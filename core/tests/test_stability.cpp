@@ -379,6 +379,58 @@ struct VbdRun {
 	}
 };
 
+// augmented vertex block descent (VbdSolver with 'augmented', #62) with the
+// apps' defaults: the structural and shear springs hard (an inextensible
+// cloth), the bending springs ramped up to their ks; 20 substeps of 2
+// iterations; the obstacles' contacts hard, with friction, found at y, and
+// what is still inside after the solve pushed out
+struct AvbdRun {
+	Cloth cloth = MakeCloth();
+	VbdSolver solver;
+	std::vector<Spring> springs;		// for the energy (the hard ones at rest have none)
+	Ellipsoid ellipsoid;
+	Ground ground;
+	ContactMode contact;
+	explicit AvbdRun(const ContactMode& contact_) : contact(contact_) {
+		SpringStiffness k;
+		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25);
+		springs = MakeSprings(cloth, k);
+		solver.augmented = true;
+		solver.AddSprings(springs);
+		for (std::size_t e = 0; e < cloth.num_edges(); e++) solver.springs[e].hard = true;
+		solver.Build(cloth.particles.size());
+		solver.iterations = 2;
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		const Real h = kStep / 20;
+		for (int sub = 0; sub < 20; sub++) {
+			solver.Predict(p, h);
+			const Vec3Array& y = solver.Inertia();
+			solver.contacts.clear();
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ y.x.data(), y.y.data(), y.z.data() }, y.size(),
+			                     solver.contacts);
+			solver.Solve(p, mouse, h);
+			Vec3Array& q = solver.positions;
+			std::vector<Contact> inside;
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(),
+			                     inside);
+			for (const Contact& c : inside)
+				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			solver.Finish(p, h);
+		}
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // projective dynamics (opencloth/pd.h) with the apps' defaults: the
 // mass-spring methods' springs, or strain constraints on the triangles (1000
 // N/m) with the bending springs; 10 substeps of 2 iterations; contacts on the
@@ -694,6 +746,11 @@ int main() {
 			      }
 			      return e;
 		      });
+	}
+	for (const ContactMode& contact : kContacts) {
+		AvbdRun run(contact);
+		Check(std::string("AVBD (inextensible), contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &run.springs); });
 	}
 	for (const ContactMode& contact : kContacts) {
 		PdRun run(contact, false);
