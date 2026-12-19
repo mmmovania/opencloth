@@ -381,7 +381,9 @@ ctest --test-dir build-core
 
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
+
 `tests/test_energy.cpp` checks the energies of `energy.h` (see above).
+
 `tests/test_corotated_fem.cpp` checks the polar decomposition (also of inverted and flat elements and
 a triangle's 3 x 2 F), that a body at rest and a rigidly moved one have no elastic force with stiffness
 warping (and do without), that small strains give the linear (St. Venant-Kirchhoff) energy, the 0.1
@@ -394,6 +396,7 @@ no strain and do not move, that a uniform stretch gives every phyxel its J, stra
 least squares reproduces a linear displacement), the 0.1 demo's block against the demo after one second
 with the demo's neighbour lists (4 µm apart, 0.1 mm allowed) and with the core's own (5 cm: other
 neighbours among those at the same distance), and the app's beam with its masses scaled.
+
 `tests/test_wind.cpp` checks the wind: none in still air or with the air, the face-on pressure drag and
 the edge-on skin friction against 1/2 rho C A u^2 and how they are shared, the same force from either
 side, none on fixed particles, a falling sheet's terminal speed sqrt(2 m g / (rho C_n A)) (to 0.5 %),
@@ -427,7 +430,9 @@ Rayleigh damping leaves alone (it damps the relative motion only).
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.
+
 `tests/test_interaction.cpp` checks the colliders, picking, the mouse spring and the stepper.
+
 `tests/test_ccd.cpp` checks the cubic's roots; a vertex falling through a triangle, a triangle rising
 through a vertex, an edge through an edge, a pair passing beside each other, a pair ending close, and a
 tiny motion through the plane (the backup); and `SelfCollision` on a sheet tilting through another (free
