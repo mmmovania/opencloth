@@ -388,6 +388,7 @@ warping (and do without), that small strains give the linear (St. Venant-Kirchho
 demo's block against the demo after one second (4 mm apart, 1 cm allowed: the demo stopped its conjugate gradients
 after 20 iterations, which damps the swing), the settled sag against a beam, and a hanging cloth of
 triangles.
+
 `tests/test_meshless_fem.cpp` checks the nearest neighbours, that phyxels at rest or moved rigidly have
 no strain and do not move, that a uniform stretch gives every phyxel its J, strain and stress (moving
 least squares reproduces a linear displacement), the 0.1 demo's block against the demo after one second
@@ -397,6 +398,7 @@ neighbours among those at the same distance), and the app's beam with its masses
 the edge-on skin friction against 1/2 rho C A u^2 and how they are shared, the same force from either
 side, none on fixed particles, a falling sheet's terminal speed sqrt(2 m g / (rho C_n A)) (to 0.5 %),
 repeatable gusts with the spread asked for, and every solver blown downwind.
+
 `tests/test_xpbd.cpp` checks XPBD: a mass on a spring settles at m g / k with 1 iteration or 50, and the
 multiplier is the spring's tension; a hanging cloth settles within 1 cm of implicit Euler's shape on the
 same springs with 20 or 100 iterations, or 20 small steps of one; one converged step from a stretched
@@ -407,6 +409,7 @@ differences (triangle and tetrahedron, both forms), nothing moving at rest or un
 the stretch |f_i| - 1 met in one projection (S_ii - 1 is not), the normalised shear leaving a pure
 stretch alone and removing a shear, area and volume restored, a cloth soft across its weft stretching
 there (27 %) and not along its warp, and the soft body settling. `test_stability` runs SBD too.
+
 `tests/test_vbd.cpp` checks vertex block descent on springs, StVK triangles and StVK tetrahedra: no
 energy has two particles of a colour, and each colour's particles moved the other way round give the
 same steps to the last bit; a step solved to convergence is the minimum of G (its gradient about
@@ -418,7 +421,9 @@ implicit Euler's does with 10 iterations, or 5 substeps of 2; a spring loses exa
 energy, 1 / (1 + (omega h)^2) a step, and Rayleigh damping takes the rest; a particle sliding with
 friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the ground; rigid motion, which
 Rayleigh damping leaves alone (it damps the relative motion only).
+
 `test_stability` runs VBD on the springs and on StVK triangles.
+
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.
@@ -427,14 +432,16 @@ box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron orde
 through a vertex, an edge through an edge, a pair passing beside each other, a pair ending close, and a
 tiny motion through the plane (the backup); and `SelfCollision` on a sheet tilting through another (free
 or pinned) and a cloth folded onto itself for 40 steps, with no intersection left.
+
 `tests/test_broad_phase.cpp` checks that the BVH (built, refitted and rebuilt) and the spatial hash
 (with large and small cells) find exactly the pairs of testing all pairs, on a flat, a folded and a
 crumpled cloth, and that the tree is balanced.
+
 `tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
 `ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre
 of mass, friction stops at most the sliding, and the closest points and normals of the narrow phase.
-`tests/test_solvers.cpp` runs the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX and PBD demos' scene (the
-hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
+`tests/test_solvers.cpp` runs the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX and 
+PBD demos' scene (the hanging cloth falling onto the ellipsoid) for one second with the core's solvers and compares the
 positions with `tests/reference_0_1.h`, recorded from the 0.1 demos. In float, with GCC and Clang
 they match to the last bit; the test allows 1 mm for compilers that round differently or fuse
 multiply-adds (about 0.4 mm at most with GCC's `-ffp-contract=fast`). In double the demos' float
@@ -444,6 +451,7 @@ cloths differ by rounding only), and the stable step of semi-implicit Euler on a
 IMEX solves its filter with a banded Cholesky factorization where the 0.1 demo inverted the matrix,
 so it matches to rounding (a few micrometres), not to the last bit; the test also checks the factorization against a dense solve,
 and that IMEX's corrector makes the angular momentum change exactly as the true forces say.
+
 `tests/test_stability.cpp` runs every method without a window for 10 s of the apps' scene: the cloth
 falls onto the ellipsoid, its free corner is dragged around and under it, then it is let go. After
 every step all positions and velocities must be finite, no particle below the ground or deep in the
@@ -454,6 +462,7 @@ edges that properly cross a triangle (`CountIntersections`). "PBD + self-collisi
 `SelfCollision`) must have none at any step; for the other methods, which have no self-collision, the
 table's "crossings" column shows the most at any step, 13 to 121: the drag folds their cloth through
 itself.
+
 `tests/test_cloth.cpp` checks counts, masses, rest lengths, triangle orientation and area, mesh
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
