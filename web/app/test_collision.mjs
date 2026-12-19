@@ -370,8 +370,8 @@ for (const iterations of [1, 50]) {
 // ---------------------------------------------------------------- vertex block descent
 // core.VbdSolver (#32), as core/tests/test_vbd.cpp: a StVK vertex's gradient
 // and block against differences; the colours; the same steps with each
-// colour's particles the other way round; implicit Euler's own damping of a
-// spring, and Rayleigh's; a particle sliding v^2 / (2 mu g) on the ground
+// colour's particles the other way round; a free cloth with Rayleigh damping
+// still falls freely; implicit Euler's own damping of a spring, and Rayleigh's; a particle sliding v^2 / (2 mu g) on the ground
 {
 	const mu = 300, lambda = 200;
 	const energy = (rest, x) => {
@@ -424,6 +424,17 @@ for (const iterations of [1, 50]) {
 		};
 		const a = run(false), b = run(true);
 		check(a.x.every((x, i) => x === b.x[i] && a.y[i] === b.y[i] && a.z[i] === b.z[i]), `VBD (${stvk ? 'StVK' : 'springs'}): each colour's particles the other way round, the same steps`);
+	}
+	// Rayleigh damping damps the deformation, not the fall: a free cloth with
+	// strong damping falls freely, springs or StVK
+	for (const stvk of [false, true]) {
+		const c = core.makeGrid({ quads: 10, size: 2 }), v = new core.VbdSolver();
+		if (stvk) v.addTriangles(c, core.lameFromYoung(1000, 0.3, true), 0.05);
+		else v.addSprings(core.makeSprings(c, { ksStruct: 500, kdStruct: -25, ksShear: 500, kdShear: -25, ksBend: 600, kdBend: -30 }));
+		v.build(c.particles.n);
+		for (let s = 0; s < 30; s++) { v.predict(c.particles, 1 / 60); v.contacts = []; v.solve(c.particles, null, 1 / 60); v.finish(c.particles, 1 / 60); }
+		const vy = c.particles.vy.reduce((a, b) => a + b, 0) / c.particles.n;
+		check(Math.abs(vy / (-9.81 * 0.5) - 1) < 1e-3, `VBD (${stvk ? 'StVK' : 'springs'}): with Rayleigh damping a free cloth still falls freely (${vy.toFixed(3)} m/s after 0.5 s)`);
 	}
 	const spring = (beta) => {
 		const p = { n: 2, x: new Float32Array(2), y: new Float32Array([0, -1.1]), z: new Float32Array(2), vx: new Float32Array(2), vy: new Float32Array(2),

@@ -276,8 +276,14 @@ void EnergyHessian(const Element& e, const Lame& m, const Vec3* x, Mat3* h) {
 	}
 }
 
-// vertex v's gradient and its own block (v, v), for Vertex Block Descent
-void EnergyVertex(const Element& e, const Lame& m, const Vec3* x, int v, Vec3& gradient, Mat3& hessian) {
+// vertex v's gradient and its own block (v, v), for Vertex Block Descent.
+// With dx, also the damping: the material part of the Hessian (the stress's
+// change dS from the strain's dG, without the term dF S of the stress already
+// there), its row times dx and its own block. A strain rate dG costs
+// A dG : C : dG >= 0, and a rigid motion has none, so it damps the element's
+// deformation only, never its motion, even under compression.
+void EnergyVertex(const Element& e, const Lame& m, const Vec3* x, int v, Vec3& gradient, Mat3& hessian, const Vec3* dx, Vec3* damp_dx,
+                  Mat3* damp_block) {
 	Vec3 f[3];
 	Gradient(e, x, f);
 	Real g[3][3], s[3][3];
@@ -295,6 +301,30 @@ void EnergyVertex(const Element& e, const Lame& m, const Vec3* x, int v, Vec3& g
 	Mat3 column[4];
 	EnergyHessianColumn(e, m, f, s, v, column);
 	hessian = column[v];
+	if (!dx || !damp_dx || !damp_block)
+		return;
+	const Real zero[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+	EnergyHessianColumn(e, m, f, zero, v, column);		// S = 0: the material part only
+	*damp_block = column[v];
+	Vec3 df[3];
+	for (int j = 0; j < e.k; j++) {
+		df[j] = Vec3(0, 0, 0);
+		for (int i = 0; i < e.k; i++)
+			df[j] += (dx[i + 1] - dx[0]) * e.dinv[i][j];
+	}
+	Real dg[3][3], ds[3][3];
+	for (int i = 0; i < e.k; i++)
+		for (int j = 0; j < e.k; j++)
+			dg[i][j] = Real(0.5) * (Dot(df[i], f[j]) + Dot(f[i], df[j]));
+	Stress(e, m, dg, ds);
+	Vec3 dp[3];		// F dS
+	for (int j = 0; j < e.k; j++) {
+		dp[j] = Vec3(0, 0, 0);
+		for (int i = 0; i < e.k; i++)
+			dp[j] += f[i] * ds[i][j];
+	}
+	VertexGradients(e, dp, all);
+	*damp_dx = all[v];
 }
 
 }	// namespace
@@ -305,8 +335,14 @@ void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 
 Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]) { return Energy(FromRest(rest), m, x); }
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]) { EnergyGradient(FromRest(rest), m, x, g); }
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]) { EnergyHessian(FromRest(rest), m, x, &h[0][0]); }
-void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h) { EnergyVertex(FromRest(rest), m, x, v, g, h); }
-void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h) { EnergyVertex(FromRest(rest), m, x, v, g, h); }
+void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h, const Vec3* dx, Vec3* damp_dx,
+                Mat3* damp_block) {
+	EnergyVertex(FromRest(rest), m, x, v, g, h, dx, damp_dx, damp_block);
+}
+void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h, const Vec3* dx, Vec3* damp_dx,
+                Mat3* damp_block) {
+	EnergyVertex(FromRest(rest), m, x, v, g, h, dx, damp_dx, damp_block);
+}
 
 // ---------------------------------------------------------------- rotations
 

@@ -174,34 +174,53 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 	for (int r = start_[ui]; r < start_[ui + 1]; r++) {
 		const Ref& ref = refs_[std::size_t(r)];
 		Vec3 g;
-		Mat3 he;
+		Mat3 he, damp;		// the energy's block, and the damping's
+		Vec3 damp_dx;		// its damping matrix's row times this step's displacements
 		Real beta;
 		if (ref.kind == 0) {
 			const VbdSpring& s = springs[std::size_t(ref.index)];
-			const int other = ref.corner == 0 ? s.b : s.a;
-			SpringTerms(x, Get(positions, std::size_t(other)), s.rest, s.ks, g, he);
+			const std::size_t other = std::size_t(ref.corner == 0 ? s.b : s.a);
+			const Vec3 xo = Get(positions, other);
+			SpringTerms(x, xo, s.rest, s.ks, g, he);
 			beta = s.beta;
-		} else if (ref.kind == 1) {
-			const VbdTriangle& e = triangles[std::size_t(ref.index)];
-			Vec3 xs[3];
-			for (int k = 0; k < 3; k++) xs[k] = Get(positions, std::size_t(e.v[k]));
-			StvkVertex(e.rest, e.lame, xs, ref.corner, g, he);
-			if (project_hessians) he = ProjectPositiveSemidefinite(he);
-			beta = e.beta;
+			if (beta > 0) {
+				// along the spring only, as the spring's own damping kd: beta ks n n^T
+				// on the two ends' relative displacement
+				const Vec3 u = x - xo;
+				const Real l = Length(u);
+				const Vec3 n = l > 0 ? u / l : Vec3(0, 0, 0);
+				damp = s.ks * OuterProduct(n, n);
+				damp_dx = damp * (dx - (xo - Pos(p, other)));
+			}
 		} else {
-			const VbdTet& e = tets[std::size_t(ref.index)];
-			Vec3 xs[4];
-			for (int k = 0; k < 4; k++) xs[k] = Get(positions, std::size_t(e.v[k]));
-			StvkVertex(e.rest, e.lame, xs, ref.corner, g, he);
+			const bool tri = ref.kind == 1;
+			const int corners = tri ? 3 : 4;
+			const int* v = tri ? triangles[std::size_t(ref.index)].v : tets[std::size_t(ref.index)].v;
+			beta = tri ? triangles[std::size_t(ref.index)].beta : tets[std::size_t(ref.index)].beta;
+			Vec3 xs[4], ds[4];
+			for (int k = 0; k < corners; k++) {
+				xs[k] = Get(positions, std::size_t(v[k]));
+				ds[k] = xs[k] - Pos(p, std::size_t(v[k]));
+			}
+			const Vec3* dxs = beta > 0 ? ds : nullptr;
+			if (tri) {
+				const VbdTriangle& e = triangles[std::size_t(ref.index)];
+				StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
+			} else {
+				const VbdTet& e = tets[std::size_t(ref.index)];
+				StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
+			}
 			if (project_hessians) he = ProjectPositiveSemidefinite(he);
-			beta = e.beta;
 		}
 		f -= g;
 		hess += he;
 		if (beta > 0) {
-			const Mat3 d = (beta / h) * he;
-			f -= d * dx;
-			hess += d;
+			// Rayleigh damping of the relative motion: -beta/h D dx, D the
+			// material part of the energy's Hessian (a spring's ks n n^T), its
+			// row times every corner's displacement this step, so that a rigid
+			// motion is not damped; and its own block in H_i
+			f -= (beta / h) * damp_dx;
+			hess += (beta / h) * damp;
 		}
 	}
 	// the mouse: a zero-length spring, its force at most max_force

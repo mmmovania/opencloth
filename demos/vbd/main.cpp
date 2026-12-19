@@ -14,8 +14,9 @@
 //
 // Keys: M switches the material (the mass-spring demos' springs, or StVK
 // triangles of 1000 N/m with the bending springs), Up and Down change the
-// iterations per substep, C turns the Chebyshev acceleration on and off, R
-// restarts. The title shows them, the colours and the largest stretch.
+// iterations per substep, C turns the Chebyshev acceleration (rho 0.9) on and
+// off (it gets nearer the minimum in the same iterations, but with only a few
+// a step it overshoots and the cloth swings more and more), R restarts. The title shows them, the colours and the largest stretch.
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -37,7 +38,6 @@ int main(int argc, char** argv) {
 	const Ground ground;
 	bool stvk = false;
 	VbdSolver solver;
-	solver.rho = Real(0.9);
 	int substeps = 10, iterations = 2;
 	auto restart = [&]() {
 		cloth = DemoCloth();

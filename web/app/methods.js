@@ -1133,7 +1133,6 @@ export class Vbd extends ClothMethod {
 	constructor() {
 		super();
 		this.solver = new core.VbdSolver();
-		this.solver.rho = 0.9;
 		this.substeps = 10;
 		this.iterations = 2;
 		this.material = 'mass-spring (the springs)';

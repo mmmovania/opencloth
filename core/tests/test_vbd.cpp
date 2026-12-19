@@ -15,7 +15,8 @@
 //   * Rayleigh damping (beta) takes the energy out of an oscillating spring
 //   * a particle sliding on the ground with friction mu stops after
 //     v^2 / (2 mu g); a cloth dropped on the ground rests on it
-//   * a cloth moving rigidly with no gravity keeps its shape and its momentum
+//   * a cloth moving rigidly with no gravity keeps its shape and its
+//     momentum, with Rayleigh damping on: it damps the relative motion only
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/vbd.h"
@@ -73,7 +74,9 @@ static Real MaxLength(const Vec3Array& g) {
 static void Setup(VbdSolver& v, const Cloth& c, int material, Real beta = 0) {
 	v.Clear();
 	if (material == 0) {
-		v.AddSprings(MakeSprings(c, Undamped()));
+		SpringStiffness k = Undamped();
+		k.kd_struct = -beta * k.ks_struct; k.kd_shear = -beta * k.ks_shear; k.kd_bend = -beta * k.ks_bend;
+		v.AddSprings(MakeSprings(c, k));
 	} else if (material == 1) {
 		v.AddTriangles(c, MembraneLameFromYoung(1000, Real(0.3)), beta);
 		SpringStiffness k = Undamped();
@@ -364,7 +367,7 @@ static ParticleData Settle(int iterations, int substeps, bool stvk) {
 	Cloth c = HangingCloth();
 	VbdSolver v;
 	if (stvk) {
-		Setup(v, c, 1, Real(0.002));
+		Setup(v, c, 1, Real(0.01));
 	} else {
 		SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -Real(1.0);
@@ -395,13 +398,14 @@ static void TestSettledCloth() {
 		ComputeForces(c.particles, springs, params, MouseDrag(), f);
 		implicit.Step(c.particles, springs, f, MouseDrag(), Real(1.0) / 120);
 	}
-	const ParticleData ten = Settle(10, 1, false), small = Settle(2, 5, false), stvk = Settle(10, 1, true);
+	const ParticleData ten = Settle(10, 1, false), small = Settle(2, 5, false), stvk = Settle(4, 10, true);
 	const Real d10 = MaxDistance(ten, c.particles), dsmall = MaxDistance(small, c.particles);
 	std::printf("settled cloth from implicit Euler's: 10 iterations %g m, 5 substeps of 2 %g m\n", double(d10), double(dsmall));
 	CHECK(d10 < Real(0.01));
 	CHECK(dsmall < Real(0.01));
-	// StVK triangles of 1000 N/m: it hangs, still and finite, a little lower
-	// than at rest
+	// StVK triangles of 1000 N/m, 10 substeps of 4 iterations (a membrane this
+	// stiff on particles this light needs them; with 10 iterations of 1/60 s
+	// it keeps moving): it hangs, still and finite, a little lower than at rest
 	bool finite = true;
 	for (std::size_t i = 0; i < stvk.size(); i++)
 		finite = finite && std::isfinite(stvk.x[i]) && std::isfinite(stvk.y[i]) && std::isfinite(stvk.z[i]);
@@ -536,7 +540,7 @@ static void TestRigidMotion() {
 		for (std::size_t i = 0; i < p.size(); i++) { p.inv_mass[i] = 1 / p.mass[i]; p.set_velocity(i, 1, 2, -3); }
 		const ParticleData start = p;
 		VbdSolver v;
-		Setup(v, c, material);
+		Setup(v, c, material, Real(0.01));		// Rayleigh damping does not damp a rigid motion
 		v.gravity = Vec3(0, 0, 0);
 		for (int s = 0; s < 60; s++) {
 			v.Predict(p, Real(1.0) / 60);

@@ -322,9 +322,9 @@ struct XpbdRun {
 
 // vertex block descent (opencloth/vbd.h) with the apps' defaults: the
 // mass-spring methods' springs (kd -0.25: beta 0.0005 s), or StVK triangles of
-// 1000 N/m with the bending springs; 10 substeps of 2 iterations with
-// Chebyshev acceleration (rho 0.9). The obstacles' contacts are found at the
-// inertia target y before the solve, as penalty energies with friction, and
+// 1000 N/m with the bending springs; 10 substeps of 2 iterations, no
+// Chebyshev acceleration. The obstacles' contacts are found at the inertia
+// target y before the solve, as penalty energies with friction, and
 // what is still inside after it is pushed out, found where it is then.
 struct VbdRun {
 	Cloth cloth = MakeCloth();
@@ -347,7 +347,6 @@ struct VbdRun {
 		solver.AddSprings(springs);
 		solver.Build(cloth.particles.size());
 		solver.iterations = 2;
-		solver.rho = Real(0.9);
 		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
 	}
 	void Step(int k) {

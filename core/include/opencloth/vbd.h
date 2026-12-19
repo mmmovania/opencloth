@@ -29,9 +29,16 @@
 //   triangles   StVK membranes (Lame parameters in N/m), and the bending
 //               springs for bending
 //   tetrahedra  StVK (Pa), a soft body
-// each with Rayleigh damping beta (s), H's term times beta / h:
-//   f_i -= beta / h d2E_j/dx_i^2 (x_i - x_t,i),   H_i += beta / h d2E_j/dx_i^2
-// (a spring's beta = -kd / ks, its damping along itself, as XPBD's). A block
+// each with Rayleigh damping beta (s) of the relative motion this step,
+//   f_i -= beta / h sum_k D_ik (x_k - x_t,k),   H_i += beta / h D_ii
+// D the material part of the energy's Hessian (the stress's change from the
+// strain's, without the geometric term of the stress already there): for a
+// spring ks n n^T, so that beta = -kd / ks is its own damping kd along it, as
+// XPBD's; for StVK, a viscous stress beta C : dG/dt. It is positive
+// semidefinite and zero for a rigid motion, so it only takes energy out of
+// the deformation. The paper damps each particle's own displacement,
+// d2E_j/dx_i^2 (x_i - x_t,i), which also damps a rigid motion: the cloth
+// falls as if through honey. A block
 // d2E_j/dx_i^2 that is not positive semidefinite (a spring under compression,
 // StVK squeezed) is made so (ProjectPositiveSemidefinite; a spring's is
 // clamped), where the paper keeps it as it is: the step then always goes
@@ -44,19 +51,23 @@
 // (lambda = k_c d, u = (I - n n^T)(x_i - x_t,i) the sliding this step, f1
 // rising smoothly from 0 to 1 over |u| < eps_v h). A 'stop' contact holds its
 // particle in place along the surface with k_c instead. The caller finds the
-// contacts after Predict() (at the initial guess) and may push out what is
+// contacts after Predict() (at Inertia(), y) and may push out what is
 // still inside after Solve(); the mouse is a zero-length spring whose force
 // stays below max_force.
 //
 // With 'rho' > 0, each iteration is Chebyshev accelerated:
 //   x^(n) = omega_n (xbar^(n) - x^(n-2)) + x^(n-2),
 //   omega_1 = 1, omega_2 = 2 / (2 - rho^2), omega_n = 4 / (4 - rho^2 omega_(n-1))
-// (xbar: after the iteration's vertex updates).
+// (xbar: after the iteration's vertex updates). It gets nearer the minimum in
+// the same iterations, but a step cut short after a few overshoots, and the
+// cloth gains energy (10 substeps of 4 iterations, rho 0.9: a cloth swinging
+// from two corners ends 28 J above the energy it started with, where without
+// it, it loses 1 J): it is for many iterations a step. The apps leave it off.
 //
 // A step:
 //
 //   vbd.Predict(p, h, external);   // y, and the initial guess in vbd.positions
-//   vbd.contacts = ...;            // the obstacles' contacts at vbd.positions
+//   vbd.contacts = ...;            // the obstacles' contacts at vbd.Inertia()
 //   vbd.Solve(p, mouse, h);        // 'iterations' sweeps over the colours
 //   ... push out of the obstacles, self-collision, on vbd.positions ...
 //   vbd.Finish(p, h);              // v = (positions - x) / h, x = positions

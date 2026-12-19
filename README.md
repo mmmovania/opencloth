@@ -257,7 +257,6 @@ And with vertex block descent, which solves implicit Euler's step as an energy m
 
 VbdSolver vbd;
 vbd.iterations = 2;                           // per substep: sweeps over the colours
-vbd.rho = 0.9;                                // Chebyshev acceleration
 vbd.AddSprings(springs);                      // or AddTriangles / AddTets: StVK
 vbd.Build(p.size());                          // each particle's energies, the colours
 vbd.Predict(p, h);                            // y = x + h v + h^2 g, the initial guess

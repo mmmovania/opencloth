@@ -190,9 +190,17 @@ Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]);
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]);
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]);
 // one vertex v's gradient g and its own Hessian block h = d2E/dx_v^2, without
-// the other blocks: what Vertex Block Descent [13] needs for each vertex
-void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h);
-void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h);
+// the other blocks: what Vertex Block Descent [13] needs for each vertex. With
+// dx (a displacement of each vertex) and the two outputs, also the damping of
+// [13]'s Rayleigh form on the relative motion: the material part of the
+// Hessian (the stress's change from the strain's, without the term of the
+// stress already there; positive semidefinite), its row times dx (damp_dx)
+// and its own block (damp_block). It damps the element's deformation only:
+// a rigid motion has no strain rate.
+void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h, const Vec3* dx = nullptr,
+                Vec3* damp_dx = nullptr, Mat3* damp_block = nullptr);
+void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h, const Vec3* dx = nullptr,
+                Vec3* damp_dx = nullptr, Mat3* damp_block = nullptr);
 
 // ---------------------------------------------------------------- rotations
 // [11], [12]: the rotation R of the polar decomposition F = R S (S symmetric),

@@ -271,8 +271,8 @@ SIGGRAPH 2024). Implicit Euler's step is the minimum of the incremental potentia
 |x - y|^2 + E(x), y = x + h v + h^2 a; VBD moves one particle at a time to the minimum of G with the
 others held still, by a Newton step on its own 3x3 block (`f = -m/h^2 (x_i - y_i) - dE/dx_i`,
 `H = m/h^2 I + d2E/dx_i^2`, each element's block made positive semidefinite). The energies are added
-with `AddSprings()` (the springs of `MakeSprings()`, Rayleigh damping beta = -kd/ks), `AddTriangles()`
-and `AddTets()` (StVK, with a beta of their own); `Build()` lists each particle's energies and colours
+with `AddSprings()` (the springs of `MakeSprings()`, Rayleigh damping beta = -kd/ks along each spring), `AddTriangles()`
+and `AddTets()` (StVK, with a beta of their own; the damping acts on the relative motion only); `Build()` lists each particle's energies and colours
 the particles greedily, so that no energy has two of a colour and those of a colour can move in any
 order (on a GPU, at once). A step is `Predict()` (y and the initial guess: the previous position,
 inertia, inertia and acceleration, or adaptive, in `positions`), the caller's obstacle contacts in
@@ -416,7 +416,8 @@ same iterations; on the same springs a converged step is within 3 % of XPBD's (w
 of the gradients) and 10 % of the linearised implicit Euler step; a hanging cloth settles where
 implicit Euler's does with 10 iterations, or 5 substeps of 2; a spring loses exactly implicit Euler's
 energy, 1 / (1 + (omega h)^2) a step, and Rayleigh damping takes the rest; a particle sliding with
-friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the ground; rigid motion.
+friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the ground; rigid motion, which
+Rayleigh damping leaves alone (it damps the relative motion only).
 `test_stability` runs VBD on the springs and on StVK triangles.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the

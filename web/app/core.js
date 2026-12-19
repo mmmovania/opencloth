@@ -2132,8 +2132,9 @@ export class XpbdSolver {
 // found one particle at a time: a Newton step on its own 3 x 3 block,
 //   f_i = -m/h^2 (x_i - y_i) - sum dE/dx_i,  H_i = m/h^2 I + sum d2E/dx_i^2,  x_i += H_i^-1 f_i,
 // the particles coloured so that no energy has two of a colour. The energies:
-// springs (ks, Rayleigh beta = -kd/ks), StVK triangles (N/m) and tetrahedra
-// (Pa); each block made positive semidefinite. Obstacles' contacts are
+// springs (ks, Rayleigh beta = -kd/ks of the motion along them), StVK
+// triangles (N/m) and tetrahedra (Pa), with Rayleigh damping of the relative
+// motion; each block made positive semidefinite. Obstacles' contacts are
 // penalty energies k_c/2 d^2 with smoothed Coulomb friction; Chebyshev
 // acceleration with rho > 0. Internally in doubles.
 
@@ -2186,8 +2187,10 @@ export function stvkRest(x) {
 	return { k: 3, dinv: [m3.row(inv, 0), m3.row(inv, 1), m3.row(inv, 2)], size: det / 6 };
 }
 // vertex v's gradient g ([x, y, z]) and its own Hessian block h (9, row by
-// row) of a StVK element (opencloth::StvkVertex), at positions x
-export function stvkVertex(rest, mu, lambda, x, v) {
+// row) of a StVK element (opencloth::StvkVertex), at positions x; with dx (a
+// displacement per corner), also the damping: the material part of the
+// Hessian, its row times dx (dampDx) and its own block (damp)
+export function stvkVertex(rest, mu, lambda, x, v, dx = null) {
 	const k = rest.k, d = rest.dinv, f = [];
 	for (let j = 0; j < k; j++) {
 		let fx = 0, fy = 0, fz = 0;
@@ -2228,7 +2231,35 @@ export function stvkVertex(rest, mu, lambda, x, v) {
 		}
 		h[c] = col[0]; h[3 + c] = col[1]; h[6 + c] = col[2];
 	}
-	return { g, h };
+	if (!dx) return { g, h };
+	// the damping (opencloth::StvkVertex): the material part of the Hessian,
+	// F dS from dG without dF S; its row times dx, and its own block
+	const material = (dfOf) => {
+		const df = [];
+		for (let j = 0; j < k; j++) df.push(dfOf(j));
+		const dG = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+		let dtr = 0;
+		for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) dG[i][j] = 0.5 * (v3.dot(df[i], f[j]) + v3.dot(f[i], df[j]));
+		for (let i = 0; i < k; i++) dtr += dG[i][i];
+		const out = [0, 0, 0];
+		for (let j = 0; j < k; j++)
+			for (let i = 0; i < k; i++) {
+				const ds = 2 * mu * dG[i][j] + (i === j ? lambda * dtr : 0), c = rest.size * r[j] * ds;
+				out[0] += f[i][0] * c; out[1] += f[i][1] * c; out[2] += f[i][2] * c;
+			}
+		return out;
+	};
+	const dampDx = material((j) => {
+		const w = [0, 0, 0];
+		for (let i = 0; i < k; i++) for (let c = 0; c < 3; c++) w[c] += (dx[i + 1][c] - dx[0][c]) * d[i][j];
+		return w;
+	});
+	const damp = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+	for (let c = 0; c < 3; c++) {
+		const col = material((j) => { const w = [0, 0, 0]; w[c] = r[j]; return w; });
+		damp[c] = col[0]; damp[3 + c] = col[1]; damp[6 + c] = col[2];
+	}
+	return { g, h, dampDx, damp };
 }
 export function lameFromYoung(young, poisson, membrane = false) {
 	const mu = young / (2 * (1 + poisson));
@@ -2348,7 +2379,7 @@ export class VbdSolver {
 		const H = [inertia, 0, 0, 0, inertia, 0, 0, 0, inertia];
 		const at = (j) => [q.x[j], q.y[j], q.z[j]];
 		for (const [kind, index, corner] of this.refs[i]) {
-			let g, he, beta;
+			let g, he, beta, damp, dampDx;
 			if (kind === 0) {
 				const s = this.springs[index], o = corner === 0 ? s.b : s.a;
 				const ux = x[0] - q.x[o], uy = x[1] - q.y[o], uz = x[2] - q.z[o], l = len3(ux, uy, uz);
@@ -2358,18 +2389,27 @@ export class VbdSolver {
 				const nn = [nx * nx, nx * ny, nx * nz, ny * nx, ny * ny, ny * nz, nz * nx, nz * ny, nz * nz];
 				he = nn.map((v, k) => s.ks * (v + t * ((k % 4 === 0 ? 1 : 0) - v)));
 				beta = s.beta;
+				if (beta > 0) {
+					// along the spring only (its own damping kd), on the ends' relative displacement
+					damp = nn.map((v) => s.ks * v);
+					const rel = [dx[0] - (q.x[o] - p.x[o]), dx[1] - (q.y[o] - p.y[o]), dx[2] - (q.z[o] - p.z[o])];
+					dampDx = m3.vec(damp, rel);
+				}
 			} else {
 				const e = kind === 1 ? this.triangles[index] : this.tets[index];
-				({ g, h: he } = stvkVertex(e.rest, e.mu, e.lambda, e.v.map(at), corner));
-				if (this.projectHessians) he = projectPositiveSemidefinite(he);
 				beta = e.beta;
+				const ds = beta > 0 ? e.v.map((j) => [q.x[j] - p.x[j], q.y[j] - p.y[j], q.z[j] - p.z[j]]) : null;
+				({ g, h: he, damp, dampDx } = stvkVertex(e.rest, e.mu, e.lambda, e.v.map(at), corner, ds));
+				if (this.projectHessians) he = projectPositiveSemidefinite(he);
 			}
 			for (let k = 0; k < 3; k++) f[k] -= g[k];
 			for (let k = 0; k < 9; k++) H[k] += he[k];
 			if (beta > 0) {
+				// Rayleigh damping of the relative motion (the material part of the
+				// Hessian, so a rigid motion is not damped), as opencloth::VbdSolver
 				const b = beta / h;
-				for (let r = 0; r < 3; r++) f[r] -= b * (he[3 * r] * dx[0] + he[3 * r + 1] * dx[1] + he[3 * r + 2] * dx[2]);
-				for (let k = 0; k < 9; k++) H[k] += b * he[k];
+				for (let r = 0; r < 3; r++) f[r] -= b * dampDx[r];
+				for (let k = 0; k < 9; k++) H[k] += b * damp[k];
 			}
 		}
 		if (mouse && i === mouse.index) {

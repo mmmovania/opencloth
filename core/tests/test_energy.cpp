@@ -9,7 +9,8 @@
 //   * constraint forms: the bending constraint's gradient against differences,
 //     and EnergyConstraint gives back the energy as C^2 / 2
 //   * StvkVertex (one vertex's gradient and block, for VBD) is the same as
-//     the full gradient and Hessian's diagonal block, and
+//     the full gradient and Hessian's diagonal block, its damping is zero for
+//     a translation and its block positive semidefinite, and
 //     ProjectPositiveSemidefinite keeps a positive definite block and sets
 //     only the negative eigenvalues of another to 0
 // plus the Lame parameters and a triangle stretched along one edge against
@@ -333,6 +334,15 @@ static void TestVertexBlocks() {
 			StvkVertex(tr, m, xt, v, gv, hv);
 			CHECK(Length(gv - g[v]) <= kTolerance * (Real(1.0) + Length(g[v])));
 			CHECK(MaxDiff(hv, h[v][v]) <= kTolerance * Real(1000.0));
+		}
+		// the damping: none for a translation, and a positive semidefinite block
+		{
+			const Vec3 shift[3] = { Vec3(1, 2, 3), Vec3(1, 2, 3), Vec3(1, 2, 3) };
+			Vec3 gv, damp_dx;
+			Mat3 hv, damp;
+			StvkVertex(tr, m, xt, 1, gv, hv, shift, &damp_dx, &damp);
+			CHECK(Length(damp_dx) <= kTolerance * Real(1000.0));
+			CHECK(MaxDiff(ProjectPositiveSemidefinite(damp), damp) <= kTolerance * Real(1000.0));
 		}
 		Vec3 xs[4] = { Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1) };
 		TetRest te;

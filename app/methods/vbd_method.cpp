@@ -122,7 +122,8 @@ protected:
 			ImGui::SetTooltip("Per substep: sweeps over the colours. Cut short, a step is still stable.");
 		SliderReal("Chebyshev rho", &solver_.rho, 0.0f, 0.99f, "%.2f");
 		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("The acceleration's estimate of the spectral radius (0: off). Too high and it overshoots.");
+			ImGui::SetTooltip("The acceleration's estimate of the spectral radius (0: off). It gets nearer the minimum in the same iterations,\n"
+			                  "but with a few iterations a step it overshoots and the cloth gains energy.");
 		const char* inits[] = { "previous position", "inertia", "inertia + acceleration", "adaptive" };
 		int init = int(solver_.init);
 		if (ImGui::Combo("initial guess", &init, inits, 4))
@@ -209,7 +210,7 @@ protected:
 	}
 
 private:
-	// 10 substeps of 2 iterations, Chebyshev rho 0.9; the springs of Verlet
+	// 10 substeps of 2 iterations, no Chebyshev acceleration; the springs of Verlet
 	// (ks 500/500/600, kd -0.25), as XPBD's
 	int substeps_ = 10, iterations_ = 2;
 	int material_ = 0;
@@ -227,11 +228,7 @@ private:
 	Material body_ = { 3e4f, 0.33f, 0.002f };
 	float ks_bend_ = 600.0f;
 	opencloth::MouseSpring mouse_spring_;
-	opencloth::VbdSolver solver_ = [] {
-		opencloth::VbdSolver s;
-		s.rho = opencloth::Real(0.9);
-		return s;
-	}();
+	opencloth::VbdSolver solver_;
 	opencloth::ParticleData rest_;
 	opencloth::Real stretch_ = 0;
 
