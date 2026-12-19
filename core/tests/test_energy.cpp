@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // test_energy: the energies of opencloth/energy.h (#55). For springs, triangle
 // bending and StVK triangles and tetrahedra, on random deformed shapes:
 //   * the gradient against central differences of the energy
@@ -8,6 +8,10 @@
 //   * the clamped distance Hessian drops only the compressed part
 //   * constraint forms: the bending constraint's gradient against differences,
 //     and EnergyConstraint gives back the energy as C^2 / 2
+//   * StvkVertex (one vertex's gradient and block, for VBD) is the same as
+//     the full gradient and Hessian's diagonal block, and
+//     ProjectPositiveSemidefinite keeps a positive definite block and sets
+//     only the negative eigenvalues of another to 0
 // plus the Lame parameters and a triangle stretched along one edge against
 // the closed form. In float the differences are coarser, and so are the
 // tolerances.
@@ -306,6 +310,56 @@ static void TestEnergyConstraint() {
 	CHECK(!EnergyConstraint(Real(0.0), g, 3, zero, gc));
 }
 
+static Real MaxDiff(const Mat3& a, const Mat3& b) {
+	Real d = 0;
+	for (int c = 0; c < 3; c++) d = std::fmax(d, Length(a.c[c] - b.c[c]));
+	return d;
+}
+
+static void TestVertexBlocks() {
+	const Lame m = LameFromYoung(1000, Real(0.3));
+	for (int trial = 0; trial < 5; trial++) {
+		Vec3 xt[3] = { Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0) };
+		TriangleRest tr;
+		CHECK(MakeTriangleRest(xt[0], xt[1], xt[2], tr));
+		for (Vec3& v : xt) v += RandomVec(Real(0.3));
+		Vec3 g[3];
+		Mat3 h[3][3];
+		StvkGradient(tr, m, xt, g);
+		StvkHessian(tr, m, xt, h);
+		for (int v = 0; v < 3; v++) {
+			Vec3 gv;
+			Mat3 hv;
+			StvkVertex(tr, m, xt, v, gv, hv);
+			CHECK(Length(gv - g[v]) <= kTolerance * (Real(1.0) + Length(g[v])));
+			CHECK(MaxDiff(hv, h[v][v]) <= kTolerance * Real(1000.0));
+		}
+		Vec3 xs[4] = { Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1) };
+		TetRest te;
+		CHECK(MakeTetRest(xs[0], xs[1], xs[2], xs[3], te));
+		for (Vec3& v : xs) v += RandomVec(Real(0.3));
+		Vec3 g4[4];
+		Mat3 h4[4][4];
+		StvkGradient(te, m, xs, g4);
+		StvkHessian(te, m, xs, h4);
+		for (int v = 0; v < 4; v++) {
+			Vec3 gv;
+			Mat3 hv;
+			StvkVertex(te, m, xs, v, gv, hv);
+			CHECK(Length(gv - g4[v]) <= kTolerance * (Real(1.0) + Length(g4[v])));
+			CHECK(MaxDiff(hv, h4[v][v]) <= kTolerance * Real(1000.0));
+		}
+	}
+	// a rotation R and diag(w): R diag(w) R^T
+	const Real c = std::cos(Real(0.7)), s = std::sin(Real(0.7));
+	const Mat3 r = Mat3(Vec3(c, s, 0), Vec3(-s, c, 0), Vec3(0, 0, 1)) * Mat3(Vec3(1, 0, 0), Vec3(0, c, s), Vec3(0, -s, c));
+	auto make = [&](Real a, Real b, Real d) { return r * Mat3(Vec3(a, 0, 0), Vec3(0, b, 0), Vec3(0, 0, d)) * Transpose(r); };
+	const Mat3 pd = make(2, 1, 3);
+	CHECK(MaxDiff(ProjectPositiveSemidefinite(pd), pd) <= kTolerance);
+	CHECK(MaxDiff(ProjectPositiveSemidefinite(make(2, -1, 3)), make(2, 0, 3)) <= kTolerance * Real(10.0));
+	CHECK(MaxDiff(ProjectPositiveSemidefinite(make(-2, -1, -3)), Mat3()) <= kTolerance * Real(10.0));
+}
+
 int main() {
 	TestSpring();
 	TestBending();
@@ -313,6 +367,7 @@ int main() {
 	TestTriangle();
 	TestTet();
 	TestEnergyConstraint();
+	TestVertexBlocks();
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
 	else

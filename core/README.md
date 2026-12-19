@@ -266,6 +266,21 @@ paper's single-step form, or S_ii - 1), the shear between them (S_ij / (|f_i| |f
 area or volume (|f_1 x f_2| - 1, det F - 1), each with its own stiffness in `SbdStiffness`, then PBD's
 triangle bending, the mouse and the ground. The prediction, damping and `Finish()` are `PbdSolver`'s.
 
+`#include "opencloth/vbd.h"`: `VbdSolver`, vertex block descent (#32; Chen, Liu, Yang and Yuksel,
+SIGGRAPH 2024). Implicit Euler's step is the minimum of the incremental potential G(x) = sum m/(2h^2)
+|x - y|^2 + E(x), y = x + h v + h^2 a; VBD moves one particle at a time to the minimum of G with the
+others held still, by a Newton step on its own 3x3 block (`f = -m/h^2 (x_i - y_i) - dE/dx_i`,
+`H = m/h^2 I + d2E/dx_i^2`, each element's block made positive semidefinite). The energies are added
+with `AddSprings()` (the springs of `MakeSprings()`, Rayleigh damping beta = -kd/ks), `AddTriangles()`
+and `AddTets()` (StVK, with a beta of their own); `Build()` lists each particle's energies and colours
+the particles greedily, so that no energy has two of a colour and those of a colour can move in any
+order (on a GPU, at once). A step is `Predict()` (y and the initial guess: the previous position,
+inertia, inertia and acceleration, or adaptive, in `positions`), the caller's obstacle contacts in
+`contacts` (found at `Inertia()`, added as penalty energies k_c/2 d^2 with smoothed Coulomb friction),
+`Solve()` (`iterations` sweeps over the colours, with Chebyshev acceleration when `rho` > 0, and the
+mouse as a zero-length spring limited to its `max_force`), and `Finish()`. `IncrementalPotential()` and
+`PotentialGradient()` give G and its gradient, for the tests.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -321,13 +336,14 @@ d2E/dx_i dx_j, and a constraint form C(x) with dC/dx_i for position based solver
 | `BendingEnergy()`, `BendingGradient()`, `BendingHessian()`, `EvalBendingConstraint()` | PBD's triangle bending (Kelager et al. 2010) as an energy: u = x_c - (x_a + x_b + x_c)/3, the middle particle's offset from the triangle's centre. |
 | `Lame`, `LameFromYoung()`, `MembraneLameFromYoung()` | Lame parameters from Young's modulus and Poisson's ratio, for a volume or for a membrane in plane stress. |
 | `TriangleRest`, `MakeTriangleRest()`, `TetRest`, `MakeTetRest()`, `DeformationGradient()` | An element's rest shape (Dm^-1 and its area or volume) and its deformation gradient F = Ds Dm^-1. |
-| `StvkEnergy()`, `StvkGradient()`, `StvkHessian()` | St. Venant-Kirchhoff elasticity of a triangle or a tetrahedron, with the exact Hessian. |
+| `StvkEnergy()`, `StvkGradient()`, `StvkHessian()`, `StvkVertex()` | St. Venant-Kirchhoff elasticity of a triangle or a tetrahedron, with the exact Hessian; `StvkVertex()` gives one vertex's gradient and its own block only, for vertex block descent. |
+| `ProjectPositiveSemidefinite()` | The nearest positive semidefinite matrix to a 3x3 block: its negative eigenvalues set to 0 (a positive definite block is returned as it is). |
 | `PolarRotation()` | The rotation R of F = R S (polar decomposition, from the eigenvectors of F^T F), for a 3 x 3 F or a triangle's 3 x 2 one; always a proper rotation, also for an inverted or flat element (Irving et al. 2004). Used by the corotated elements. |
 | `EnergyConstraint()` | Any energy as a constraint, C = sqrt(2 E), dC/dx = (dE/dx)/C, as XPBD uses for finite elements. |
 
 The references for each formula (Baraff and Witkin 1998, Choi and Ko 2002, Müller et al. 2007,
 Kelager et al. 2010, Sifakis and Barbič 2012, Bonet and Wood 2008, Volino et al. 2009, Timoshenko and
-Goodier 1970, Macklin et al. 2016, Servin et al. 2006, Müller et al. 2002, Irving et al. 2004) are listed in
+Goodier 1970, Macklin et al. 2016, Servin et al. 2006, Müller et al. 2002, Irving et al. 2004, Chen et al. 2024) are listed in
 `energy.h`.
 
 Damping is not an energy, so each solver keeps its own. `tests/test_energy.cpp` checks every
@@ -391,6 +407,17 @@ differences (triangle and tetrahedron, both forms), nothing moving at rest or un
 the stretch |f_i| - 1 met in one projection (S_ii - 1 is not), the normalised shear leaving a pure
 stretch alone and removing a shear, area and volume restored, a cloth soft across its weft stretching
 there (27 %) and not along its warp, and the soft body settling. `test_stability` runs SBD too.
+`tests/test_vbd.cpp` checks vertex block descent on springs, StVK triangles and StVK tetrahedra: no
+energy has two particles of a colour, and each colour's particles moved the other way round give the
+same steps to the last bit; a step solved to convergence is the minimum of G (its gradient about
+1e-11 m g) and the minimum that Newton's method finds on the whole system with its exact Hessian (to
+1e-14 m), and G never goes up from one iteration to the next; Chebyshev acceleration gets nearer in the
+same iterations; on the same springs a converged step is within 3 % of XPBD's (which drops the change
+of the gradients) and 10 % of the linearised implicit Euler step; a hanging cloth settles where
+implicit Euler's does with 10 iterations, or 5 substeps of 2; a spring loses exactly implicit Euler's
+energy, 1 / (1 + (omega h)^2) a step, and Rayleigh damping takes the rest; a particle sliding with
+friction mu stops after v^2 / (2 mu g) (3 %); a dropped cloth rests on the ground; rigid motion.
+`test_stability` runs VBD on the springs and on StVK triangles.
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.
@@ -430,4 +457,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 17 December 2026_
+_Last modified: 19 December 2026_

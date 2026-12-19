@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 17 December 2026 -->
+<!-- Last modified: 19 December 2026 -->
 <!-- the folders Solution Explorer shows for the project's files -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
@@ -66,6 +66,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\tet_mesh.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\vbd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\wind.cpp">
@@ -140,6 +143,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\tet_mesh.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\vbd.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\wind.h">

@@ -1,8 +1,9 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
-// corotated FEM, meshless FEM, XPBD, strain based dynamics, wind, Provot's strain limiting,
+// corotated FEM, meshless FEM, XPBD, strain based dynamics, vertex block
+// descent, wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -2121,6 +2122,301 @@ export class XpbdSolver {
 	maxStretch(p) {
 		let most = 0;
 		for (const d of this.distance) if (d.rest > 0) most = Math.max(most, (len3(p.x[d.a] - p.x[d.b], p.y[d.a] - p.y[d.b], p.z[d.a] - p.z[d.b]) - d.rest) / d.rest);
+		return most;
+	}
+}
+
+// ---------------------------------------------------------------- vertex block descent
+// opencloth::VbdSolver (#32, Chen et al. 2024): implicit Euler's step as the
+// minimum of G(x) = sum m/(2 h^2) |x - y|^2 + E(x), y = x_t + h v_t + h^2 a_ext,
+// found one particle at a time: a Newton step on its own 3 x 3 block,
+//   f_i = -m/h^2 (x_i - y_i) - sum dE/dx_i,  H_i = m/h^2 I + sum d2E/dx_i^2,  x_i += H_i^-1 f_i,
+// the particles coloured so that no energy has two of a colour. The energies:
+// springs (ks, Rayleigh beta = -kd/ks), StVK triangles (N/m) and tetrahedra
+// (Pa); each block made positive semidefinite. Obstacles' contacts are
+// penalty energies k_c/2 d^2 with smoothed Coulomb friction; Chebyshev
+// acceleration with rho > 0. Internally in doubles.
+
+// the eigenvalues w and eigenvectors (columns of e, row by row) of a symmetric
+// 3 x 3 matrix (9 numbers, row by row), cyclic Jacobi as opencloth's
+function symmetricEigen(m) {
+	const a = m.slice(), e = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+	for (let sweep = 0; sweep < 12; sweep++) {
+		const off = a[1] * a[1] + a[2] * a[2] + a[5] * a[5], scale = a[0] * a[0] + a[4] * a[4] + a[8] * a[8];
+		if (!(off > 1e-24 * scale)) break;
+		for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+			const apq = a[3 * p + q];
+			if (apq === 0) continue;
+			const theta = (a[3 * q + q] - a[3 * p + p]) / (2 * apq);
+			const t = (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
+			for (let k = 0; k < 3; k++) { const kp = a[3 * k + p], kq = a[3 * k + q]; a[3 * k + p] = c * kp - s * kq; a[3 * k + q] = s * kp + c * kq; }
+			for (let k = 0; k < 3; k++) { const pk = a[3 * p + k], qk = a[3 * q + k]; a[3 * p + k] = c * pk - s * qk; a[3 * q + k] = s * pk + c * qk; }
+			for (let k = 0; k < 3; k++) { const kp = e[3 * k + p], kq = e[3 * k + q]; e[3 * k + p] = c * kp - s * kq; e[3 * k + q] = s * kp + c * kq; }
+		}
+	}
+	return { w: [a[0], a[4], a[8]], e };
+}
+// opencloth::ProjectPositiveSemidefinite: the negative eigenvalues set to 0
+export function projectPositiveSemidefinite(h) {
+	const m = [h[0], 0.5 * (h[1] + h[3]), 0.5 * (h[2] + h[6]), 0.5 * (h[1] + h[3]), h[4], 0.5 * (h[5] + h[7]), 0.5 * (h[2] + h[6]), 0.5 * (h[5] + h[7]), h[8]];
+	if (m[0] > 0 && m[0] * m[4] - m[1] * m[3] > 0 && m3.det(m) > 0) return m;
+	const { w, e } = symmetricEigen(m), r = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+	for (let k = 0; k < 3; k++) {
+		if (!(w[k] > 0)) continue;
+		for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[3 * i + j] += w[k] * e[3 * i + k] * e[3 * j + k];
+	}
+	return r;
+}
+
+// a StVK element of k = 2 (triangle) or 3 (tetrahedron) edges: its rest
+// Dm^-1 (k x k, dinv[i][j]) and size (area or volume), from the positions
+// x (arrays of [x, y, z]); null if degenerate. A triangle is measured in its
+// own plane, as opencloth::MakeTriangleRest.
+export function stvkRest(x) {
+	if (x.length === 3) {
+		const e1 = v3.sub(x[1], x[0]), e2 = v3.sub(x[2], x[0]), l1 = v3.len(e1);
+		if (!(l1 > 0)) return null;
+		const t = v3.scale(e1, 1 / l1), e2t = v3.dot(e2, t), e2b = v3.len(v3.sub(e2, v3.scale(t, e2t))), det = l1 * e2b;
+		if (!(det > 1e-5 * l1 * v3.len(e2))) return null;
+		return { k: 2, dinv: [[1 / l1, -e2t / det], [0, 1 / e2b]], size: 0.5 * det };
+	}
+	const dm = m3.cols(v3.sub(x[1], x[0]), v3.sub(x[2], x[0]), v3.sub(x[3], x[0])), det = m3.det(dm);
+	if (!(det > 0)) return null;
+	const inv = m3.inv(dm);
+	return { k: 3, dinv: [m3.row(inv, 0), m3.row(inv, 1), m3.row(inv, 2)], size: det / 6 };
+}
+// vertex v's gradient g ([x, y, z]) and its own Hessian block h (9, row by
+// row) of a StVK element (opencloth::StvkVertex), at positions x
+export function stvkVertex(rest, mu, lambda, x, v) {
+	const k = rest.k, d = rest.dinv, f = [];
+	for (let j = 0; j < k; j++) {
+		let fx = 0, fy = 0, fz = 0;
+		for (let i = 0; i < k; i++) { const c = d[i][j]; fx += (x[i + 1][0] - x[0][0]) * c; fy += (x[i + 1][1] - x[0][1]) * c; fz += (x[i + 1][2] - x[0][2]) * c; }
+		f.push([fx, fy, fz]);
+	}
+	// G, S = 2 mu G + lambda tr(G) I
+	const S = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+	let tr = 0;
+	for (let i = 0; i < k; i++) tr += 0.5 * (v3.dot(f[i], f[i]) - 1);
+	for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) S[i][j] = mu * (v3.dot(f[i], f[j]) - (i === j ? 1 : 0)) + (i === j ? lambda * tr : 0);
+	// r_j: how vertex v moves F's column j (dinv[v-1][j], or minus the column sums for v = 0)
+	const r = [];
+	for (let j = 0; j < k; j++) {
+		if (v > 0) r.push(d[v - 1][j]);
+		else { let sum = 0; for (let i = 0; i < k; i++) sum -= d[i][j]; r.push(sum); }
+	}
+	// gradient: A sum_j P_j r_j, P = F S
+	const g = [0, 0, 0];
+	for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) { const c = rest.size * S[i][j] * r[j]; g[0] += f[i][0] * c; g[1] += f[i][1] * c; g[2] += f[i][2] * c; }
+	// the block, a column c at a time: dF_j = e_c r_j
+	const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+	for (let c = 0; c < 3; c++) {
+		const dG = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+		let dtr = 0;
+		for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) dG[i][j] = 0.5 * (r[i] * f[j][c] + r[j] * f[i][c]);
+		for (let i = 0; i < k; i++) dtr += dG[i][i];
+		const col = [0, 0, 0];
+		for (let j = 0; j < k; j++) {
+			// dP_j = sum_i dF_i S_ij + F_i dS_ij
+			const dp = [0, 0, 0];
+			for (let i = 0; i < k; i++) {
+				dp[c] += r[i] * S[i][j];
+				const ds = 2 * mu * dG[i][j] + (i === j ? lambda * dtr : 0);
+				dp[0] += f[i][0] * ds; dp[1] += f[i][1] * ds; dp[2] += f[i][2] * ds;
+			}
+			col[0] += rest.size * dp[0] * r[j]; col[1] += rest.size * dp[1] * r[j]; col[2] += rest.size * dp[2] * r[j];
+		}
+		h[c] = col[0]; h[3 + c] = col[1]; h[6 + c] = col[2];
+	}
+	return { g, h };
+}
+export function lameFromYoung(young, poisson, membrane = false) {
+	const mu = young / (2 * (1 + poisson));
+	return { mu, lambda: membrane ? (young * poisson) / (1 - poisson * poisson) : (young * poisson) / ((1 + poisson) * (1 - 2 * poisson)) };
+}
+
+export class VbdSolver {
+	constructor() {
+		this.gravity = [0, -9.81, 0];
+		this.iterations = 10;
+		this.rho = 0;
+		this.init = 'adaptive';		// 'previous', 'inertia', 'inertia + acceleration' or 'adaptive'
+		this.projectHessians = true;
+		this.contactStiffness = 1e4;
+		this.frictionEpsilon = 0.01;
+		this.clear();
+	}
+	clear() {
+		this.springs = []; this.triangles = []; this.tets = []; this.contacts = [];
+		this.colours = []; this.colour = new Int32Array(0); this.n = 0; this.lastV = null;
+	}
+	// springs: core.makeSprings()
+	addSprings(springs) {
+		for (let s = 0; s < springs.count; s++) {
+			const ks = springs.ks[s];
+			this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks, beta: ks > 0 ? -springs.kd[s] / ks : 0 });
+		}
+	}
+	// lame: { mu, lambda }; the rest shape from the particles' positions
+	addTriangles(cloth, lame, beta) {
+		const p = cloth.particles, tri = cloth.triangles;
+		for (let t = 0; t < tri.length / 3; t++) {
+			const v = [tri[3 * t], tri[3 * t + 1], tri[3 * t + 2]], rest = stvkRest(v.map((i) => [p.x[i], p.y[i], p.z[i]]));
+			if (rest) this.triangles.push({ v, rest, ...lame, beta });
+		}
+	}
+	addTets(cloth, lame, beta) {
+		const p = cloth.particles, tets = cloth.tets;
+		for (let t = 0; t < tets.length / 4; t++) {
+			const v = [tets[4 * t], tets[4 * t + 1], tets[4 * t + 2], tets[4 * t + 3]], rest = stvkRest(v.map((i) => [p.x[i], p.y[i], p.z[i]]));
+			if (rest) this.tets.push({ v, rest, ...lame, beta });
+		}
+	}
+	// each particle's energies, and the colours (greedy, in the particles' order)
+	build(n) {
+		this.n = n;
+		this.refs = Array.from({ length: n }, () => []);
+		const nb = Array.from({ length: n }, () => []);
+		const add = (kind, index, v) => v.forEach((a, k) => { this.refs[a].push([kind, index, k]); for (const b of v) if (b !== a) nb[a].push(b); });
+		this.springs.forEach((s, i) => add(0, i, [s.a, s.b]));
+		this.triangles.forEach((e, i) => add(1, i, e.v));
+		this.tets.forEach((e, i) => add(2, i, e.v));
+		this.colour = new Int32Array(n).fill(-1);
+		this.colours = [];
+		for (let i = 0; i < n; i++) {
+			const used = new Set();
+			for (const j of nb[i]) if (this.colour[j] >= 0) used.add(this.colour[j]);
+			let c = 0;
+			while (used.has(c)) c++;
+			this.colour[i] = c;
+			(this.colours[c] = this.colours[c] || []).push(i);
+		}
+	}
+	predict(p, h, external = null) {
+		const n = p.n, g = this.gravity;
+		if (n !== this.n) this.build(n);
+		if (!this.y || this.y.x.length !== n) {
+			this.y = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+			this.positions = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		}
+		const y = this.y, q = this.positions, adaptive = this.init === 'adaptive' && this.lastV && this.lastV.x.length === n;
+		for (let i = 0; i < n; i++) {
+			if (!(p.invMass[i] > 0)) { y.x[i] = q.x[i] = p.x[i]; y.y[i] = q.y[i] = p.y[i]; y.z[i] = q.z[i] = p.z[i]; continue; }
+			let ax = g[0], ay = g[1], az = g[2];
+			if (external) { ax += external.x[i] * p.invMass[i]; ay += external.y[i] * p.invMass[i]; az += external.z[i] * p.invMass[i]; }
+			const ix = p.x[i] + h * p.vx[i], iy = p.y[i] + h * p.vy[i], iz = p.z[i] + h * p.vz[i], h2 = h * h;
+			y.x[i] = ix + h2 * ax; y.y[i] = iy + h2 * ay; y.z[i] = iz + h2 * az;
+			let s = 1;
+			if (this.init === 'previous') { q.x[i] = p.x[i]; q.y[i] = p.y[i]; q.z[i] = p.z[i]; continue; }
+			if (this.init === 'inertia') s = 0;
+			else if (this.init === 'adaptive' && adaptive) {
+				const la = len3(ax, ay, az);
+				if (la > 0) {
+					const along = ((p.vx[i] - this.lastV.x[i]) * ax + (p.vy[i] - this.lastV.y[i]) * ay + (p.vz[i] - this.lastV.z[i]) * az) / (h * la);
+					s = along > la ? 1 : along < 0 ? 0 : along / la;
+				}
+			}
+			q.x[i] = ix + h2 * s * ax; q.y[i] = iy + h2 * s * ay; q.z[i] = iz + h2 * s * az;
+		}
+		this.lastV = { x: Float64Array.from(p.vx), y: Float64Array.from(p.vy), z: Float64Array.from(p.vz) };
+	}
+	// contacts: [{ i, n: [x, y, z], target: [x, y, z], friction, stop }], found at
+	// solver.y; mouse: { index, target, ks, maxForce } (index -1: none)
+	solve(p, mouse, h) {
+		const n = p.n, q = this.positions, byParticle = new Map();
+		for (const c of this.contacts) { if (!byParticle.has(c.i)) byParticle.set(c.i, []); byParticle.get(c.i).push(c); }
+		const cheb = this.rho > 0, rho2 = this.rho * this.rho;
+		let prev1, prev2, omega = 1;
+		if (cheb) { prev1 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; prev2 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; }
+		for (let it = 0; it < this.iterations; it++) {
+			for (const colour of this.colours)
+				for (const i of colour) if (p.invMass[i] > 0) this.updateVertex(p, mouse, h, i, byParticle.get(i));
+			if (!cheb) continue;
+			omega = it === 0 ? 1 : it === 1 ? 2 / (2 - rho2) : 4 / (4 - rho2 * omega);
+			for (let i = 0; i < n; i++) {
+				if (!(p.invMass[i] > 0)) continue;
+				const x = omega * (q.x[i] - prev2.x[i]) + prev2.x[i], y = omega * (q.y[i] - prev2.y[i]) + prev2.y[i], z = omega * (q.z[i] - prev2.z[i]) + prev2.z[i];
+				prev2.x[i] = prev1.x[i]; prev2.y[i] = prev1.y[i]; prev2.z[i] = prev1.z[i];
+				prev1.x[i] = q.x[i] = x; prev1.y[i] = q.y[i] = y; prev1.z[i] = q.z[i] = z;
+			}
+		}
+	}
+	updateVertex(p, mouse, h, i, contacts) {
+		const q = this.positions, x = [q.x[i], q.y[i], q.z[i]], dx = [x[0] - p.x[i], x[1] - p.y[i], x[2] - p.z[i]];
+		const inertia = p.mass[i] / (h * h);
+		const f = [-inertia * (x[0] - this.y.x[i]), -inertia * (x[1] - this.y.y[i]), -inertia * (x[2] - this.y.z[i])];
+		const H = [inertia, 0, 0, 0, inertia, 0, 0, 0, inertia];
+		const at = (j) => [q.x[j], q.y[j], q.z[j]];
+		for (const [kind, index, corner] of this.refs[i]) {
+			let g, he, beta;
+			if (kind === 0) {
+				const s = this.springs[index], o = corner === 0 ? s.b : s.a;
+				const ux = x[0] - q.x[o], uy = x[1] - q.y[o], uz = x[2] - q.z[o], l = len3(ux, uy, uz);
+				if (!(l > 1e-6)) continue;
+				const nx = ux / l, ny = uy / l, nz = uz / l, c = s.ks * (l - s.rest), t = Math.max(0, 1 - s.rest / l);
+				g = [c * nx, c * ny, c * nz];
+				const nn = [nx * nx, nx * ny, nx * nz, ny * nx, ny * ny, ny * nz, nz * nx, nz * ny, nz * nz];
+				he = nn.map((v, k) => s.ks * (v + t * ((k % 4 === 0 ? 1 : 0) - v)));
+				beta = s.beta;
+			} else {
+				const e = kind === 1 ? this.triangles[index] : this.tets[index];
+				({ g, h: he } = stvkVertex(e.rest, e.mu, e.lambda, e.v.map(at), corner));
+				if (this.projectHessians) he = projectPositiveSemidefinite(he);
+				beta = e.beta;
+			}
+			for (let k = 0; k < 3; k++) f[k] -= g[k];
+			for (let k = 0; k < 9; k++) H[k] += he[k];
+			if (beta > 0) {
+				const b = beta / h;
+				for (let r = 0; r < 3; r++) f[r] -= b * (he[3 * r] * dx[0] + he[3 * r + 1] * dx[1] + he[3 * r + 2] * dx[2]);
+				for (let k = 0; k < 9; k++) H[k] += b * he[k];
+			}
+		}
+		if (mouse && i === mouse.index) {
+			const d = [x[0] - mouse.target[0], x[1] - mouse.target[1], x[2] - mouse.target[2]], l = v3.len(d);
+			if (mouse.ks * l <= mouse.maxForce) {
+				for (let k = 0; k < 3; k++) { f[k] -= mouse.ks * d[k]; H[4 * k] += mouse.ks; }
+			} else {
+				const nrm = v3.scale(d, 1 / l), kk = mouse.maxForce / l;
+				for (let r = 0; r < 3; r++) {
+					f[r] -= mouse.maxForce * nrm[r];
+					for (let c = 0; c < 3; c++) H[3 * r + c] += kk * ((r === c ? 1 : 0) - nrm[r] * nrm[c]);
+				}
+			}
+		}
+		if (contacts)
+			for (const c of contacts) {
+				const nrm = c.n, depth = nrm[0] * (c.target[0] - x[0]) + nrm[1] * (c.target[1] - x[1]) + nrm[2] * (c.target[2] - x[2]);
+				if (!(depth > 0)) continue;
+				const kc = this.contactStiffness, lambda = kc * depth;
+				const dn = v3.dot(dx, nrm), u = [dx[0] - dn * nrm[0], dx[1] - dn * nrm[1], dx[2] - dn * nrm[2]];
+				let kt = 0;
+				if (c.stop) kt = kc;
+				else if (c.friction > 0) {
+					const ul = v3.len(u), eps = this.frictionEpsilon * h;
+					kt = c.friction * lambda * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
+				}
+				for (let r = 0; r < 3; r++) {
+					f[r] += lambda * nrm[r] - kt * u[r];
+					for (let col = 0; col < 3; col++) H[3 * r + col] += kc * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
+				}
+			}
+		const det = m3.det(H);
+		if (!(Math.abs(det) > 1e-20 * inertia * inertia * inertia)) return;
+		const step = m3.vec(m3.inv(H), f);
+		q.x[i] = x[0] + step[0]; q.y[i] = x[1] + step[1]; q.z[i] = x[2] + step[2];
+	}
+	finish(p, h) {
+		const q = this.positions;
+		for (let i = 0; i < p.n; i++) {
+			if (p.invMass[i] > 0) { p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h; }
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+		}
+	}
+	// the largest stretch of the springs at p
+	maxStretch(p) {
+		let most = 0;
+		for (const s of this.springs) if (s.rest > 0) most = Math.max(most, (len3(p.x[s.a] - p.x[s.b], p.y[s.a] - p.y[s.b], p.z[s.a] - p.z[s.b]) - s.rest) / s.rest);
 		return most;
 	}
 }

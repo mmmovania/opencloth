@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -254,12 +254,13 @@ class View {
 	// debug view): { triangles: xyz per vertex, values: one per vertex (null:
 	// all orange; Infinity: magenta, an element inside out), lo, hi, edges:
 	// line points, frames: { points, colors } or null }, in the viridis colours
-	// from lo to hi. After drawCloth().
+	// from lo to hi, or in colors (r, g, b per vertex) if given (VBD's
+	// vertex colours). After drawCloth().
 	drawElements(data) {
 		if (!data) return;
 		const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-		const n = data.triangles.length / 3, colors = new Float32Array(3 * n), span = data.hi - data.lo;
-		for (let k = 0; k < n; k++) {
+		const n = data.triangles.length / 3, colors = data.colors || new Float32Array(3 * n), span = data.hi - data.lo;
+		for (let k = 0; k < n && !data.colors; k++) {
 			const v = data.values ? data.values[k] : null;
 			const c = v === null ? [0.85, 0.45, 0.25] : v === Infinity ? [1, 0, 1] : viridis(span > 0 ? (v - data.lo) / span : 0.5);
 			colors[3 * k] = c[0]; colors[3 * k + 1] = c[1]; colors[3 * k + 2] = c[2];
@@ -534,33 +535,37 @@ function drawTiming() {
 		}
 	}
 
-	// every method side by side (0 for those that have not run yet)
+	// every method side by side, a horizontal bar each with its time (none for
+	// those that have not run yet), as the C++ app
 	{
-		const { g, w, h } = setupCanvas(bars), left = 40, bottom = 42;
-		const means = app.timing.map((tm) => tm.meanPerStep()), ymax = niceMax(Math.max(...means) * 1.1);
-		drawAxes(g, w, h, left, bottom, ymax, 'Mean time per step (ms)');
-		const slot = (w - 6 - left) / means.length;
+		const { g, w, h } = setupCanvas(bars), top = 18, bottom = 16;
+		const means = app.timing.map((tm) => tm.meanPerStep()), xmax = niceMax(Math.max(...means) * 1.1);
+		const names = app.methods.map((m) => m.name.replace(/ \(.*\)$/, ''));
+		const left = 8 + Math.max(...names.map((n) => g.measureText(n).width)), right = w - 8 - g.measureText('000.00').width;
+		const row = (h - top - bottom) / means.length, x = (v) => left + 6 + ((right - left - 6) * v) / xmax;
+		g.fillStyle = '#ddd';
+		g.fillText('Mean time per step (ms)', 4, 12);
+		g.strokeStyle = '#444'; g.lineWidth = 1;
+		g.fillStyle = '#999';
+		g.textAlign = 'center';
+		for (let k = 0; k <= 5; k++) {		// xmax is 1, 2 or 5 times a power of ten: fifths are round
+			const xx = Math.round(x((xmax * k) / 5)) + 0.5;
+			g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, h - bottom); g.stroke();
+			g.fillText(String(Number(((xmax * k) / 5).toPrecision(3))), xx, h - 4);
+		}
 		means.forEach((m, k) => {
-			const bh = ((h - 18 - bottom) * m) / ymax;
-			g.fillStyle = colours[k % colours.length];
-			g.fillRect(left + slot * k + slot * 0.2, h - bottom - bh, slot * 0.6, bh);
-			// the name, short: without "(...)", words joined on a line up to 8 characters
-			const lines = [];
-			for (const word of app.methods[k].name.replace(/ \(.*\)$/, '').split(' ')) {
-				if (lines.length && lines[lines.length - 1].length + 1 + word.length <= 8) lines[lines.length - 1] += ' ' + word;
-				else lines.push(word);
-			}
-			// a line still too long breaks after a hyphen ("self-", "collision")
-			for (let l = 0; l < lines.length; l++) {
-				const hyphen = lines[l].indexOf('-');
-				if (lines[l].length > 8 && hyphen > 0 && hyphen + 1 < lines[l].length)
-					lines.splice(l, 1, lines[l].slice(0, hyphen + 1), lines[l].slice(hyphen + 1));
-			}
+			const y = top + row * k, bh = Math.max(2, Math.min(row - 3, 10));
+			g.textAlign = 'right';
 			g.fillStyle = k === app.current ? '#fff' : '#bbb';
-			g.textAlign = 'center';
-			lines.forEach((line, i) => g.fillText(line, left + slot * (k + 0.5), h - bottom + 12 + 12 * i));
+			g.fillText(names[k], left, y + row / 2 + 4);
+			if (!(m > 0)) return;
+			g.fillStyle = colours[k % colours.length];
+			g.fillRect(x(0), y + (row - bh) / 2, x(m) - x(0), bh);
 			g.textAlign = 'left';
+			g.fillStyle = '#ddd';
+			g.fillText(m.toFixed(2), x(m) + 4, y + row / 2 + 4);
 		});
+		g.textAlign = 'left';
 	}
 }
 

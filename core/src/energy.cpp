@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // opencloth/energy.cpp: see opencloth/energy.h; the numbers in brackets are
 // its references.
 #include "opencloth/energy.h"
@@ -226,7 +226,41 @@ void EnergyGradient(const Element& e, const Lame& m, const Vec3* x, Vec3* out) {
 
 // the exact Hessian, one direction at a time: moving vertex v along axis c
 // changes F by dF, and the gradient by A dP Dm^-T with
-// dP = dF S + F dS, dS = 2 mu dG + lambda tr(dG) I, dG = (dF^T F + F^T dF)/2
+// dP = dF S + F dS, dS = 2 mu dG + lambda tr(dG) I, dG = (dF^T F + F^T dF)/2;
+// the blocks (i, v) for one vertex v, i = 0..k: column[i]; f and s are F and
+// S at x
+void EnergyHessianColumn(const Element& e, const Lame& m, const Vec3 f[3], const Real s[3][3], int v, Mat3* column) {
+	const int nv = e.k + 1;
+	for (int c = 0; c < 3; c++) {
+		// dDs: row c gets e_(v-1)^T (v >= 1) or -(1, .., 1) (v = 0); dF = dDs Dm^-1
+		Vec3 df[3];
+		for (int j = 0; j < e.k; j++) {
+			Real r = 0;
+			if (v > 0)
+				r = e.dinv[v - 1][j];
+			else
+				for (int i = 0; i < e.k; i++)
+					r -= e.dinv[i][j];
+			df[j] = Vec3(c == 0 ? r : Real(0.0), c == 1 ? r : Real(0.0), c == 2 ? r : Real(0.0));
+		}
+		Real dg[3][3], ds[3][3];
+		for (int i = 0; i < e.k; i++)
+			for (int j = 0; j < e.k; j++)
+				dg[i][j] = Real(0.5) * (Dot(df[i], f[j]) + Dot(f[i], df[j]));
+		Stress(e, m, dg, ds);
+		Vec3 dp[3];
+		for (int j = 0; j < e.k; j++) {
+			dp[j] = Vec3(0, 0, 0);
+			for (int i = 0; i < e.k; i++)
+				dp[j] += df[i] * s[i][j] + f[i] * ds[i][j];
+		}
+		Vec3 col[4];
+		VertexGradients(e, dp, col);
+		for (int i = 0; i < nv; i++)
+			column[i].c[c] = col[i];		// d(dE/dx_i)/dx_v,c: column c of block (i, v)
+	}
+}
+
 void EnergyHessian(const Element& e, const Lame& m, const Vec3* x, Mat3* h) {
 	const int nv = e.k + 1;
 	Vec3 f[3];
@@ -234,35 +268,33 @@ void EnergyHessian(const Element& e, const Lame& m, const Vec3* x, Mat3* h) {
 	Real g[3][3], s[3][3];
 	Green(e, f, g);
 	Stress(e, m, g, s);
-	for (int v = 0; v < nv; v++)
-		for (int c = 0; c < 3; c++) {
-			// dDs: row c gets e_(v-1)^T (v >= 1) or -(1, .., 1) (v = 0); dF = dDs Dm^-1
-			Vec3 df[3];
-			for (int j = 0; j < e.k; j++) {
-				Real r = 0;
-				if (v > 0)
-					r = e.dinv[v - 1][j];
-				else
-					for (int i = 0; i < e.k; i++)
-						r -= e.dinv[i][j];
-				df[j] = Vec3(c == 0 ? r : Real(0.0), c == 1 ? r : Real(0.0), c == 2 ? r : Real(0.0));
-			}
-			Real dg[3][3], ds[3][3];
-			for (int i = 0; i < e.k; i++)
-				for (int j = 0; j < e.k; j++)
-					dg[i][j] = Real(0.5) * (Dot(df[i], f[j]) + Dot(f[i], df[j]));
-			Stress(e, m, dg, ds);
-			Vec3 dp[3];
-			for (int j = 0; j < e.k; j++) {
-				dp[j] = Vec3(0, 0, 0);
-				for (int i = 0; i < e.k; i++)
-					dp[j] += df[i] * s[i][j] + f[i] * ds[i][j];
-			}
-			Vec3 col[4];
-			VertexGradients(e, dp, col);
-			for (int i = 0; i < nv; i++)
-				h[i * nv + v].c[c] = col[i];		// d(dE/dx_i)/dx_v,c: column c of block (i, v)
-		}
+	Mat3 column[4];
+	for (int v = 0; v < nv; v++) {
+		EnergyHessianColumn(e, m, f, s, v, column);
+		for (int i = 0; i < nv; i++)
+			h[i * nv + v] = column[i];
+	}
+}
+
+// vertex v's gradient and its own block (v, v), for Vertex Block Descent
+void EnergyVertex(const Element& e, const Lame& m, const Vec3* x, int v, Vec3& gradient, Mat3& hessian) {
+	Vec3 f[3];
+	Gradient(e, x, f);
+	Real g[3][3], s[3][3];
+	Green(e, f, g);
+	Stress(e, m, g, s);
+	Vec3 p[3];		// P = F S
+	for (int j = 0; j < e.k; j++) {
+		p[j] = Vec3(0, 0, 0);
+		for (int i = 0; i < e.k; i++)
+			p[j] += f[i] * s[i][j];
+	}
+	Vec3 all[4];
+	VertexGradients(e, p, all);
+	gradient = all[v];
+	Mat3 column[4];
+	EnergyHessianColumn(e, m, f, s, v, column);
+	hessian = column[v];
 }
 
 }	// namespace
@@ -273,6 +305,8 @@ void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 
 Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]) { return Energy(FromRest(rest), m, x); }
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]) { EnergyGradient(FromRest(rest), m, x, g); }
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]) { EnergyHessian(FromRest(rest), m, x, &h[0][0]); }
+void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h) { EnergyVertex(FromRest(rest), m, x, v, g, h); }
+void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h) { EnergyVertex(FromRest(rest), m, x, v, g, h); }
 
 // ---------------------------------------------------------------- rotations
 
@@ -337,6 +371,22 @@ Vec3 AnyPerpendicular(const Vec3& u) {
 }
 
 }	// namespace
+
+Mat3 ProjectPositiveSemidefinite(const Mat3& h) {
+	const Mat3 sym = Real(0.5) * (h + Transpose(h));
+	// a positive definite matrix (all leading minors positive) stays as it is
+	const Real m1 = sym.c[0].x, m2 = sym.c[0].x * sym.c[1].y - sym.c[1].x * sym.c[0].y;
+	if (m1 > 0 && m2 > 0 && Determinant(sym) > 0)
+		return sym;
+	Real w[3];
+	Mat3 v;
+	SymmetricEigen(sym, w, v);
+	Mat3 r;
+	for (int i = 0; i < 3; i++)
+		if (w[i] > 0)
+			r += w[i] * OuterProduct(v.c[i], v.c[i]);
+	return r;
+}
 
 Mat3 PolarRotation(const Mat3& f) {
 	Real w[3];

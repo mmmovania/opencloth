@@ -1,0 +1,168 @@
+// Last modified: 19 December 2026
+// opencloth/vbd.h: vertex block descent (#32), after A. H. Chen, Z. Liu,
+// Y. Yang and C. Yuksel, "Vertex Block Descent", ACM Transactions on Graphics
+// 43(4) (SIGGRAPH 2024), article 116.
+//
+// Implicit Euler's step is the minimum of the incremental potential
+//
+//   G(x) = sum_i m_i / (2 h^2) |x_i - y_i|^2 + E(x),   y = x_t + h v_t + h^2 a_ext
+//
+// (y: where the particles would go with no elastic forces). Newton's method
+// solves for every particle at once; VBD goes through the particles one at a
+// time, Gauss-Seidel style, and moves each to the minimum of G with the others
+// held still, by one Newton step on its own 3 x 3 block:
+//
+//   f_i = -m_i / h^2 (x_i - y_i) - sum_j dE_j/dx_i
+//   H_i =  m_i / h^2 I           + sum_j d2E_j/dx_i^2
+//   x_i += H_i^-1 f_i            (skipped when det H_i is about 0)
+//
+// the sums over the energies E_j that x_i is part of. The particles are
+// coloured so that no energy has two of the same colour: the particles of one
+// colour do not depend on each other, so their order does not matter (and on
+// a GPU they would all move at once, in 0.6). A step that is cut short after
+// a few iterations is still stable: every vertex update lowers G (or nearly),
+// so the cloth loses energy instead of gaining it.
+//
+// The energies come from the energy layer (opencloth/energy.h), so VBD runs
+// on the same cloth as the other methods:
+//   springs     the mass-spring methods' springs (MakeSprings), ks in N/m
+//   triangles   StVK membranes (Lame parameters in N/m), and the bending
+//               springs for bending
+//   tetrahedra  StVK (Pa), a soft body
+// each with Rayleigh damping beta (s), H's term times beta / h:
+//   f_i -= beta / h d2E_j/dx_i^2 (x_i - x_t,i),   H_i += beta / h d2E_j/dx_i^2
+// (a spring's beta = -kd / ks, its damping along itself, as XPBD's). A block
+// d2E_j/dx_i^2 that is not positive semidefinite (a spring under compression,
+// StVK squeezed) is made so (ProjectPositiveSemidefinite; a spring's is
+// clamped), where the paper keeps it as it is: the step then always goes
+// downhill.
+//
+// Contacts are penalty energies, as in the paper: an obstacle's contact
+// (opencloth/contact.h, count 1: a plane through 'target' with normal n) adds
+// k_c/2 d^2, d = n . (target - x_i) > 0, with friction
+//   f = -mu lambda f1(|u|) u / |u|,   H += mu lambda f1(|u|) / |u| (I - n n^T)
+// (lambda = k_c d, u = (I - n n^T)(x_i - x_t,i) the sliding this step, f1
+// rising smoothly from 0 to 1 over |u| < eps_v h). A 'stop' contact holds its
+// particle in place along the surface with k_c instead. The caller finds the
+// contacts after Predict() (at the initial guess) and may push out what is
+// still inside after Solve(); the mouse is a zero-length spring whose force
+// stays below max_force.
+//
+// With 'rho' > 0, each iteration is Chebyshev accelerated:
+//   x^(n) = omega_n (xbar^(n) - x^(n-2)) + x^(n-2),
+//   omega_1 = 1, omega_2 = 2 / (2 - rho^2), omega_n = 4 / (4 - rho^2 omega_(n-1))
+// (xbar: after the iteration's vertex updates).
+//
+// A step:
+//
+//   vbd.Predict(p, h, external);   // y, and the initial guess in vbd.positions
+//   vbd.contacts = ...;            // the obstacles' contacts at vbd.positions
+//   vbd.Solve(p, mouse, h);        // 'iterations' sweeps over the colours
+//   ... push out of the obstacles, self-collision, on vbd.positions ...
+//   vbd.Finish(p, h);              // v = (positions - x) / h, x = positions
+#pragma once
+
+#include "opencloth/cloth.h"
+#include "opencloth/contact.h"
+#include "opencloth/energy.h"
+#include "opencloth/mass_spring.h"
+#include "opencloth/vec3.h"
+
+#include <vector>
+
+namespace opencloth {
+
+struct VbdSpring {
+	int a, b;
+	Real rest;		// m
+	Real ks;		// N/m
+	Real beta;		// Rayleigh damping (s)
+};
+
+struct VbdTriangle {
+	int v[3];
+	TriangleRest rest;
+	Lame lame;		// N/m
+	Real beta;
+};
+
+struct VbdTet {
+	int v[4];
+	TetRest rest;
+	Lame lame;		// Pa
+	Real beta;
+};
+
+// where a step starts from (the paper's section 3.7)
+enum class VbdInit {
+	Previous,		// x_t
+	Inertia,		// x_t + h v_t
+	InertiaAcceleration,	// y = x_t + h v_t + h^2 a_ext
+	Adaptive		// x_t + h v_t + h^2 a~: a_ext scaled by how much of it the last step's acceleration had (0..1)
+};
+
+class VbdSolver {
+public:
+	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));
+	int iterations = 10;			// per step
+	Real rho = 0;					// Chebyshev acceleration's spectral radius (0: none)
+	VbdInit init = VbdInit::Adaptive;
+	bool project_hessians = true;	// each block made positive semidefinite
+	Real contact_stiffness = Real(1e4);	// k_c (N/m)
+	Real friction_epsilon = Real(0.01);	// eps_v (m/s): slower sliding is (smoothly) static
+
+	std::vector<VbdSpring> springs;
+	std::vector<VbdTriangle> triangles;
+	std::vector<VbdTet> tets;
+	std::vector<Contact> contacts;	// the obstacles' contacts this step (count 1 only)
+	Vec3Array positions;			// during a step
+
+	// the energies: Clear(), then any of the Add...(), then Build()
+	void Clear();
+	// a VbdSpring per spring (beta = -kd / ks)
+	void AddSprings(const std::vector<Spring>& s);
+	// the cloth's triangles, rest shape from its current positions
+	void AddTriangles(const Cloth& cloth, const Lame& lame, Real beta);
+	// the cloth's tetrahedra (a soft body)
+	void AddTets(const Cloth& cloth, const Lame& lame, Real beta);
+	// each particle's energies, and the colours; n the number of particles
+	// (Predict() builds them if n has changed; after changing the energies
+	// call it again)
+	void Build(std::size_t n);
+
+	// y, and the initial guess in 'positions'
+	void Predict(const ParticleData& p, Real h, const Vec3Array* external = nullptr);
+	// 'iterations' sweeps over the colours
+	void Solve(const ParticleData& p, const MouseDrag& mouse, Real h);
+	// v = (positions - x) / h, x = positions
+	void Finish(ParticleData& p, Real h);
+
+	// the colours: particle i's colour, and the particles of each colour in
+	// the order they are moved (the pinned ones are skipped)
+	const std::vector<int>& Colour() const { return colour_; }
+	std::vector<std::vector<int>> colours;
+	int NumColours() const { return int(colours.size()); }
+
+	// G at x (J), without the contacts and the mouse, and its gradient
+	// (the forces with their sign changed): for the tests
+	Real IncrementalPotential(const ParticleData& p, const Vec3Array& x, Real h) const;
+	void PotentialGradient(const ParticleData& p, const Vec3Array& x, Real h, Vec3Array& g) const;
+	// the largest stretch of the springs at p, (l - rest) / rest
+	Real MaxStretch(const ParticleData& p) const;
+	const Vec3Array& Inertia() const { return y_; }
+
+private:
+	// particle i's energies: kind (0 spring, 1 triangle, 2 tetrahedron), index
+	// and corner, from start_[i] to start_[i + 1]
+	struct Ref { int kind, index, corner; };
+	std::vector<Ref> refs_;
+	std::vector<int> start_, colour_;
+	Vec3Array y_, last_v_, prev1_, prev2_;
+	std::vector<int> contact_start_, contact_list_;	// each particle's contacts
+	bool has_last_v_ = false;
+	std::size_t n_ = 0;
+
+	void UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real h, int i);
+};
+
+}	// namespace opencloth

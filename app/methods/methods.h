@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // app/methods/methods.h: the methods the app hosts. Adding a method: write a
 // class that implements Method (cloth methods derive from ClothMethod), add a
 // Make function here and a line in MakeMethods() in main.cpp.
@@ -18,6 +18,7 @@ std::unique_ptr<Method> MakePbd();
 std::unique_ptr<Method> MakePbdSelfCollision();	// PBD with opencloth::SelfCollision (#49)
 std::unique_ptr<Method> MakeXpbd();		// XPBD, Macklin et al. 2016 (#31)
 std::unique_ptr<Method> MakeSbd();		// strain based dynamics, Mueller et al. 2014 (#61)
+std::unique_ptr<Method> MakeVbd();		// vertex block descent, Chen et al. 2024 (#32)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
 std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)
 std::unique_ptr<Method> MakeGpuImplicit();	// GPU Implicit Euler (GLSL), after Rodriguez-Navarro and Susin, VRIPHYS 2006

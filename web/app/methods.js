@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -1121,6 +1121,177 @@ export class Sbd extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- vertex block descent
+// The C++ app's "VBD" (#32, core.VbdSolver): implicit Euler's step as the
+// minimum of the incremental potential, one particle at a time by a Newton
+// step on its 3 x 3 block, the particles coloured to be independent. The
+// mass-spring methods' springs, or StVK triangles (the soft body: StVK
+// tetrahedra) with the bending springs; the obstacles' contacts are found at
+// y as penalty energies, and what is still inside after the solve is pushed
+// out. "show the colours" draws each particle's colour.
+export class Vbd extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.VbdSolver();
+		this.solver.rho = 0.9;
+		this.substeps = 10;
+		this.iterations = 2;
+		this.material = 'mass-spring (the springs)';
+		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
+		this.clothMaterial = { young: 1000, poisson: 0.3, beta: 0.0005 };
+		this.body = { young: 3e4, poisson: 0.33, beta: 0.002 };
+		this.ksBend = 600;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.self = new collision.SelfCollision();
+		this.selfCollision = false;
+		this.thickness = 0.01;
+		this.showColours = false;
+		this.stretch = 0;
+	}
+	get name() { return 'VBD'; }
+	get description() { return 'Vertex block descent (Chen et al. 2024): implicit Euler\'s step as the minimum of the incremental potential, one particle at a time by a Newton step on its 3 x 3 block, the particles coloured to be independent.'; }
+	initSolver() {
+		const p = this.particles;
+		this.rest = { ...this.cloth, particles: { ...p, x: p.x.slice(), y: p.y.slice(), z: p.z.slice() } };	// the cloth as it was made
+		this.build();
+		this.self.init(this.cloth, null);
+		this.self.thickness = this.thickness;
+		this.self.maxCorrection = 0.5 * this.spacing();
+	}
+	// the energies, from the rest shape; keeps the positions
+	build() {
+		const sv = this.solver, rest = this.rest;
+		sv.clear();
+		if (this.material === 'mass-spring (the springs)') {
+			this.springs = core.makeSprings(rest, this.stiffness);
+			sv.addSprings(this.springs);
+		} else if (this.softBody()) {
+			this.springs = null;
+			sv.addTets(rest, core.lameFromYoung(this.body.young, this.body.poisson), this.body.beta);
+		} else {
+			const m = this.clothMaterial;
+			sv.addTriangles(rest, core.lameFromYoung(m.young, m.poisson, true), m.beta);
+			const all = core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: this.ksBend, kdBend: -m.beta * this.ksBend });
+			sv.addSprings(all);
+			sv.springs = sv.springs.filter((s) => s.ks > 0);
+			this.springs = null;
+		}
+		sv.build(this.particles.n);
+	}
+	// the obstacles' contacts at x (the ground, the ellipsoid, the still shape):
+	// [{ i, n, target, friction, stop }], found by pushing a copy of x out
+	contactsAt(x, start) {
+		const n = this.particles.n, sc = ClothMethod.scene, out = [], stop = sc.contact === 'stop (0.1 demos)';
+		for (let i = 0; i < n; i++) if (x.y[i] < 0) out.push({ i, n: [0, 1, 0], target: [x.x[i], 0, x.z[i]], friction: 0, stop: false });
+		const copy = { x: Float64Array.from(x.x), y: Float64Array.from(x.y), z: Float64Array.from(x.z) };
+		core.collideGround(copy, n, 0);
+		const hit = (i, nx, ny, nz) => out.push({ i, n: [nx, ny, nz], target: [copy.x[i], copy.y[i], copy.z[i]], friction: sc.friction, stop });
+		if (sc.ellipsoid) core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, copy, n, hit, 1 + sc.margin);
+		this.collideShape(copy, hit, start);
+		return out;
+	}
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, sv = this.solver;
+		sv.iterations = this.iterations;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
+		for (let s = 0; s < this.substeps; s++) {
+			sv.predict(p, h, this.windForces());
+			const start = { x: p.x, y: p.y, z: p.z };
+			sv.contacts = this.contactsAt(sv.y, start);
+			sv.solve(p, mouse, h);
+			// what is still inside goes onto the surface, found where it is now
+			const q = sv.positions;
+			this.collideScene(q, () => {});
+			this.collideShape(q, () => {}, start);
+			if (this.selfCollision) this.stats = this.self.resolve(start, q, p.invMass);
+			sv.finish(p, h);
+		}
+		const c = this.cloth;
+		let most = 0;
+		for (let e = 0; e < c.edgeRest.length; e++) {
+			const a = c.edges[2 * e], b = c.edges[2 * e + 1], r = c.edgeRest[e];
+			if (r > 0) most = Math.max(most, (Math.sqrt((p.x[a] - p.x[b]) ** 2 + (p.y[a] - p.y[b]) ** 2 + (p.z[a] - p.z[b]) ** 2) - r) / r);
+		}
+		this.stretch = most;
+	}
+	// each particle in its colour (golden-angle hues, as the C++ app)
+	render(view) {
+		super.render(view);
+		if (!this.showColours) return;
+		const p = this.particles, t3 = this.cloth.triangles, colour = this.solver.colour, tri = [], colors = [], edges = [];
+		const rgb = (c) => {
+			const hue = ((0.61803398875 * c) % 1) * 6, x = 1 - Math.abs((hue % 2) - 1), k = Math.floor(hue);
+			const r = [1, x, 0, 0, x, 1][k], g = [x, 1, 1, x, 0, 0][k], b = [0, 0, x, 1, 1, x][k];
+			return [0.15 + 0.8 * r, 0.15 + 0.8 * g, 0.15 + 0.8 * b];
+		};
+		// each particle's cell of the surface: every triangle cut into three, a
+		// corner's part bounded by the midpoints of its edges and the centre
+		const at = (i) => [p.x[i], p.y[i], p.z[i]], mid = (a, b) => a.map((c, k) => 0.5 * (c + b[k]));
+		for (let t = 0; t < t3.length / 3; t++) {
+			const v = [t3[3 * t], t3[3 * t + 1], t3[3 * t + 2]], x = v.map(at), centre = [0, 1, 2].map((k) => (x[0][k] + x[1][k] + x[2][k]) / 3);
+			for (let k = 0; k < 3; k++) {
+				const a = x[k], ab = mid(a, x[(k + 1) % 3]), ac = mid(a, x[(k + 2) % 3]), c = rgb(colour[v[k]]);
+				for (const q of [a, ab, centre, a, centre, ac]) { tri.push(...q); colors.push(...c); }
+			}
+			for (let k = 0; k < 3; k++) edges.push(...x[k], ...x[(k + 1) % 3]);
+		}
+		view.drawElements({ triangles: Float32Array.from(tri), colors: Float32Array.from(colors), edges: Float32Array.from(edges) });
+	}
+	get displayTitle() { return 'Vertex colours (VBD)'; }
+	drawDisplayUI(folder) {
+		folder.add(this, 'showColours').name('show the colours');
+	}
+	drawUI(folder) {
+		const sv = this.solver, springs = 'mass-spring (the springs)';
+		const groups = [];		// [controller, shown for: 'springs', 'body' or 'cloth']
+		const show = () => {
+			const which = this.material === springs ? 'springs' : this.softBody() ? 'body' : 'cloth';
+			for (const [c, w] of groups) c.show(w === which);
+		};
+		const rebuild = () => this.build();
+		folder.add(this, 'material', [springs, 'StVK (triangles or tetrahedra)']).onChange(() => { rebuild(); show(); });
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(this, 'iterations', 1, 100, 1).name('iterations (per substep)');
+		folder.add(sv, 'rho', 0, 0.99, 0.01).name('Chebyshev ρ');
+		folder.add(sv, 'init', ['previous', 'inertia', 'inertia + acceleration', 'adaptive']).name('initial guess');
+		folder.add(sv, 'projectHessians').name('blocks made positive semidefinite');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear').onChange(rebuild);
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend').onChange(rebuild);
+		f.add(k, 'kdStruct', -5, 0, 0.01).name('kd structural').onChange(rebuild);
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear').onChange(rebuild);
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend').onChange(rebuild);
+		groups.push([f, 'springs']);
+		groups.push([folder.add(this.body, 'young', 1e3, 1e7, 1e3).name("Young's modulus (Pa)").onChange(rebuild), 'body']);
+		groups.push([folder.add(this.body, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onChange(rebuild), 'body']);
+		groups.push([folder.add(this.body, 'beta', 0, 0.05, 0.0001).name('Rayleigh damping β (s)').onChange(rebuild), 'body']);
+		const m = this.clothMaterial;
+		groups.push([folder.add(m, 'young', 10, 1e5, 10).name("Young's modulus × thickness (N/m)").onChange(rebuild), 'cloth']);
+		groups.push([folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onChange(rebuild), 'cloth']);
+		groups.push([folder.add(m, 'beta', 0, 0.05, 0.0001).name('Rayleigh damping β (s)').onChange(rebuild), 'cloth']);
+		groups.push([folder.add(this, 'ksBend', 10, 5000, 1).name('ks bend (N/m)').onChange(rebuild), 'cloth']);
+		show();
+		folder.add(sv, 'contactStiffness', 1e3, 1e7, 1e3).name('contact stiffness (N/m)');
+		folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction ε_v (m/s)');
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		folder.add(this, 'selfCollision').name('self-collision');
+		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		const update = () => {
+			if (!note.isConnected) return;
+			note.textContent = `Rayleigh damping of each spring: β = −kd/ks (s). ${sv.colours.length} colours; largest stretch: ${(this.stretch * 100).toFixed(2)} %.`;
+			setTimeout(update, 250);
+		};
+		update();
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -1282,5 +1453,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd()];
 }

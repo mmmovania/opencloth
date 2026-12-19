@@ -1,11 +1,12 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
 // the C++ core, and steps a few of the self-collision page's scenes; and the
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method, XPBD and SBD. Run with Node.js 18 or later:
+// method, XPBD, SBD and VBD; and core.VbdSolver (as core/tests/test_vbd.cpp).
+// Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
 //
@@ -364,6 +365,96 @@ for (const iterations of [1, 50]) {
 	const f = v.columns(v.elements[0]);
 	check(near(f[0][0] * (f[1][1] * f[2][2] - f[1][2] * f[2][1]) - f[1][0] * (f[0][1] * f[2][2] - f[0][2] * f[2][1]) + f[2][0] * (f[0][1] * f[1][2] - f[0][2] * f[1][1]), 1, 1e-3),
 		'SBD: a squashed tetrahedron gets its volume back');
+}
+
+// ---------------------------------------------------------------- vertex block descent
+// core.VbdSolver (#32), as core/tests/test_vbd.cpp: a StVK vertex's gradient
+// and block against differences; the colours; the same steps with each
+// colour's particles the other way round; implicit Euler's own damping of a
+// spring, and Rayleigh's; a particle sliding v^2 / (2 mu g) on the ground
+{
+	const mu = 300, lambda = 200;
+	const energy = (rest, x) => {
+		const k = rest.k, d = rest.dinv, f = [];
+		for (let j = 0; j < k; j++) { const v = [0, 0, 0]; for (let i = 0; i < k; i++) for (let c = 0; c < 3; c++) v[c] += (x[i + 1][c] - x[0][c]) * d[i][j]; f.push(v); }
+		let gg = 0, tr = 0;
+		for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) { const G = 0.5 * (f[i][0] * f[j][0] + f[i][1] * f[j][1] + f[i][2] * f[j][2] - (i === j ? 1 : 0)); gg += G * G; if (i === j) tr += G; }
+		return rest.size * (mu * gg + 0.5 * lambda * tr * tr);
+	};
+	for (const x0 of [[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]]) {
+		const rest = core.stvkRest(x0), x = x0.map((q, i) => q.map((c, k) => c + 0.2 * Math.sin(3 * i + k + 1)));
+		let eg = 0, eh = 0;
+		for (let v = 0; v < x.length; v++) {
+			const { g, h } = core.stvkVertex(rest, mu, lambda, x, v), e = 1e-6;
+			for (let c = 0; c < 3; c++) {
+				const xp = x.map((q) => q.slice()), xm = x.map((q) => q.slice());
+				xp[v][c] += e; xm[v][c] -= e;
+				eg = Math.max(eg, Math.abs((energy(rest, xp) - energy(rest, xm)) / (2 * e) - g[c]));
+				const gp = core.stvkVertex(rest, mu, lambda, xp, v).g, gm = core.stvkVertex(rest, mu, lambda, xm, v).g;
+				for (let r = 0; r < 3; r++) eh = Math.max(eh, Math.abs((gp[r] - gm[r]) / (2 * e) - h[3 * r + c]));
+			}
+		}
+		check(eg < 1e-6 && eh < 1e-5, `VBD: a StVK ${x.length === 3 ? 'triangle' : 'tetrahedron'}'s vertex gradient and block against differences`);
+	}
+	const w = core.projectPositiveSemidefinite([2, 1, 0, 1, -3, 0, 0, 0, 1]);
+	check(core.projectPositiveSemidefinite([2, 1, 0, 1, 3, 0, 0, 0, 1]).every((v, k) => v === [2, 1, 0, 1, 3, 0, 0, 0, 1][k]) &&
+		w[0] * w[4] - w[1] * w[3] > -1e-9 && Math.abs(w[8] - 1) < 1e-12, 'VBD: a block made positive semidefinite');
+
+	const cloth = () => {
+		const c = core.makeGrid({ quads: 10, size: 2 });
+		core.pin(c, 0); core.pin(c, 10);
+		return c;
+	};
+	const springs = (c) => core.makeSprings(c, { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 });
+	for (const stvk of [false, true]) {
+		const c = cloth(), sv = new core.VbdSolver();
+		if (stvk) sv.addTriangles(c, core.lameFromYoung(1000, 0.3, true), 0); else sv.addSprings(springs(c));
+		sv.build(c.particles.n);
+		let ok = true;
+		for (const s of sv.springs) ok = ok && sv.colour[s.a] !== sv.colour[s.b];
+		for (const t of sv.triangles) ok = ok && new Set(t.v.map((i) => sv.colour[i])).size === 3;
+		check(ok && sv.colours.flat().length === c.particles.n, `VBD: no ${stvk ? 'triangle' : 'spring'} has two particles of a colour (${sv.colours.length} colours)`);
+		const run = (reverse) => {
+			const d = cloth(), v = new core.VbdSolver();
+			if (stvk) v.addTriangles(d, core.lameFromYoung(1000, 0.3, true), 0); else v.addSprings(springs(d));
+			v.build(d.particles.n);
+			if (reverse) v.colours.forEach((col) => col.reverse());
+			for (let s = 0; s < 20; s++) { v.predict(d.particles, 1 / 60); v.contacts = []; v.solve(d.particles, null, 1 / 60); v.finish(d.particles, 1 / 60); }
+			return d.particles;
+		};
+		const a = run(false), b = run(true);
+		check(a.x.every((x, i) => x === b.x[i] && a.y[i] === b.y[i] && a.z[i] === b.z[i]), `VBD (${stvk ? 'StVK' : 'springs'}): each colour's particles the other way round, the same steps`);
+	}
+	const spring = (beta) => {
+		const p = { n: 2, x: new Float32Array(2), y: new Float32Array([0, -1.1]), z: new Float32Array(2), vx: new Float32Array(2), vy: new Float32Array(2),
+			vz: new Float32Array(2), mass: new Float32Array([0.1, 0.1]), invMass: new Float32Array([0, 10]) };
+		const v = new core.VbdSolver();
+		v.gravity = [0, 0, 0];
+		v.iterations = 20;
+		v.springs.push({ a: 0, b: 1, rest: 1, ks: 50, beta });
+		v.build(2);
+		for (let s = 0; s < 1200; s++) { v.predict(p, 1 / 600); v.solve(p, null, 1 / 600); v.finish(p, 1 / 600); }
+		const stretch = -p.y[1] - 1;
+		return 0.5 * 0.1 * p.vy[1] * p.vy[1] + 0.5 * 50 * stretch * stretch;
+	};
+	const e0 = 0.5 * 50 * 0.01, expected = e0 * Math.pow(1 / (1 + 500 / 360000), 1200), none = spring(0);
+	check(Math.abs(none / expected - 1) < 0.05, `VBD: a spring loses implicit Euler's energy, ${none.toFixed(4)} J of ${expected.toFixed(4)}`);
+	check(spring(0.02) < 0.01 * none, 'VBD: Rayleigh damping takes the rest');
+	const p = { n: 1, x: new Float32Array(1), y: new Float32Array(1), z: new Float32Array(1), vx: new Float32Array([2]), vy: new Float32Array(1),
+		vz: new Float32Array(1), mass: new Float32Array([0.01]), invMass: new Float32Array([100]) };
+	const v = new core.VbdSolver();
+	v.iterations = 5;
+	v.contactStiffness = 1e5;
+	v.build(1);
+	for (let s = 0; s < 1200; s++) {
+		v.predict(p, 1 / 600);
+		v.contacts = v.y.y[0] < 0 ? [{ i: 0, n: [0, 1, 0], target: [v.y.x[0], 0, v.y.z[0]], friction: 0.5, stop: false }] : [];
+		v.solve(p, null, 1 / 600);
+		if (v.positions.y[0] < 0) v.positions.y[0] = 0;
+		v.finish(p, 1 / 600);
+	}
+	const slide = 4 / (2 * 0.5 * 9.81);
+	check(Math.abs(p.x[0] / slide - 1) < 0.1 && Math.abs(p.vx[0]) < 1e-3, `VBD: friction 0.5 stops a particle at 2 m/s after ${p.x[0].toFixed(3)} m (v²/(2 μ g) = ${slide.toFixed(3)} m)`);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

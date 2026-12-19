@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // opencloth/energy.h: the elastic energies of the cloth (and of soft bodies),
 // written once for every solver. Each energy E(x) of a few particles gives
 //
@@ -97,6 +97,10 @@
 //      Robust Simulation of Large Deformation", SCA 2004, pp. 131-140: the
 //      rotation of an inverted element from the singular value decomposition,
 //      its smallest direction flipped.
+// [13] A. H. Chen, Z. Liu, Y. Yang and C. Yuksel, "Vertex Block Descent",
+//      ACM Transactions on Graphics 43(4) (SIGGRAPH 2024), article 116: one
+//      vertex at a time, a Newton step on its own 3 x 3 Hessian block, made
+//      positive semidefinite where the energy's is not.
 #pragma once
 
 #include "opencloth/real.h"
@@ -185,6 +189,10 @@ void StvkHessian(const TriangleRest& rest, const Lame& m, const Vec3 x[3], Mat3 
 Real StvkEnergy(const TetRest& rest, const Lame& m, const Vec3 x[4]);
 void StvkGradient(const TetRest& rest, const Lame& m, const Vec3 x[4], Vec3 g[4]);
 void StvkHessian(const TetRest& rest, const Lame& m, const Vec3 x[4], Mat3 h[4][4]);
+// one vertex v's gradient g and its own Hessian block h = d2E/dx_v^2, without
+// the other blocks: what Vertex Block Descent [13] needs for each vertex
+void StvkVertex(const TriangleRest& rest, const Lame& m, const Vec3 x[3], int v, Vec3& g, Mat3& h);
+void StvkVertex(const TetRest& rest, const Lame& m, const Vec3 x[4], int v, Vec3& g, Mat3& h);
 
 // ---------------------------------------------------------------- rotations
 // [11], [12]: the rotation R of the polar decomposition F = R S (S symmetric),
@@ -198,6 +206,11 @@ Mat3 PolarRotation(const Mat3& f);
 // the same for a triangle's 3 x 2 F (as its two columns): R is 3 x 2 with
 // orthonormal columns, F = R S with S 2 x 2 symmetric
 void PolarRotation(const Vec3 f[2], Vec3 r[2]);
+
+// the nearest positive semidefinite matrix to a 3 x 3 Hessian block (made
+// symmetric): its negative eigenvalues set to 0 [13]. A positive definite
+// block is returned as it is.
+Mat3 ProjectPositiveSemidefinite(const Mat3& h);
 
 // ---------------------------------------------------------------- energies as constraints
 // [9], [10]: C = sqrt(2 E), dC/dx_i = (dE/dx_i) / C, so that k/2 C^2 with k = 1 is E;

@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 19 December 2026
 // test_stability: every method run without a window, checked for NaNs and
 // bounded energy (issue #24).
 //
@@ -39,6 +39,7 @@
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
 #include "opencloth/sbd.h"
+#include "opencloth/vbd.h"
 #include "opencloth/xpbd.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
@@ -319,6 +320,65 @@ struct XpbdRun {
 	}
 };
 
+// vertex block descent (opencloth/vbd.h) with the apps' defaults: the
+// mass-spring methods' springs (kd -0.25: beta 0.0005 s), or StVK triangles of
+// 1000 N/m with the bending springs; 10 substeps of 2 iterations with
+// Chebyshev acceleration (rho 0.9). The obstacles' contacts are found at the
+// inertia target y before the solve, as penalty energies with friction, and
+// what is still inside after it is pushed out, found where it is then.
+struct VbdRun {
+	Cloth cloth = MakeCloth();
+	VbdSolver solver;
+	std::vector<Spring> springs;		// for the energy
+	Ellipsoid ellipsoid;
+	Ground ground;
+	ContactMode contact;
+	VbdRun(const ContactMode& contact_, bool stvk) : contact(contact_) {
+		SpringStiffness k;
+		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.25);
+		if (stvk) {
+			solver.AddTriangles(cloth, MembraneLameFromYoung(1000, Real(0.3)), Real(0.0005));
+			k.ks_struct = k.ks_shear = 0;
+			for (const Spring& s : MakeSprings(cloth, k))
+				if (s.ks > 0) springs.push_back(s);
+		} else {
+			springs = MakeSprings(cloth, k);
+		}
+		solver.AddSprings(springs);
+		solver.Build(cloth.particles.size());
+		solver.iterations = 2;
+		solver.rho = Real(0.9);
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		const Real h = kStep / 10;
+		for (int sub = 0; sub < 10; sub++) {
+			solver.Predict(p, h);
+			const Vec3Array& y = solver.Inertia();
+			solver.contacts.clear();
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ y.x.data(), y.y.data(), y.z.data() }, y.size(),
+			                     solver.contacts);
+			solver.Solve(p, mouse, h);
+			Vec3Array& q = solver.positions;
+			std::vector<Contact> inside;
+			FindObstacleContacts(ground, &ellipsoid, contact.friction, !contact.slide, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(),
+			                     inside);
+			for (const Contact& c : inside)
+				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			solver.Finish(p, h);
+		}
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // GPU PBD's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
 // defaults, 4 substeps of 20 Jacobi passes. Its contacts are positions only, so
 // it runs once.
@@ -564,6 +624,24 @@ int main() {
 		XpbdRun self_run(contact, true);
 		Check(std::string("XPBD + self-collision, contact ") + contact.name, contact.slide, self_run.cloth, self_run.ellipsoid,
 		      [&](int k) { self_run.Step(k); }, [&]() { return MeasureEnergy(self_run, &self_run.springs); }, true);
+	}
+	for (const ContactMode& contact : kContacts) {
+		VbdRun run(contact, false);
+		Check(std::string("VBD, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid, [&](int k) { run.Step(k); },
+		      [&]() { return MeasureEnergy(run, &run.springs); });
+		VbdRun stvk_run(contact, true);
+		Check(std::string("VBD (StVK), contact ") + contact.name, contact.slide, stvk_run.cloth, stvk_run.ellipsoid,
+		      [&](int k) { stvk_run.Step(k); }, [&]() {
+			      Energy e = MeasureEnergy(stvk_run, &stvk_run.springs);
+			      for (const VbdTriangle& t : stvk_run.solver.triangles) {
+				      const ParticleData& q = stvk_run.cloth.particles;
+				      const Vec3 xs[3] = { Vec3(q.x[std::size_t(t.v[0])], q.y[std::size_t(t.v[0])], q.z[std::size_t(t.v[0])]),
+				                           Vec3(q.x[std::size_t(t.v[1])], q.y[std::size_t(t.v[1])], q.z[std::size_t(t.v[1])]),
+				                           Vec3(q.x[std::size_t(t.v[2])], q.y[std::size_t(t.v[2])], q.z[std::size_t(t.v[2])]) };
+				      e.spring += double(StvkEnergy(t.rest, t.lame, xs));
+			      }
+			      return e;
+		      });
 	}
 	for (const ContactMode& contact : kContacts) {
 		FemRun run(contact);

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 16 December 2026 -->
+<!-- Last modified: 19 December 2026 -->
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
@@ -17,7 +17,7 @@
 			#timing h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #eee; }
 			#timing canvas { display: block; width: 100%; margin-top: 6px; background: #1a1a1a; border-radius: 2px; }
 			#timing-plot { height: 160px; }
-			#timing-bars { height: 150px; }
+			#timing-bars { height: 250px; }
 			#timing button { margin-top: 6px; background: #424242; color: #eee; border: 0; padding: 4px 10px; border-radius: 2px; cursor: pointer; }
 			#timing .hint { color: #888; margin-left: 8px; }
 			/* implicit Euler: the colour scale in its panel, and its plots (df/dx, df/dv, stability) */
@@ -40,7 +40,7 @@
 			#plots .methods .r { color: #888; }
 			#plots .stability-plots { display: flex; gap: 8px; }
 			#circle { width: 330px; height: 330px; flex: none; } #regions { flex: 1; min-width: 0; height: 330px; }
-			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 120px; }
+			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 220px; }
 				#plots { width: calc(100vw - 36px); } #plots .maps canvas { width: calc(50vw - 30px); height: calc(45vw - 30px); } #plots .stability-plots { flex-direction: column; } #circle, #regions { width: 100%; height: 280px; } }
 		</style>
 		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
