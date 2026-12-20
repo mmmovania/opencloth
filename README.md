@@ -359,7 +359,11 @@ The tests make sure new methods do not break existing ones: every solver is chec
 git config core.hooksPath tools/hooks      # once per clone; needs CMake on the PATH
 ```
 
-The hook builds the core and runs its tests (about 10 s once built) when a commit changes code, and the web app's test (with Node.js) when it changes the web app; it runs for patches applied with `git am` too. `git commit --no-verify` skips it once.
+The hook builds the core and runs its tests (about 10 s once built) when a commit changes code, and the web app's test (with Node.js) when it changes the web app; it runs for patches applied with `git am` too. `git commit --no-verify` skips it once. To remove the hook, use the following command.
+
+```
+git config --unset core.hooksPath
+```
 
 ## License
 
