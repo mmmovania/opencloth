@@ -29,7 +29,7 @@
 ## At a glance
 | Feature | Details |
 |---|---|
-| **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, Verlet, implicit Euler (Baraff and Witkin), IMEX (Desbrun et al.) |
+| **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, position Verlet, leapfrog (velocity Verlet, for meshless FEM), implicit Euler (Baraff and Witkin; also for corotated FEM and ESIC's soft springs), IMEX (Desbrun et al.) |
 | **Constraints** | Provot's strain limiting, position based dynamics, XPBD and small steps (Macklin et al.), strain based dynamics (Müller et al.), inextensible cloth by fast projection (ESIC, Goldenthal et al. 2007): the warp and weft held within 0.1 % by a few Newton steps |
 | **Optimisation** | vertex block descent (Chen et al. 2024): implicit Euler's step as an energy minimum, one particle at a time, on springs or StVK elements, and augmented (AVBD, Giles et al. 2025): hard constraints, an inextensible cloth, hard contacts with Coulomb friction; projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): local projections and one prefactored global matrix |
 | **Finite elements** | corotated linear FEM for tetrahedra and cloth membranes, meshless FEM (Müller et al.) |
@@ -122,6 +122,7 @@ Every method is in the core library, in both apps (C++ and WebGL) and, unless no
 | Semi-implicit (symplectic) Euler | `opencloth/mass_spring.h`; `demos/semi_implicit_euler`; its region of stability next to explicit Euler's | `OpenCloth_SemiImplicit` |
 | Verlet | `opencloth/mass_spring.h`; `demos/verlet` | `OpenCloth_Verlet` |
 | Implicit Euler (Baraff and Witkin 1998) | `opencloth/mass_spring.h`; `demos/implicit_euler`; its df/dx and df/dv as heatmaps | `OpenCloth_ImplicitEuler` |
+| Strain limiting (Provot 1995): a spring stretched past 10 % has its ends moved back together, their velocities with them | `opencloth/mass_spring.h` (`LimitStrain`, and `LimitStrainPositions` for Verlet); in explicit, semi-implicit and implicit Euler, Verlet and the GPU mass-spring methods, with the maximum stretch on a slider | every 0.1 mass-spring demo |
 | Implicit-explicit, IMEX (Desbrun et al. 1999) | `opencloth/imex.h`; `demos/imex`; the angular momentum correction as a switch | `OpenCloth_IMEX` |
 | Corotated linear FEM | `opencloth/corotated_fem.h`, for the soft body's tetrahedra (with plasticity) and the cloth's triangles (Etzmuss et al. 2003); `demos/corotated_fem`; the elements' debug view | `OpenCloth_CoRotated_Linear_FEM` |
 | Meshless FEM (Müller et al. 2004) | `opencloth/meshless_fem.h`; within 4 µm of the 0.1 demo with its neighbour lists; `demos/meshless_fem`; for the soft body | `OpenCloth_MeshlessFEM` |
