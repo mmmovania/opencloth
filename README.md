@@ -1,5 +1,5 @@
  
-<h1 align="center"><img src="./web/opencloth.png" alt="Project Logo" width="120" /> OpenCloth</h1>
+<h1 align="center"><img width=128 height=128 src="./web/opencloth.png" alt="Project Logo" width="120" /> OpenCloth</h1>
 
 <p align="center">
   <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, strain based dynamics, vertex block descent (and its augmented Lagrangian form) and projective dynamics, with continuous collision detection, written to be read.</b>
