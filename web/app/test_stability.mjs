@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 20 December 2026
 // test_stability.mjs: the web app's methods run without a window, checked for
 // NaNs and bounded energy, as core/tests/test_stability.cpp checks the C++
 // core (issue #24). Run with Node.js 18 or later:
@@ -12,7 +12,10 @@
 // pull the energy (kinetic + gravitational + spring) never more than 2 % of
 // the initial energy above its value at the start or at letting go. At the
 // end, with the default sliding contact, the kinetic energy is below 1 % of
-// the initial energy ('stop' can glue the cloth to the ellipsoid). Every method
+// the initial energy ('stop' can glue the cloth to the ellipsoid); a cloth
+// still moving at 10 s gets up to 10 s more, with the same checks (a folded,
+// lightly damped cloth can slip off the ellipsoid late, and when is chaotic),
+// and the table says when it settled. Every method
 // runs with the apps' defaults and both ellipsoid contacts; exit code 1 if a
 // check failed. The GPU methods run as their CPU versions (core.JacobiVerlet,
 // core.GridSpringVerlet and core.GridImplicitEuler, the same computation as
@@ -23,7 +26,7 @@
 import { countIntersections } from './core.js';
 import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, PbdSelfCollision, Xpbd, Sbd, Vbd, Avbd, Pd, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
-const STEP = 1 / 60, STEPS = 600, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
+const STEP = 1 / 60, STEPS = 600, MAX_STEPS = 1200, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
 const ENERGY_SLACK = 0.02, SETTLED = 0.01, MAX_PENETRATION = 0.1;
 let failures = 0;
@@ -63,7 +66,8 @@ function check(name, m) {
 	const p = m.particles, M = m.ellipsoid.inverse, radius = 1 + ClothMethod.scene.margin;
 	const e0 = energy(m).total;
 	let bound = e0, release = 0, excess = 0, deepest = 0, lowest = 0, nanStep = -1, crossings = 0;
-	for (let k = 0; k < STEPS && nanStep < 0; k++) {
+	let steps = 0;
+	for (let k = 0; k < MAX_STEPS && nanStep < 0; k++) {
 		if (k >= DRAG_START && k < DRAG_END) {
 			m.drag = CORNER;
 			m.dragTarget = PATH[Math.floor(((k - DRAG_START) * 4) / (DRAG_END - DRAG_START))];
@@ -78,9 +82,11 @@ function check(name, m) {
 			lowest = Math.max(lowest, -p.y[i]);
 		}
 		crossings = Math.max(crossings, countIntersections(m.cloth, p));		// the no-intersection check (#48)
-		const e = energy(m).total;
+		const now = energy(m), e = now.total;
 		if (k === DRAG_END - 1) bound = release = e;
 		else if (k < DRAG_START || k >= DRAG_END) excess = Math.max(excess, e - bound);
+		steps = k + 1;
+		if (steps >= STEPS && !(ClothMethod.scene.contact === 'slide' && !(now.kinetic < SETTLED * e0))) break;		// 10 s, or settled after them
 	}
 	const end = energy(m);
 	const problems = [];
@@ -97,7 +103,7 @@ function check(name, m) {
 	for (const what of problems) console.log(`FAILED ${name}: ${what}`);
 	failures += problems.length;
 	const f = (v, w, d) => v.toFixed(d).padStart(w);
-	console.log(`${name.padEnd(30)} ${f(e0, 7, 1)} ${f(release, 8, 1)} ${f(end.total, 7, 1)} ${f(end.kinetic, 10, 5)} ${f(excess, 9, 4)} ${f(deepest, 8, 4)} ${String(crossings).padStart(9)}  ${problems.length ? 'FAILED' : 'ok'}`);
+	console.log(`${name.padEnd(30)} ${f(e0, 7, 1)} ${f(release, 8, 1)} ${f(end.total, 7, 1)} ${f(end.kinetic, 10, 5)} ${f(excess, 9, 4)} ${f(deepest, 8, 4)} ${String(crossings).padStart(9)}  ${problems.length ? 'FAILED' : 'ok'}${steps > STEPS ? `, settled at ${(steps / 60).toFixed(1)} s` : ''}`);
 }
 
 console.log(`${STEPS} steps of 1/60 s per run; energy in J; depth into the ellipsoid in its sphere space`);
