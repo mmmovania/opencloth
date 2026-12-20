@@ -27,7 +27,7 @@
 </p>
 
 ## At a glance
-| | |
+| Feature | Details |
 |---|---|
 | **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, Verlet, implicit Euler (Baraff and Witkin), IMEX (Desbrun et al.) |
 | **Constraints** | position based dynamics, XPBD and small steps (Macklin et al.), strain based dynamics (Müller et al.) |
