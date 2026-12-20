@@ -28,6 +28,7 @@
 
 ## At a glance
 | | |
+|---|---|
 | **Integrators** | explicit Euler (with midpoint and RK4), semi-implicit Euler, Verlet, implicit Euler (Baraff and Witkin), IMEX (Desbrun et al.) |
 | **Constraints** | position based dynamics, XPBD and small steps (Macklin et al.), strain based dynamics (Müller et al.) |
 | **Optimisation** | vertex block descent (Chen et al. 2024): implicit Euler's step as an energy minimum, one particle at a time, on springs or StVK elements, and augmented (AVBD, Giles et al. 2025): hard constraints, an inextensible cloth, hard contacts with Coulomb friction; projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): local projections and one prefactored global matrix |
