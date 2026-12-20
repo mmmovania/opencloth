@@ -383,7 +383,7 @@ function simulate(seconds) {
 		// a GPU method's own GPU time where the browser reports it (gpuStepMs():
 		// 0 until measured); its step() only sends commands to the GPU
 		const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1;
-		const stretch = app.method.stretch ? app.method.stretch() : -1;
+		const stretch = app.method.largestStretch ? app.method.largestStretch() : -1;
 		if (gpu < 0) app.timing[app.current].add(performance.now() - start, n, stretch < 0 ? -1 : stretch * 100);
 		else if (gpu > 0) app.timing[app.current].add(gpu * n, n);
 		app.steps += n;
@@ -546,7 +546,7 @@ function drawAxes(g, w, h, left, bottom, ymax, title) {
 function drawTiming() {
 	const t = app.timing[app.current], stretching = measure === 'stretch';
 	if (stretching) {
-		timingText.textContent = app.method.stretch && app.method.stretch() < 0
+		timingText.textContent = app.method.largestStretch && app.method.largestStretch() < 0
 			? `${app.method.name} keeps its particles on the GPU: no stretch measured.`
 			: `${app.method.name}: largest warp or weft stretch ${t.lastStretch().toFixed(2)} % (mean ${t.meanStretch().toFixed(2)} %, most ${t.mostStretch.toFixed(2)} %); (length − rest) / rest of the most stretched structural edge, after each frame`;
 	} else {

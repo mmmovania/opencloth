@@ -649,7 +649,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		U.radius.value = 1 + sc.margin;
 	}
 
-	stretch() { return -1; }		// the particles are on the GPU: no stretch measured (#60)
+	largestStretch() { return -1; }		// the particles are on the GPU: no stretch measured (#60)
 
 	// ---------------------------------------------------------------- GPU time
 	// the GPU time of the last measured step (ms), 0 until one is measured, -1

@@ -75,7 +75,7 @@ export class ClothMethod {
 	spacing() { const sc = ClothMethod.scene; return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads; }
 	// the largest stretch of a structural edge, (length - rest) / rest, for the
 	// stretch plots (#60); the soft body's edges are all structural
-	stretch() {
+	largestStretch() {
 		const c = this.cloth, p = this.particles;
 		let most = 0;
 		for (let e = 0; e < c.edgeKind.length; e++) {
