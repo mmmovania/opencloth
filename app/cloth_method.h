@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 20 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), drawing it, and picking and dragging
@@ -73,6 +73,8 @@ public:
 	void DrawUI() override;
 	bool OnMouse(const MouseEvent& event) override;
 	int NumParticles() const override { return (int)cloth_.particles.size(); }
+	// the largest stretch of a structural edge (the soft body: of any edge)
+	double Stretch() const override;
 
 protected:
 	// false for a method that simulates the grid cloth only (the GPU methods):

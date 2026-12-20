@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 20 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -318,21 +318,28 @@ class Timing {
 	constructor() { this.clear(); }
 	clear() {
 		this.frameMs = new Float32Array(Timing.history);	// ring buffer
+		this.stretch = new Float32Array(Timing.history);	// the same frames: the largest stretch (%)
 		this.head = 0; this.frames = 0; this.totalMs = 0; this.steps = 0;
+		this.totalStretch = 0; this.mostStretch = 0; this.stretchFrames = 0;
 	}
-	add(ms, steps) {
+	// stretch < 0: not known (a GPU method)
+	add(ms, steps, stretch = -1) {
 		this.frameMs[this.head] = ms;
+		this.stretch[this.head] = Math.max(stretch, 0);
+		if (stretch >= 0) { this.totalStretch += stretch; this.mostStretch = Math.max(this.mostStretch, stretch); this.stretchFrames++; }
 		this.head = (this.head + 1) % Timing.history;
 		this.frames = Math.min(this.frames + 1, Timing.history);
 		this.totalMs += ms; this.steps += steps;
 	}
 	meanPerStep() { return this.steps ? this.totalMs / this.steps : 0; }
 	last() { return this.frames ? this.frameMs[(this.head + Timing.history - 1) % Timing.history] : 0; }
-	// the recorded frames, oldest first
-	values() {
+	lastStretch() { return this.frames ? this.stretch[(this.head + Timing.history - 1) % Timing.history] : 0; }
+	meanStretch() { return this.stretchFrames ? this.totalStretch / this.stretchFrames : 0; }
+	// the recorded frames of frameMs or stretch, oldest first
+	values(ring = this.frameMs) {
 		const out = [];
 		const start = this.frames === Timing.history ? this.head : 0;
-		for (let k = 0; k < this.frames; k++) out.push(this.frameMs[(start + k) % Timing.history]);
+		for (let k = 0; k < this.frames; k++) out.push(ring[(start + k) % Timing.history]);
 		return out;
 	}
 }
@@ -376,7 +383,8 @@ function simulate(seconds) {
 		// a GPU method's own GPU time where the browser reports it (gpuStepMs():
 		// 0 until measured); its step() only sends commands to the GPU
 		const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1;
-		if (gpu < 0) app.timing[app.current].add(performance.now() - start, n);
+		const stretch = app.method.stretch ? app.method.stretch() : -1;
+		if (gpu < 0) app.timing[app.current].add(performance.now() - start, n, stretch < 0 ? -1 : stretch * 100);
 		else if (gpu > 0) app.timing[app.current].add(gpu * n, n);
 		app.steps += n;
 	}
@@ -477,6 +485,15 @@ const timingText = document.getElementById('timing-text');
 const plot = document.getElementById('timing-plot');
 const bars = document.getElementById('timing-bars');
 document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
+// two tabs, as the C++ app's: the time per frame, or the largest stretch of a
+// warp or weft edge after each frame (#60)
+let measure = 'time';
+for (const b of timingPanel.querySelectorAll('.tabs button[data-measure]'))
+	b.addEventListener('click', () => {
+		measure = b.dataset.measure;
+		timingPanel.querySelectorAll('.tabs button[data-measure]').forEach((o) => o.classList.toggle('active', o === b));
+		drawTiming();
+	});
 const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea', '#f78c6c', '#f0dc5a', '#78dce6'];
 
 function setupCanvas(canvas) {
@@ -508,15 +525,21 @@ function drawAxes(g, w, h, left, bottom, ymax, title) {
 }
 
 function drawTiming() {
-	const t = app.timing[app.current];
-	const gpuTime = app.method.gpuStepMs && app.method.gpuStepMs() >= 0 ? ', GPU time' : '';
-	timingText.textContent = `${app.method.name}: ${t.meanPerStep().toFixed(2)} ms per 1/60 s step (mean${gpuTime}), ${t.last().toFixed(2)} ms last frame`;
+	const t = app.timing[app.current], stretching = measure === 'stretch';
+	if (stretching) {
+		timingText.textContent = app.method.stretch && app.method.stretch() < 0
+			? `${app.method.name} keeps its particles on the GPU: no stretch measured.`
+			: `${app.method.name}: largest warp or weft stretch ${t.lastStretch().toFixed(2)} % (mean ${t.meanStretch().toFixed(2)} %, most ${t.mostStretch.toFixed(2)} %); (length − rest) / rest of the most stretched structural edge, after each frame`;
+	} else {
+		const gpuTime = app.method.gpuStepMs && app.method.gpuStepMs() >= 0 ? ', GPU time' : '';
+		timingText.textContent = `${app.method.name}: ${t.meanPerStep().toFixed(2)} ms per 1/60 s step (mean${gpuTime}), ${t.last().toFixed(2)} ms last frame`;
+	}
 
-	// the simulation time of the current method, frame by frame
+	// the current method, frame by frame
 	{
 		const { g, w, h } = setupCanvas(plot), left = 40, bottom = 6;
-		const values = t.values(), ymax = niceMax(Math.max(...values, 0) * 1.1);
-		drawAxes(g, w, h, left, bottom, ymax, 'Simulation time per frame (ms)');
+		const values = t.values(stretching ? t.stretch : t.frameMs), ymax = niceMax(Math.max(...values, 0) * 1.1);
+		drawAxes(g, w, h, left, bottom, ymax, stretching ? 'Largest stretch per frame (%)' : 'Simulation time per frame (ms)');
 		const x = (k) => left + ((w - 6 - left) * k) / (Timing.history - 1);
 		const y = (v) => 18 + (h - 18 - bottom) * (1 - v / ymax);
 		if (values.length > 1) {
@@ -535,16 +558,16 @@ function drawTiming() {
 		}
 	}
 
-	// every method side by side, a horizontal bar each with its time (none for
-	// those that have not run yet), as the C++ app
+	// every method side by side, a horizontal bar each with its value (none
+	// for those that have not run yet), as the C++ app
 	{
 		const { g, w, h } = setupCanvas(bars), top = 18, bottom = 16;
-		const means = app.timing.map((tm) => tm.meanPerStep()), xmax = niceMax(Math.max(...means) * 1.1);
+		const means = app.timing.map((tm) => (stretching ? tm.meanStretch() : tm.meanPerStep())), xmax = niceMax(Math.max(...means) * 1.1);
 		const names = app.methods.map((m) => m.name.replace(/ \(.*\)$/, ''));
-		const left = 8 + Math.max(...names.map((n) => g.measureText(n).width)), right = w - 8 - g.measureText('000.00').width;
+		const left = 8 + Math.max(...names.map((n) => g.measureText(n).width)), right = w - 8 - g.measureText('000.00 %').width;
 		const row = (h - top - bottom) / means.length, x = (v) => left + 6 + ((right - left - 6) * v) / xmax;
 		g.fillStyle = '#ddd';
-		g.fillText('Mean time per step (ms)', 4, 12);
+		g.fillText(stretching ? 'Mean largest stretch (%)' : 'Mean time per step (ms)', 4, 12);
 		g.strokeStyle = '#444'; g.lineWidth = 1;
 		g.fillStyle = '#999';
 		g.textAlign = 'center';
@@ -563,7 +586,7 @@ function drawTiming() {
 			g.fillRect(x(0), y + (row - bh) / 2, x(m) - x(0), bh);
 			g.textAlign = 'left';
 			g.fillStyle = '#ddd';
-			g.fillText(m.toFixed(2), x(m) + 4, y + row / 2 + 4);
+			g.fillText(m.toFixed(2) + (stretching ? ' %' : ''), x(m) + 4, y + row / 2 + 4);
 		});
 		g.textAlign = 'left';
 	}

@@ -157,8 +157,9 @@ struct App {
 		if (n > 0) {
 			const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
 			const double gpu = method().GpuStepMs();
+			const double stretch = method().Stretch();
 			if (gpu < 0)
-				timing[current].Add(float(ms.count()), n);
+				timing[current].Add(float(ms.count()), n, stretch < 0 ? -1.0f : float(stretch * 100.0));
 			else if (gpu > 0)		// the GPU's own time (see Method::GpuStepMs)
 				timing[current].Add(float(gpu * n), n);
 			steps += n;
@@ -204,29 +205,60 @@ struct App {
 	}
 
 	void DrawTiming(float window_width, float window_height) {
-		ImGui::SetNextWindowPos(ImVec2(window_width - 590, window_height - 560), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(580, 550), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(window_width - 590, window_height - 580), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(580, 570), ImGuiCond_FirstUseEver);
 		ImGui::Begin("Timing");
 		const Timing& t = timing[current];
-		ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
-		            method().GpuStepMs() >= 0 ? ", GPU time" : "");
-		ImGui::Text("last frame: %.2f ms", t.Last());
+		if (ImGui::BeginTabBar("measures")) {
+			if (ImGui::BeginTabItem("Time")) {
+				ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
+				            method().GpuStepMs() >= 0 ? ", GPU time" : "");
+				ImGui::Text("last frame: %.2f ms", t.Last());
+				std::vector<double> means;
+				for (const Timing& tm : timing) means.push_back(tm.MeanPerStep());
+				DrawMeasure("Simulation time per frame", "ms", t.frame_ms, t, "Mean time per step", means, "%.2f");
+				ImGui::EndTabItem();
+			}
+			// the largest stretch of a warp or weft edge after each frame (#60):
+			// how far each method lets the cloth stretch, next to what it costs
+			if (ImGui::BeginTabItem("Stretch")) {
+				if (method().Stretch() < 0)
+					ImGui::TextDisabled("%s keeps its particles on the GPU: no stretch measured.", method().Name());
+				else
+					ImGui::Text("%s: largest warp or weft stretch %.2f %% (mean %.2f %%, most %.2f %%)", method().Name(), t.LastStretch(),
+					            t.MeanStretch(), t.most_stretch);
+				ImGui::TextDisabled("(length - rest) / rest of the most stretched structural edge, after each frame");
+				std::vector<double> means;
+				for (const Timing& tm : timing) means.push_back(tm.MeanStretch());
+				DrawMeasure("Largest stretch per frame", "%", t.stretch, t, "Mean largest stretch (%)", means, "%.2f %%");
+				ImGui::EndTabItem();
+			}
+			ImGui::EndTabBar();
+		}
+		if (ImGui::Button("Clear timings"))
+			for (Timing& tm : timing)
+				tm.Clear();
+		ImGui::SameLine();
+		ImGui::TextDisabled("(switch methods to compare them)");
+		ImGui::End();
+	}
 
-		// the simulation time of the current method, frame by frame
-		if (ImPlot::BeginPlot("Simulation time per frame", ImVec2(-1, 170), ImPlotFlags_NoLegend)) {
-			ImPlot::SetupAxes("frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+	// one measure: the current method frame by frame, and every method side
+	// by side, a horizontal bar each with its value (none for those that have
+	// not run yet); the names without "(...)"
+	void DrawMeasure(const char* title, const char* unit, const std::vector<float>& history, const Timing& t, const char* bars_title,
+	                 const std::vector<double>& values, const char* format) {
+		if (ImPlot::BeginPlot(title, ImVec2(-1, 170), ImPlotFlags_NoLegend)) {
+			ImPlot::SetupAxes("frame", unit, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
 			ImPlotSpec spec;
 			spec.Offset = (t.frames == Timing::kHistory) ? t.head : 0;
 			spec.LineColor = ImGui::ColorConvertU32ToFloat4(MethodColor(current));
 			spec.Flags = ImPlotLineFlags_Shaded;
 			spec.FillAlpha = 0.25f;
-			ImPlot::PlotLine(method().Name(), t.frame_ms.data(), t.frames, 1.0, 0.0, spec);
+			ImPlot::PlotLine(method().Name(), history.data(), t.frames, 1.0, 0.0, spec);
 			ImPlot::EndPlot();
 		}
-
-		// every method side by side, a horizontal bar each with its time (none
-		// for those that have not run yet); the names without "(...)"
-		std::vector<double> means, positions;
+		std::vector<double> positions;
 		std::vector<std::string> names;
 		std::vector<const char*> labels;
 		for (std::size_t i = 0; i < methods.size(); i++) {
@@ -235,18 +267,17 @@ struct App {
 			const std::size_t bracket = name.find(" (");
 			if (bracket != std::string::npos) name.resize(bracket);
 			names.push_back(name);
-			means.push_back(timing[i].MeanPerStep());
 		}
 		for (const std::string& n : names)
 			labels.push_back(n.c_str());
 		const float row = ImGui::GetTextLineHeight() + 2;
-		if (ImPlot::BeginPlot("Mean time per step", ImVec2(-1, row * float(methods.size()) + 60), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
-			// room right of the longest bar for its time; each method in its colour
+		if (ImPlot::BeginPlot(bars_title, ImVec2(-1, row * float(methods.size()) + 60), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
+			// room right of the longest bar for its value; each method in its colour
 			double top = 0;
-			for (double m : means) top = std::max(top, m);
+			for (double v : values) top = std::max(top, v);
 			std::vector<ImU32> colors;
 			for (std::size_t i = 0; i < methods.size(); i++) colors.push_back(MethodColor(i));
-			ImPlot::SetupAxes("ms", nullptr, 0, ImPlotAxisFlags_NoGridLines | ImPlotAxisFlags_Invert);
+			ImPlot::SetupAxes(unit, nullptr, 0, ImPlotAxisFlags_NoGridLines | ImPlotAxisFlags_Invert);
 			ImPlot::SetupAxisLimits(ImAxis_X1, 0, top > 0 ? top * 1.3 : 1.0, ImPlotCond_Always);
 			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.5, double(methods.size()) - 0.5, ImPlotCond_Always);
 			ImPlot::SetupAxisTicks(ImAxis_Y1, positions.data(), (int)positions.size(), labels.data());
@@ -254,21 +285,15 @@ struct App {
 			bars.FillColors = colors.data();
 			bars.LineColors = colors.data();
 			bars.Flags = ImPlotBarsFlags_Horizontal;
-			ImPlot::PlotBars("mean", means.data(), positions.data(), (int)means.size(), 0.7, bars);
+			ImPlot::PlotBars("mean", values.data(), positions.data(), (int)values.size(), 0.7, bars);
 			for (std::size_t i = 0; i < methods.size(); i++)
-				if (means[i] > 0) {
+				if (values[i] > 0) {
 					char text[32];
-					std::snprintf(text, sizeof(text), "%.2f", means[i]);
-					ImPlot::PlotText(text, means[i], double(i), ImVec2(4 + 0.5f * ImGui::CalcTextSize(text).x, 0));
+					std::snprintf(text, sizeof(text), format, values[i]);
+					ImPlot::PlotText(text, values[i], double(i), ImVec2(4 + 0.5f * ImGui::CalcTextSize(text).x, 0));
 				}
 			ImPlot::EndPlot();
 		}
-		if (ImGui::Button("Clear timings"))
-			for (Timing& tm : timing)
-				tm.Clear();
-		ImGui::SameLine();
-		ImGui::TextDisabled("(switch methods to compare them)");
-		ImGui::End();
 	}
 };
 

@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 20 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -137,6 +137,17 @@ void ClothMethod::Init() {
 	gusts_.Reset(1);
 	air_ = opencloth::Vec3(0, 0, 0);
 	InitSolver();
+}
+
+double ClothMethod::Stretch() const {
+	double most = 0;
+	for (std::size_t e = 0; e < cloth_.num_edges(); e++) {
+		if (cloth_.edge_kind[e] != opencloth::EdgeKind::Structural || !(cloth_.edge_rest[e] > 0))
+			continue;
+		const double len = double(cloth_.particles.distance(cloth_.edges[2 * e], cloth_.edges[2 * e + 1]));
+		most = std::max(most, (len - double(cloth_.edge_rest[e])) / double(cloth_.edge_rest[e]));
+	}
+	return most;
 }
 
 void ClothMethod::MovePinned(int i, const opencloth::Vec3& p) {

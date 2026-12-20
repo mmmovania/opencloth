@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 19 December 2026 -->
+<!-- Last modified: 20 December 2026 -->
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
@@ -25,9 +25,9 @@
 			#plots { position: absolute; right: 10px; top: 10px; width: 780px; padding: 8px;
 				background: rgba(31, 31, 31, 0.92); color: #ddd; font-size: 12px; border-radius: 4px; }
 			#plots[hidden], #plots [hidden] { display: none; }
-			#plots .tabs { display: flex; gap: 4px; margin-bottom: 6px; }
-			#plots .tabs button { background: #3a3a3a; color: #ddd; border: 0; padding: 4px 10px; border-radius: 3px 3px 0 0; cursor: pointer; }
-			#plots .tabs button.active { background: #2f5d8a; color: #fff; }
+			#plots .tabs, #timing .tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+			#plots .tabs button, #timing .tabs button { margin-top: 0; background: #3a3a3a; color: #ddd; border: 0; padding: 4px 10px; border-radius: 3px 3px 0 0; cursor: pointer; }
+			#plots .tabs button.active, #timing .tabs button.active { background: #2f5d8a; color: #fff; }
 			#plots .tabs .close { margin-left: auto; background: none; font-size: 16px; padding: 0 6px; }
 			#plots .text { color: #bbb; line-height: 1.4; margin-bottom: 6px; }
 			#plots canvas { display: block; background: #1a1a1a; border-radius: 2px; }
@@ -56,6 +56,10 @@
 	<body>
 		<div id="timing">
 			<h3>Timing</h3>
+			<div class="tabs">
+				<button data-measure="time" class="active">Time</button>
+				<button data-measure="stretch">Stretch</button>
+			</div>
 			<div id="timing-text"></div>
 			<canvas id="timing-plot"></canvas>
 			<canvas id="timing-bars"></canvas>

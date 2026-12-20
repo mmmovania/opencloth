@@ -419,6 +419,18 @@ ctest --test-dir build-core
 Every test is built twice and runs in both precisions: `test_x` with `opencloth_core` and
 `test_x_float` with `opencloth_core_float`.
 
+`tests/bench_solvers.cpp` (#60) is not a test: built with them, run by hand in a Release build, it
+compares the CPU cloth methods on fixed scenes and prints four tables:
+- A: the apps' defaults on their ellipsoid scene: the time per frame, the stretch and the kinetic
+  energy at the end;
+- B: the methods on springs given the same undamped springs, against RK4 at 400 substeps: the error
+  after 1 s against the time per frame as their substeps and iterations change;
+- C: the inextensible methods (PBD, SBD, AVBD, ESIC): stretch against time;
+- D: the time per frame at 10, 20 and 40 quads per side.
+`--csv dir` writes them for `tools/plot_solver_comparison.py`; `--quick` runs a short version. Each
+method is a short loop over the core's solvers, as in `test_stability`. The results are on the
+wiki's Solver Comparison page.
+
 `tests/test_energy.cpp` checks the energies of `energy.h` (see above).
 
 `tests/test_corotated_fem.cpp` checks the polar decomposition (also of inverted and flat elements and

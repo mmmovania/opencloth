@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 20 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -648,6 +648,8 @@ const gpuMethod = (Reference) => class extends Reference {
 		U.ellipsoidInverse.value.fromArray(this.ellipsoid.inverse);
 		U.radius.value = 1 + sc.margin;
 	}
+
+	stretch() { return -1; }		// the particles are on the GPU: no stretch measured (#60)
 
 	// ---------------------------------------------------------------- GPU time
 	// the GPU time of the last measured step (ms), 0 until one is measured, -1

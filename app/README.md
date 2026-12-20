@@ -73,9 +73,12 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   surface; the GPU methods have none yet. An arrow above the held edge shows the air's velocity.
 * **Display**: the cloth's surface, its edges and its particles.
 * **Solver**: the method's own parameters, applied while it runs.
-* **Timing**: the simulation time of every frame for the current method, and the mean time per
-  1/60 s step of every method that has run, side by side: a horizontal bar each, with its time in ms
-  (the GPU methods report the GPU's own time). `--compare N` fills it for every method at once.
+* **Timing**, two tabs. **Time**: the simulation time of every frame for the current method, and
+  the mean time per 1/60 s step of every method that has run, side by side: a horizontal bar each,
+  with its time in ms (the GPU methods report the GPU's own time). **Stretch** (#60): the largest
+  stretch of a warp or weft edge after every frame, (length - rest) / rest (for the soft body, of
+  any edge), and every method's mean, side by side; the GPU methods keep their particles on the
+  GPU and show none. `--compare N` fills both for every method at once.
 * **Implicit Euler: derivatives and stability.** Under **Derivatives** in its solver settings:
   * **color springs by** df/dx or df/dv: each spring in the colour of the size (Frobenius norm)
     of its 3x3 block in the solver's matrix, over a grey surface, with a colour scale. The auto

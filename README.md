@@ -66,7 +66,7 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 ## Features
 
 - **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD, XPBD, strain based dynamics, vertex block descent (also augmented), projective dynamics and fast projection (inextensible cloth) solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
-- **The OpenCloth app.** One window with every method on the same scene: switch between them, change their parameters while they run, drag the cloth, add wind, and compare their timings side by side. Debug views show each finite element's strain, stress, volume change and rotation, and each integrator's region of stability. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
+- **The OpenCloth app.** One window with every method on the same scene: switch between them, change their parameters while they run, drag the cloth, add wind, and compare their timings and how far they stretch the cloth side by side. Debug views show each finite element's strain, stress, volume change and rotation, and each integrator's region of stability. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per method, a window and the solver step and nothing else, to read and learn from.
 - **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m, Young's modulus in Pa, wind in m/s and fixed 1/60 s steps, so parameters compare between methods and with the literature.
@@ -189,6 +189,8 @@ ctest --test-dir build-core -C Release --output-on-failure
 ```
 
 `build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy, settling and self-intersections (the edges through a triangle at the worst step; only the methods with self-collision must have none). `bench_broad_phase` (built with the tests, not run by ctest) times the two broad phases of self-collision; see [core/README.md](core/README.md#which-broad-phase). `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
+
+**Comparing the solvers.** `bench_solvers` is built with the tests (not run by ctest). In a Release build it prints the solver comparison's four tables, and with `--csv out` writes them for `python3 tools/plot_solver_comparison.py out` (matplotlib). It takes about 3 minutes; `--quick` is shorter. See the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
 
 ### Testing the web app
 
@@ -317,7 +319,7 @@ tools/                  the checks and git hooks
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
-## In progress: 0.45, new solvers
+## 0.45, new solvers: complete, to be released
 
 - **XPBD** and small steps (Macklin et al. 2016, 2019): the mass-spring methods' springs as constraints with their real stiffness, so the cloth stretches as much as its springs say whatever the iterations (6.3 % on the hanging cloth, as implicit Euler on the same springs, where PBD goes from 39 % to 2 % as it is given 5 to 100 iterations). In the core, both apps and `demos/xpbd`, with self-collision as an option.
 - **Strain based dynamics** (Müller et al. 2014, after the author's Game Engine Gems 3 chapter): PBD on each triangle's or tetrahedron's strain tensor, so a cloth can be soft across its weft and stiff along its warp, or keep its area while it shears. In the core, both apps and `demos/sbd`.
@@ -327,7 +329,13 @@ tools/                  the checks and git hooks
 - **Inextensible cloth by fast projection** (Goldenthal, Harmon, Fattal, Bercovier and Grinspun 2007, "ESIC"): the warp and weft edges are not springs but constraints, |x_b - x_a|^2 / l - l = 0. After the other forces have moved the cloth (shear and bending springs, implicitly or explicitly), fast projection takes the shortest steps back onto the constraints, each a Newton step with one sparse (banded Cholesky) solve, until every edge is within the permissible strain: 0.1 % in about one step per substep, converging quadratically. A step that does not converge is taken again as two halves, as the paper suggests, and a backtracking line search (not in the paper) keeps the iterations going downhill near a taut row. In the core, both apps ("ESIC", with the constraint forces under Display) and `demos/esic`.
 - **The timing plot** compares every method side by side, a horizontal bar each with its time per step, in both apps; `OpenCloth_App --compare N` runs them all in turn.
 - **The 0.1 demos have left the repository**: every method in them is in the core, the apps and `demos/`. They are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos).
-- Next: a comparison of the solvers (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
+- **The solvers compared** (#60): `bench_solvers` runs every CPU method on fixed scenes. Its four comparisons:
+  - the apps' defaults on the ellipsoid scene;
+  - the springs' methods on one equation against an RK4 reference, error against cost;
+  - stretch against cost for the inextensible methods;
+  - cost against resolution.
+  `tools/plot_solver_comparison.py` draws the first two plots. In both apps the Timing window has a Stretch tab next to the time per frame. Results and what they mean: the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
+- 0.45 is complete; next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap) is 0.5, robust contact.
 
 ## What was new in 0.4
 

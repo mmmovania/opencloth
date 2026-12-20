@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 20 December 2026
 // app/method.h: the interface every simulation method of the OpenCloth app
 // implements. The app owns the window, the camera, the user interface frame,
 // time stepping and timing; a method owns its simulation and draws it.
@@ -54,4 +54,10 @@ public:
 	// sends commands, and its CPU time is mostly the driver waiting for the
 	// previous frame (vsync). -1: time it on the CPU.
 	virtual double GpuStepMs() const { return -1.0; }
+
+	// The largest stretch of the cloth's warp and weft (structural) edges,
+	// (length - rest) / rest, for the stretch plots (#60); -1 for a method
+	// whose particles are not on the CPU (the GPU methods, which would have to
+	// read them back every frame)
+	virtual double Stretch() const { return -1.0; }
 };

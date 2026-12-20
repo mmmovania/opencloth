@@ -73,6 +73,18 @@ export class ClothMethod {
 	softBody() { return this.canSimulateSoftBody() && (ClothMethod.scene.body === 'soft body (tetrahedra)' || !this.canSimulateCloth()); }
 	// the distance between neighbouring particles at rest (m)
 	spacing() { const sc = ClothMethod.scene; return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads; }
+	// the largest stretch of a structural edge, (length - rest) / rest, for the
+	// stretch plots (#60); the soft body's edges are all structural
+	stretch() {
+		const c = this.cloth, p = this.particles;
+		let most = 0;
+		for (let e = 0; e < c.edgeKind.length; e++) {
+			if (c.edgeKind[e] !== 0 || !(c.edgeRest[e] > 0)) continue;
+			const a = c.edges[2 * e], b = c.edges[2 * e + 1];
+			most = Math.max(most, (Math.hypot(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]) - c.edgeRest[e]) / c.edgeRest[e]);
+		}
+		return most;
+	}
 
 	get particles() { return this.cloth.particles; }
 	numParticles() { return this.cloth.particles.n; }

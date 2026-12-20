@@ -98,4 +98,7 @@ if(OPENCLOTH_BUILD_TESTS)
 	# the broad phase benchmark (#26): not a test, run it by hand in a Release build
 	add_executable(bench_broad_phase tests/bench_broad_phase.cpp)
 	target_link_libraries(bench_broad_phase PRIVATE opencloth_core)
+	# the solver comparison (#60): not a test either, run it by hand in a Release build
+	add_executable(bench_solvers tests/bench_solvers.cpp)
+	target_link_libraries(bench_solvers PRIVATE opencloth_core)
 endif()

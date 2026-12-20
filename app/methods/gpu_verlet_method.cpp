@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 20 December 2026
 // app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -57,6 +57,7 @@ public:
 	}
 
 	double GpuStepMs() const override { return gpu_ms_; }
+	double Stretch() const override { return -1.0; }		// the particles are on the GPU
 
 	bool OnMouse(const MouseEvent& event) override {
 		if (event.type == MouseEvent::Press)
