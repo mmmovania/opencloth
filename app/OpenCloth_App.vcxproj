@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 19 December 2026 -->
+<!-- Last modified: 20 December 2026 -->
 <!-- The OpenCloth showcase app (app\). It links the core, GLFW and Dear ImGui with ImPlot,
      each built once by its own project in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -95,6 +95,7 @@
     <ClCompile Include="methods\sbd_method.cpp" />
     <ClCompile Include="methods\vbd_method.cpp" />
     <ClCompile Include="methods\pd_method.cpp" />
+    <ClCompile Include="methods\esic_method.cpp" />
     <ClCompile Include="methods\gpu_verlet_method.cpp" />
   </ItemGroup>
   <ItemGroup>

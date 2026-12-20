@@ -1,4 +1,4 @@
-# Last modified: 19 December 2026
+# Last modified: 20 December 2026
 # opencloth_core: the cloth data and solvers shared by the demos (see README.md). It needs
 # only a C++14 compiler: no OpenGL, no window library, nothing from dep/.
 #
@@ -31,6 +31,7 @@ set(opencloth_core_sources
 	include/opencloth/cloth.h
 	include/opencloth/colliders.h
 	include/opencloth/contact.h
+	include/opencloth/fast_projection.h
 	include/opencloth/interaction.h
 	include/opencloth/grid_implicit_euler.h
 	include/opencloth/grid_spring_verlet.h
@@ -50,6 +51,7 @@ set(opencloth_core_sources
 	src/contact.cpp
 	src/corotated_fem.cpp
 	src/energy.cpp
+	src/fast_projection.cpp
 	src/interaction.cpp
 	src/grid_implicit_euler.cpp
 	src/grid_spring_verlet.cpp
@@ -85,7 +87,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_contact test_corotated_fem test_energy test_interaction test_mesh_collider test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
+	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_contact test_corotated_fem test_energy test_fast_projection test_interaction test_mesh_collider test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

@@ -46,6 +46,7 @@
 #include "opencloth/sbd.h"
 #include "opencloth/vbd.h"
 #include "opencloth/pd.h"
+#include "opencloth/fast_projection.h"
 #include "opencloth/xpbd.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/imex.h"
@@ -489,6 +490,44 @@ struct PdRun {
 	}
 };
 
+// fast projection (opencloth/fast_projection.h) with the apps' defaults:
+// the structural edges inextensible (strain within 0.1 %), the mass-spring
+// methods' shear and bending springs integrated implicitly, 10 substeps;
+// contacts on the projected positions with Coulomb friction, as XPBD's
+struct EsicRun {
+	Cloth cloth = MakeCloth();
+	FastProjectionSolver solver;
+	Ellipsoid ellipsoid;
+	Ground ground;
+	ContactMode contact;
+	explicit EsicRun(const ContactMode& contact_) : contact(contact_) {
+		solver.AddCloth(cloth, SpringStiffness());
+		ellipsoid = MakeEllipsoid(Real(1.0) + contact.margin);
+	}
+	void Step(int k) {
+		ParticleData& p = cloth.particles;
+		MouseDrag mouse;
+		mouse.index = (k >= kDragStart && k < kDragEnd) ? kCorner : -1;
+		if (mouse.index != -1) mouse.target = DragTarget(k);
+		mouse.spring.max_force = Real(500.0);
+		std::vector<Contact> contacts;
+		for (int sub = 0; sub < 10; sub++)
+			solver.Step(p, kStep / 10, nullptr, mouse, [&](const ParticleData& q0, Vec3Array& q, Real h) {
+				contacts.clear();
+				FindObstacleContacts(ground, &ellipsoid, contact.friction, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+				const Points start{ q0.x.data(), q0.y.data(), q0.z.data() };
+				for (const Contact& c : contacts) {
+					ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q0.inv_mass.data());
+					ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
+				}
+			});
+	}
+	Vec3 Velocity(std::size_t i) const {
+		const ParticleData& p = cloth.particles;
+		return Vec3(p.vx[i], p.vy[i], p.vz[i]);
+	}
+};
+
 // GPU PBD's CPU version (opencloth/jacobi_verlet.h): the demos/pbd_glsl
 // defaults, 4 substeps of 20 Jacobi passes. Its contacts are positions only, so
 // it runs once.
@@ -782,6 +821,11 @@ int main() {
 			      e.spring += double(only.ElasticEnergy(x));
 			      return e;
 		      });
+	}
+	for (const ContactMode& contact : kContacts) {
+		EsicRun run(contact);
+		Check(std::string("ESIC, contact ") + contact.name, contact.slide, run.cloth, run.ellipsoid,
+		      [&](int k) { run.Step(k); }, [&]() { return MeasureEnergy(run, &run.solver.springs); });
 	}
 	for (const ContactMode& contact : kContacts) {
 		FemRun run(contact);

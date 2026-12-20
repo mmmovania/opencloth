@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 19 December 2026 -->
+<!-- Last modified: 20 December 2026 -->
 <!-- The core library (core\): cloth data, solvers and collision, with no OpenGL.
      Built once as a static library that the app and every demo of opencloth.sln link. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -83,6 +83,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\fast_projection.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\sbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
@@ -109,6 +110,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mesh_collider.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\fast_projection.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\sbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\proximity.h" />

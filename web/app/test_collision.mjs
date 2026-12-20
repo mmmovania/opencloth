@@ -1,13 +1,14 @@
-// Last modified: 19 December 2026
+// Last modified: 20 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
 // the C++ core, and steps a few of the self-collision page's scenes; and the
 // soft bodies: the tetrahedral block, and core.MeshlessFem against the 0.1
 // demo (as core/tests/test_meshless_fem.cpp, from its reference_0_1.h) and as
 // the app's method; and the wind (as core/tests/test_wind.cpp) in every CPU
-// method, XPBD, SBD, VBD, AVBD and PD; and core.VbdSolver (also augmented)
-// and core.PdSolver (as core/tests/test_vbd.cpp, test_avbd.cpp and
-// test_pd.cpp).
+// method, XPBD, SBD, VBD, AVBD, PD and ESIC; and core.VbdSolver (also
+// augmented), core.PdSolver and core.FastProjectionSolver (as
+// core/tests/test_vbd.cpp, test_avbd.cpp, test_pd.cpp and
+// test_fast_projection.cpp).
 // Run with Node.js 18 or later:
 //
 //   node web/app/test_collision.mjs
@@ -576,6 +577,81 @@ for (const iterations of [1, 50]) {
 		for (let i = 0; i < q.n; i++) worst = Math.max(worst, Math.abs(q.x[i] - x0[i] - 1), Math.abs(q.vy[i] - 2));
 		check(worst < 1e-4, `PD: a ${tets ? 'soft body of tetrahedra' : 'cloth of triangles'} moving with no gravity keeps its shape and momentum`);
 	}
+}
+
+// ---------------------------------------------------------------- inextensible cloth
+// core.FastProjectionSolver (Goldenthal et al. 2007), as
+// core/tests/test_fast_projection.cpp: a pendulum lands on the closest
+// point of its circle; the projection converges quadratically; a hanging
+// chain's links hold the weights below them; a free cloth keeps its
+// momentum; the app's method keeps the strain within its tolerance
+{
+	const particles = (n, m) => ({ n, x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), vx: new Float32Array(n),
+		vy: new Float32Array(n), vz: new Float32Array(n), mass: new Float32Array(n).fill(m), invMass: new Float32Array(n).fill(1 / m) });
+
+	const p = particles(2, 1);
+	p.invMass[0] = 0; p.x[1] = 1;
+	const fp = new core.FastProjectionSolver();
+	fp.addConstraint(0, 1, 1);
+	fp.tolerance = 1e-9;
+	let closest = 0, gained = 0;
+	for (let k = 0; k < 600; k++) {
+		fp.predict(p, 1 / 600);
+		const x0 = [fp.positions.x[1], fp.positions.y[1], fp.positions.z[1]];
+		fp.project(p, 1 / 600);
+		const x = [fp.positions.x[1], fp.positions.y[1], fp.positions.z[1]];
+		closest = Math.max(closest, Math.abs(x[0] * x0[1] - x[1] * x0[0]) / Math.hypot(...x0));
+		fp.finish(p, 1 / 600);
+		gained = Math.max(gained, 0.5 * (p.vx[1] ** 2 + p.vy[1] ** 2) + 9.81 * p.y[1]);
+	}
+	check(closest < 1e-12, `ESIC: a pendulum's projection is the closest point of its circle (${closest.toExponential(1)} off the line)`);
+	check(Math.abs(Math.hypot(p.x[1], p.y[1]) - 1) < 1e-6 && gained < 1e-5, 'ESIC: the pendulum keeps its length and gains no energy');
+
+	const g = core.makeGrid({ quads: 10, size: 2 }), q = g.particles;
+	for (let i = 0; i < q.n; i++) { q.vx[i] = 0.3 * Math.sin(i); q.vy[i] = -1; q.vz[i] = 2 * Math.cos(3 * i); }
+	const cp = new core.FastProjectionSolver();
+	cp.addCloth(g, { ksStruct: 0, kdStruct: 0, ksShear: 500, kdShear: -1, ksBend: 600, kdBend: -1 });
+	cp.gravity = [0, 0, 0];
+	cp.tolerance = 0;
+	cp.maxIterations = 1;
+	cp.predict(q, 1 / 60);
+	const strains = [cp.maxStrain(cp.positions)];
+	for (let j = 0; j < 4; j++) { cp.project(q, 1 / 60); strains.push(cp.maxStrain(cp.positions)); }
+	check(strains[0] > 0.01 && strains.slice(1).every((s, j) => s <= Math.max(10 * strains[j] ** 2, 1e-12)) && strains[4] < 1e-10,
+		`ESIC: the projection converges quadratically (${strains.map((s) => s.toExponential(1)).join(', ')})`);
+
+	const n = 11, chain = particles(n, 0.1), cf = new core.FastProjectionSolver();
+	chain.invMass[0] = 0;
+	for (let i = 0; i < n; i++) chain.y[i] = -0.1 * i;
+	for (let i = 0; i + 1 < n; i++) cf.addConstraint(i, i + 1, 0.1);
+	cf.tolerance = 1e-10;
+	cf.predict(chain, 1 / 600);
+	cf.project(chain, 1 / 600);
+	let worst = 0;
+	for (let e = 0; e + 1 < n; e++) worst = Math.max(worst, Math.abs(cf.force[e] / ((n - 1 - e) * 0.1 * 9.81) - 1));
+	check(worst < 1e-3, `ESIC: each link of a hanging chain holds the weight below it (${cf.force[0].toFixed(3)} N at the top, 9.81 N)`);
+
+	const f = core.makeGrid({ quads: 8, size: 1 }), r = f.particles, mp = new core.FastProjectionSolver();
+	for (let i = 0; i < r.n; i++) { r.vx[i] = 0.5 * Math.sin(i); r.vy[i] = 1; r.vz[i] = 0.5 * Math.cos(2 * i); }
+	mp.addCloth(f, { ksStruct: 0, kdStruct: 0, ksShear: 5, kdShear: -0.001, ksBend: 5, kdBend: -0.001 });
+	mp.implicit = false;
+	mp.gravity = [0, 0, 0];
+	const momentum = () => [0, 1, 2].map((d) => { let m = 0; for (let i = 0; i < r.n; i++) m += r.mass[i] * [r.vx, r.vy, r.vz][d][i]; return m; });
+	const m0 = momentum();
+	let most = 0;
+	for (let k = 0; k < 300; k++) { mp.step(r, 1 / 600); most = Math.max(most, mp.maxStrain(r, r)); }
+	const m1 = momentum(), drift = Math.hypot(...m1.map((v, d) => v - m0[d])) / Math.hypot(...m0);
+	check(drift < 1e-5 && most <= mp.tolerance * 1.001, `ESIC: a free cloth keeps its momentum (drift ${drift.toExponential(1)}) and its edges within 0.1 %`);
+
+	const esic = makeMethods().find((m) => m.name === 'ESIC');
+	esic.init();
+	let strain = 0, finite = true;
+	for (let k = 0; k < 120; k++) {
+		esic.step(1 / 60);
+		strain = Math.max(strain, esic.strain);
+		for (let i = 0; i < esic.particles.n; i++) finite &&= Number.isFinite(esic.particles.x[i]);
+	}
+	check(finite && strain <= 0.001 * 1.001, `ESIC (the app's method): 2 s over the ellipsoid, the strain within 0.1 % (${(strain * 100).toFixed(4)} %), ${esic.perStep.toFixed(2)} projection steps a step`);
 }
 
 console.log(`test_collision: ${checks} checks, ${failed} failed`);

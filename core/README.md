@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, position based dynamics, strain based dynamics, vertex block descent, projective dynamics demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, position based dynamics, strain based dynamics, vertex block descent, projective dynamics and inextensible cloth (fast projection) demos, and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -301,6 +301,23 @@ factors it (`BandedCholesky`) when one of them changed, and each iteration is th
 particles stay where the caller puts them. The mouse is a force on y; contacts are the caller's, on
 `positions`; Chebyshev acceleration (Wang 2015) with `rho` > 0 after `chebyshev_delay` iterations.
 
+`#include "opencloth/fast_projection.h"`: `FastProjectionSolver`, inextensible cloth by fast
+projection (Goldenthal, Harmon, Fattal, Bercovier and Grinspun, "Efficient Simulation of
+Inextensible Cloth", SIGGRAPH 2007). `AddCloth(cloth, k)` makes every structural (warp and weft)
+edge a constraint C = |x_b - x_a|^2 / l - l (`AddConstraint()` adds one) and the shear and bending
+edges soft springs (`AddSprings()`). A step is a chain of velocity filters: `Predict()` moves the
+cloth with the other forces (`ComputeForces()`; implicit Euler, `ImplicitEuler`, or with `implicit`
+off semi-implicit Euler) to x_0; `Project()` then takes fast projection steps while some edge's
+strain |len - l| / l is over `tolerance`: (dC W dC^T) y = C and x -= W dC^T y, all at the current
+x, the shortest move onto the constraints' linearisation (a Newton step; the matrix has a row per
+edge, in the order of the edges' lower particle, so it is banded, and is factored with
+`BandedCholesky` each step), halved until |C|^2 falls (a backtracking line search, not in the
+paper); the caller's contacts come last, on `positions`, and `Finish()` sets v = (x - x_start) / h.
+`Step()` does all of it, with the contacts as a callback, and takes a step whose projection does not
+converge in `max_iterations` again as two halves (the paper's remedy for its case Q3), up to
+`max_halvings` deep. `ConstraintForce()` gives the force that held each edge, `MaxStrain()` the
+largest strain.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -465,6 +482,18 @@ implicit Euler's does; a spring loses exactly implicit Euler's energy; rigid mot
 
 `test_stability` runs PD on the springs and on strain constraints.
 
+`tests/test_fast_projection.cpp` checks fast projection: a pendulum's projection lands on the closest
+point of its circle (fast projection is exact for one constraint), keeps the rod's length to 1e-10 m
+and never gains energy; the strain falls quadratically from one projection step to the next (0.11,
+0.01, 4e-4, 3e-7, 5e-14); each link of a chain hanging at rest holds the weight below it (to g h^2 / l);
+a hanging cloth keeps every warp and weft edge within the permissible strain at every step for 10 %,
+1 %, 0.1 % and 0.01 %, at about one projection step a step; a free cloth keeps its momentum to
+rounding; a taut row pushed sideways (near case Q3) stays finite and goes back to its line; the
+contacts run once per (half) step, after the projection, and a dropped cloth comes to rest on the
+ground.
+
+`test_stability` runs ESIC with the apps' defaults.
+
 `tests/test_tet_mesh.cpp` checks the tetrahedral blocks: counts, positive volumes that fill the box, the
 masses, a closed surface whose edges are each used once in each direction and which encloses the
 box's volume (so it faces out), and the 0.1 demo's particle and tetrahedron order.
@@ -510,4 +539,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 19 December 2026_
+_Last modified: 20 December 2026_

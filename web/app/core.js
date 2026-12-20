@@ -1,9 +1,10 @@
-// Last modified: 19 December 2026
+// Last modified: 20 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
 // corotated FEM, meshless FEM, XPBD, strain based dynamics, vertex block
-// descent, projective dynamics, wind, Provot's strain limiting,
+// descent, projective dynamics, inextensible cloth by fast projection,
+// wind, Provot's strain limiting,
 // position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
@@ -1134,34 +1135,39 @@ export class BandedCholesky {
 	}
 	at(i, j) { return i * (this.bw + 1) + (this.bw - (i - j)); }		// j <= i
 	add(i, j, v) { if (j > i) [i, j] = [j, i]; this.a[this.at(i, j)] += v; }
-	// L L^T = A in place; false if A is not positive definite
+	// L L^T = A in place; false if A is not positive definite. Entry (i, j)
+	// is a[i W + bw - i + j] with W = bw + 1: row i's entries from o_i = i W + bw - i
 	factor() {
-		const a = this.a, bw = this.bw;
+		const a = this.a, bw = this.bw, W = bw + 1;
 		for (let i = 0; i < this.n; i++) {
-			const first = Math.max(0, i - bw);
+			const first = Math.max(0, i - bw), oi = i * W + bw - i;
 			for (let j = first; j <= i; j++) {
-				let sum = a[this.at(i, j)];
-				for (let k = Math.max(first, j - bw); k < j; k++) sum -= a[this.at(i, k)] * a[this.at(j, k)];
-				if (j === i) { if (!(sum > 0)) return false; a[this.at(i, i)] = Math.sqrt(sum); }
-				else a[this.at(i, j)] = sum / a[this.at(j, j)];
+				const oj = j * W + bw - j;
+				let sum = a[oi + j];
+				for (let k = Math.max(first, j - bw); k < j; k++) sum -= a[oi + k] * a[oj + k];
+				if (j === i) { if (!(sum > 0)) return false; a[oi + i] = Math.sqrt(sum); }
+				else a[oi + j] = sum / a[oj + j];
 			}
 		}
 		return true;
 	}
 	// b = A^-1 b, in place
 	solve(b) {
-		const a = this.a, bw = this.bw, n = this.n;
+		const a = this.a, bw = this.bw, n = this.n, W = bw + 1;
 		for (let i = 0; i < n; i++) {
+			const oi = i * W + bw - i;
 			let sum = b[i];
-			for (let k = Math.max(0, i - bw); k < i; k++) sum -= a[this.at(i, k)] * b[k];
-			b[i] = sum / a[this.at(i, i)];
+			for (let k = Math.max(0, i - bw); k < i; k++) sum -= a[oi + k] * b[k];
+			b[i] = sum / a[oi + i];
 		}
 		for (let i = n - 1; i >= 0; i--) {
 			let sum = b[i];
-			for (let k = i + 1, last = Math.min(n - 1, i + bw); k <= last; k++) sum -= a[this.at(k, i)] * b[k];
-			b[i] = sum / a[this.at(i, i)];
+			for (let k = i + 1, last = Math.min(n - 1, i + bw); k <= last; k++) sum -= a[k * W + bw - k + i] * b[k];
+			b[i] = sum / a[i * W + bw];
 		}
 	}
+	// back to zeros, to be filled again
+	clear() { this.a.fill(0); }
 }
 
 // Implicit-explicit integration (Desbrun, Schröder and Barr 1999,
@@ -2735,6 +2741,180 @@ export class PdSolver {
 // f = 1/2 rho A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's velocity relative
 // to the triangle (u_n across it, u_t along it), a third on each corner; and
 // gusts, an Ornstein-Uhlenbeck offset to the mean wind from a seeded xorshift.
+
+// Inextensible cloth by fast projection (Goldenthal, Harmon, Fattal,
+// Bercovier and Grinspun, "Efficient Simulation of Inextensible Cloth",
+// SIGGRAPH 2007), as opencloth::FastProjectionSolver. The structural (warp
+// and weft) edges are constraints C = |x_b - x_a|^2 / l - l; shear and
+// bending are soft springs. A step: the forces move the cloth to x_0
+// (implicit Euler by default, or explicit); then, while some edge's strain
+// is over the tolerance, (dC W dC^T) y = C and x -= alpha W dC^T y (alpha
+// halved from 1 until |C|^2 falls), the matrix's
+// rows in the order of the edges' lower particle (banded) and factored with
+// BandedCholesky; contacts(p, positions, h); v = (x - x_start) / h. A step
+// that does not converge is taken again as two halves.
+export class FastProjectionSolver {
+	constructor() {
+		this.gravity = [0, -9.81, 0];
+		this.damping = 0;
+		this.implicit = true;
+		this.tolerance = 0.001;
+		this.maxIterations = 10;
+		this.maxHalvings = 3;
+		this.iterations = 0; this.halvings = 0; this.converged = true;
+		this.implicitSolver = new ImplicitEuler();
+		this.clear();
+	}
+	clear() { this.constraints = []; this.springs = { count: 0, a: [], b: [], rest: [], ks: [], kd: [] }; this.dirty = true; }
+	addConstraint(a, b, rest) { this.constraints.push({ a, b, rest }); this.dirty = true; }
+	// a constraint per structural edge, makeSprings(cloth, k) on the shear edges and bending triples
+	addCloth(cloth, k) {
+		const all = makeSprings(cloth, k), ne = cloth.edgeKind.length, s = this.springs;
+		for (let i = 0; i < all.count; i++) {
+			if (i < ne && cloth.edgeKind[i] === 0) { this.addConstraint(all.a[i], all.b[i], all.rest[i]); continue; }
+			if (all.ks[i] === 0 && all.kd[i] === 0) continue;
+			s.a.push(all.a[i]); s.b.push(all.b[i]); s.rest.push(all.rest[i]); s.ks.push(all.ks[i]); s.kd.push(all.kd[i]); s.count++;
+		}
+	}
+	build(n) {
+		const c = this.constraints, m = c.length;
+		const key = (i) => [Math.min(c[i].a, c[i].b), Math.max(c[i].a, c[i].b)];
+		this.row = Array.from({ length: m }, (_, i) => i).sort((x, y) => { const kx = key(x), ky = key(y); return kx[0] - ky[0] || kx[1] - ky[1] || x - y; });
+		const at = Array.from({ length: n }, () => []);
+		this.row.forEach((ci, r) => { at[c[ci].a].push([r, -1]); at[c[ci].b].push([r, 1]); });
+		this.pairs = [];
+		this.bandwidth = 0;
+		for (let i = 0; i < n; i++)
+			for (let s = 0; s < at[i].length; s++)
+				for (let t = s + 1; t < at[i].length; t++) {
+					const r0 = at[i][s][0], r1 = at[i][t][0];
+					this.pairs.push([Math.max(r0, r1), Math.min(r0, r1), i, at[i][s][1] * at[i][t][1]]);
+					this.bandwidth = Math.max(this.bandwidth, Math.abs(r0 - r1));
+				}
+		this.c = new Float64Array(m); this.y = new Float64Array(m); this.lambda = new Float64Array(m);
+		this.force = new Float64Array(m); this.grad = new Float64Array(3 * m);
+		this.n = n;
+		this.dirty = false;
+	}
+	predict(p, h, external = null, mouse = { index: -1 }) {
+		const n = p.n;
+		if (!this.f || this.f.x.length !== n) {
+			this.f = makeVecArray(n);
+			this.positions = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		}
+		const f = this.f, q = this.positions;
+		computeForces(p, velocitiesOf(p), this.springs, { gravity: this.gravity, damping: this.damping, external }, mouse, f);
+		if (this.implicit) {
+			// implicit Euler on a copy: v~, and x + h v~
+			const tmp = { ...p, x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z),
+				vx: Float64Array.from(p.vx), vy: Float64Array.from(p.vy), vz: Float64Array.from(p.vz) };
+			this.implicitSolver.step(tmp, this.springs, f, mouse, h);
+			q.x.set(tmp.x); q.y.set(tmp.y); q.z.set(tmp.z);
+			return;
+		}
+		for (let i = 0; i < n; i++) {
+			const w = p.invMass[i];
+			q.x[i] = p.x[i] + (w > 0 ? h * (p.vx[i] + h * w * f.x[i]) : 0);
+			q.y[i] = p.y[i] + (w > 0 ? h * (p.vy[i] + h * w * f.y[i]) : 0);
+			q.z[i] = p.z[i] + (w > 0 ? h * (p.vz[i] + h * w * f.z[i]) : 0);
+		}
+	}
+	// C, the gradients and the largest strain of the rows with a free end; |C|^2 in merit
+	evaluate(p) {
+		const q = this.positions, c = this.constraints, g = this.grad;
+		let most = 0;
+		this.merit = 0;
+		this.row.forEach((ci, r) => {
+			const k = c[ci];
+			if (!(p.invMass[k.a] > 0) && !(p.invMass[k.b] > 0)) { this.c[r] = 0; g[3 * r] = g[3 * r + 1] = g[3 * r + 2] = 0; return; }
+			const dx = q.x[k.b] - q.x[k.a], dy = q.y[k.b] - q.y[k.a], dz = q.z[k.b] - q.z[k.a], len2 = dx * dx + dy * dy + dz * dz;
+			this.c[r] = len2 / k.rest - k.rest;
+			this.merit += this.c[r] * this.c[r];
+			g[3 * r] = 2 * dx / k.rest; g[3 * r + 1] = 2 * dy / k.rest; g[3 * r + 2] = 2 * dz / k.rest;
+			most = Math.max(most, Math.abs(Math.sqrt(len2) - k.rest) / k.rest);
+		});
+		return most;
+	}
+	// Algorithm 1 on the positions; true if every strain is within the tolerance
+	project(p, h) {
+		if (this.dirty || this.n !== p.n) this.build(p.n);
+		const m = this.row.length, c = this.constraints, g = this.grad, q = this.positions, y = this.y, w = p.invMass;
+		this.lambda.fill(0);
+		let strain = this.evaluate(p), j = 0;
+		while (strain > this.tolerance && j < this.maxIterations) {
+			if (!this.matrix || this.matrix.n !== m || this.matrix.bw !== Math.min(this.bandwidth, Math.max(0, m - 1))) this.matrix = new BandedCholesky(m, this.bandwidth);
+			const A = this.matrix;
+			A.clear();
+			for (let r = 0; r < m; r++) {
+				const k = c[this.row[r]], wr = w[k.a] + w[k.b];
+				A.add(r, r, wr > 0 ? wr * (g[3 * r] ** 2 + g[3 * r + 1] ** 2 + g[3 * r + 2] ** 2) : 1);
+				y[r] = this.c[r];
+			}
+			for (const [r, s, i, sign] of this.pairs)
+				if (w[i] > 0) A.add(r, s, sign * w[i] * (g[3 * r] * g[3 * s] + g[3 * r + 1] * g[3 * s + 1] + g[3 * r + 2] * g[3 * s + 2]));
+			if (!A.factor()) break;
+			A.solve(y);
+			// dx = -W dC^T y; then x += alpha dx, alpha halved until |C|^2 falls
+			const n = p.n;
+			if (!this.dx || this.dx.length !== 3 * n) this.dx = new Float64Array(3 * n);
+			const dx = this.dx;
+			dx.fill(0);
+			for (let r = 0; r < m; r++) {
+				const k = c[this.row[r]], sa = w[k.a] * y[r], sb = -w[k.b] * y[r];
+				dx[3 * k.a] += sa * g[3 * r]; dx[3 * k.a + 1] += sa * g[3 * r + 1]; dx[3 * k.a + 2] += sa * g[3 * r + 2];
+				dx[3 * k.b] += sb * g[3 * r]; dx[3 * k.b + 1] += sb * g[3 * r + 1]; dx[3 * k.b + 2] += sb * g[3 * r + 2];
+			}
+			const move = (a) => { for (let i = 0; i < n; i++) { q.x[i] += a * dx[3 * i]; q.y[i] += a * dx[3 * i + 1]; q.z[i] += a * dx[3 * i + 2]; } };
+			const before = this.merit;
+			let alpha = 1;
+			move(1);
+			strain = this.evaluate(p);
+			for (let tries = 0; tries < 8 && !(this.merit < before); tries++) { alpha *= 0.5; move(-alpha); strain = this.evaluate(p); }
+			for (let r = 0; r < m; r++) this.lambda[r] += alpha * y[r];
+			j++;
+			if (!Number.isFinite(strain) || !(this.merit < before)) break;
+		}
+		this.iterations = (this.inStep ? this.iterations : 0) + j;
+		for (let r = 0; r < m; r++)
+			this.force[this.row[r]] = Math.hypot(g[3 * r], g[3 * r + 1], g[3 * r + 2]) * this.lambda[r] / (h * h);
+		this.converged = strain <= this.tolerance;
+		return this.converged;
+	}
+	finish(p, h) {
+		const q = this.positions;
+		for (let i = 0; i < p.n; i++) {
+			if (!(p.invMass[i] > 0)) continue;
+			p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h;
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+		}
+	}
+	stepPart(p, h, external, mouse, contacts, depth) {
+		this.predict(p, h, external, mouse);
+		if (!this.project(p, h) && depth < this.maxHalvings) {
+			this.halvings++;
+			return this.stepPart(p, h / 2, external, mouse, contacts, depth + 1) + this.stepPart(p, h / 2, external, mouse, contacts, depth + 1);
+		}
+		if (contacts) contacts(p, this.positions, h);
+		this.finish(p, h);
+		return 1;
+	}
+	// one step of h; returns the steps it took (more than 1 when halved)
+	step(p, h, external = null, mouse = { index: -1 }, contacts = null) {
+		this.iterations = 0; this.halvings = 0; this.inStep = true;
+		const steps = this.stepPart(p, h, external, mouse, contacts, 0);
+		this.inStep = false;
+		return steps;
+	}
+	// the largest |len - l| / l at the positions q ({x, y, z}); with p, edges between two pinned particles left out
+	maxStrain(q, p = null) {
+		let most = 0;
+		for (const k of this.constraints) {
+			if (p && !(p.invMass[k.a] > 0) && !(p.invMass[k.b] > 0)) continue;
+			most = Math.max(most, Math.abs(Math.hypot(q.x[k.b] - q.x[k.a], q.y[k.b] - q.y[k.a], q.z[k.b] - q.z[k.a]) - k.rest) / k.rest);
+		}
+		return most;
+	}
+}
 
 export function defaultWind() {
 	return { velocity: [0, 0, 0], airDensity: 1.2, normalDrag: 1, tangentialDrag: 0.02, gustStrength: 0, gustTime: 1 };

@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 20 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -1434,6 +1434,120 @@ export class Pd extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- inextensible cloth
+// The C++ app's "ESIC" (core.FastProjectionSolver): Goldenthal et al. 2007's
+// fast projection keeps the warp and weft edges within the permissible
+// strain; shear and bending springs, implicit or explicit. Contacts and
+// self-collision on the projected positions (the last filter), as XPBD's.
+// The cloth only.
+export class Esic extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.FastProjectionSolver();
+		this.substeps = 10;
+		this.tolerance = 0.001;
+		this.integrator = 'implicit Euler';
+		this.stiffness = { ksStruct: 0, kdStruct: 0, ksShear: 500, kdShear: -1, ksBend: 600, kdBend: -1 };
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.self = new collision.SelfCollision();
+		this.selfCollision = false;
+		this.thickness = 0.01;
+		this.strain = 0; this.perStep = 0; this.halvings = 0;
+		this.showForces = false;
+	}
+	get name() { return 'ESIC'; }
+	get description() { return 'Efficient simulation of inextensible cloth (Goldenthal et al. 2007): the warp and weft edges are constraints, kept within the permissible strain by fast projection, a few Newton steps of one sparse solve each.'; }
+	canSimulateSoftBody() { return false; }
+	get springs() { return this.solver.springs; }		// the soft springs (the tests' energy)
+	initSolver() {
+		this.build();
+		this.self.init(this.cloth, null);
+		this.self.thickness = this.thickness;
+		this.self.maxCorrection = 0.5 * this.spacing();
+	}
+	build() {
+		this.solver.clear();
+		this.solver.addCloth(this.cloth, this.stiffness);
+		this.required = Math.max(1, Math.ceil((1 / 60) / (0.95 * core.semiImplicitStableStep(core.maxSpringRates(this.particles, this.solver.springs)))));
+	}
+	step(dt) {
+		const p = this.particles, h = dt / this.substeps, sv = this.solver;
+		sv.tolerance = this.tolerance;
+		sv.implicit = this.integrator === 'implicit Euler';
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
+		let strain = 0, iterations = 0, steps = 0, halvings = 0;
+		const contacts = (p0, q, hh) => {
+			strain = Math.max(strain, sv.maxStrain(q));
+			const start = { x: p0.x, y: p0.y, z: p0.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
+			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
+			core.collideGround(q, p0.n, 0);
+			if (ClothMethod.scene.ellipsoid)
+				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q, p0.n, hit, 1 + ClothMethod.scene.margin);
+			this.collideShape(q, hit, start);
+			for (const [i, nx, ny, nz] of hits) {
+				const pushed = Math.hypot(q.x[i] - before.x[i], q.y[i] - before.y[i], q.z[i] - before.z[i]);
+				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
+					velocity: [0, 0, 0] }, start, hh, q);
+			}
+			if (this.selfCollision) this.stats = this.self.resolve(start, q, p0.invMass);
+		};
+		for (let s = 0; s < this.substeps; s++) {
+			steps += sv.step(p, h, this.windForces(), mouse, contacts);
+			iterations += sv.iterations;
+			halvings += sv.halvings;
+		}
+		this.strain = strain;
+		this.perStep = steps ? iterations / steps : 0;
+		this.halvings = halvings;
+	}
+	// the warp and weft edges in the colours of the forces that held them in
+	// the last projection (log scale, 5th to 95th percentile)
+	render(view) {
+		super.render(view);
+		const sv = this.solver;
+		if (!this.showForces || !sv.force) return;
+		const c = sv.constraints, values = Float32Array.from(c, (_, k) => Math.log10(Math.max(sv.force[k], 1e-4)));
+		const sorted = Float32Array.from(values).sort();
+		const lo = sorted[Math.floor((sorted.length * 5) / 100)], hi = sorted[Math.floor((sorted.length * 95) / 100)];
+		this.forceRange = [10 ** lo, 10 ** hi];
+		view.drawSpringColors({ a: c.map((k) => k.a), b: c.map((k) => k.b), values, lo, hi, unit: 'log10 N' });
+	}
+	drawUI(folder) {
+		const sv = this.solver, rebuild = () => this.build();
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(this, 'tolerance', 0.00001, 0.2, 0.00001).name('permissible strain');
+		folder.add(sv, 'maxIterations', 1, 30, 1).name('projection steps (max)');
+		folder.add(sv, 'maxHalvings', 0, 6, 1).name('halvings (max)');
+		folder.add(this, 'integrator', ['implicit Euler', 'explicit (symplectic Euler)']).name('shear and bending');
+		const k = this.stiffness, f = folder.addFolder('Soft springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksShear', 1, 5000, 1).name('ks shear').onChange(rebuild);
+		f.add(k, 'ksBend', 1, 5000, 1).name('ks bend').onChange(rebuild);
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear').onChange(rebuild);
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend').onChange(rebuild);
+		folder.add(sv, 'damping', -5, 0, 0.001).name('air drag (1/s)');
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		folder.add(this, 'selfCollision').name('self-collision');
+		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
+		folder.add(this, 'showForces').name('colour the warp and weft by force');
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		const update = () => {
+			if (!note.isConnected) return;
+			const explicit = this.integrator !== 'implicit Euler';
+			note.textContent = `Largest strain ${(this.strain * 100).toFixed(4)} %, ${this.perStep.toFixed(2)} projection steps a step, ${this.halvings} halvings; ` +
+				`matrix: ${sv.row ? sv.row.length : 0} rows (one per edge), bandwidth ${sv.bandwidth || 0}.` +
+				(explicit ? ` Explicit springs: ${this.substeps < this.required ? 'unstable below' : 'stable from'} ${this.required} substeps.` : '') +
+				(this.showForces && this.forceRange ? ` Forces (viridis, log): ${this.forceRange[0].toPrecision(2)} N to ${this.forceRange[1].toPrecision(2)} N.` : '');
+			setTimeout(update, 250);
+		};
+		update();
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -1595,5 +1709,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic()];
 }
