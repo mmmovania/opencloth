@@ -400,7 +400,22 @@ const ui = {
 	step: () => { if (app.paused) app.stepOnce = true; },
 	reset,
 };
-gui.add(ui, 'method', names).onChange((name) => select(names.indexOf(name)));
+const methodControl = gui.add(ui, 'method', names).onChange((name) => select(names.indexOf(name)));
+// the CPU and the GPU methods in two labelled groups. lil-gui keeps the
+// options' positions as indices into names, and an optgroup holds options
+// without being one, so the indices still match (a disabled separator option
+// would shift them)
+{
+	const menu = methodControl.$select, options = [...menu.options];
+	const groups = [['CPU', (m) => !m.gpuStepMs], ['GPU (GLSL)', (m) => !!m.gpuStepMs]];
+	for (const [label, member] of groups) {
+		const group = document.createElement('optgroup');
+		group.label = label;
+		app.methods.forEach((m, k) => { if (member(m)) group.appendChild(options[k]); });
+		menu.appendChild(group);
+	}
+	methodControl.updateDisplay();
+}
 const description = document.createElement('div');
 description.className = 'description';
 gui.$children.appendChild(description);

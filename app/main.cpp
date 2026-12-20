@@ -171,12 +171,23 @@ struct App {
 		ImGui::SetNextWindowSize(ImVec2(400, 700), ImGuiCond_FirstUseEver);
 		ImGui::Begin("OpenCloth");
 
-		std::vector<const char*> names;
-		for (const auto& m : methods)
-			names.push_back(m->Name());
-		int selected = current;
-		if (ImGui::Combo("method", &selected, names.data(), (int)names.size()))
-			Select(selected);
+		// the methods in two groups, the CPU ones and then the GPU ones (a GPU
+		// method reports its own GPU time: GpuStepMs() >= 0)
+		if (ImGui::BeginCombo("method", method().Name())) {
+			for (int gpu = 0; gpu < 2; gpu++) {
+				ImGui::SeparatorText(gpu ? "GPU (GLSL)" : "CPU");
+				for (std::size_t i = 0; i < methods.size(); i++) {
+					if ((methods[i]->GpuStepMs() >= 0) != (gpu == 1))
+						continue;
+					const bool is_current = int(i) == current;
+					if (ImGui::Selectable(methods[i]->Name(), is_current))
+						Select(int(i));
+					if (is_current)
+						ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
 		ImGui::TextWrapped("%s", method().Description());
 
 		if (ImGui::Button(paused ? "Run" : "Pause", ImVec2(70, 0)))
