@@ -485,6 +485,25 @@ const timingText = document.getElementById('timing-text');
 const plot = document.getElementById('timing-plot');
 const bars = document.getElementById('timing-bars');
 document.getElementById('timing-clear').addEventListener('click', () => app.timing.forEach((t) => t.clear()));
+// the title folds the panel away, as lil-gui's title does the main panel;
+// remembered in this browser (storage can be missing or refuse: then it opens)
+{
+	const title = timingPanel.querySelector('h3');
+	const fold = (collapsed) => {
+		timingPanel.classList.toggle('collapsed', collapsed);
+		title.setAttribute('aria-expanded', String(!collapsed));
+		try { localStorage.setItem('opencloth.timing.collapsed', collapsed ? '1' : '0'); } catch (e) { /* not kept */ }
+		if (!collapsed) drawTiming();
+	};
+	let start = false;
+	try { start = localStorage.getItem('opencloth.timing.collapsed') === '1'; } catch (e) { /* open */ }
+	timingPanel.classList.toggle('collapsed', start);
+	title.setAttribute('aria-expanded', String(!start));
+	title.addEventListener('click', () => fold(!timingPanel.classList.contains('collapsed')));
+	title.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fold(!timingPanel.classList.contains('collapsed')); }
+	});
+}
 // two tabs, as the C++ app's: the time per frame, or the largest stretch of a
 // warp or weft edge after each frame (#60)
 let measure = 'time';
@@ -954,7 +973,7 @@ renderer.setAnimationLoop((timestamp) => {
 	app.method.render(view);
 	controls.update();
 	renderer.render(scene, camera);
-	if (frame % 4 === 0 && timingPanel.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty
+	if (frame % 4 === 0 && plot.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty; none while folded
 	if (frame++ % 4 === 2) drawPlots();
 });
 

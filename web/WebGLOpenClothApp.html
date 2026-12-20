@@ -14,7 +14,11 @@
 			.lil-gui .note { padding: 4px 8px 6px; color: #999; line-height: 1.45; }
 			#timing { position: absolute; right: 10px; bottom: 10px; width: 500px; padding: 8px;
 				background: rgba(31, 31, 31, 0.92); color: #ddd; font-size: 12px; border-radius: 4px; }
-			#timing h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #eee; }
+			#timing h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #eee; cursor: pointer; user-select: none; }
+			#timing h3::before { content: '▾'; display: inline-block; width: 12px; color: #aaa; }
+			#timing.collapsed h3 { margin: 0; }
+			#timing.collapsed h3::before { content: '▸'; }
+			#timing.collapsed .body { display: none; }
 			#timing canvas { display: block; width: 100%; margin-top: 6px; background: #1a1a1a; border-radius: 2px; }
 			#timing-plot { height: 160px; }
 			#timing-bars { height: 250px; }
@@ -55,7 +59,8 @@
 	</head>
 	<body>
 		<div id="timing">
-			<h3>Timing</h3>
+			<h3 role="button" tabindex="0" aria-expanded="true" title="Show or hide the timing plots">Timing</h3>
+			<div class="body">
 			<div class="tabs">
 				<button data-measure="time" class="active">Time</button>
 				<button data-measure="stretch">Stretch</button>
@@ -64,6 +69,7 @@
 			<canvas id="timing-plot"></canvas>
 			<canvas id="timing-bars"></canvas>
 			<button id="timing-clear">Clear timings</button><span class="hint">(switch methods to compare them)</span>
+			</div>
 		</div>
 		<div id="plots" hidden>
 			<div class="tabs">
