@@ -30,7 +30,7 @@
 # The 0.1 demos were removed after 0.4; they are in the v0.4 tag.
 
 cmake_minimum_required(VERSION 3.18)
-project(OpenCloth VERSION 0.4.0 LANGUAGES C CXX)	# C for GLEW when it is downloaded
+project(OpenCloth VERSION 0.45.0 LANGUAGES C CXX)	# C for GLEW when it is downloaded
 
 set(CMAKE_CXX_STANDARD 14)	# GLM 0.9.0 uses the register keyword, which C++17 removed
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

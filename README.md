@@ -319,14 +319,16 @@ tools/                  the checks and git hooks
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
-## 0.45, new solvers: complete, to be released
+## What is new in 0.45
 
-- **XPBD** and small steps (Macklin et al. 2016, 2019): the mass-spring methods' springs as constraints with their real stiffness, so the cloth stretches as much as its springs say whatever the iterations (6.3 % on the hanging cloth, as implicit Euler on the same springs, where PBD goes from 39 % to 2 % as it is given 5 to 100 iterations). In the core, both apps and `demos/xpbd`, with self-collision as an option.
-- **Strain based dynamics** (Müller et al. 2014, after the author's Game Engine Gems 3 chapter): PBD on each triangle's or tetrahedron's strain tensor, so a cloth can be soft across its weft and stiff along its warp, or keep its area while it shears. In the core, both apps and `demos/sbd`.
-- **Vertex block descent** (Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, found one particle at a time by a Newton step on its own 3 x 3 block, the particles coloured so that those of a colour are independent. On the mass-spring springs or StVK triangles and tetrahedra, with Rayleigh damping, Chebyshev acceleration and contacts as penalty energies with friction; a converged step is the minimum Newton's method finds, to 1e-14 m. In the core, both apps (with the colours under Display) and `demos/vbd`.
-- **Augmented vertex block descent** (Giles, Diaz and Yuksel 2025): VBD with an augmented Lagrangian. A spring can be hard (|x_a - x_b| <= rest: the cloth is inextensible but folds freely), a stiff spring's stiffness ramps up to its own so that it converges (springs of 10^7 N/m make VBD's cloth gain energy; AVBD's never does), and contacts are hard with the Coulomb friction cone (a particle on a slope gentler than its friction holds still, one on a steeper slope slides as g (sin - mu cos) says). In the core (`VbdSolver::augmented`), both apps ("AVBD") and `demos/avbd`.
-- **Projective dynamics** (Liu et al. 2013, Bouaziz et al. 2014): implicit Euler's step by a local step, each spring projected to its rest length and each triangle or tetrahedron to its nearest rotation, and a global step, one linear system whose matrix never changes and is factored once (the banded Cholesky factorization IMEX uses). On the springs a converged step is VBD's to 1e-14 m: two solvers, one minimum. Chebyshev acceleration (Wang 2015) as an option. In the core, both apps and `demos/pd`.
-- **Inextensible cloth by fast projection** (Goldenthal, Harmon, Fattal, Bercovier and Grinspun 2007, "ESIC"): the warp and weft edges are not springs but constraints, |x_b - x_a|^2 / l - l = 0. After the other forces have moved the cloth (shear and bending springs, implicitly or explicitly), fast projection takes the shortest steps back onto the constraints, each a Newton step with one sparse (banded Cholesky) solve, until every edge is within the permissible strain: 0.1 % in about one step per substep, converging quadratically. A step that does not converge is taken again as two halves, as the paper suggests, and a backtracking line search (not in the paper) keeps the iterations going downhill near a taut row. In the core, both apps ("ESIC", with the constraint forces under Display) and `demos/esic`.
+0.45 (20 December 2026, tag [`v0.45`](https://github.com/mmmovania/opencloth/releases/tag/v0.45)) brings six newer solvers to the core, both apps and `demos/`, and compares every method on the same scenes.
+
+- **XPBD** and small steps (#31; Macklin et al. 2016, 2019): the mass-spring methods' springs as constraints with their real stiffness, so the cloth stretches as much as its springs say whatever the iterations (6.3 % on the hanging cloth, as implicit Euler on the same springs, where PBD goes from 39 % to 2 % as it is given 5 to 100 iterations). In the core, both apps and `demos/xpbd`, with self-collision as an option.
+- **Strain based dynamics** (#61; Müller et al. 2014, after the author's Game Engine Gems 3 chapter): PBD on each triangle's or tetrahedron's strain tensor, so a cloth can be soft across its weft and stiff along its warp, or keep its area while it shears. In the core, both apps and `demos/sbd`.
+- **Vertex block descent** (#32; Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, found one particle at a time by a Newton step on its own 3 x 3 block, the particles coloured so that those of a colour are independent. On the mass-spring springs or StVK triangles and tetrahedra, with Rayleigh damping, Chebyshev acceleration and contacts as penalty energies with friction; a converged step is the minimum Newton's method finds, to 1e-14 m. In the core, both apps (with the colours under Display) and `demos/vbd`.
+- **Augmented vertex block descent** (#62; Giles, Diaz and Yuksel 2025): VBD with an augmented Lagrangian. A spring can be hard (|x_a - x_b| <= rest: the cloth is inextensible but folds freely), a stiff spring's stiffness ramps up to its own so that it converges (springs of 10^7 N/m make VBD's cloth gain energy; AVBD's never does), and contacts are hard with the Coulomb friction cone (a particle on a slope gentler than its friction holds still, one on a steeper slope slides as g (sin - mu cos) says). In the core (`VbdSolver::augmented`), both apps ("AVBD") and `demos/avbd`.
+- **Projective dynamics** (#33; Liu et al. 2013, Bouaziz et al. 2014): implicit Euler's step by a local step, each spring projected to its rest length and each triangle or tetrahedron to its nearest rotation, and a global step, one linear system whose matrix never changes and is factored once (the banded Cholesky factorization IMEX uses). On the springs a converged step is VBD's to 1e-14 m: two solvers, one minimum. Chebyshev acceleration (Wang 2015) as an option. In the core, both apps and `demos/pd`.
+- **Inextensible cloth by fast projection** (#63; Goldenthal, Harmon, Fattal, Bercovier and Grinspun 2007, "ESIC"): the warp and weft edges are not springs but constraints, |x_b - x_a|^2 / l - l = 0. After the other forces have moved the cloth (shear and bending springs, implicitly or explicitly), fast projection takes the shortest steps back onto the constraints, each a Newton step with one sparse (banded Cholesky) solve, until every edge is within the permissible strain: 0.1 % in about one step per substep, converging quadratically. A step that does not converge is taken again as two halves, as the paper suggests, and a backtracking line search (not in the paper) keeps the iterations going downhill near a taut row. In the core, both apps ("ESIC", with the constraint forces under Display) and `demos/esic`.
 - **The timing plot** compares every method side by side, a horizontal bar each with its time per step, in both apps; `OpenCloth_App --compare N` runs them all in turn.
 - **The 0.1 demos have left the repository**: every method in them is in the core, the apps and `demos/`. They are in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos).
 - **The solvers compared** (#60): `bench_solvers` runs every CPU method on fixed scenes. Its four comparisons:
@@ -335,9 +337,11 @@ tools/                  the checks and git hooks
   - stretch against cost for the inextensible methods;
   - cost against resolution.
   `tools/plot_solver_comparison.py` draws the first two plots. In both apps the Timing window has a Stretch tab next to the time per frame. Results and what they mean: the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
-- 0.45 is complete; next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap) is 0.5, robust contact.
 
-## What was new in 0.4
+Next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap): 0.5, robust contact.
+
+<details>
+<summary><b>What was new in 0.4</b></summary>
 
 Every 0.1 method is now on the core, in both apps and with a short demo, checked against the 0.1 demo it comes from.
 
@@ -348,6 +352,8 @@ Every 0.1 method is now on the core, in both apps and with a short demo, checked
 - **A shared energy layer** (`opencloth/energy.h`): springs, bending, triangle and tetrahedron elements, each with energy, gradient, Hessian and constraint form, for the solvers of 0.45.
 
 **0.4 is the last release with the 0.1 demos.** From 0.45 on, `v0.1_demos/` and `opencloth_v0.1.sln` are no longer in the repository; every 0.1 method lives on in the core, the apps and `demos/`. The original demos stay available in the [`v0.4` tag](https://github.com/mmmovania/opencloth/tree/v0.4/v0.1_demos) (and in `v0.1`, as first written).
+
+</details>
 
 <details>
 <summary><b>What was new in 0.3</b></summary>
