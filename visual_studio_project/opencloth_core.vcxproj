@@ -71,6 +71,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\collision_pass.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact_scenes.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\corotated_fem.cpp" />
@@ -98,6 +99,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\broad_phase.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ccd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\cloth.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\collision_pass.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\colliders.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact_scenes.h" />
