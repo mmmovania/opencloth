@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 21 December 2026
 // opencloth/pd.cpp: see opencloth/pd.h.
 #include "opencloth/pd.h"
 
@@ -217,10 +217,13 @@ void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 void PdSolver::Finish(ParticleData& p, Real h) {
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
-		if (!(p.inv_mass[i] > 0)) continue;		// the caller moves the pinned ones
-		p.vx[i] = (positions.x[i] - p.x[i]) * inv_h;
-		p.vy[i] = (positions.y[i] - p.y[i]) * inv_h;
-		p.vz[i] = (positions.z[i] - p.z[i]) * inv_h;
+		// a pinned particle keeps its velocity (zero, or the rate the caller
+		// moves it at) and goes where the caller put it in 'positions'
+		if (p.inv_mass[i] > 0) {
+			p.vx[i] = (positions.x[i] - p.x[i]) * inv_h;
+			p.vy[i] = (positions.y[i] - p.y[i]) * inv_h;
+			p.vz[i] = (positions.z[i] - p.z[i]) * inv_h;
+		}
 		p.x[i] = positions.x[i]; p.y[i] = positions.y[i]; p.z[i] = positions.z[i];
 	}
 }

@@ -86,6 +86,7 @@ the world (that needs the camera and the depth buffer); from there on it is all 
 | | `SelfCollision`: one step of self-collision. `Init(cloth)` (a refitted BVH, or another `BroadPhase`), then `Resolve(x0, x1...)` moves the end positions in `passes` passes (each detects the pairs, then applies them `sweeps` times, forwards and backwards) until no pair crosses or ends closer than `thickness`; what still crosses goes back to its start (the fail-safe), and `frozen` says which particles did. The broad phase runs once for the passes and once for the fail-safe; a pair whose motion boxes, or whose intervals along the triangle's (or the two edges') normal, stay more than `thickness` apart skips the narrow phase. |
 | | For solvers that iterate, such as PBD: `Gather(x0, x1, margin)` finds the pairs closer than `thickness + margin` at the predicted positions, `ApplyGathered()` keeps them apart inside the solver's iterations (with its constraints and colliders, so that layers of cloth stack up instead of sinking into each other), and `ApplyGatheredFriction()` adds Coulomb friction between them; `Resolve()` afterwards still checks the motion. `demos/self_collision` steps this way. |
 | | `CountIntersections(mesh, x)`: the edges that properly cross a triangle; none for a cloth free of self-intersection. |
+| `opencloth/contact_scenes.h` | The contact benchmark scenes (#64), the same for every method: `MakeContactScene(kind, quads, gsm)` gives `ContactScene` 1 drape on a sphere (a 2 m cloth onto a sphere of 0.5 m radius, 5 s), 2 cloth on a rotating sphere (a 3 m cloth onto a sphere of 0.35 m resting on the ground, spinning up to 3 rad/s after 1 s, friction 0.8, 8 s), 3 twisted cloth (a ribbon 1 m by 25 cm held at its ends, which turn opposite ways, half a turn each in 8 s, and close from 1 m to 0.6 m) and 4 cloth through a funnel (a 1 m cloth falling into an open cone, `FunnelMesh`, 1.6 m across with a 50 cm neck, pulled down through it by its middle particle at 0.3 m/s): the cloth with its held particles pinned, the duration, the friction, the camera. `FindContacts(x, start, n, time, out)` gives the ground's, the sphere's (moving with its surface: `SphereVelocity`) and the funnel's (a `MeshCollider`) contacts, as `contact.h`'s, 2 cm off. The held particles: `MoveHeld(time, p)` at a step's start, or `HoldAt(time, x, y, z)` into a solver's end positions before the self-collision, so that its CCD sees their motion. |
 | `opencloth/mesh_collider.h` | Still shapes to collide with (#30). `TriangleMesh` (read from OBJ with `ReadObj` / `LoadObj`, or `BoxMesh`, `TorusMesh`, joined with `Append`). `MeshCollider`: a BVH over its triangles; a particle moving from `x0` to `x1` gets an obstacle contact if it ends closer than the thickness to the surface or its path crossed a triangle, so it cannot pass through a thin wall in one step; open meshes work too. `SdfCollider`: the signed distance on a grid, trilinear in between, built from any distance function (`BoxSdf`, `TorusSdf`, `SphereSdf`) or from a closed mesh (the nearest triangle through `Bvh::Nearest`, the sign from a ray's crossings); one lookup a particle, pushed out along the gradient. Both give the obstacle contacts of `contact.h`, so the friction functions take them. |
 | `opencloth/tet_mesh.h` | Volumetric (soft) bodies (#56). A body is a `Cloth` with tetrahedra (`Cloth::tets`, four indices each, positive volume), its surface in `triangles` (facing out) and the tetrahedra's edges in `edges`, so collision, picking, drawing, springs and distance constraints work on it as on a cloth. `MakeTetBlock(TetBlockDesc)`: a box of nx x ny x nz cubes, five tetrahedra each, in the particle order of the 0.1 demo `OpenCloth_CoRotated_Linear_FEM` (its 10 x 3 x 3 block by default), with lumped masses from the density. `TetSurface()`, `TetEdges()`, `TetVolume()`, `TotalVolume()`, `SetMassesFromDensity()`. |
 | `opencloth/stepping.h` | `FixedTimeStep`: the frame times add up, and the simulation takes as many steps of the same length as fit, at most `max_steps` after a slow frame. |
@@ -430,8 +431,14 @@ compares the CPU cloth methods on fixed scenes and prints four tables:
 - B: the methods on springs given the same undamped springs, against RK4 at 400 substeps: the error
   after 1 s against the time per frame as their substeps and iterations change;
 - C: the inextensible methods (PBD, SBD, AVBD, ESIC): stretch against time;
-- D: the time per frame at 10, 20 and 40 quads per side.
-`--csv dir` writes them for `tools/plot_solver_comparison.py`; `--quick` runs a short version. Each
+- D: the time per frame at 10, 20 and 40 quads per side;
+- E: the contact benchmark scenes (`contact_scenes.h`, #64), every method with self-collision where
+  the apps have it: the time per frame, the cloth's crossings at the end and the most at any frame
+  (`CountIntersections`), the particles the fail-safe put back, the stretch, and how far the cloth
+  turned with the rotating sphere and how much of it got through the funnel's neck.
+`--csv dir` writes them for `tools/plot_solver_comparison.py`; `--quick` runs a short version;
+`--part X` runs one part, and in E `--scene N` one scene and `--method name` the methods whose
+names contain it. Each
 method is a short loop over the core's solvers, as in `test_stability`. The results are on the
 wiki's Solver Comparison page.
 
@@ -524,6 +531,14 @@ or pinned) and a cloth folded onto itself for 40 steps, with no intersection lef
 `tests/test_broad_phase.cpp` checks that the BVH (built, refitted and rebuilt) and the spatial hash
 (with large and small cells) find exactly the pairs of testing all pairs, on a flat, a folded and a
 crumpled cloth, and that the tree is balanced.
+
+`tests/test_contact_scenes.cpp` checks the benchmark scenes: the cloths, the held particles and the
+obstacles, clear of each other at the start; the sphere's spin (its angle the integral of its rate,
+its surface's velocity); the ribbon's ends (where they start, turned the opposite ways, half a turn
+mirrored across the axis, 0.6 m apart at the end, MoveHeld's velocity their rate, HoldAt where
+they are); the funnel's middle pulled 1.65 m and no further; the contacts of the ground, the sphere
+and the funnel (a path through its wall caught, back to the side it came from); and two seconds of
+each scene with PBD and self-collision: finite, above the ground, off the sphere, no crossings.
 
 `tests/test_contact.cpp` checks the contacts: the obstacles give the colliders' positions and
 `ContactVelocity`, the responses separate a pair to the thickness and keep its momentum and centre

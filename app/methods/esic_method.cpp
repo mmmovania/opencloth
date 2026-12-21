@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // app/methods/esic_method.cpp: inextensible cloth by fast projection
 // (opencloth/fast_projection.h), after Goldenthal, Harmon, Fattal, Bercovier
 // and Grinspun, "Efficient Simulation of Inextensible Cloth" (SIGGRAPH
@@ -47,6 +47,7 @@ public:
 		strain_ = 0;
 		// the paper's last filter: the contacts and self-collision on the
 		// projected positions, before the velocities are set
+		opencloth::Real until = 0;		// the end of each part the solver takes (it halves steps that do not converge)
 		auto contacts = [&](const opencloth::ParticleData& q0, opencloth::Vec3Array& q, opencloth::Real hh) {
 			strain_ = std::max(strain_, solver_.MaxStrain(q));
 			const opencloth::Points start{ q0.x.data(), q0.y.data(), q0.z.data() };
@@ -54,6 +55,8 @@ public:
 				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q0.inv_mass.data());
 				opencloth::ApplyContactPositionFriction(c, start, hh, q.x.data(), q.y.data(), q.z.data());
 			}
+			until += hh;
+			HoldStep(until, q);		// a contact scene's held particles
 			if (self_collision_) {
 				const auto s0 = std::chrono::steady_clock::now();
 				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), q0.inv_mass.data());
@@ -73,9 +76,11 @@ public:
 
 protected:
 	bool CanSimulateSoftBody() const override { return false; }
+	bool HoldsInSteps() const override { return true; }
 
 	void InitSolver() override {
 		Build();
+		if (EnteredContactScene()) self_collision_ = true;
 		self_.Init(cloth_);
 		self_.thickness = thickness_;
 		self_.passes = passes_;

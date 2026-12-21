@@ -1,8 +1,9 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
-// a soft body made of tetrahedra (#56), drawing it, and picking and dragging
-// particles. Each method adds its solver:
+// a soft body made of tetrahedra (#56), or one of the contact benchmark
+// scenes (#64, opencloth/contact_scenes.h), drawing it, and picking and
+// dragging particles. Each method adds its solver:
 // InitSolver(), Step() and DrawSolverUI().
 #pragma once
 
@@ -11,6 +12,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/contact_scenes.h"
 #include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
 #include "opencloth/wind.h"
@@ -22,6 +24,11 @@ class ClothMethod : public Method {
 public:
 	// the scene, shared by all methods so they can be compared
 	struct Scene {
+		// 0: the 0.1 demos' scene, below; 1 to 4: a contact benchmark scene
+		// (drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth
+		// through a funnel) with its own obstacles, and the quads and fabric
+		// below. The GPU methods and meshless FEM run the 0.1 scene only.
+		int setup = 0;
 		int quads = 20;				// quads along each side
 		float size = 4.0f;			// side length (m)
 		float gsm = 200.0f;			// fabric weight (g/m^2)
@@ -69,6 +76,9 @@ public:
 	static Display display;
 
 	void Init() override;
+	// the benchmark scene's held particles where they are at the step's start
+	void BeforeStep(opencloth::Real dt) override;
+	bool TakeView(glm::vec3& target, float& distance, float& yaw, float& pitch) override;
 	void Render(Renderer& renderer, const Camera& camera) override;
 	void DrawUI() override;
 	bool OnMouse(const MouseEvent& event) override;
@@ -85,10 +95,18 @@ protected:
 	// false for a method that simulates solids only (meshless FEM): it gets
 	// the soft body whatever the scene's body
 	virtual bool CanSimulateCloth() const { return true; }
+	// false for a method that runs the 0.1 scene only (the GPU methods)
+	virtual bool CanRunContactScenes() const { return true; }
 	// whether this method is simulating the soft body
-	bool SoftBody() const { return CanSimulateSoftBody() && (scene.body == 1 || !CanSimulateCloth()); }
+	bool SoftBody() const { return !InContactScene() && CanSimulateSoftBody() && (scene.body == 1 || !CanSimulateCloth()); }
+	// whether this method is running a contact benchmark scene (#64)
+	bool InContactScene() const { return scene.setup > 0 && CanRunContactScenes() && CanSimulateCloth(); }
+	// true in InitSolver() when the method has just entered a contact scene
+	// (from the 0.1 scene, or another method): the methods with optional
+	// self-collision turn it on then
+	bool EnteredContactScene() const { return entered_contact_scene_; }
 	// the distance between neighbouring particles at rest (m)
-	float Spacing() const { return SoftBody() ? kSoftBodyCell : scene.size / float(scene.quads); }
+	float Spacing() const { return spacing_; }
 	static constexpr float kSoftBodyCell = 0.2f;
 
 	virtual void InitSolver() = 0;
@@ -142,6 +160,16 @@ protected:
 			opencloth::ApplyContactVelocity(c, p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data());
 		}
 	}
+	// In a contact scene, within each substep before the self-collision: the
+	// held particles where they are at the substep's end, 'until' seconds
+	// after the step's start, in the end positions q, so that the
+	// self-collision sees their motion. A method that does this says so with
+	// HoldsInSteps(); the others' held particles move at the start of each step.
+	void HoldStep(opencloth::Real until, opencloth::Vec3Array& q) const {
+		if (InContactScene())
+			contact_scene_.HoldAt(scene_time_ + until, q.x.data(), q.y.data(), q.z.data());
+	}
+	virtual bool HoldsInSteps() const { return false; }
 	// the same for Verlet, whose velocity over a step of h is x - x_last
 	void CollideSceneVerlet(opencloth::Vec3Array& x_last, opencloth::Real h) {
 		opencloth::ParticleData& p = cloth_.particles;
@@ -156,11 +184,21 @@ protected:
 	opencloth::Ellipsoid ellipsoid_;
 	opencloth::Ground ground_;
 	std::vector<opencloth::Contact> contacts_;		// SceneContacts()
+	opencloth::ContactScene contact_scene_;		// in a contact scene
+	opencloth::Real scene_time_ = 0;			// the step's start in the scene (s)
 
 private:
+	float spacing_ = 0.2f;
+	bool entered_contact_scene_ = false;
+	int last_setup_ = -1;				// the scene this method last built
+	static bool view_pending_;			// the scene changed: TakeView() moves the camera
+	opencloth::Real next_time_ = 0;
 	glm::mat4 ellipsoid_matrix_ = glm::mat4(1.0f);
 	std::vector<float> shape_xyz_, shape_normals_;		// the still shape, drawn
 	std::vector<std::uint32_t> shape_indices_;
+	void DrawShape(Renderer& renderer, const opencloth::TriangleMesh& m, bool flat);
+	void DrawCloth(Renderer& renderer);
+	bool DrawDemoSceneUI();
 	int drag_ = -1;						// particle being dragged
 	opencloth::Real drag_depth_ = 0;				// its distance from the camera along the ray
 	opencloth::Vec3 drag_target_;

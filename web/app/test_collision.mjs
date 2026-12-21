@@ -197,6 +197,33 @@ for (const number of [4, 5, 8, 10]) {
 	for (let i = 0; i < p.n; i++) if (!Number.isFinite(p.x[i] + p.y[i] + p.z[i])) finite = false;
 	check(finite && core.countIntersections(d.scene.cloth, p) === 0, `scene ${number} (${d.scene.name}): finite, no crossings`);
 }
+// the contact benchmark scenes (#64): built as opencloth::MakeContactScene
+// (core/tests/test_contact_scenes.cpp), a second of each, finite, no
+// crossings, off the sphere, the held particles where they should be
+{
+	const counts = [441, 441, 451, 441], pinned = [0, 0, 22, 1];
+	for (let kind = 1; kind <= 4; kind++) {
+		const d = new SelfCollisionDemo(10 + kind), s = d.scene, p = s.cloth.particles;
+		let held = 0;
+		for (let i = 0; i < p.n; i++) held += p.invMass[i] === 0 ? 1 : 0;
+		check(s.benchmark === kind && p.n === counts[kind - 1] && held === pinned[kind - 1], `benchmark ${kind} (${s.name}): ${p.n} particles, ${held} held`);
+		for (let k = 0; k < 60; k++) d.step();
+		let finite = true, outside = true;
+		for (let i = 0; i < p.n; i++) {
+			if (!Number.isFinite(p.x[i] + p.y[i] + p.z[i])) finite = false;
+			if (s.obstacle === 2 && Math.hypot(p.x[i] - s.centre[0], p.y[i] - s.centre[1], p.z[i] - s.centre[2]) < s.radius) outside = false;
+		}
+		check(finite && outside && core.countIntersections(s.cloth, p) === 0, `benchmark ${kind}: a second, finite, off the sphere, no crossings`);
+		if (kind === 3) {		// after 1 s each end turned 22.5 degrees, the other way from the other, and moved 2.5 cm in
+			const a = 0, b = 40;		// the first row's two ends: (-0.5, 1.5, -0.125) and (0.5, 1.5, -0.125) at the start
+			const sin = 0.125 * Math.sin(Math.PI / 8), cos = 0.125 * Math.cos(Math.PI / 8);
+			check(near(p.x[a], -0.475, 1e-4) && near(p.y[a], 1.5 - sin, 1e-4) && near(p.z[a], -cos, 1e-4) &&
+				near(p.x[b], 0.475, 1e-4) && near(p.y[b], 1.5 + sin, 1e-4) && near(p.z[b], -cos, 1e-4), 'benchmark 3: the ends turned and closed in');
+		}
+		if (kind === 4) check(near(p.y[220], 1.7, 1e-4), 'benchmark 4: the middle pulled down 0.3 m in a second');
+		if (kind === 2) check(near(s.spinAt(1.5), 1.5, 1e-9) && near(s.angleAt(3), 3 * 1.5, 1e-9) && near(s.spinAt(0.5), 0, 0), 'benchmark 2: the sphere spins up after 1 s');
+	}
+}
 
 // ---------------------------------------------------------------- soft bodies
 // core.makeTetBlock (#56), as core/tests/test_tet_mesh.cpp: the 0.1 demo's block

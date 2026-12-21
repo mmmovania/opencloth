@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 21 December 2026
 // app/methods/pd_method.cpp: projective dynamics (opencloth/pd.h, #33), after
 // Liu, Bargteil, O'Brien and Kavan, "Fast Simulation of Mass-Spring Systems"
 // (SIGGRAPH Asia 2013), and Bouaziz, Martin, Liu, Kavan and Pauly,
@@ -53,6 +53,7 @@ public:
 				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 				opencloth::ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
 			}
+			HoldStep(opencloth::Real(s + 1) * h, q);		// a contact scene's held particles
 			if (self_collision_) {
 				const auto t0 = std::chrono::steady_clock::now();
 				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
@@ -65,9 +66,11 @@ public:
 	}
 
 protected:
+	bool HoldsInSteps() const override { return true; }
 	void InitSolver() override {
 		rest_ = cloth_.particles;		// the cloth as it was made
 		Build();
+		if (EnteredContactScene()) self_collision_ = true;
 		self_.Init(cloth_);
 		self_.thickness = thickness_;
 		self_.passes = passes_;

@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -146,10 +146,12 @@ struct App {
 		const auto start = std::chrono::steady_clock::now();
 		int n = 0;
 		while (stepper.TakeStep()) {
+			method().BeforeStep(stepper.step);
 			method().Step(stepper.step);
 			n++;
 		}
 		if (step_once) {
+			method().BeforeStep(stepper.step);
 			method().Step(stepper.step);
 			n++;
 			step_once = false;
@@ -204,6 +206,11 @@ struct App {
 		ImGui::Separator();
 
 		method().DrawUI();
+		// a new scene says where to look from
+		if (method().TakeView(camera.target, camera.distance, camera.yaw, camera.pitch)) {
+			stepper.Reset();		// the method has restarted
+			steps = 0;
+		}
 
 		if (ImGui::CollapsingHeader("Help")) {
 			ImGui::TextWrapped(
@@ -333,12 +340,13 @@ int main(int argc, char** argv) {
 		if (!std::strcmp(argv[i], "--method") && i + 1 < argc) start_method = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
+		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
 			return 1;
 		}
 	}

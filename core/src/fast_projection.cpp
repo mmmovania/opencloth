@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // opencloth/fast_projection.cpp: see opencloth/fast_projection.h.
 #include "opencloth/fast_projection.h"
 
@@ -187,10 +187,12 @@ bool FastProjectionSolver::Project(const ParticleData& p, Real h) {
 void FastProjectionSolver::Finish(ParticleData& p, Real h) {
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
-		if (!(p.inv_mass[i] > 0)) continue;
-		p.vx[i] = (positions.x[i] - p.x[i]) * inv_h;
-		p.vy[i] = (positions.y[i] - p.y[i]) * inv_h;
-		p.vz[i] = (positions.z[i] - p.z[i]) * inv_h;
+		// a pinned particle keeps its velocity and goes where the caller put it
+		if (p.inv_mass[i] > 0) {
+			p.vx[i] = (positions.x[i] - p.x[i]) * inv_h;
+			p.vy[i] = (positions.y[i] - p.y[i]) * inv_h;
+			p.vz[i] = (positions.z[i] - p.z[i]) * inv_h;
+		}
 		p.x[i] = positions.x[i]; p.y[i] = positions.y[i]; p.z[i] = positions.z[i];
 	}
 }

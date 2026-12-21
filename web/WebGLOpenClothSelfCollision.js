@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // WebGLOpenClothSelfCollision.js: the C++ demo demos/self_collision on a web
 // page (#50): PBD with self-collision, the cloth never passing through
 // itself, in ten scenes. The simulation is app/self_collision_scenes.js on
@@ -123,7 +123,7 @@ function draw() {
 	drawn.position.needsUpdate = true;
 	drawn.geometry.computeVertexNormals();
 	drawn.geometry.computeBoundingSphere();
-	if (drawn.sphere) drawn.sphere.rotation.y = s.spin * demo.time;
+	if (drawn.sphere) drawn.sphere.rotation.y = s.angleAt ? s.angleAt(demo.time) : s.spin * demo.time;
 	s.rollers.forEach((r, k) => {
 		const m = drawn.rollers[k];
 		m.position.set((r.a[0] + r.b[0]) / 2, (r.a[1] + r.b[1]) / 2, (r.a[2] + r.b[2]) / 2);

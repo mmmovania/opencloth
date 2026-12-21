@@ -139,6 +139,7 @@ Every method is in the core library, in both apps (C++ and WebGL) and, unless no
 | GPU Implicit Euler: conjugate gradients in GLSL (Rodriguez-Navarro and Susin, VRIPHYS 2006) | `demos/implicit_glsl`; in WebGL: `web/WebGLOpenClothGPUImplicit.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothGPUImplicit.html)) | |
 | Wind: pressure drag and skin friction on every triangle, with gusts | `opencloth/wind.h`; `demos/wind`; for every CPU method and the soft body | `OpenCloth_ExplicitEuler_Wind` (the wind as an acceleration of every particle) |
 | Soft bodies: tetrahedral meshes | `opencloth/tet_mesh.h`; a beam of 450 tetrahedra, simulated by every CPU method (springs or constraints on its edges, or finite elements) | the bodies of the two FEM demos |
+| Contact benchmark scenes: drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth through a funnel | `opencloth/contact_scenes.h`; the "scene" menu of the C++ app, for every CPU method; scenes 11 to 14 of `web/WebGLOpenClothSelfCollision.html`; `bench_solvers --part E` | |
 | Colliders: triangle meshes (OBJ, with paths through a triangle caught) and signed distance fields | `opencloth/mesh_collider.h`; a table and a torus in `demos/self_collision` and as the "still shape" in both apps | |
 | Energies and constraints shared by the solvers: springs, bending, StVK triangles and tetrahedra | `opencloth/energy.h`, each with energy, gradient, Hessian (and a vertex's own block, for VBD) and constraint form | |
 | Mass-spring cloth in WebGL (three.js) | `web/WebGLOpenCloth.html` ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenCloth.html), [textured](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothTextured.html)) | the WebGL demos of 0.1 |
@@ -190,7 +191,7 @@ ctest --test-dir build-core -C Release --output-on-failure
 
 `build-core/Release/test_stability` (`build-core/test_stability` with single-configuration generators) prints a table of each method's energy, settling and self-intersections (the edges through a triangle at the worst step; only the methods with self-collision must have none). `bench_broad_phase` (built with the tests, not run by ctest) times the two broad phases of self-collision; see [core/README.md](core/README.md#which-broad-phase). `sh tools/check.sh` (Git Bash on Windows) runs all the tests in one go; see [Contributing](#contributing) to have git run it before every commit.
 
-**Comparing the solvers.** `bench_solvers` is built with the tests (not run by ctest). In a Release build it prints the solver comparison's four tables, and with `--csv out` writes them for `python3 tools/plot_solver_comparison.py out` (matplotlib). It takes about 3 minutes; `--quick` is shorter. See the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
+**Comparing the solvers.** `bench_solvers` is built with the tests (not run by ctest). In a Release build it prints the solver comparison's four tables, and with `--csv out` writes them for `python3 tools/plot_solver_comparison.py out` (matplotlib). It takes about 3 minutes; `--quick` is shorter. See the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page. Its fifth part, `--part E` (about 10 minutes), runs the contact benchmark scenes for every method: see the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
 
 ### Testing the web app
 
@@ -338,7 +339,7 @@ tools/                  the checks and git hooks
   - cost against resolution.
   `tools/plot_solver_comparison.py` draws the first two plots. In both apps the Timing window has a Stretch tab next to the time per frame. Results and what they mean: the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
 
-Next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap): 0.5, robust contact.
+Next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap): 0.5, robust contact. Its benchmark scenes are in (#64): drape on a sphere, cloth on a rotating sphere, twisted cloth and cloth through a funnel, the same for every method, in the core, the C++ app's scene menu and the browser, with the "before" numbers on the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
 
 <details>
 <summary><b>What was new in 0.4</b></summary>
@@ -399,4 +400,4 @@ git config --unset core.hooksPath
 
 OpenCloth is released under the [BSD 2-Clause License](LICENSE). The libraries in `dep/` keep their own licences: GLEW (modified BSD), GLM (MIT), GLFW (zlib/libpng), Dear ImGui (MIT) and ImPlot (MIT).
 
-_Last modified: 20 December 2026_
+_Last modified: 21 December 2026_

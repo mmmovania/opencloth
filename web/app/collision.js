@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -915,6 +915,24 @@ export function torusMesh(centre, R, r, around = 48, tube = 24) {
 	const at = (i, j) => (i % around) * tube + (j % tube);
 	for (let i = 0; i < around; i++)
 		for (let j = 0; j < tube; j++) triangles.push(at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i + 1, j));
+	return { vertices, triangles };
+}
+// a funnel: an open cone round the vertical through (0, 0), from radius rTop at
+// height yTop down to rNeck at yNeck, as opencloth::FunnelMesh (#64)
+export function funnelMesh(rTop, yTop, rNeck, yNeck, around = 48, rings = 6) {
+	const vertices = [], triangles = [];
+	for (let k = 0; k <= rings; k++) {
+		const t = k / rings, r = rTop + t * (rNeck - rTop), y = yTop + t * (yNeck - yTop);
+		for (let a = 0; a < around; a++) {
+			const angle = (2 * Math.PI * a) / around;
+			vertices.push([r * Math.cos(angle), y, r * Math.sin(angle)]);
+		}
+	}
+	for (let k = 0; k < rings; k++)
+		for (let a = 0; a < around; a++) {
+			const i0 = k * around + a, i1 = k * around + ((a + 1) % around), j0 = i0 + around, j1 = i1 + around;
+			triangles.push(i0, i1, j0, i1, j1, j0);		// counter-clockwise seen from outside the cone
+		}
 	return { vertices, triangles };
 }
 export function appendMesh(a, b) {

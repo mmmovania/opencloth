@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/xpbd_method.cpp: extended position based dynamics
 // (opencloth/xpbd.h, #31), after Macklin, Mueller and Chentanez (MIG 2016) and
 // "Small Steps in Physics Simulation" (Macklin et al., SCA 2019). The
@@ -51,6 +51,7 @@ public:
 				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
 				opencloth::ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
 			}
+			HoldStep(opencloth::Real(s + 1) * h, q);		// a contact scene's held particles
 			if (self_collision_) {
 				const auto t0 = std::chrono::steady_clock::now();
 				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
@@ -63,8 +64,10 @@ public:
 	}
 
 protected:
+	bool HoldsInSteps() const override { return true; }
 	void InitSolver() override {
 		BuildConstraints();
+		if (EnteredContactScene()) self_collision_ = true;
 		CreateSelfCollision();
 	}
 

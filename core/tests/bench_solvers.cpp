@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // bench_solvers: the solver comparison (#60). Not a test: run it by hand in a
 // Release build,
 //
@@ -37,7 +37,9 @@
 //    springs need to be stable, as the apps' auto substeps do.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/ccd.h"
 #include "opencloth/contact.h"
+#include "opencloth/contact_scenes.h"
 #include "opencloth/corotated_fem.h"
 #include "opencloth/energy.h"
 #include "opencloth/fast_projection.h"
@@ -51,8 +53,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -73,6 +77,8 @@ struct Setup {
 	int iterations = 0;		// 0: the method's default
 	Real tolerance = 0;		// ESIC's permissible strain (0: its default)
 	Real cg_tolerance = 0;		// implicit Euler's conjugate gradients (0: the apps' 0.001)
+	int scene = 0;			// E: a contact scene (#64), 1 to 4; 0: the cloth and the ellipsoid
+	bool self = false;		// E: self-collision, for the methods that have it in the apps
 };
 
 static Cloth MakeCloth(int quads) {
@@ -98,22 +104,58 @@ const Real kFriction = Real(0.2);
 
 // one method on one scene; Frame() advances it by 1/60 s
 struct Sim {
+	ContactScene scene;		// E
+	bool has_scene;
+	Real time = 0;
 	Cloth cloth;
 	Ellipsoid ellipsoid = MakeEllipsoid();
 	bool has_ellipsoid;
 	Ground ground;
 	std::vector<Contact> contacts;
-	explicit Sim(const Setup& s) : cloth(MakeCloth(s.quads)), has_ellipsoid(s.ellipsoid) {}
+	// E: self-collision as the apps have it (opencloth/ccd.h, their defaults)
+	bool self_on;
+	SelfCollision self;
+	std::size_t frozen = 0;		// particles the fail-safe put back, summed over the run
+	explicit Sim(const Setup& s)
+		: scene(s.scene ? MakeContactScene(s.scene, s.quads) : ContactScene()), has_scene(s.scene > 0),
+		  cloth(has_scene ? scene.cloth : MakeCloth(s.quads)), has_ellipsoid(s.ellipsoid && !has_scene), self_on(s.self) {
+		if (has_scene) ground = scene.ground;
+		self.Init(cloth);
+		self.max_correction = Real(0.5) * (cloth.particles.distance(0, 1));
+	}
 	const Ellipsoid* obstacle() const { return has_ellipsoid ? &ellipsoid : nullptr; }
 	virtual ~Sim() {}
 	virtual void Frame() = 0;
 	ParticleData& p() { return cloth.particles; }
+	// a frame of the scene: the held particles where they are now (unless the
+	// method moves them within its steps, HoldAt), the step
+	bool holds = false;
+	void Advance() {
+		if (has_scene && !holds) scene.MoveHeld(time, p());
+		Frame();
+		time += kFrame;
+	}
+
+	// the obstacles' contacts at x: the scene's, or the ground's and the
+	// ellipsoid's (without the ground if the solver keeps it itself)
+	void Obstacles(const Points& x, const Points* start, bool ground_too = true) {
+		contacts.clear();
+		if (has_scene) scene.FindContacts(x, start, p().size(), time, contacts);
+		else FindObstacleContacts(ground_too ? ground : Ground(-Real(1e30)), obstacle(), kFriction, false, x, p().size(), contacts);
+	}
+	// E: the held particles where they are at the step's end 'until', then
+	// the step's motion from the particles to x checked, where the app does
+	void SelfCollide(Vec3Array& x, Real until, const ParticleData* from = nullptr) {
+		const ParticleData& q = from ? *from : p();
+		if (has_scene) scene.HoldAt(until, x.x.data(), x.y.data(), x.z.data());
+		if (!self_on) return;
+		frozen += self.Resolve(Points{ q.x.data(), q.y.data(), q.z.data() }, x.x.data(), x.y.data(), x.z.data(), q.inv_mass.data()).frozen;
+	}
 
 	// the obstacles on the particles themselves, then the velocities slide
 	void CollideVelocities() {
 		ParticleData& q = p();
-		contacts.clear();
-		FindObstacleContacts(ground, obstacle(), kFriction, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+		Obstacles(Points{ q.x.data(), q.y.data(), q.z.data() }, nullptr);
 		for (const Contact& c : contacts) {
 			ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
 			ApplyContactVelocity(c, q.vx.data(), q.vy.data(), q.vz.data(), q.inv_mass.data());
@@ -123,10 +165,8 @@ struct Sim {
 	// from the particles' positions (XPBD, PD, ESIC)
 	void CollidePositions(Vec3Array& x, Real h, bool ground_too = true) {
 		ParticleData& q = p();
-		contacts.clear();
-		FindObstacleContacts(ground_too ? ground : Ground(-Real(1e30)), obstacle(), kFriction, false, Points{ x.x.data(), x.y.data(), x.z.data() },
-		                     x.size(), contacts);
 		const Points start{ q.x.data(), q.y.data(), q.z.data() };
+		Obstacles(Points{ x.x.data(), x.y.data(), x.z.data() }, &start, ground_too);
 		for (const Contact& c : contacts) {
 			ApplyContactPosition(c, x.x.data(), x.y.data(), x.z.data(), q.inv_mass.data());
 			ApplyContactPositionFriction(c, start, h, x.x.data(), x.y.data(), x.z.data());
@@ -173,6 +213,9 @@ struct MassSpring : Sim {
 		ParticleData& q = p();
 		const MouseDrag mouse;
 		const Real h = kFrame / Real(substeps);
+		for (std::uint32_t i : scene.held) {		// Verlet: the held particles moved, at rest
+			x_last.x[i] = q.x[i]; x_last.y[i] = q.y[i]; x_last.z[i] = q.z[i];
+		}
 		auto compute = [&]() { ComputeForces(q, springs, forces, mouse, f); };
 		for (int s = 0; s < substeps; s++) {
 			switch (integrator) {
@@ -188,8 +231,7 @@ struct MassSpring : Sim {
 			case 5: compute(); implicit.Step(q, springs, f, mouse, h); break;
 			case 6: compute(); imex.Step(q, f, h); break;
 			}
-			contacts.clear();
-			FindObstacleContacts(ground, obstacle(), kFriction, false, Points{ q.x.data(), q.y.data(), q.z.data() }, q.size(), contacts);
+			Obstacles(Points{ q.x.data(), q.y.data(), q.z.data() }, nullptr);
 			for (const Contact& c : contacts) {
 				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
 				if (integrator == 4)
@@ -222,6 +264,7 @@ struct CorotatedFemSim : Sim {
 struct PbdSim : Sim {
 	PbdSolver solver;
 	explicit PbdSim(const Setup& s) : Sim(s) {
+		holds = true;
 		if (s.iterations) solver.iterations = s.iterations;
 		solver.Init(cloth, Real(1.0), Real(0.5));
 	}
@@ -229,6 +272,7 @@ struct PbdSim : Sim {
 		solver.Predict(p(), kFrame);
 		solver.Project(p(), PbdMouse(), ground);
 		CollidePositions(solver.predicted, kFrame, false);
+		SelfCollide(solver.predicted, time + kFrame);
 		solver.Finish(p(), kFrame);
 	}
 };
@@ -251,6 +295,7 @@ struct XpbdSim : Sim {
 	XpbdSolver solver;
 	int substeps;
 	explicit XpbdSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : 10) {
+		holds = true;
 		SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = s.fair ? Real(0.0) : -Real(0.25);
 		solver.iterations = s.iterations ? s.iterations : 2;
@@ -262,6 +307,7 @@ struct XpbdSim : Sim {
 			solver.Predict(p(), h);
 			solver.Project(p(), MouseDrag(), ground, h);
 			CollidePositions(solver.predicted, h, false);
+			SelfCollide(solver.predicted, time + Real(sub + 1) * h);
 			solver.Finish(p(), h);
 		}
 	}
@@ -273,6 +319,7 @@ struct VbdSim : Sim {
 	VbdSolver solver;
 	int substeps;
 	VbdSim(const Setup& s, bool stvk, bool augmented) : Sim(s), substeps(s.substeps ? s.substeps : augmented ? 20 : 10) {
+		holds = true;
 		SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = s.fair ? Real(0.0) : -Real(0.25);
 		solver.augmented = augmented;
@@ -297,14 +344,15 @@ struct VbdSim : Sim {
 		for (int sub = 0; sub < substeps; sub++) {
 			solver.Predict(q, h);
 			const Vec3Array& y = solver.Inertia();
-			solver.contacts.clear();
-			FindObstacleContacts(ground, obstacle(), kFriction, false, Points{ y.x.data(), y.y.data(), y.z.data() }, y.size(), solver.contacts);
+			const Points start{ q.x.data(), q.y.data(), q.z.data() };
+			Obstacles(Points{ y.x.data(), y.y.data(), y.z.data() }, &start);
+			solver.contacts = contacts;
 			solver.Solve(q, MouseDrag(), h);
 			Vec3Array& x = solver.positions;
-			contacts.clear();
-			FindObstacleContacts(ground, obstacle(), kFriction, false, Points{ x.x.data(), x.y.data(), x.z.data() }, x.size(), contacts);
+			Obstacles(Points{ x.x.data(), x.y.data(), x.z.data() }, &start);
 			for (const Contact& c : contacts)
 				ApplyContactPosition(c, x.x.data(), x.y.data(), x.z.data(), q.inv_mass.data());
+			SelfCollide(x, time + Real(sub + 1) * h);
 			solver.Finish(q, h);
 		}
 	}
@@ -314,6 +362,7 @@ struct PdSim : Sim {
 	PdSolver solver;
 	int substeps;
 	PdSim(const Setup& s, bool strain) : Sim(s), substeps(s.substeps ? s.substeps : 10) {
+		holds = true;
 		SpringStiffness k;
 		if (strain) {
 			solver.AddTriangles(cloth, MembraneLameFromYoung(1000, Real(0.3)).mu);
@@ -328,6 +377,7 @@ struct PdSim : Sim {
 			solver.Predict(p(), h);
 			solver.Solve(p(), h);
 			CollidePositions(solver.positions, h);
+			SelfCollide(solver.positions, time + Real(sub + 1) * h);
 			solver.Finish(p(), h);
 		}
 	}
@@ -337,13 +387,19 @@ struct EsicSim : Sim {
 	FastProjectionSolver solver;
 	int substeps;
 	explicit EsicSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : 10) {
+		holds = true;
 		solver.AddCloth(cloth, SpringStiffness());
 		if (s.tolerance > 0) solver.tolerance = s.tolerance;
 	}
 	void Frame() override {
 		const Real h = kFrame / Real(substeps);
+		Real until = time;		// the end of each part the solver takes (it halves steps that do not converge)
 		for (int sub = 0; sub < substeps; sub++)
-			solver.Step(p(), h, nullptr, MouseDrag(), [&](const ParticleData&, Vec3Array& x, Real hh) { CollidePositions(x, hh); });
+			solver.Step(p(), h, nullptr, MouseDrag(), [&](const ParticleData& q0, Vec3Array& x, Real hh) {
+				CollidePositions(x, hh);
+				until += hh;
+				SelfCollide(x, until, &q0);
+			});
 	}
 };
 
@@ -424,7 +480,7 @@ static Run Simulate(Sim& sim, int frames, const std::function<void(int)>& each =
 	double total = 0;
 	for (int k = 0; k < frames; k++) {
 		const auto t0 = std::chrono::steady_clock::now();
-		sim.Frame();
+		sim.Advance();
 		total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		if (!Finite(sim.p())) { r.finite = false; break; }
 		if (each) each(k);
@@ -590,22 +646,101 @@ static void Resolution(const std::vector<MethodInfo>& all, const char* dir, bool
 	}
 }
 
+// E. the contact benchmark scenes (#64)
+static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, bool quick, const char* only, int only_scene) {
+	std::printf("\n## E. The contact benchmark scenes (opencloth/contact_scenes.h)\n\n");
+	std::printf("Self-collision as the apps have it, for the methods that have it (thickness 1 cm, 2 passes); the others have "
+	            "the obstacles only. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
+	            "end and the most at any frame; frozen: particles the fail-safe put back, summed over the run's substeps.\n");
+	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,frozen,stretch,extra");
+	const char* with_self[] = { "PBD", "XPBD", "VBD", "VBD (StVK)", "AVBD", "PD", "PD (strain)", "ESIC" };
+	const double pi = 3.14159265358979;
+	for (int k = 1; k <= kNumContactScenes; k++) {
+		if (only_scene && k != only_scene) continue;
+		const ContactScene probe = MakeContactScene(k);
+		const int frames = int(std::lround(double(probe.duration) * 60)) / (quick ? 4 : 1);
+		const double seconds = double(frames) / 60;
+		std::printf("\n### %d. %s, %.0f s\n\n", k, ContactSceneName(k), seconds);
+		// scene 2: how far the cloth's corners turned about the sphere's axis
+		// (degrees, the way the sphere turns); scene 4: how much of the cloth is
+		// below the funnel's neck
+		const char* extra = k == 2 ? " corners turned |" : k == 4 ? " below the neck |" : "";
+		if (k == 2) std::printf("The sphere turns %.0f degrees.\n\n", double(probe.SphereAngle(Real(seconds))) * 180 / pi);
+		std::printf("| Method | self-collision | ms per frame | crossings at the end | most | frozen | largest stretch at the end |%s\n", extra);
+		std::printf("|---|---|---|---|---|---|---|%s\n", *extra ? "---|" : "");
+		for (const MethodInfo& m : all) {
+			if (only && !std::strstr(m.name, only)) continue;
+			Setup s;
+			s.scene = k;
+			s.self = false;
+			for (const char* w : with_self) s.self |= !std::strcmp(w, m.name);
+			std::unique_ptr<Sim> sim = m.make(s);
+			const CollisionMesh& mesh = sim->self.mesh();
+			auto crossings = [&]() { const ParticleData& q = sim->p(); return CountIntersections(mesh, Points{ q.x.data(), q.y.data(), q.z.data() }); };
+			const int nq = s.quads;
+			const std::uint32_t corners[4] = { GridIndex(nq, 0, 0), GridIndex(nq, nq, 0), GridIndex(nq, 0, nq), GridIndex(nq, nq, nq) };
+			auto azimuth = [&](int c) { const ParticleData& q = sim->p(); return std::atan2(-double(q.z[corners[c]]), double(q.x[corners[c]])); };
+			double last[4], turned = 0;
+			for (int c = 0; c < 4; c++) last[c] = azimuth(c);
+			std::size_t most = 0;
+			const Run r = Simulate(*sim, frames, [&](int) {
+				most = std::max(most, crossings());
+				if (k != 2) return;
+				for (int c = 0; c < 4; c++) {		// followed frame by frame, so whole turns count
+					const double now = azimuth(c);
+					double d = now - last[c];
+					if (d > pi) d -= 2 * pi;
+					if (d < -pi) d += 2 * pi;
+					turned += d / 4 * 180 / pi;
+					last[c] = now;
+				}
+			});
+			const char* self = s.self ? "yes" : "no";
+			if (!r.finite) {
+				std::printf("| %s | %s | %.2f | blew up | | | |%s\n", m.name, self, r.ms, *extra ? " |" : "");
+				if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,-1,-1,-1,-1,-1\n", k, m.name, int(s.self), r.ms);
+				continue;
+			}
+			const ParticleData& q = sim->p();
+			std::size_t below = 0;
+			for (std::size_t i = 0; i < q.size(); i++) below += q.y[i] < probe.neck ? 1 : 0;
+			const double value = k == 2 ? turned : double(below) / double(q.size());
+			const std::size_t end = crossings();
+			const double stretch = Stretch(sim->cloth);
+			std::printf("| %s | %s | %.2f | %zu | %zu | %zu | %.1f %% |", m.name, self, r.ms, end, most, sim->frozen, stretch * 100);
+			if (k == 2) std::printf(" %.0f |", value);
+			if (k == 4) std::printf(" %.0f %% |", value * 100);
+			std::printf("\n");
+			if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,%zu,%zu,%zu,%.6f,%.4f\n", k, m.name, int(s.self), r.ms, end, most, sim->frozen, stretch, value);
+			std::fflush(stdout);
+		}
+	}
+}
+
 int main(int argc, char** argv) {
 	const char* dir = nullptr;
 	bool quick = false;
+	const char* part = nullptr;		// only this part (A to E)
+	const char* only = nullptr;		// E: only the methods whose names contain this
+	int only_scene = 0;				// E: only this scene
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--csv") && i + 1 < argc) dir = argv[++i];
 		else if (!std::strcmp(argv[i], "--quick")) quick = true;
+		else if (!std::strcmp(argv[i], "--part") && i + 1 < argc) part = argv[++i];
+		else if (!std::strcmp(argv[i], "--method") && i + 1 < argc) only = argv[++i];
+		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) only_scene = std::atoi(argv[++i]);
 		else {
-			std::printf("usage: %s [--csv directory] [--quick]\n", argv[0]);
+			std::printf("usage: %s [--csv directory] [--quick] [--part A|B|C|D|E] [--method name] [--scene 1-4]\n", argv[0]);
 			return 1;
 		}
 	}
 	const std::vector<MethodInfo> all = Methods();
+	auto run = [&](char p) { return !part || std::toupper((unsigned char)part[0]) == p; };
 	std::printf("# OpenCloth solver comparison (bench_solvers%s)\n", quick ? ", quick" : "");
-	Defaults(all, dir, quick ? 120 : 600);
-	SameSprings(all, dir, quick);
-	StretchAgainstTime(all, dir, quick);
-	Resolution(all, dir, quick);
+	if (run('A')) Defaults(all, dir, quick ? 120 : 600);
+	if (run('B')) SameSprings(all, dir, quick);
+	if (run('C')) StretchAgainstTime(all, dir, quick);
+	if (run('D')) Resolution(all, dir, quick);
+	if (run('E')) ContactScenes(all, dir, quick, only, only_scene);
 	return 0;
 }

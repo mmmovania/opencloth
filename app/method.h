@@ -1,9 +1,10 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // app/method.h: the interface every simulation method of the OpenCloth app
 // implements. The app owns the window, the camera, the user interface frame,
 // time stepping and timing; a method owns its simulation and draws it.
 //
 //   Init()     builds the scene and the solver (also on Reset)
+//   BeforeStep(dt)  moves what the scene animates (held edges) to the step's start
 //   Step(dt)   advances the simulation by one fixed step dt (s)
 //   Render()   draws the simulation with the app's renderer
 //   DrawUI()   draws the method's parameter sliders (inside the app's panel)
@@ -34,6 +35,7 @@ public:
 	virtual const char* Description() const = 0;
 
 	virtual void Init() = 0;
+	virtual void BeforeStep(opencloth::Real /*dt*/) {}
 	virtual void Step(opencloth::Real dt) = 0;
 	virtual void Render(Renderer& renderer, const Camera& camera) = 0;
 	virtual void DrawUI() = 0;
@@ -47,6 +49,10 @@ public:
 
 	// for the statistics line
 	virtual int NumParticles() const = 0;
+
+	// once after the scene changed: where the camera should look from (its
+	// target, distance and yaw and pitch in degrees); false otherwise
+	virtual bool TakeView(glm::vec3& /*target*/, float& /*distance*/, float& /*yaw*/, float& /*pitch*/) { return false; }
 
 	// A method that computes on the GPU returns the GPU time of its last
 	// measured step (ms; 0 until one is measured), which the timing plots show

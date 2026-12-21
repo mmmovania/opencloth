@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -51,9 +51,18 @@ const Shapes& GetShapes() {
 }	// namespace
 
 ClothMethod::Scene ClothMethod::scene;
+bool ClothMethod::view_pending_ = false;
+
+namespace {
+int last_view_setup = 0;		// the scene the camera was last set for (0: the 0.1 scene)
+}
 
 const std::vector<opencloth::Contact>& ClothMethod::SceneContacts(const opencloth::Points& x, const opencloth::Points* start) {
 	contacts_.clear();
+	if (InContactScene()) {
+		contact_scene_.FindContacts(x, start, cloth_.particles.size(), scene_time_, contacts_);
+		return contacts_;
+	}
 	opencloth::Ellipsoid e = ellipsoid_;
 	e.radius = 1.0f + scene.margin;
 	const std::size_t n = cloth_.particles.size();
@@ -94,6 +103,28 @@ const opencloth::Vec3Array* ClothMethod::WindForces(const opencloth::Vec3Array* 
 }
 
 void ClothMethod::Init() {
+	entered_contact_scene_ = InContactScene() && last_setup_ != scene.setup;
+	last_setup_ = InContactScene() ? scene.setup : 0;
+	if (last_setup_ != last_view_setup) {
+		view_pending_ = true;
+		last_view_setup = last_setup_;
+	}
+	drag_ = -1;
+	gusts_.Reset(1);
+	air_ = opencloth::Vec3(0, 0, 0);
+	scene_time_ = next_time_ = 0;
+	if (InContactScene()) {
+		contact_scene_ = opencloth::MakeContactScene(scene.setup, scene.quads, scene.gsm);
+		cloth_ = contact_scene_.cloth;
+		ground_ = contact_scene_.ground;
+		spacing_ = float(cloth_.particles.distance(0, 1));
+		surface_edges_.clear();
+		InitSolver();
+		return;
+	}
+	ground_ = opencloth::Ground();
+	spacing_ = SoftBody() ? kSoftBodyCell : scene.size / float(scene.quads);
+
 	// the cloth of the 0.1 demos: horizontal at height size + 1, from x = -size/2
 	// to size/2 and z = 0 to size, held at its two corners on the z = 0 side
 	opencloth::GridDesc grid;
@@ -132,11 +163,38 @@ void ClothMethod::Init() {
 	ellipsoid_.transform = ToCore(e);
 	ellipsoid_.inverse = ToCore(glm::inverse(e));
 	ellipsoid_.radius = 1.0f;
-
-	drag_ = -1;
-	gusts_.Reset(1);
-	air_ = opencloth::Vec3(0, 0, 0);
 	InitSolver();
+}
+
+void ClothMethod::BeforeStep(opencloth::Real dt) {
+	if (!InContactScene())
+		return;
+	scene_time_ = next_time_;
+	next_time_ += dt;
+	if (HoldsInSteps())
+		return;
+	for (std::size_t k = 0; k < contact_scene_.held.size(); k++)
+		MovePinned(int(contact_scene_.held[k]), contact_scene_.HeldPosition(k, scene_time_));
+}
+
+bool ClothMethod::TakeView(glm::vec3& target, float& distance, float& yaw, float& pitch) {
+	if (!view_pending_)
+		return false;
+	view_pending_ = false;
+	if (InContactScene()) {
+		const opencloth::ContactScene& s = contact_scene_;
+		target = glm::vec3(float(s.look_at.x), float(s.look_at.y), float(s.look_at.z));
+		distance = float(s.view_distance);
+		yaw = float(s.view_yaw);
+		pitch = float(s.view_pitch);
+	} else {
+		const Camera fresh;
+		target = fresh.target;
+		distance = fresh.distance;
+		yaw = fresh.yaw;
+		pitch = fresh.pitch;
+	}
+	return true;
 }
 
 double ClothMethod::Stretch() const {
@@ -184,9 +242,6 @@ bool ClothMethod::OnMouse(const MouseEvent& event) {
 }
 
 void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
-	const opencloth::ParticleData& p = cloth_.particles;
-	const std::size_t n = p.size();
-
 	// the ground: a grid of 1 m squares
 	lines_.clear();
 	for (int i = -10; i <= 10; i++) {
@@ -195,40 +250,35 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	}
 	renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.45f, 0.45f, 0.45f, 1));
 
-	// the still shape: the table flat (every triangle its own vertices), the torus smooth
-	if (scene.shape != 0) {
-		const opencloth::TriangleMesh& m = scene.shape == 1 ? GetShapes().table : GetShapes().torus;
-		const bool flat = scene.shape == 1;
-		shape_xyz_.clear();
-		shape_normals_.clear();
-		shape_indices_.clear();
-		if (flat) {
-			for (std::size_t t = 0; t < m.num_triangles(); t++) {
-				const opencloth::Vec3 a = m.vertices[m.triangles[3 * t]], b = m.vertices[m.triangles[3 * t + 1]], c = m.vertices[m.triangles[3 * t + 2]];
-				const opencloth::Vec3 nrm = opencloth::Normalize(opencloth::Cross(b - a, c - a));
-				for (const opencloth::Vec3& v : { a, b, c }) {
-					shape_xyz_.insert(shape_xyz_.end(), { float(v.x), float(v.y), float(v.z) });
-					shape_normals_.insert(shape_normals_.end(), { float(nrm.x), float(nrm.y), float(nrm.z) });
-					shape_indices_.push_back(std::uint32_t(shape_indices_.size()));
-				}
+	if (InContactScene()) {
+		const opencloth::ContactScene& s = contact_scene_;
+		if (s.sphere) {
+			static const SphereMesh sphere;
+			const glm::vec3 c(float(s.centre.x), float(s.centre.y), float(s.centre.z));
+			const float r = float(s.radius);
+			renderer.Mesh(sphere.xyz.data(), sphere.xyz.data(), sphere.xyz.size() / 3, sphere.indices.data(), sphere.indices.size(),
+			              glm::vec4(0.55f, 0.55f, 0.6f, 1), glm::scale(glm::translate(glm::mat4(1), c), glm::vec3(r)));
+			// eight meridians turning with it, so that its spin shows
+			lines_.clear();
+			const float turn = float(s.SphereAngle(scene_time_)), lift = 1.003f * r;
+			for (int m = 0; m < 8; m++) {
+				const float a = turn + float(m) * 3.14159265f / 4;
+				for (int k = 0; k < 24; k++)
+					for (int e = 0; e < 2; e++) {
+						const float t = float(k + e) * 3.14159265f / 24;
+						lines_.insert(lines_.end(), { c.x + lift * std::sin(t) * std::cos(a), c.y + lift * std::cos(t), c.z - lift * std::sin(t) * std::sin(a) });
+					}
 			}
-		} else {
-			shape_normals_.assign(3 * m.vertices.size(), 0.0f);
-			for (const opencloth::Vec3& v : m.vertices) shape_xyz_.insert(shape_xyz_.end(), { float(v.x), float(v.y), float(v.z) });
-			for (std::size_t t = 0; t < m.num_triangles(); t++) {
-				const std::uint32_t* i = &m.triangles[3 * t];
-				const opencloth::Vec3 nrm = opencloth::Cross(m.vertices[i[1]] - m.vertices[i[0]], m.vertices[i[2]] - m.vertices[i[0]]);
-				for (int k = 0; k < 3; k++) {
-					shape_normals_[3 * i[k]] += float(nrm.x); shape_normals_[3 * i[k] + 1] += float(nrm.y); shape_normals_[3 * i[k] + 2] += float(nrm.z);
-				}
-			}
-			shape_indices_ = m.triangles;
+			renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.3f, 0.3f, 0.35f, 1));
 		}
-		renderer.Mesh(shape_xyz_.data(), shape_normals_.data(), shape_xyz_.size() / 3, shape_indices_.data(), shape_indices_.size(),
-		              glm::vec4(0.6f, 0.58f, 0.55f, 1));
+		if (!s.funnel.triangles.empty())
+			DrawShape(renderer, s.funnel, false);
+	} else if (scene.shape != 0) {
+		// the still shape: the table flat (every triangle its own vertices), the torus smooth
+		DrawShape(renderer, scene.shape == 1 ? GetShapes().table : GetShapes().torus, scene.shape == 1);
 	}
 
-	if (scene.ellipsoid) {
+	if (scene.ellipsoid && !InContactScene()) {
 		static const SphereMesh sphere;
 		renderer.Mesh(sphere.xyz.data(), sphere.xyz.data(), sphere.xyz.size() / 3,
 		              sphere.indices.data(), sphere.indices.size(),
@@ -237,6 +287,42 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 
 	if (RenderCloth(renderer, camera))
 		return;
+	DrawCloth(renderer);
+}
+
+void ClothMethod::DrawShape(Renderer& renderer, const opencloth::TriangleMesh& m, bool flat) {
+	shape_xyz_.clear();
+	shape_normals_.clear();
+	shape_indices_.clear();
+	if (flat) {
+		for (std::size_t t = 0; t < m.num_triangles(); t++) {
+			const opencloth::Vec3 a = m.vertices[m.triangles[3 * t]], b = m.vertices[m.triangles[3 * t + 1]], c = m.vertices[m.triangles[3 * t + 2]];
+			const opencloth::Vec3 nrm = opencloth::Normalize(opencloth::Cross(b - a, c - a));
+			for (const opencloth::Vec3& v : { a, b, c }) {
+				shape_xyz_.insert(shape_xyz_.end(), { float(v.x), float(v.y), float(v.z) });
+				shape_normals_.insert(shape_normals_.end(), { float(nrm.x), float(nrm.y), float(nrm.z) });
+				shape_indices_.push_back(std::uint32_t(shape_indices_.size()));
+			}
+		}
+	} else {
+		shape_normals_.assign(3 * m.vertices.size(), 0.0f);
+		for (const opencloth::Vec3& v : m.vertices) shape_xyz_.insert(shape_xyz_.end(), { float(v.x), float(v.y), float(v.z) });
+		for (std::size_t t = 0; t < m.num_triangles(); t++) {
+			const std::uint32_t* i = &m.triangles[3 * t];
+			const opencloth::Vec3 nrm = opencloth::Cross(m.vertices[i[1]] - m.vertices[i[0]], m.vertices[i[2]] - m.vertices[i[0]]);
+			for (int k = 0; k < 3; k++) {
+				shape_normals_[3 * i[k]] += float(nrm.x); shape_normals_[3 * i[k] + 1] += float(nrm.y); shape_normals_[3 * i[k] + 2] += float(nrm.z);
+			}
+		}
+		shape_indices_ = m.triangles;
+	}
+	renderer.Mesh(shape_xyz_.data(), shape_normals_.data(), shape_xyz_.size() / 3, shape_indices_.data(), shape_indices_.size(),
+	              glm::vec4(0.6f, 0.58f, 0.55f, 1));
+}
+
+void ClothMethod::DrawCloth(Renderer& renderer) {
+	const opencloth::ParticleData& p = cloth_.particles;
+	const std::size_t n = p.size();
 
 	// positions as x, y, z triples
 	xyz_.resize(3 * n);
@@ -288,7 +374,8 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 
 	// the air's velocity: an arrow half a metre above the middle of the held edge, 0.25 m per m/s
 	if (wind.on && wind.arrow && HasWind()) {
-		const glm::vec3 from(0.0f, scene.size + 1.5f, 0.0f);
+		const opencloth::Vec3& look = contact_scene_.look_at;
+		const glm::vec3 from = InContactScene() ? glm::vec3(float(look.x), float(look.y) + 1.0f, float(look.z)) : glm::vec3(0.0f, scene.size + 1.5f, 0.0f);
 		const glm::vec3 u(float(air_.x), float(air_.y), float(air_.z));
 		const glm::vec3 to = from + 0.25f * u;
 		const float len = glm::length(u);
@@ -315,37 +402,69 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	}
 }
 
+// the 0.1 demos' scene: true if what changed restarts the simulation
+bool ClothMethod::DrawDemoSceneUI() {
+	bool changed = false;
+	const char* bodies[] = { "cloth", "soft body (tetrahedra)" };
+	changed |= ImGui::Combo("body", &scene.body, bodies, 2);
+	if (scene.body == 0) {
+		changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
+		changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
+		if (!CanSimulateCloth())
+			ImGui::TextDisabled("This method simulates the soft body only.");
+	}
+	if (scene.body == 1 || !CanSimulateCloth()) {
+		changed |= ImGui::SliderFloat("density (kg/m^3)", &scene.density, 2.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		if (CanSimulateSoftBody())
+			ImGui::TextDisabled("%d tetrahedra (the mass-spring methods and PBD use their edges).", int(cloth_.num_tets()));
+		else
+			ImGui::TextDisabled("This method simulates the cloth only.");
+	}
+	changed |= ImGui::Checkbox("ellipsoid", &scene.ellipsoid);
+	const char* shapes[] = { "none", "table (triangle mesh)", "torus (distance field)" };
+	changed |= ImGui::Combo("still shape", &scene.shape, shapes, 3);
+	const char* contacts[] = { "slide", "stop (0.1 demos)" };
+	ImGui::Combo("ellipsoid contact", &scene.contact, contacts, 2);
+	ImGui::SliderFloat("contact friction", &scene.friction, 0.0f, 1.0f, "%.2f");
+	ImGui::SliderFloat("collision margin", &scene.margin, 0.0f, 0.2f, "%.3f");
+	ImGui::TextDisabled("The body, quads, fabric, density, the ellipsoid and the shape restart the simulation.");
+	if (scene.shape != 0)
+		ImGui::TextDisabled("The GPU methods collide with the ellipsoid only.");
+	ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");
+	return changed;
+}
+
 void ClothMethod::DrawUI() {
 	if (ImGui::CollapsingHeader("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
 		bool changed = false;
-		const char* bodies[] = { "cloth", "soft body (tetrahedra)" };
-		changed |= ImGui::Combo("body", &scene.body, bodies, 2);
-		if (scene.body == 0) {
+		const char* setups[] = { "the 0.1 demos' scene", "1 drape on a sphere", "2 cloth on a rotating sphere", "3 twisted cloth",
+		                         "4 cloth through a funnel" };
+		changed |= ImGui::Combo("scene", &scene.setup, setups, 1 + opencloth::kNumContactScenes);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("1 to 4: the contact benchmark scenes (#64), the same for every method, to compare their contact handling.");
+		if (InContactScene()) {
 			changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
 			changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
-			if (!CanSimulateCloth())
-				ImGui::TextDisabled("This method simulates the soft body only.");
+			static const char* about[] = {
+				"",
+				"A 2 m cloth falls onto a sphere of 0.5 m radius and settles in folds round it.",
+				"A 3 m cloth falls onto a sphere resting on the ground, which spins up after 1 s; friction carries the cloth round "
+				"while the ground holds back what lies on it.",
+				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways (half a turn each in 8 s) and "
+				"close from 1 m to 0.6 m: twisted and slack, it sags and folds onto itself.",
+				"A 1 m cloth falls into a funnel and is pulled down through its 50 cm neck by its middle particle, crumpling in layers.",
+			};
+			ImGui::TextWrapped("%s", about[scene.setup]);
+			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f; obstacles kept %.0f cm off.", double(scene_time_),
+			                    double(contact_scene_.duration), double(contact_scene_.friction), double(contact_scene_.offset) * 100);
+			ImGui::TextDisabled("The methods with optional self-collision turn it on in these scenes.");
+		} else {
+			if (scene.setup > 0 && CanSimulateCloth())
+				ImGui::TextDisabled("This method runs the 0.1 scene only.");
+			changed |= DrawDemoSceneUI();
 		}
-		if (scene.body == 1 || !CanSimulateCloth()) {
-			changed |= ImGui::SliderFloat("density (kg/m^3)", &scene.density, 2.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
-			if (CanSimulateSoftBody())
-				ImGui::TextDisabled("%d tetrahedra (the mass-spring methods and PBD use their edges).", int(cloth_.num_tets()));
-			else
-				ImGui::TextDisabled("This method simulates the cloth only.");
-		}
-		changed |= ImGui::Checkbox("ellipsoid", &scene.ellipsoid);
-		const char* shapes[] = { "none", "table (triangle mesh)", "torus (distance field)" };
-		changed |= ImGui::Combo("still shape", &scene.shape, shapes, 3);
 		if (changed)
 			Init();
-		const char* contacts[] = { "slide", "stop (0.1 demos)" };
-		ImGui::Combo("ellipsoid contact", &scene.contact, contacts, 2);
-		ImGui::SliderFloat("contact friction", &scene.friction, 0.0f, 1.0f, "%.2f");
-		ImGui::SliderFloat("collision margin", &scene.margin, 0.0f, 0.2f, "%.3f");
-		ImGui::TextDisabled("The body, quads, fabric, density, the ellipsoid and the shape restart the simulation.");
-		if (scene.shape != 0)
-			ImGui::TextDisabled("The GPU methods collide with the ellipsoid only.");
-		ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");
 	}
 	if (ImGui::CollapsingHeader("Wind")) {
 		ImGui::Checkbox("wind", &wind.on);

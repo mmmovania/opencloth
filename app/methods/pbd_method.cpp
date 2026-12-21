@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -50,12 +50,14 @@ public:
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
 			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start))
 				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			HoldStep(opencloth::Real(s + 1) * h, q);		// a contact scene's held particles
 			AfterProject();
 			solver_.Finish(p, h);
 		}
 	}
 
 protected:
+	bool HoldsInSteps() const override { return true; }
 	// between projecting and Finish(): the predicted positions may still move
 	virtual void AfterProject() {}
 
@@ -138,6 +140,7 @@ protected:
 
 	void InitSolver() override {
 		Pbd::InitSolver();
+		if (EnteredContactScene()) enabled_ = true;
 		CreateSelfCollision();
 	}
 	void CreateSelfCollision() {
