@@ -42,6 +42,7 @@ protected:
 	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
 	bool HasWind() const override { return false; }		// not in the shaders yet
 	bool CanRunContactScenes() const override { return false; }		// the ellipsoid only
+	bool CanCollide() const override { return false; }			// no collision pass on the GPU
 public:
 	void Step(opencloth::Real dt) override {
 		// the ellipsoid of the scene; radius 0 when it is off

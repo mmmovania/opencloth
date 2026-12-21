@@ -34,16 +34,17 @@ public:
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces());
-			solver_.Project(p, mouse, ground_);
-			// the ellipsoid's and the still shape's contacts, positions only, as PBD's
+			solver_.Project(p, mouse, NoGround());		// the ground is the collision pass's, with its friction
+			// the obstacles' contacts with Coulomb friction, the held particles,
+			// and self-collision and CCD when they are on, as PBD's
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
-			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start))
-				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			CollideStep(start, opencloth::Real(s + 1) * h, h, q);
 			solver_.Finish(p, h);
 		}
 	}
 
 protected:
+	bool PositionBased() const override { return true; }
 	void InitSolver() override {
 		solver_.iterations = iterations_;
 		solver_.Init(cloth_, Stiffness());

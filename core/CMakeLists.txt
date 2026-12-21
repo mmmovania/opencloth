@@ -29,6 +29,7 @@ set(opencloth_core_sources
 	include/opencloth/broad_phase.h
 	include/opencloth/ccd.h
 	include/opencloth/cloth.h
+	include/opencloth/collision_pass.h
 	include/opencloth/colliders.h
 	include/opencloth/contact.h
 	include/opencloth/contact_scenes.h
@@ -49,6 +50,7 @@ set(opencloth_core_sources
 	src/broad_phase.cpp
 	src/ccd.cpp
 	src/cloth.cpp
+	src/collision_pass.cpp
 	src/contact.cpp
 	src/contact_scenes.cpp
 	src/corotated_fem.cpp
@@ -89,7 +91,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_contact test_contact_scenes test_corotated_fem test_energy test_fast_projection test_interaction test_mesh_collider test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
+	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_collision_pass test_contact test_contact_scenes test_corotated_fem test_energy test_fast_projection test_interaction test_mesh_collider test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

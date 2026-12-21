@@ -1,9 +1,10 @@
 // Last modified: 21 December 2026
 // test_contact_scenes: the contact benchmark scenes (opencloth/contact_scenes.h,
 // #64): how they are built, the sphere's spin, the held edges' twist, their
-// contacts, and a short run of each with PBD and self-collision. Run by
+// contacts, and a short run of each with PBD and the collision pass. Run by
 // ctest, or on its own; prints each failed check and returns 1 if any failed.
 #include "opencloth/ccd.h"
+#include "opencloth/collision_pass.h"
 #include "opencloth/contact_scenes.h"
 #include "opencloth/pbd.h"
 
@@ -34,7 +35,7 @@ static void TestBuild() {
 		CHECK(s.funnel.triangles.empty() == (k != 4));
 		std::size_t pinned = 0;
 		for (std::size_t i = 0; i < p.size(); i++) pinned += p.inv_mass[i] == 0 ? 1 : 0;
-		CHECK(pinned == (k == 3 ? 22u : k == 4 ? 1u : 0u));		// the ribbon's ends, the funnel's middle
+		CHECK(pinned == (k == 3 ? 22u : 0u));		// the ribbon's ends; nothing else held
 		CHECK(s.held.size() == pinned);
 		std::vector<Contact> c;
 		s.FindContacts(At(p), nullptr, p.size(), 0, c);
@@ -171,18 +172,6 @@ static void TestContacts() {
 	f.FindContacts(Points{ xf, yf, zf }, nullptr, 1, 0, c);
 	CHECK(c.empty());		// the funnel's axis is free
 
-	// the funnel's middle particle: pulled down at 0.3 m/s, 1.65 m in all
-	const std::uint32_t mid = f.held[0];
-	CHECK(f.held.size() == 1 && near(f.held_start[0], Vec3(0, 2, 0), Real(1e-5)));
-	CHECK(near(f.HeldPosition(0, 1), Vec3(0, Real(1.7), 0), Real(1e-5)));
-	CHECK(near(f.HeldPosition(0, 6), Vec3(0, Real(0.35), 0), Real(1e-5)) && near(f.HeldPosition(0, 7), Vec3(0, Real(0.35), 0), Real(1e-5)));
-	ContactScene g = f;
-	g.MoveHeld(Real(5.4), g.cloth.particles);
-	ParticleData& q = g.cloth.particles;
-	CHECK(near(q.vy[mid], -Real(0.3), Real(1e-6)));
-	CHECK(near(f.Pulled(Real(5.4)), Real(1.62), Real(1e-5)) && near(f.Pulled(Real(5.6)), Real(1.65), Real(1e-6)));
-	g.MoveHeld(Real(6.5), q);
-	CHECK(q.vy[mid] == 0 && near(q.y[mid], Real(0.35), Real(1e-5)));
 }
 
 // two seconds of each scene with PBD and self-collision, as the apps step it:
@@ -195,27 +184,20 @@ static void TestRun() {
 		ParticleData& p = cloth.particles;
 		PbdSolver solver;
 		solver.Init(cloth, 1, Real(0.5) * s.bend_scale);		// the scene's softer cloth
-		SelfCollision self;
-		self.Init(cloth);
-		self.max_correction = Real(0.5) * p.distance(0, 1);
-		std::vector<Contact> contacts;
+		CollisionPass pass;		// self-collision and CCD on, as the scenes turn them on in the apps
+		pass.Init(cloth, p.distance(0, 1));
 		Real time = 0;
 		std::size_t crossings = 0;
 		for (int frame = 0; frame < 120; frame++, time += h) {
 			solver.Predict(p, h);
-			solver.Project(p, PbdMouse(), s.ground);
+			solver.Project(p, PbdMouse(), Ground(-Real(1e30)));		// the ground is the pass's, with friction
 			Vec3Array& q = solver.predicted;
 			const Points start = At(p);
 			s.HoldAt(time + h, q.x.data(), q.y.data(), q.z.data());
-			contacts.clear();
-			s.FindContacts(Points{ q.x.data(), q.y.data(), q.z.data() }, &start, p.size(), time, contacts);
-			for (const Contact& c : contacts) {
-				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
-				ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
-			}
-			self.Resolve(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
+			pass.Apply(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data(), h,
+			           [&](const Points& at, const Points* from, std::vector<Contact>& out) { s.FindContacts(at, from, p.size(), time, out); });
 			solver.Finish(p, h);
-			crossings += CountIntersections(self.mesh(), At(p));
+			crossings += CountIntersections(pass.self().mesh(), At(p));
 		}
 		const ContactScene fresh = MakeContactScene(k, 12);
 		Real moved = 0;
@@ -230,12 +212,10 @@ static void TestRun() {
 		}
 		std::printf("scene %d (%s): %zu crossings over 2 s, lowest %.4f m, nearest the sphere %.4f m\n", k, ContactSceneName(k), crossings,
 		            double(lowest), double(nearest));
-		// the self-collision, which pushes folds and layers apart after the
-		// obstacles' contacts, can push the cloth back into the obstacles: up
-		// to 6 mm into the ground where the rotating sphere's cloth folds onto
-		// itself, up to 4 cm under the three layers (bench_solvers part E
-		// measures how deep; for #34 and #36)
-		const Real into = k == 5 ? Real(0.05) : Real(0.01);
+		// the pass puts what its pushes moved into an obstacle back onto it,
+		// but the last CCD check can still leave a fold a little inside
+		// (bench_solvers part E measures how deep)
+		const Real into = Real(0.015);
 		CHECK(finite && lowest > -into && nearest > -into);
 		CHECK(crossings == 0);
 		CHECK(moved > Real(0.15));		// it fell, or (the ribbon) turned

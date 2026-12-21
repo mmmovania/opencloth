@@ -112,15 +112,12 @@ function benchmark(s, kind) {
 		s.angleAt = (t) => (t <= from ? 0 : t < from + 1 ? (spin * (t - from) ** 2) / 2 : spin * (t - from - 0.5));
 		Object.assign(s, { obstacle: 2, centre: [0, 0.35, 0], radius: 0.35, friction: 0.8, duration: 8, layers: 3, target: [0, 0.3, 0], distance: 4.5, yaw: 30, pitch: 40 });
 	} else {
-		// a 1 m cloth falls into a funnel (1.6 m across, its neck 50 cm) and is
-		// pulled down through it by its middle particle, 0.3 m/s from 2 m to 0.35 m
+		// a 1 m cloth falls flat into a funnel (1.6 m across, its neck 50 cm),
+		// nothing held: it slides down the wall and through the neck
 		s.shape = collision.funnelMesh(0.8, 1.6, 0.25, 0.7);
 		s.meshCollider = new collision.MeshCollider();
 		s.meshCollider.build(s.shape);
 		s.cloth = sheet(quads, 1, [0, 2, 0]);
-		const middle = (quads / 2) * (quads + 1) + quads / 2, start = at(s.cloth.particles, middle);
-		core.pin(s.cloth, middle);
-		s.animate = (sc, q, time) => put(q, middle, [start[0], start[1] - Math.min(0.3 * time, 1.65), start[2]]);
 		Object.assign(s, { friction: 0.1, duration: 7, neck: 0.7, target: [0, 1, 0], distance: 3.6, yaw: 30, pitch: 40 });
 	}
 	s.groundFriction = s.friction;

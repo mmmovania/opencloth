@@ -13,11 +13,11 @@
 //     turn between them over the run; the twisted ribbon narrows in the middle
 //     and folds onto itself (Selle et al. 2009 twist a cloth with a rotating
 //     cylinder). It has twice the quads along and half across.
-//   4 cloth through a funnel: a 1 m square cloth falls into a funnel (an
-//     open cone, a triangle mesh, 1.6 m across at the top, 50 cm at the neck)
-//     and is pulled down through the neck by its middle particle; it
-//     crumples through in many layers (Harmon et al. 2008 shove cloth
-//     through a narrow funnel)
+//   4 cloth through a funnel: a 1 m square cloth falls flat into a funnel
+//     (an open cone, a triangle mesh, 1.6 m across at the top, 50 cm at the
+//     neck), nothing held: it slides down the wall, takes the funnel's shape
+//     and crumples through the neck in layers (Harmon et al. 2008 shove
+//     cloth through a narrow funnel)
 //   5 layers on a rotating sphere: three 2 m cloths, each turned 15 degrees
 //     from the one below and 6 cm above it, fall onto scene 2's sphere,
 //     which spins up after 1.5 s; the layers drag on each other and on the
@@ -86,18 +86,14 @@ struct ContactScene {
 	Real neck = 0;
 	MeshCollider funnel_collider;
 
-	// the held particles (the cloth's pinned ones: the ribbon's ends, the
-	// funnel's middle particle) and where they start; they turn about
-	// 'axis_point' + s 'axis' at 'twist' rad/s, those on the side of
-	// axis_point - 'axis' one way, the others the other way, and come closer
-	// along the axis at 'squeeze' m/s each; and all move at 'pull' m/s until
-	// they have gone 'pull_distance' m
+	// the held particles (the cloth's pinned ones: the ribbon's ends) and
+	// where they start; they turn about 'axis_point' + s 'axis' at 'twist'
+	// rad/s, those on the side of axis_point - 'axis' one way, the others the
+	// other way, and come closer along the axis at 'squeeze' m/s each
 	std::vector<std::uint32_t> held;
 	std::vector<Vec3> held_start;
 	Vec3 axis_point, axis = Vec3(1, 0, 0);
 	Real twist = 0, squeeze = 0;
-	Vec3 pull = Vec3(0, 0, 0);
-	Real pull_distance = 0;
 
 	// where to look from: the point, the distance, yaw and pitch (degrees),
 	// for the apps' cameras
@@ -129,9 +125,6 @@ struct ContactScene {
 	// were at the start of the step, so that the funnel also catches a particle
 	// whose path crossed it. Appended to 'out'.
 	void FindContacts(const Points& x, const Points* start, std::size_t n, Real time, std::vector<Contact>& out) const;
-
-	// how far the pull has moved the held particles at 'time' (m)
-	Real Pulled(Real time) const;
 
 };
 

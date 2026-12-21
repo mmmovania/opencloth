@@ -218,7 +218,7 @@ for (const number of [4, 5, 8, 10]) {
 // (core/tests/test_contact_scenes.cpp), a second of each, finite, no
 // crossings, off the sphere, the held particles where they should be
 {
-	const counts = [441, 441, 451, 441, 3 * 441], pinned = [0, 0, 22, 1, 0];
+	const counts = [441, 441, 451, 441, 3 * 441], pinned = [0, 0, 22, 0, 0];
 	for (let kind = 1; kind <= 5; kind++) {
 		const d = new SelfCollisionDemo(10 + kind), s = d.scene, p = s.cloth.particles;
 		let held = 0;
@@ -237,7 +237,7 @@ for (const number of [4, 5, 8, 10]) {
 			check(near(p.x[a], -0.5, 1e-4) && near(p.y[a], 1.5 - sin, 1e-4) && near(p.z[a], -cos, 1e-4) &&
 				near(p.x[b], 0.5, 1e-4) && near(p.y[b], 1.5 + sin, 1e-4) && near(p.z[b], -cos, 1e-4), 'benchmark 3: the ends turned where they are');
 		}
-		if (kind === 4) check(near(p.y[220], 1.7, 1e-4), 'benchmark 4: the middle pulled down 0.3 m in a second');
+		if (kind === 4) check(p.y[220] < 1.8, 'benchmark 4: the cloth fell into the funnel, nothing held');
 		if (kind === 5) {		// each layer turned 15 degrees from the one below, 6 cm above it
 			const s0 = new SelfCollisionDemo(15).scene.cloth.particles;
 			let ok = true;

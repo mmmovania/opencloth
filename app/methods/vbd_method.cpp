@@ -18,12 +18,10 @@
 #include "../cloth_method.h"
 #include "../renderer.h"
 
-#include "opencloth/ccd.h"
 #include "opencloth/vbd.h"
 #include <imgui.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 
 namespace {
@@ -53,7 +51,6 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		opencloth::Vec3Array& q = solver_.positions;
 		AdvanceWind(dt);
-		double self_ms = 0;
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces());
 			// the obstacles' contacts where the particles would go without
@@ -63,31 +60,18 @@ public:
 			solver_.contacts = SceneContacts(opencloth::Points{ y.x.data(), y.y.data(), y.z.data() }, &start);
 			solver_.Solve(p, mouse, h);
 			// what is still inside goes onto the surface, found where it is now
-			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start))
-				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
-			HoldStep(opencloth::Real(s + 1) * h, q);		// a contact scene's held particles
-			if (self_collision_) {
-				const auto t0 = std::chrono::steady_clock::now();
-				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
-				self_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-			}
+			// (the solve had the friction), and self-collision and CCD when they are on
+			CollideStep(start, opencloth::Real(s + 1) * h, h, q, false);
 			solver_.Finish(p, h);
 		}
-		self_ms_ = self_ms;
 		stretch_ = MaxEdgeStretch();
 	}
 
 protected:
-	bool HoldsInSteps() const override { return true; }
+	bool PositionBased() const override { return true; }
 	void InitSolver() override {
 		rest_ = cloth_.particles;		// the cloth as it was made
 		Build();
-		if (EnteredContactScene()) self_collision_ = true;
-		const float spacing = Spacing();
-		self_.Init(cloth_);
-		self_.thickness = thickness_;
-		self_.passes = passes_;
-		self_.max_correction = 0.5f * spacing;
 	}
 
 	// the energies, from the rest shape (the cloth as it was made); keeps the
@@ -190,14 +174,6 @@ protected:
 		MouseSliders(mouse_spring_);
 		ImGui::Text("%d colours; largest stretch: %.2f %%", solver_.NumColours(), double(stretch_) * 100.0);
 		ImGui::Separator();
-		ImGui::Checkbox("self-collision", &self_collision_);
-		if (self_collision_) {
-			if (ImGui::SliderFloat("thickness (m)", &thickness_, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic))
-				self_.thickness = thickness_;
-			if (ImGui::SliderInt("resolve passes", &passes_, 1, 20))
-				self_.passes = passes_;
-			ImGui::Text("contacts %zu, frozen %zu; %.2f ms per step", stats_.contacts, stats_.frozen, self_ms_);
-		}
 	}
 
 	void DrawDisplayUI() override {
@@ -268,12 +244,6 @@ private:
 	opencloth::ParticleData rest_;
 	opencloth::Real stretch_ = 0;
 
-	bool self_collision_ = false;
-	float thickness_ = 0.01f;
-	int passes_ = 2;
-	opencloth::SelfCollision self_;
-	opencloth::SelfCollisionStats stats_;
-	double self_ms_ = 0;
 
 	bool show_colours_ = false;
 	std::vector<float> tri_xyz_, tri_nrm_, tri_rgb_;

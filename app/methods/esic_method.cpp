@@ -12,7 +12,6 @@
 #include "real_slider.h"
 #include "../cloth_method.h"
 
-#include "opencloth/ccd.h"
 #include "opencloth/fast_projection.h"
 #include <imgui.h>
 #include <implot.h>
@@ -42,26 +41,16 @@ public:
 		solver_.implicit = implicit_ == 0;
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		AdvanceWind(dt);
-		double self_ms = 0;
 		int iterations = 0, steps = 0;
 		strain_ = 0;
-		// the paper's last filter: the contacts and self-collision on the
-		// projected positions, before the velocities are set
+		// the paper's last filter: the obstacles' contacts, and self-collision
+		// and CCD when they are on, on the projected positions, before the
+		// velocities are set
 		opencloth::Real until = 0;		// the end of each part the solver takes (it halves steps that do not converge)
 		auto contacts = [&](const opencloth::ParticleData& q0, opencloth::Vec3Array& q, opencloth::Real hh) {
 			strain_ = std::max(strain_, solver_.MaxStrain(q));
-			const opencloth::Points start{ q0.x.data(), q0.y.data(), q0.z.data() };
-			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start)) {
-				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q0.inv_mass.data());
-				opencloth::ApplyContactPositionFriction(c, start, hh, q.x.data(), q.y.data(), q.z.data());
-			}
 			until += hh;
-			HoldStep(until, q);		// a contact scene's held particles
-			if (self_collision_) {
-				const auto s0 = std::chrono::steady_clock::now();
-				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), q0.inv_mass.data());
-				self_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
-			}
+			CollideStep(opencloth::Points{ q0.x.data(), q0.y.data(), q0.z.data() }, until, hh, q);
 		};
 		halvings_ = 0;
 		for (int s = 0; s < substeps_; s++) {
@@ -70,21 +59,15 @@ public:
 			halvings_ += solver_.Halvings();
 		}
 		iterations_per_step_ = steps ? double(iterations) / steps : 0;
-		self_ms_ = self_ms;
-		ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - self_ms;
+		ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	}
 
 protected:
 	bool CanSimulateSoftBody() const override { return false; }
-	bool HoldsInSteps() const override { return true; }
+	bool PositionBased() const override { return true; }
 
 	void InitSolver() override {
 		Build();
-		if (EnteredContactScene()) self_collision_ = true;
-		self_.Init(cloth_);
-		self_.thickness = thickness_;
-		self_.passes = passes_;
-		self_.max_correction = 0.5f * Spacing();
 	}
 
 	// the constraints on the warp and weft edges, the shear and bending springs
@@ -127,14 +110,6 @@ protected:
 		ImGui::Text("matrix: %zu rows (one per edge), bandwidth %zu", solver_.MatrixSize(), solver_.MatrixBandwidth());
 		ImGui::Text("solver: %.2f ms per frame", ms_);
 		ImGui::Separator();
-		ImGui::Checkbox("self-collision", &self_collision_);
-		if (self_collision_) {
-			if (ImGui::SliderFloat("thickness (m)", &thickness_, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic))
-				self_.thickness = thickness_;
-			if (ImGui::SliderInt("resolve passes", &passes_, 1, 20))
-				self_.passes = passes_;
-			ImGui::Text("contacts %zu, frozen %zu; %.2f ms per step", stats_.contacts, stats_.frozen, self_ms_);
-		}
 	}
 
 	void DrawDisplayUI() override {
@@ -201,12 +176,6 @@ private:
 	std::vector<float> values_, sorted_;
 	float shown_range_[2] = { 0, 0 };
 
-	bool self_collision_ = false;
-	float thickness_ = 0.01f;
-	int passes_ = 2;
-	opencloth::SelfCollision self_;
-	opencloth::SelfCollisionStats stats_;
-	double self_ms_ = 0;
 };
 
 }	// namespace

@@ -5,18 +5,14 @@
 // constraints are the mass-spring methods' springs, with their stiffness in
 // N/m as compliance, so XPBD settles to the same shape as they do whatever
 // the iterations; PBD's triangle bending can be added with a stiffness of its
-// own. Self-collision is opencloth::SelfCollision each substep, as for PBD +
-// self-collision.
+// own. Self-collision and CCD are the collision pass every CPU method has.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
 #include "../cloth_method.h"
 
-#include "opencloth/ccd.h"
 #include "opencloth/xpbd.h"
 #include <imgui.h>
-
-#include <chrono>
 
 namespace {
 
@@ -38,38 +34,22 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		opencloth::Vec3Array& q = solver_.predicted;
 		AdvanceWind(dt);
-		double self_ms = 0;
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces());
-			solver_.Project(p, mouse, ground_, h);
-			// the ellipsoid's and the still shape's contacts on the predicted
-			// positions, with Coulomb friction on how far a particle slid (the
-			// scene's contact friction): the velocities come from the positions in
-			// Finish()
+			solver_.Project(p, mouse, NoGround(), h);		// the ground is the collision pass's, with its friction
+			// the obstacles' contacts on the predicted positions, with Coulomb
+			// friction on how far a particle slid, and self-collision and CCD
+			// when they are on: the velocities come from the positions in Finish()
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
-			for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, &start)) {
-				opencloth::ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
-				opencloth::ApplyContactPositionFriction(c, start, h, q.x.data(), q.y.data(), q.z.data());
-			}
-			HoldStep(opencloth::Real(s + 1) * h, q);		// a contact scene's held particles
-			if (self_collision_) {
-				const auto t0 = std::chrono::steady_clock::now();
-				stats_ = self_.Resolve(start, q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data());
-				self_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-			}
+			CollideStep(start, opencloth::Real(s + 1) * h, h, q);
 			solver_.Finish(p, h);
 		}
-		self_ms_ = self_ms;
 		stretch_ = solver_.MaxStretch(p);
 	}
 
 protected:
-	bool HoldsInSteps() const override { return true; }
-	void InitSolver() override {
-		BuildConstraints();
-		if (EnteredContactScene()) self_collision_ = true;
-		CreateSelfCollision();
-	}
+	bool PositionBased() const override { return true; }
+	void InitSolver() override { BuildConstraints(); }
 
 	void BuildConstraints() {
 		opencloth::SpringStiffness k = SceneSprings(stiffness_);
@@ -79,13 +59,6 @@ protected:
 			solver_.AddTriangleBending(cloth_, SceneBending(k_triangle_bend_), beta_triangle_bend_);
 	}
 
-	void CreateSelfCollision() {
-		const float spacing = Spacing();
-		self_.Init(cloth_);
-		self_.thickness = thickness_;
-		self_.passes = passes_;
-		self_.max_correction = 0.5f * spacing;
-	}
 
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 50);
@@ -105,15 +78,6 @@ protected:
 		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0f, 0.0f, "%.2f");
 		MouseSliders(mouse_spring_);
 		ImGui::Text("largest stretch: %.2f %%", double(stretch_) * 100.0);
-		ImGui::Separator();
-		ImGui::Checkbox("self-collision", &self_collision_);
-		if (self_collision_) {
-			if (ImGui::SliderFloat("thickness (m)", &thickness_, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic))
-				self_.thickness = thickness_;
-			if (ImGui::SliderInt("resolve passes", &passes_, 1, 20))
-				self_.passes = passes_;
-			ImGui::Text("contacts %zu, frozen %zu; %.2f ms per step", stats_.contacts, stats_.frozen, self_ms_);
-		}
 	}
 
 private:
@@ -129,13 +93,6 @@ private:
 	opencloth::MouseSpring mouse_spring_;
 	opencloth::XpbdSolver solver_;
 	opencloth::Real stretch_ = 0;
-
-	bool self_collision_ = false;
-	float thickness_ = 0.01f;
-	int passes_ = 2;
-	opencloth::SelfCollision self_;
-	opencloth::SelfCollisionStats stats_;
-	double self_ms_ = 0;
 };
 
 }	// namespace

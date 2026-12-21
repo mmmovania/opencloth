@@ -60,7 +60,6 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeCorotatedFem());
 	m.push_back(MakeMeshlessFem());
 	m.push_back(MakePbd());
-	m.push_back(MakePbdSelfCollision());
 	m.push_back(MakeXpbd());
 	m.push_back(MakeSbd());
 	m.push_back(MakeVbd());
@@ -148,11 +147,13 @@ struct App {
 		while (stepper.TakeStep()) {
 			method().BeforeStep(stepper.step);
 			method().Step(stepper.step);
+			method().AfterStep(stepper.step);
 			n++;
 		}
 		if (step_once) {
 			method().BeforeStep(stepper.step);
 			method().Step(stepper.step);
+			method().AfterStep(stepper.step);
 			n++;
 			step_once = false;
 		}
@@ -341,12 +342,13 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
 			return 1;
 		}
 	}

@@ -6,6 +6,7 @@
 //   Init()     builds the scene and the solver (also on Reset)
 //   BeforeStep(dt)  moves what the scene animates (held edges) to the step's start
 //   Step(dt)   advances the simulation by one fixed step dt (s)
+//   AfterStep(dt)   the collision pass of a force-based cloth method, on the step's motion
 //   Render()   draws the simulation with the app's renderer
 //   DrawUI()   draws the method's parameter sliders (inside the app's panel)
 //   OnMouse()  picking and dragging: the app passes the mouse ray
@@ -37,6 +38,7 @@ public:
 	virtual void Init() = 0;
 	virtual void BeforeStep(opencloth::Real /*dt*/) {}
 	virtual void Step(opencloth::Real dt) = 0;
+	virtual void AfterStep(opencloth::Real /*dt*/) {}
 	virtual void Render(Renderer& renderer, const Camera& camera) = 0;
 	virtual void DrawUI() = 0;
 	// windows of the method's own, besides the panel (e.g. plots of the

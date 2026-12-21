@@ -31,6 +31,7 @@ public:
 		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, required_);
 		AdvanceWind(dt);
 		const opencloth::Real h = dt / opencloth::Real(substeps);
+		h_ = h;
 		for (int s = 0; s < substeps; s++) {
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			forces_.external = WindForces(&v_);
@@ -54,6 +55,19 @@ protected:
 	void MovePinned(int i, const opencloth::Vec3& p) override {
 		ClothMethod::MovePinned(i, p);
 		x_last_.set(i, p.x, p.y, p.z);
+	}
+
+	// the collision pass moved the positions by delta over the step: Verlet's
+	// velocity over its substep h is (x - x_last) / h, so x_last moves by
+	// delta (1 - h / dt) for the velocity to change by delta / dt, as the
+	// other methods' do
+	void ApplyCorrection(const opencloth::Vec3Array& delta, opencloth::Real dt) override {
+		opencloth::ParticleData& p = cloth_.particles;
+		const opencloth::Real keep = opencloth::Real(1.0) - h_ / dt;
+		for (std::size_t i = 0; i < p.size(); i++) {
+			p.x[i] += delta.x[i]; p.y[i] += delta.y[i]; p.z[i] += delta.z[i];
+			x_last_.x[i] += keep * delta.x[i]; x_last_.y[i] += keep * delta.y[i]; x_last_.z[i] += keep * delta.z[i];
+		}
 	}
 
 	void DrawSolverUI() override {
@@ -89,6 +103,7 @@ private:
 
 	std::vector<opencloth::Spring> springs_;
 	opencloth::Vec3Array x_last_, v_, f_;
+	opencloth::Real h_ = opencloth::Real(1.0) / opencloth::Real(60.0);		// the last substep
 };
 
 }	// namespace

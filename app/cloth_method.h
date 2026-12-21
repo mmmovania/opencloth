@@ -12,6 +12,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/collision_pass.h"
 #include "opencloth/contact_scenes.h"
 #include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
@@ -75,9 +76,30 @@ public:
 	};
 	static Display display;
 
+	// The collision pass (opencloth/collision_pass.h) every CPU cloth method
+	// can turn on, shared by all of them: self-collision (the cloth's layers
+	// kept apart, with friction between them) and CCD (its motion checked
+	// continuously, so that it never passes through itself, and the
+	// obstacles' contacts found along the paths). The position-based methods
+	// run it in each substep, the force-based ones once a step on the step's
+	// motion. The contact scenes turn both on.
+	struct Collision {
+		bool self = false, ccd = false;
+		float thickness = 0.01f;		// kept between layers (m)
+		float self_friction = 0.3f;		// Coulomb friction between layers
+		int iterations = 4;				// times the close pairs are pushed apart
+		int passes = 2;					// CCD resolve passes before the fail-safe
+		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
+		bool show_bvh = false;			// draw one level of the BVH
+		int bvh_level = 3;
+	};
+	static Collision collision;
+
 	void Init() override;
 	// the benchmark scene's held particles where they are at the step's start
 	void BeforeStep(opencloth::Real dt) override;
+	// a force-based method's collision pass, on the step's motion
+	void AfterStep(opencloth::Real dt) override;
 	bool TakeView(glm::vec3& target, float& distance, float& yaw, float& pitch) override;
 	void Render(Renderer& renderer, const Camera& camera) override;
 	void DrawUI() override;
@@ -164,12 +186,38 @@ protected:
 	// held particles where they are at the substep's end, 'until' seconds
 	// after the step's start, in the end positions q, so that the
 	// self-collision sees their motion. A method that does this says so with
-	// HoldsInSteps(); the others' held particles move at the start of each step.
+	// PositionBased(); the others' held particles move at the start of each step.
 	void HoldStep(opencloth::Real until, opencloth::Vec3Array& q) const {
 		if (InContactScene())
 			contact_scene_.HoldAt(scene_time_ + until, q.x.data(), q.y.data(), q.z.data());
 	}
-	virtual bool HoldsInSteps() const { return false; }
+	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
+	// they call CollideStep() in each substep; the others get the collision
+	// pass once a step (AfterStep)
+	virtual bool PositionBased() const { return false; }
+	// false for the GPU methods, which have none of it
+	virtual bool CanCollide() const { return true; }
+	// whether the collision pass's self-collision or CCD is on for this method
+	// (the cloth; a soft body gets the obstacles only)
+	bool Collides() const { return CanCollide() && !SoftBody() && (collision.self || collision.ccd); }
+	// A position-based method's substep, from 'start' (the particles at its
+	// start) to its end positions q, 'until' seconds after the step's start:
+	// the held particles where they are then, the obstacles' contacts with
+	// friction (none if the solver has its own: VBD), and, when they are on,
+	// self-collision and CCD
+	void CollideStep(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
+	                 bool obstacle_friction = true);
+	// the ground for a solver's own projection: none (far below), so that the
+	// collision pass's ground, with friction, is the one that acts
+	static const opencloth::Ground& NoGround() {
+		static const opencloth::Ground none(-opencloth::Real(1e30));
+		return none;
+	}
+	// a force-based method's correction from the collision pass: the
+	// positions moved by 'delta' over a step of dt; by default the velocities
+	// change by delta / dt (Verlet moves its last positions instead)
+	virtual void ApplyCorrection(const opencloth::Vec3Array& delta, opencloth::Real dt);
+	const opencloth::CollisionPassStats& PassStats() const { return pass_stats_; }
 	// In a contact scene the cloth is softer than the 0.1 demos'
 	// (ContactScene::Soften): the springs' bending and shear, and a method's
 	// own bending stiffness, scaled down; the sliders keep their values
@@ -197,6 +245,15 @@ protected:
 	opencloth::Real scene_time_ = 0;			// the step's start in the scene (s)
 
 private:
+	opencloth::CollisionPass pass_;
+	bool pass_ready_ = false;			// built for this cloth (not for a soft body, nor the GPU methods)
+	opencloth::CollisionPassStats pass_stats_;
+	double pass_ms_ = 0;				// the collision pass, per step
+	opencloth::Vec3Array frame_start_, corrected_, delta_;		// AfterStep()
+	void InitCollisionPass();
+	void RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction);
+	void DrawCollisionUI();
+	void DrawBvh(Renderer& renderer);
 	float spacing_ = 0.2f;
 	bool entered_contact_scene_ = false;
 	int last_setup_ = -1;				// the scene this method last built

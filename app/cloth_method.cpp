@@ -4,11 +4,13 @@
 #include "camera.h"
 #include "renderer.h"
 
+#include "opencloth/broad_phase.h"
 #include "opencloth/interaction.h"
 #include "opencloth/tet_mesh.h"
 
 #include <GL/glew.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
@@ -51,6 +53,7 @@ const Shapes& GetShapes() {
 }	// namespace
 
 ClothMethod::Scene ClothMethod::scene;
+ClothMethod::Collision ClothMethod::collision;
 bool ClothMethod::view_pending_ = false;
 
 namespace {
@@ -107,6 +110,7 @@ void ClothMethod::Init() {
 	last_setup_ = InContactScene() ? scene.setup : 0;
 	if (last_setup_ != last_view_setup) {
 		view_pending_ = true;
+		if (last_setup_ > 0) collision.self = collision.ccd = true;		// a contact scene: its point
 		last_view_setup = last_setup_;
 	}
 	drag_ = -1;
@@ -119,6 +123,7 @@ void ClothMethod::Init() {
 		ground_ = contact_scene_.ground;
 		spacing_ = float(cloth_.particles.distance(0, 1));
 		surface_edges_.clear();
+		InitCollisionPass();
 		InitSolver();
 		return;
 	}
@@ -163,18 +168,91 @@ void ClothMethod::Init() {
 	ellipsoid_.transform = ToCore(e);
 	ellipsoid_.inverse = ToCore(glm::inverse(e));
 	ellipsoid_.radius = 1.0f;
+	InitCollisionPass();
 	InitSolver();
 }
 
+void ClothMethod::InitCollisionPass() {
+	pass_ready_ = false;
+	if (!CanCollide() || SoftBody())
+		return;
+	std::unique_ptr<opencloth::BroadPhase> broad;
+	if (collision.broad_phase == 1)
+		broad.reset(new opencloth::HashBroadPhase(2 * spacing_));		// cells of twice the spacing, as the 0.1 demo
+	pass_.Init(cloth_, spacing_, std::move(broad));
+	pass_stats_ = opencloth::CollisionPassStats();
+	pass_ready_ = true;
+}
+
+void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction) {
+	const bool on = Collides() && pass_ready_;
+	pass_.self_collision = on && collision.self;
+	pass_.ccd = on && collision.ccd;
+	pass_.thickness = collision.thickness;
+	pass_.self_friction = collision.self_friction;
+	pass_.iterations = collision.iterations;
+	pass_.passes = collision.passes;
+	pass_.obstacle_friction = obstacle_friction;
+	const auto t0 = std::chrono::steady_clock::now();
+	pass_stats_ = pass_.Apply(start, q.x.data(), q.y.data(), q.z.data(), cloth_.particles.inv_mass.data(), h,
+	                          [&](const opencloth::Points& x, const opencloth::Points* from, std::vector<opencloth::Contact>& out) {
+		                          const std::vector<opencloth::Contact>& c = SceneContacts(x, from);
+		                          out.insert(out.end(), c.begin(), c.end());
+	                          });
+	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void ClothMethod::CollideStep(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
+                              bool obstacle_friction) {
+	HoldStep(until, q);
+	RunPass(start, q, h, obstacle_friction);
+}
+
+void ClothMethod::AfterStep(opencloth::Real dt) {
+	if (PositionBased() || !Collides() || frame_start_.size() != cloth_.particles.size())
+		return;
+	// the step's motion, from where the particles were before it to where the
+	// integrator put them: the obstacles (their friction is the integrator's
+	// own), self-collision and CCD
+	opencloth::ParticleData& p = cloth_.particles;
+	corrected_.x = p.x; corrected_.y = p.y; corrected_.z = p.z;
+	RunPass(opencloth::Points{ frame_start_.x.data(), frame_start_.y.data(), frame_start_.z.data() }, corrected_, dt, false);
+	delta_.resize(p.size());
+	for (std::size_t i = 0; i < p.size(); i++) {
+		delta_.x[i] = corrected_.x[i] - p.x[i];
+		delta_.y[i] = corrected_.y[i] - p.y[i];
+		delta_.z[i] = corrected_.z[i] - p.z[i];
+	}
+	ApplyCorrection(delta_, dt);
+}
+
+void ClothMethod::ApplyCorrection(const opencloth::Vec3Array& delta, opencloth::Real dt) {
+	opencloth::ParticleData& p = cloth_.particles;
+	const opencloth::Real inv = opencloth::Real(1.0) / dt;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		p.x[i] += delta.x[i]; p.y[i] += delta.y[i]; p.z[i] += delta.z[i];
+		if (p.inv_mass[i] > 0) {
+			p.vx[i] += delta.x[i] * inv; p.vy[i] += delta.y[i] * inv; p.vz[i] += delta.z[i] * inv;
+		}
+	}
+}
+
 void ClothMethod::BeforeStep(opencloth::Real dt) {
-	if (!InContactScene())
-		return;
-	scene_time_ = next_time_;
-	next_time_ += dt;
-	if (HoldsInSteps())
-		return;
-	for (std::size_t k = 0; k < contact_scene_.held.size(); k++)
-		MovePinned(int(contact_scene_.held[k]), contact_scene_.HeldPosition(k, scene_time_));
+	pass_ms_ = 0;
+	if (InContactScene()) {
+		scene_time_ = next_time_;
+		next_time_ += dt;
+		if (!PositionBased())
+			for (std::size_t k = 0; k < contact_scene_.held.size(); k++)
+				MovePinned(int(contact_scene_.held[k]), contact_scene_.HeldPosition(k, scene_time_));
+	}
+	// a force-based method's collision pass starts from here (AfterStep)
+	if (!PositionBased() && Collides()) {
+		const opencloth::ParticleData& p = cloth_.particles;
+		frame_start_.x = p.x; frame_start_.y = p.y; frame_start_.z = p.z;
+	} else {
+		frame_start_.x.clear(); frame_start_.y.clear(); frame_start_.z.clear();
+	}
 }
 
 bool ClothMethod::TakeView(glm::vec3& target, float& distance, float& yaw, float& pitch) {
@@ -288,6 +366,67 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	if (RenderCloth(renderer, camera))
 		return;
 	DrawCloth(renderer);
+	if (collision.show_bvh && Collides() && pass_ready_)
+		DrawBvh(renderer);
+}
+
+// one level of the collision pass's BVH over the triangles (or the leaves),
+// from cool (the root) to warm (the leaves)
+void ClothMethod::DrawBvh(Renderer& renderer) {
+	const auto* bvh = dynamic_cast<const opencloth::BvhBroadPhase*>(&pass_.self().broad_phase());
+	if (!bvh)
+		return;
+	lines_.clear();
+	const opencloth::Bvh& tree = bvh->triangle_tree();
+	const int level = collision.bvh_level;
+	tree.ForEachNode([&](const opencloth::Box& b, int depth, bool leaf) {
+		if (depth == level || (leaf && depth < level))
+			opencloth::AppendBoxLines(b, lines_);
+	});
+	const float t = tree.depth() > 0 ? std::min(1.0f, float(level) / float(tree.depth())) : 0.0f;
+	renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(0.3f + 0.7f * t, 0.9f - 0.4f * t, 1.0f - 0.8f * t, 1.0f));
+}
+
+void ClothMethod::DrawCollisionUI() {
+	if (!CanCollide() || SoftBody() || !ImGui::CollapsingHeader("Collision", ImGuiTreeNodeFlags_DefaultOpen))
+		return;
+	ImGui::Checkbox("self-collision", &collision.self);
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("The cloth's layers kept the thickness apart, pushed a few times with the obstacles kept, then Coulomb "
+		                  "friction between them.");
+	ImGui::SameLine();
+	ImGui::Checkbox("CCD", &collision.ccd);
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Continuous collision detection: the motion checked from start to end, contacts pushed apart, and a "
+		                  "fail-safe that puts back what still crosses, so the cloth never passes through itself; the obstacles' "
+		                  "contacts are also found along the paths.");
+	ImGui::TextDisabled(PositionBased() ? "Every substep, on the solver's end positions." : "Once a step, on the step's motion; the velocities take the correction.");
+	if (!collision.self && !collision.ccd)
+		return;
+	ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
+	if (collision.self) {
+		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
+	}
+	if (collision.ccd)
+		ImGui::SliderInt("resolve passes", &collision.passes, 1, 20);
+	const char* broad[2] = { "BVH (refitted)", "spatial hash" };
+	if (ImGui::Combo("broad phase", &collision.broad_phase, broad, 2))
+		InitCollisionPass();
+	const opencloth::CollisionPassStats& s = pass_stats_;
+	ImGui::Text("obstacles %zu, close pairs %zu; CCD contacts %zu, passes %d, put back %zu", s.obstacles, s.gathered, s.ccd.contacts,
+	            s.ccd.passes, s.ccd.frozen);
+	ImGui::Text("%.2f ms per step", pass_ms_);
+	if (const auto* bvh = pass_ready_ ? dynamic_cast<const opencloth::BvhBroadPhase*>(&pass_.self().broad_phase()) : nullptr) {
+		const int depth = bvh->triangle_tree().depth();
+		ImGui::Checkbox("show BVH", &collision.show_bvh);
+		if (collision.show_bvh) {
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(120);
+			ImGui::SliderInt("level", &collision.bvh_level, 0, std::max(depth, 0));
+			ImGui::TextDisabled("%zu nodes, depth %d; rebuilt %d times", bvh->triangle_tree().num_nodes(), depth, bvh->rebuilds());
+		}
+	}
 }
 
 void ClothMethod::DrawShape(Renderer& renderer, const opencloth::TriangleMesh& m, bool flat) {
@@ -462,14 +601,14 @@ void ClothMethod::DrawUI() {
 				"while the ground holds back what lies on it.",
 				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways where they are (half a turn "
 				"each in 8 s): it narrows in the middle and folds onto itself.",
-				"A 1 m cloth falls into a funnel and is pulled down through its 50 cm neck by its middle particle, crumpling in layers.",
+				"A 1 m cloth falls flat into a funnel, nothing held: it slides down the wall, takes the funnel's shape and crumples through its 50 cm neck.",
 				"Three 2 m cloths, each turned 15 degrees from the one below, fall onto the sphere of scene 2, which spins up after "
 				"1.5 s; the layers drag on each other and on the ground.",
 			};
 			ImGui::TextWrapped("%s", about[scene.setup]);
 			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f; obstacles kept %.0f cm off.", double(scene_time_),
 			                    double(contact_scene_.duration), double(contact_scene_.friction), double(contact_scene_.offset) * 100);
-			ImGui::TextDisabled("The methods with optional self-collision turn it on in these scenes.");
+			ImGui::TextDisabled("Entering these scenes turns on self-collision and CCD (Collision, below).");
 			ImGui::TextDisabled("The cloth is softer here: every method's bending x%.3f, its shear x%.2f (the sliders keep their values).",
 			                    double(contact_scene_.bend_scale), double(contact_scene_.shear_scale));
 		} else {
@@ -480,6 +619,7 @@ void ClothMethod::DrawUI() {
 		if (changed)
 			Init();
 	}
+	DrawCollisionUI();
 	if (ImGui::CollapsingHeader("Wind")) {
 		ImGui::Checkbox("wind", &wind.on);
 		if (!HasWind())

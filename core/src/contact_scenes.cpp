@@ -27,12 +27,6 @@ Cloth LevelCloth(int quads, Real size, Real y, Real gsm, Real turn = 0) {
 	return MakeGrid(g);
 }
 
-// the unit vector along v, or zero
-Vec3 Direction(const Vec3& v) {
-	const Real len = Length(v);
-	return len > 0 ? v / len : Vec3(0, 0, 0);
-}
-
 // v turned by 'angle' about the unit vector a (Rodrigues)
 Vec3 Turn(const Vec3& v, const Vec3& a, Real angle) {
 	const Real c = std::cos(angle), s = std::sin(angle);
@@ -151,21 +145,14 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		s.view_pitch = 40;
 		break;
 	case ContactSceneKind::Funnel: {
+		// falls flat into it, nothing held: it slides down the funnel's wall and
+		// takes its shape
 		s.cloth = LevelCloth(quads, Real(1.0), Real(2.0), gsm);
 		s.neck = Real(0.7);
 		s.funnel = FunnelMesh(Real(0.8), Real(1.6), Real(0.25), s.neck);
 		s.funnel_collider.Build(s.funnel);
 		s.friction = Real(0.1);
 		s.duration = 7;
-		// the middle particle (the nearest one for an odd number of quads),
-		// pulled down at 0.3 m/s from 2 m to 0.35 m (5.5 s)
-		const std::uint32_t k = GridIndex(quads, quads / 2, quads / 2);
-		s.cloth.Pin(k);
-		s.held.push_back(k);
-		const ParticleData& p = s.cloth.particles;
-		s.held_start.push_back(Vec3(p.x[k], p.y[k], p.z[k]));
-		s.pull = Vec3(0, -Real(0.3), 0);
-		s.pull_distance = Real(1.65);
 		s.look_at = Vec3(0, Real(1.0), 0);
 		s.view_distance = Real(3.6);
 		s.view_pitch = 40;
@@ -193,16 +180,11 @@ Vec3 ContactScene::SphereVelocity(const Vec3& x, Real time) const {
 	return Vec3(w * r.z, 0, -w * r.x);		// (0, w, 0) x r
 }
 
-// how far the pull has moved the held particles at 'time'
-Real ContactScene::Pulled(Real time) const {
-	return std::min(std::max(time, Real(0.0)) * Length(pull), pull_distance);
-}
-
 Vec3 ContactScene::HeldPosition(std::size_t k, Real time) const {
 	const Vec3 r = held_start[k] - axis_point;
 	const Real d = Dot(r, axis);
 	const Real side = d < 0 ? -Real(1.0) : Real(1.0);
-	return axis_point + (d - side * squeeze * time) * axis + Turn(r - d * axis, axis, side * twist * time) + Pulled(time) * Direction(pull);
+	return axis_point + (d - side * squeeze * time) * axis + Turn(r - d * axis, axis, side * twist * time);
 }
 
 void ContactScene::MoveHeld(Real time, ParticleData& p) const {
@@ -210,8 +192,7 @@ void ContactScene::MoveHeld(Real time, ParticleData& p) const {
 		const Vec3 x = HeldPosition(k, time);
 		const Vec3 r = held_start[k] - axis_point;
 		const Real side = Dot(r, axis) < 0 ? -Real(1.0) : Real(1.0);
-		const bool pulling = Pulled(time) < pull_distance;
-		const Vec3 v = -side * squeeze * axis + side * twist * Cross(axis, x - axis_point) + (pulling ? pull : Vec3(0, 0, 0));
+		const Vec3 v = -side * squeeze * axis + side * twist * Cross(axis, x - axis_point);
 		p.set_position(held[k], x.x, x.y, x.z);
 		p.set_velocity(held[k], v.x, v.y, v.z);
 	}
