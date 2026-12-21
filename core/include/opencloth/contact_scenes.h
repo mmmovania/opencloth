@@ -20,6 +20,10 @@
 //     and is pulled down through the neck by its middle particle; it
 //     crumples through in many layers (Harmon et al. 2008 shove cloth
 //     through a narrow funnel)
+//   5 layers on a rotating sphere: three 2 m cloths, each turned 15 degrees
+//     from the one below and 6 cm above it, fall onto scene 2's sphere,
+//     which spins up after 1.5 s; the layers drag on each other and on the
+//     ground, so the cloth's own contacts carry the friction too
 //
 // Gravity is the solver's own (9.81 m/s^2 down). A scene gives the cloth (its
 // held particles pinned), how long to run it, where the held particles are at
@@ -41,21 +45,22 @@
 
 namespace opencloth {
 
-enum class ContactSceneKind { Drape = 1, RotatingSphere = 2, Twist = 3, Funnel = 4 };
-constexpr int kNumContactScenes = 4;
+enum class ContactSceneKind { Drape = 1, RotatingSphere = 2, Twist = 3, Funnel = 4, Layers = 5 };
+constexpr int kNumContactScenes = 5;
 
-// "drape on a sphere", ...; 'kind' 1 to 4
+// "drape on a sphere", ...; 'kind' 1 to 5
 const char* ContactSceneName(int kind);
 
 struct ContactScene {
 	int kind = 1;
 	Cloth cloth;					// the held particles are pinned
+	int layers = 1;					// scene 5: the cloth is this many grids, one after another
 	Real duration = 5;				// how long the benchmark runs it (s)
 	Real friction = Real(0.3);		// with the obstacles and the ground
 	Real offset = Real(0.02);		// the cloth keeps this far off the obstacles (m)
 	Ground ground;					// at y = 0, with the friction
 
-	// the sphere (scenes 1 and 2), spinning about the vertical through its
+	// the sphere (scenes 1, 2 and 5), spinning about the vertical through its
 	// centre at 'spin' rad/s (counter-clockwise seen from above) from time
 	// 'spin_from' on, reaching it over one second
 	bool sphere = false;
@@ -117,7 +122,7 @@ struct ContactScene {
 
 };
 
-// Scene 'kind' (1 to 4) with 'quads' quads along each side of the cloth (the
+// Scene 'kind' (1 to 5) with 'quads' quads along each side of the cloth (the
 // ribbon: 2 x quads along, quads / 2 across; the benchmark uses 20, as the
 // apps' default) and the fabric's weight (g/m^2).
 ContactScene MakeContactScene(int kind, int quads = 20, Real gsm = Real(200.0));

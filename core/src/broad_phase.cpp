@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // src/broad_phase.cpp: see opencloth/broad_phase.h
 #include "opencloth/broad_phase.h"
 
@@ -93,6 +93,19 @@ void Bvh::Build(const std::vector<Box>& boxes) {
 	BuildRange(boxes, 0, int(boxes.size()), 0);
 }
 
+namespace {
+Real Area(const Box& b) {
+	const Vec3 d = b.hi - b.lo;
+	return 2 * (d.x * d.y + d.y * d.z + d.z * d.x);
+}
+}	// namespace
+
+Real Bvh::Looseness() const {
+	Real inner = 0, leaves = 0;
+	for (const Node& n : nodes_) (n.primitive >= 0 ? leaves : inner) += Area(n.box);
+	return leaves > 0 ? inner / leaves : Real(0.0);
+}
+
 void Bvh::Refit(const std::vector<Box>& boxes) {
 	// children come after their parents: from the back, every node's children are done
 	for (std::size_t k = nodes_.size(); k-- > 0;) {
@@ -179,13 +192,19 @@ inline bool ShareParticle(const CollisionMesh& m, int e, int f) {
 void BvhBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {
 	out.clear();
 	PrimitiveBoxes(mesh, particle_boxes);
+	if (built_) {
+		triangles_.Refit(triangle_boxes_);
+		edges_.Refit(edge_boxes_);
+		// cloth that moved far from where the tree was built (layers sliding
+		// apart, a cloth folding over) leaves it loose: built again
+		built_ = !(triangles_.Looseness() > rebuild_looseness * built_looseness_);
+	}
 	if (!built_) {
 		triangles_.Build(triangle_boxes_);
 		edges_.Build(edge_boxes_);
+		built_looseness_ = triangles_.Looseness();
 		built_ = true;
-	} else {
-		triangles_.Refit(triangle_boxes_);
-		edges_.Refit(edge_boxes_);
+		rebuilds_++;
 	}
 	for (std::size_t v = 0; v < mesh.num_particles; v++)
 		triangles_.Query(particle_boxes[v], [&](int t) {

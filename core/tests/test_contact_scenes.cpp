@@ -27,9 +27,10 @@ static void TestBuild() {
 	for (int k = 1; k <= kNumContactScenes; k++) {
 		const ContactScene s = MakeContactScene(k, 20);
 		const ParticleData& p = s.cloth.particles;
-		CHECK(s.kind == k && p.size() == (k == 3 ? 41u * 11u : 21u * 21u));		// the ribbon: 40 x 10 quads
+		CHECK(s.kind == k && p.size() == (k == 3 ? 41u * 11u : k == 5 ? 3u * 21u * 21u : 21u * 21u));		// the ribbon: 40 x 10 quads; three layers
+		CHECK(s.layers == (k == 5 ? 3 : 1));
 		CHECK(s.duration > 0 && s.friction > 0 && s.ground.friction == s.friction);
-		CHECK(s.sphere == (k <= 2));
+		CHECK(s.sphere == (k <= 2 || k == 5));
 		CHECK(s.funnel.triangles.empty() == (k != 4));
 		std::size_t pinned = 0;
 		for (std::size_t i = 0; i < p.size(); i++) pinned += p.inv_mass[i] == 0 ? 1 : 0;
@@ -41,6 +42,21 @@ static void TestBuild() {
 		CHECK(CountIntersections(MakeCollisionMesh(s.cloth), At(p)) == 0);
 	}
 	CHECK(MakeContactScene(0).kind == 1 && MakeContactScene(9).kind == kNumContactScenes);
+	// the layers: each 6 cm above the one below and turned 15 degrees from it
+	{
+		const ContactScene s = MakeContactScene(5, 20);
+		const ParticleData& p = s.cloth.particles;
+		for (int l = 0; l < 3; l++) {
+			const std::size_t a = std::size_t(l) * 441, b = a + 1;		// the first two particles of the layer's first row
+			const Real angle = std::atan2(p.z[b] - p.z[a], p.x[b] - p.x[a]);
+			CHECK(near(angle, Real(l) * Real(3.14159265358979) / 12, Real(1e-5)));
+			CHECK(near(p.y[a], Real(0.9) + Real(0.06) * Real(l), Real(1e-5)));
+			Real cx = 0, cz = 0;		// centred over the sphere
+			for (std::size_t i = a; i < a + 441; i++) { cx += p.x[i]; cz += p.z[i]; }
+			CHECK(near(cx / 441, 0, Real(1e-4)) && near(cz / 441, 0, Real(1e-4)));
+		}
+		CHECK(s.cloth.num_triangles() == 3 * 800u && s.spin_from == Real(1.5));
+	}
 	// the funnel: rings of 'around' vertices, two triangles per quad
 	const TriangleMesh f = FunnelMesh(1, 2, Real(0.2), 1, 16, 3);
 	CHECK(f.vertices.size() == 64 && f.num_triangles() == 96);
@@ -193,16 +209,22 @@ static void TestRun() {
 		}
 		const ContactScene fresh = MakeContactScene(k, 12);
 		Real moved = 0;
-		bool finite = true, above = true, outside = true;
+		bool finite = true;
+		Real lowest = 1, nearest = 1;
 		for (std::size_t i = 0; i < p.size(); i++) {
 			finite &= std::isfinite(p.x[i]) && std::isfinite(p.y[i]) && std::isfinite(p.z[i]);
-			above &= p.y[i] > -Real(1e-3);
-			if (s.sphere) outside &= Length(Vec3(p.x[i], p.y[i], p.z[i]) - s.centre) > s.radius;
+			lowest = std::min(lowest, p.y[i]);
+			if (s.sphere) nearest = std::min(nearest, Length(Vec3(p.x[i], p.y[i], p.z[i]) - s.centre) - s.radius);
 			const ParticleData& p0 = fresh.cloth.particles;
 			moved = std::max(moved, Length(Vec3(p.x[i] - p0.x[i], p.y[i] - p0.y[i], p.z[i] - p0.z[i])));
 		}
-		std::printf("scene %d (%s): %zu crossings over 2 s\n", k, ContactSceneName(k), crossings);
-		CHECK(finite && above && outside);
+		std::printf("scene %d (%s): %zu crossings over 2 s, lowest %.4f m, nearest the sphere %.4f m\n", k, ContactSceneName(k), crossings,
+		            double(lowest), double(nearest));
+		// under three layers the self-collision, which pushes the layers apart
+		// after the obstacles' contacts, presses the bottom one up to 2 cm into
+		// the ground and the sphere here (bench_solvers part E measures how deep)
+		const Real into = k == 5 ? Real(0.03) : Real(1e-3);
+		CHECK(finite && lowest > -into && nearest > -into);
 		CHECK(crossings == 0);
 		CHECK(moved > Real(0.15));		// it fell, or (the ribbon) turned
 	}

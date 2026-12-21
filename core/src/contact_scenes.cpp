@@ -11,14 +11,18 @@ namespace {
 
 const Real kPi = Real(3.14159265358979);
 
-// a square cloth of 'size' m, level at height y, centred over (0, 0)
-Cloth LevelCloth(int quads, Real size, Real y, Real gsm) {
+// a square cloth of 'size' m, level at height y, centred over (0, 0) and
+// turned by 'turn' about the vertical
+Cloth LevelCloth(int quads, Real size, Real y, Real gsm, Real turn = 0) {
+	const Real c = std::cos(turn), s = std::sin(turn), h = size / 2;
 	GridDesc g;
 	g.nx = g.ny = quads;
 	g.size_u = g.size_v = size;
-	g.origin[0] = -size / 2;
+	g.axis_u[0] = c; g.axis_u[1] = 0; g.axis_u[2] = s;
+	g.axis_v[0] = -s; g.axis_v[1] = 0; g.axis_v[2] = c;
+	g.origin[0] = -h * (c - s);
 	g.origin[1] = y;
-	g.origin[2] = -size / 2;
+	g.origin[2] = -h * (s + c);
 	g.gsm = gsm;
 	return MakeGrid(g);
 }
@@ -43,6 +47,7 @@ const char* ContactSceneName(int kind) {
 	case 2: return "cloth on a rotating sphere";
 	case 3: return "twisted cloth";
 	case 4: return "cloth through a funnel";
+	case 5: return "layers on a rotating sphere";
 	default: return "?";
 	}
 }
@@ -128,6 +133,23 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		s.view_pitch = 20;
 		break;
 	}
+	case ContactSceneKind::Layers:
+		// three cloths, each turned 15 degrees from the one below and 6 cm above it
+		s.layers = 3;
+		s.cloth = LevelCloth(quads, Real(2.0), Real(0.9), gsm);
+		for (int k = 1; k < s.layers; k++)
+			s.cloth.Append(LevelCloth(quads, Real(2.0), Real(0.9) + Real(0.06) * Real(k), gsm, kPi / 12 * Real(k)));
+		s.sphere = true;
+		s.centre = Vec3(0, Real(0.35), 0);
+		s.radius = Real(0.35);
+		s.friction = Real(0.8);
+		s.spin = Real(3.0);
+		s.spin_from = Real(1.5);
+		s.duration = 8;
+		s.look_at = Vec3(0, Real(0.3), 0);
+		s.view_distance = Real(4.5);
+		s.view_pitch = 40;
+		break;
 	case ContactSceneKind::Funnel: {
 		s.cloth = LevelCloth(quads, Real(1.0), Real(2.0), gsm);
 		s.neck = Real(0.7);

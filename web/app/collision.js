@@ -340,6 +340,17 @@ export class Bvh {
 			}
 		}
 	}
+	// the inner nodes' surface area over the leaves': how loose the tree is
+	// (a refitted tree whose primitives moved far from where it was built grows)
+	looseness() {
+		const B = this.box;
+		let inner = 0, leaves = 0;
+		for (let k = 0; k < this.count; k++) {
+			const o = 6 * k, x = B[o + 3] - B[o], y = B[o + 4] - B[o + 1], z = B[o + 5] - B[o + 2], a = 2 * (x * y + y * z + z * x);
+			if (this.primitive[k] >= 0) leaves += a; else inner += a;
+		}
+		return leaves > 0 ? inner / leaves : 0;
+	}
 	// f(primitive) for every primitive whose box overlaps box q of Q
 	query(Q, q, f) {
 		if (!this.count) return;
@@ -461,19 +472,25 @@ function shareParticle(m, e, f) {
 
 // builds its trees the first time (or after rebuild()), refits them afterwards
 export class BvhBroadPhase {
-	constructor() { this.triangles = new Bvh(); this.edges = new Bvh(); this.built = false; }
+	// the trees are built again when the refitted triangle tree has become
+	// rebuildLooseness times looser than it was when built (as the C++ core, #64)
+	constructor() { this.triangles = new Bvh(); this.edges = new Bvh(); this.built = false; this.rebuildLooseness = 1.5; this.rebuilds = -1; }
 	get name() { return 'BVH'; }
 	rebuild() { this.built = false; }
 	find(mesh, pb, out) {
 		out.vt.length = 0; out.ee.length = 0;
 		primitiveBoxes(this, mesh, pb);
+		if (this.built) {
+			this.triangles.refit(this.triangleBoxes);
+			this.edges.refit(this.edgeBoxes);
+			this.built = !(this.triangles.looseness() > this.rebuildLooseness * this.builtLooseness);
+		}
 		if (!this.built) {
 			this.triangles.build(this.triangleBoxes, mesh.numTriangles);
 			this.edges.build(this.edgeBoxes, mesh.numEdges);
+			this.builtLooseness = this.triangles.looseness();
 			this.built = true;
-		} else {
-			this.triangles.refit(this.triangleBoxes);
-			this.edges.refit(this.edgeBoxes);
+			this.rebuilds++;
 		}
 		const vt = out.vt, ee = out.ee;
 		for (let v = 0; v < mesh.numParticles; v++)

@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // opencloth/broad_phase.h: the broad phase of self-collision (#25, #26). Out
 // of all vertex-triangle and edge-edge pairs of a cloth, it finds the few
 // whose boxes overlap; the narrow phase (opencloth/proximity.h, and the CCD of
@@ -174,6 +174,10 @@ public:
 	}
 	std::size_t num_nodes() const { return nodes_.size(); }
 	int depth() const { return depth_; }
+	// the inner nodes' surface area over the leaves': how loose the tree is.
+	// A refitted tree whose primitives moved far from where it was built
+	// grows: its nodes overlap and every query visits more of them.
+	Real Looseness() const;
 	// for drawing the tree: f(box, depth, leaf) for every node, the root at depth 0
 	template <class F>
 	void ForEachNode(F f) const {
@@ -265,10 +269,16 @@ public:
 	void Rebuild() { built_ = false; }
 	const Bvh& triangle_tree() const { return triangles_; }
 	const Bvh& edge_tree() const { return edges_; }
+	// the trees are built again when the refitted triangle tree has become
+	// this many times looser than it was when built (Bvh::Looseness)
+	Real rebuild_looseness = Real(1.5);
+	int rebuilds() const { return rebuilds_; }		// since the first build
 
 private:
 	Bvh triangles_, edges_;
 	bool built_ = false;
+	Real built_looseness_ = 0;
+	int rebuilds_ = -1;
 };
 
 // cell: the grid's cell size (the 0.1 demo: twice the particle spacing)

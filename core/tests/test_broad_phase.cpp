@@ -1,7 +1,8 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // test_broad_phase: the BVH (also refitted) and the spatial hash find exactly
 // the pairs whose boxes overlap, as testing all pairs does, on a flat, a
-// folded and a crumpled cloth (#25, #26). Run by ctest, or on its own; prints
+// folded and a crumpled cloth (#25, #26); a refitted tree grown loose is
+// built again (#64). Run by ctest, or on its own; prints
 // each failed check and returns 1 if any failed.
 #include "opencloth/broad_phase.h"
 #include "opencloth/cloth.h"
@@ -96,6 +97,36 @@ int main() {
 	tree.Find(mesh, boxes, out);
 	CHECK(tree.triangle_tree().num_nodes() == 2 * mesh.num_triangles() - 1);
 	CHECK(tree.triangle_tree().depth() <= 12);		// 2048 triangles: 11 levels
+
+	// three cloths stacked 6 cm apart, as the benchmark's layers: the tree is
+	// built over all three; a small motion keeps it (refitted), the top cloth
+	// sliding 3 m away makes it loose, and it is built again
+	{
+		Cloth layers = Shaped(12, 0, 0);
+		for (int k = 1; k < 3; k++) {
+			Cloth more = Shaped(12, 0, 0);
+			for (std::size_t i = 0; i < more.particles.size(); i++) more.particles.y[i] += Real(0.06) * Real(k);
+			layers.Append(more);
+		}
+		const CollisionMesh m = MakeCollisionMesh(layers);
+		ParticleData& p = layers.particles;
+		BvhBroadPhase t;
+		Candidates found, every;
+		auto find = [&]() {
+			ParticleBoxes(Points{ p.x.data(), p.y.data(), p.z.data() }, nullptr, p.size(), Real(0.01), boxes);
+			t.Find(m, boxes, found);
+			FindCandidatesBruteForce(m, boxes, every);
+			return Same(found, every);
+		};
+		CHECK(find() && t.rebuilds() == 0);
+		const Real built = t.triangle_tree().Looseness();
+		for (std::size_t i = 0; i < p.size(); i++) p.x[i] += Real(0.01) * std::sin(Real(i));
+		CHECK(find() && t.rebuilds() == 0);
+		const std::size_t top = 2 * 169;
+		for (std::size_t i = top; i < p.size(); i++) p.x[i] += 3;
+		CHECK(find() && t.rebuilds() == 1);
+		CHECK(t.triangle_tree().Looseness() < t.rebuild_looseness * built);
+	}
 	std::printf("test_broad_phase: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

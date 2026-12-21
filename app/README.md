@@ -54,7 +54,8 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     cloth on a rotating sphere** (a 3 m cloth on a sphere resting on the ground, spinning up after
     1 s), **3 twisted cloth** (a ribbon 1 m by 25 cm, its ends turned opposite ways, half a turn
     each in 8 s, and closing from 1 m to 0.6 m) and **4 cloth through a funnel** (a 1 m cloth pulled down
-    through a funnel's 50 cm neck by its middle particle). The quads and fabric apply (the ribbon has
+    through a funnel's 50 cm neck by its middle particle) and **5 layers on a rotating sphere** (three 2 m
+    cloths, each turned 15 degrees from the one below, onto scene 2's sphere, spinning up after 1.5 s). The quads and fabric apply (the ribbon has
     twice the quads along and half across); the methods with optional self-collision (XPBD, VBD,
     AVBD, PD, ESIC) turn it on when they enter one. PBD, XPBD, VBD, PD and ESIC move the held
     particles within each substep, so that their self-collision sees the motion; the others at each
@@ -147,7 +148,7 @@ by at most 5 steps after a slow frame (`opencloth::FixedTimeStep`).
 
 For testing without a screen: `--method N` starts with method N, `--frames N` quits after N frames
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--scene N` starts
-with contact benchmark scene N (1 to 4), `--shape N`
+with contact benchmark scene N (1 to 5), `--shape N`
 starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
 the wind on at S m/s, and `--compare N` first runs every method for N frames in turn, so that the
 timing plot compares them, before the start method's frames.

@@ -24,9 +24,9 @@ class ClothMethod : public Method {
 public:
 	// the scene, shared by all methods so they can be compared
 	struct Scene {
-		// 0: the 0.1 demos' scene, below; 1 to 4: a contact benchmark scene
+		// 0: the 0.1 demos' scene, below; 1 to 5: a contact benchmark scene
 		// (drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth
-		// through a funnel) with its own obstacles, and the quads and fabric
+		// through a funnel, layers on a rotating sphere) with its own obstacles, and the quads and fabric
 		// below. The GPU methods and meshless FEM run the 0.1 scene only.
 		int setup = 0;
 		int quads = 20;				// quads along each side

@@ -438,10 +438,10 @@ void ClothMethod::DrawUI() {
 	if (ImGui::CollapsingHeader("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
 		bool changed = false;
 		const char* setups[] = { "the 0.1 demos' scene", "1 drape on a sphere", "2 cloth on a rotating sphere", "3 twisted cloth",
-		                         "4 cloth through a funnel" };
+		                         "4 cloth through a funnel", "5 layers on a rotating sphere" };
 		changed |= ImGui::Combo("scene", &scene.setup, setups, 1 + opencloth::kNumContactScenes);
 		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("1 to 4: the contact benchmark scenes (#64), the same for every method, to compare their contact handling.");
+			ImGui::SetTooltip("1 to 5: the contact benchmark scenes (#64), the same for every method, to compare their contact handling.");
 		if (InContactScene()) {
 			changed |= ImGui::SliderInt("quads per side", &scene.quads, 4, 60);
 			changed |= ImGui::SliderFloat("fabric (g/m^2)", &scene.gsm, 50.0f, 500.0f, "%.0f");
@@ -453,6 +453,8 @@ void ClothMethod::DrawUI() {
 				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways (half a turn each in 8 s) and "
 				"close from 1 m to 0.6 m: twisted and slack, it sags and folds onto itself.",
 				"A 1 m cloth falls into a funnel and is pulled down through its 50 cm neck by its middle particle, crumpling in layers.",
+				"Three 2 m cloths, each turned 15 degrees from the one below, fall onto the sphere of scene 2, which spins up after "
+				"1.5 s; the layers drag on each other and on the ground.",
 			};
 			ImGui::TextWrapped("%s", about[scene.setup]);
 			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f; obstacles kept %.0f cm off.", double(scene_time_),

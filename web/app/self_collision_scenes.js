@@ -23,7 +23,7 @@ export const SCENES = [
 	'a ribbon twisted between two cylinders', 'a cylinder winds up a ribbon sling', 'the cloth on the ellipsoid (drag it)',
 	'a cloth on a table (triangle mesh)', 'a cloth on a torus (signed distance field)',
 	'benchmark 1: drape on a sphere', 'benchmark 2: cloth on a rotating sphere', 'benchmark 3: twisted cloth',
-	'benchmark 4: cloth through a funnel',
+	'benchmark 4: cloth through a funnel', 'benchmark 5: layers on a rotating sphere',
 ];
 
 // v turned by a about the vertical through the origin
@@ -59,7 +59,7 @@ function demoEllipsoid() {
 		inverse: [1, 0, 0, 0, 0, c, -2 * s, 0, 0, s, 2 * c, 0, 0, -2 * c, 4 * s, 1] };
 }
 
-// The contact benchmark scenes (#64), 1 to 4, as opencloth::MakeContactScene
+// The contact benchmark scenes (#64), 1 to 5, as opencloth::MakeContactScene
 // with 20 quads: the same cloths, obstacles, friction and motions, here
 // stepped by this page's PBD with self-collision. The cloth keeps 2 cm off
 // the sphere and the funnel; the ground has the scene's friction.
@@ -96,6 +96,19 @@ function benchmark(s, kind) {
 			put(q, k, [x - side * squeeze * time, 1.5 + c * dy - n * z, c * z + n * dy]);
 		});
 		Object.assign(s, { twoTone: true, back: [0.93, 0.85, 0.7], friction: 0.3, duration: 8, target: [0, 1.3, 0], distance: 1.8, yaw: 25, pitch: 20 });
+	} else if (kind === 5) {
+		// three 2 m cloths, each turned 15 degrees from the one below and 6 cm
+		// above it, onto scene 2's sphere, which spins up after 1.5 s
+		const colors = [[0.86, 0.32, 0.3], [0.3, 0.55, 0.86], [0.93, 0.72, 0.25]];
+		for (let k = 0; k < 3; k++) {
+			const piece = sheet(quads, 2, [0, 0.9 + 0.06 * k, 0], (Math.PI / 12) * k), from = s.cloth ? s.cloth.particles.n : 0;
+			s.cloth = s.cloth ? core.appendCloth(s.cloth, piece) : piece;
+			paint(s, from, ...colors[k]);
+		}
+		const spin = 3, from = 1.5;
+		s.spinAt = (t) => (t <= from ? 0 : spin * Math.min(t - from, 1));
+		s.angleAt = (t) => (t <= from ? 0 : t < from + 1 ? (spin * (t - from) ** 2) / 2 : spin * (t - from - 0.5));
+		Object.assign(s, { obstacle: 2, centre: [0, 0.35, 0], radius: 0.35, friction: 0.8, duration: 8, layers: 3, target: [0, 0.3, 0], distance: 4.5, yaw: 30, pitch: 40 });
 	} else {
 		// a 1 m cloth falls into a funnel (1.6 m across, its neck 50 cm) and is
 		// pulled down through it by its middle particle, 0.3 m/s from 2 m to 0.35 m
@@ -109,11 +122,11 @@ function benchmark(s, kind) {
 		Object.assign(s, { friction: 0.1, duration: 7, neck: 0.7, target: [0, 1, 0], distance: 3.6, yaw: 30, pitch: 40 });
 	}
 	s.groundFriction = s.friction;
-	paint(s, 0, ...[[0.86, 0.45, 0.25], [0.3, 0.55, 0.86], [0.86, 0.32, 0.3], [0.38, 0.74, 0.42]][kind - 1]);
+	if (kind !== 5) paint(s, 0, ...[[0.86, 0.45, 0.25], [0.3, 0.55, 0.86], [0.86, 0.32, 0.3], [0.38, 0.74, 0.42]][kind - 1]);
 }
 
 // scene 1 to 10, as in demos/self_collision/main.cpp; 11 to 14, the
-// benchmark scenes 1 to 4
+// benchmark scenes 1 to 5
 export function makeScene(number) {
 	const s = {
 		number, name: SCENES[number - 1], twoTone: false, back: [0.9, 0.5, 0.2], substeps: 2, kBend: 0.5, friction: 0, selfFriction: 0.3,

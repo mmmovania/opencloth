@@ -2,9 +2,9 @@
 // bench_solvers: the solver comparison (#60). Not a test: run it by hand in a
 // Release build,
 //
-//   bench_solvers [--csv directory] [--quick]
+//   bench_solvers [--csv directory] [--quick] [--part A-E] [--scene N] [--method name]
 //
-// It prints four tables (Markdown) and, with --csv, writes them as CSV files
+// It prints five parts of tables (Markdown) and, with --csv, writes them as CSV files
 // for tools/plot_solver_comparison.py. Every method is run as its own short
 // loop over the core's solvers, as in test_stability and the apps.
 //
@@ -35,6 +35,15 @@
 //    same 4 m and 200 g/m^2, so lighter particles) with the apps' defaults,
 //    2 s: the time per frame. The explicit methods take the substeps their
 //    springs need to be stable, as the apps' auto substeps do.
+//
+// E. The contact benchmark scenes (#64, opencloth/contact_scenes.h): every
+//    method with self-collision where the apps have it. The time per frame,
+//    the cloth's crossings at the end and the most at any frame, the
+//    particles the fail-safe put back, the stretch, the deepest any particle
+//    went into the ground or the sphere; how far the cloth's
+//    corners turned with the spinning sphere (scenes 2 and 5) and how much
+//    of the cloth got below the funnel's neck (scene 4). --scene N runs one
+//    scene, --method name the methods whose names contain it.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/ccd.h"
@@ -652,7 +661,7 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 	std::printf("Self-collision as the apps have it, for the methods that have it (thickness 1 cm, 2 passes); the others have "
 	            "the obstacles only. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
 	            "end and the most at any frame; frozen: particles the fail-safe put back, summed over the run's substeps.\n");
-	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,frozen,stretch,extra");
+	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,frozen,stretch,deepest,extra");
 	const char* with_self[] = { "PBD", "XPBD", "VBD", "VBD (StVK)", "AVBD", "PD", "PD (strain)", "ESIC" };
 	const double pi = 3.14159265358979;
 	for (int k = 1; k <= kNumContactScenes; k++) {
@@ -661,13 +670,14 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 		const int frames = int(std::lround(double(probe.duration) * 60)) / (quick ? 4 : 1);
 		const double seconds = double(frames) / 60;
 		std::printf("\n### %d. %s, %.0f s\n\n", k, ContactSceneName(k), seconds);
-		// scene 2: how far the cloth's corners turned about the sphere's axis
-		// (degrees, the way the sphere turns); scene 4: how much of the cloth is
-		// below the funnel's neck
-		const char* extra = k == 2 ? " corners turned |" : k == 4 ? " below the neck |" : "";
-		if (k == 2) std::printf("The sphere turns %.0f degrees.\n\n", double(probe.SphereAngle(Real(seconds))) * 180 / pi);
-		std::printf("| Method | self-collision | ms per frame | crossings at the end | most | frozen | largest stretch at the end |%s\n", extra);
-		std::printf("|---|---|---|---|---|---|---|%s\n", *extra ? "---|" : "");
+		// scenes 2 and 5: how far the cloth's corners (every layer's) turned
+		// about the sphere's axis (degrees, the way the sphere turns); scene 4:
+		// how much of the cloth is below the funnel's neck
+		const bool spinning = probe.spin > 0;
+		const char* extra = spinning ? " corners turned |" : k == 4 ? " below the neck |" : "";
+		if (spinning) std::printf("The sphere turns %.0f degrees.\n\n", double(probe.SphereAngle(Real(seconds))) * 180 / pi);
+		std::printf("| Method | self-collision | ms per frame | crossings at the end | most | frozen | largest stretch at the end | deepest in the ground or sphere |%s\n", extra);
+		std::printf("|---|---|---|---|---|---|---|---|%s\n", *extra ? "---|" : "");
 		for (const MethodInfo& m : all) {
 			if (only && !std::strstr(m.name, only)) continue;
 			Setup s;
@@ -678,40 +688,53 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 			const CollisionMesh& mesh = sim->self.mesh();
 			auto crossings = [&]() { const ParticleData& q = sim->p(); return CountIntersections(mesh, Points{ q.x.data(), q.y.data(), q.z.data() }); };
 			const int nq = s.quads;
-			const std::uint32_t corners[4] = { GridIndex(nq, 0, 0), GridIndex(nq, nq, 0), GridIndex(nq, 0, nq), GridIndex(nq, nq, nq) };
+			const std::uint32_t layer = std::uint32_t((nq + 1) * (nq + 1));
+			std::vector<std::uint32_t> corners;
+			for (int l = 0; l < probe.layers; l++)
+				for (std::uint32_t c : { GridIndex(nq, 0, 0), GridIndex(nq, nq, 0), GridIndex(nq, 0, nq), GridIndex(nq, nq, nq) })
+					corners.push_back(std::uint32_t(l) * layer + c);
+			const int nc = int(corners.size());
 			auto azimuth = [&](int c) { const ParticleData& q = sim->p(); return std::atan2(-double(q.z[corners[c]]), double(q.x[corners[c]])); };
-			double last[4], turned = 0;
-			for (int c = 0; c < 4; c++) last[c] = azimuth(c);
+			std::vector<double> last(corners.size());
+			double turned = 0;
+			for (int c = 0; c < nc; c++) last[c] = azimuth(c);
 			std::size_t most = 0;
+			double deepest = 0;		// the furthest a particle went into the ground or the sphere (m)
 			const Run r = Simulate(*sim, frames, [&](int) {
 				most = std::max(most, crossings());
-				if (k != 2) return;
-				for (int c = 0; c < 4; c++) {		// followed frame by frame, so whole turns count
+				const ParticleData& q = sim->p();
+				for (std::size_t i = 0; i < q.size(); i++) {
+					deepest = std::max(deepest, -double(q.y[i]));
+					if (probe.sphere)
+						deepest = std::max(deepest, double(probe.radius) - double(Length(Vec3(q.x[i], q.y[i], q.z[i]) - probe.centre)));
+				}
+				if (!spinning) return;
+				for (int c = 0; c < nc; c++) {		// followed frame by frame, so whole turns count
 					const double now = azimuth(c);
 					double d = now - last[c];
 					if (d > pi) d -= 2 * pi;
 					if (d < -pi) d += 2 * pi;
-					turned += d / 4 * 180 / pi;
+					turned += d / nc * 180 / pi;
 					last[c] = now;
 				}
 			});
 			const char* self = s.self ? "yes" : "no";
 			if (!r.finite) {
-				std::printf("| %s | %s | %.2f | blew up | | | |%s\n", m.name, self, r.ms, *extra ? " |" : "");
-				if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,-1,-1,-1,-1,-1\n", k, m.name, int(s.self), r.ms);
+				std::printf("| %s | %s | %.2f | blew up | | | | |%s\n", m.name, self, r.ms, *extra ? " |" : "");
+				if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,-1,-1,-1,-1,-1,-1\n", k, m.name, int(s.self), r.ms);
 				continue;
 			}
 			const ParticleData& q = sim->p();
 			std::size_t below = 0;
 			for (std::size_t i = 0; i < q.size(); i++) below += q.y[i] < probe.neck ? 1 : 0;
-			const double value = k == 2 ? turned : double(below) / double(q.size());
+			const double value = spinning ? turned : double(below) / double(q.size());
 			const std::size_t end = crossings();
 			const double stretch = Stretch(sim->cloth);
-			std::printf("| %s | %s | %.2f | %zu | %zu | %zu | %.1f %% |", m.name, self, r.ms, end, most, sim->frozen, stretch * 100);
-			if (k == 2) std::printf(" %.0f |", value);
+			std::printf("| %s | %s | %.2f | %zu | %zu | %zu | %.1f %% | %.1f cm |", m.name, self, r.ms, end, most, sim->frozen, stretch * 100, deepest * 100);
+			if (spinning) std::printf(" %.0f |", value);
 			if (k == 4) std::printf(" %.0f %% |", value * 100);
 			std::printf("\n");
-			if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,%zu,%zu,%zu,%.6f,%.4f\n", k, m.name, int(s.self), r.ms, end, most, sim->frozen, stretch, value);
+			if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,%zu,%zu,%zu,%.6f,%.5f,%.4f\n", k, m.name, int(s.self), r.ms, end, most, sim->frozen, stretch, deepest, value);
 			std::fflush(stdout);
 		}
 	}

@@ -116,6 +116,23 @@ const level = (quads, size, y, turn = 0) => {
 	}
 	check(brute.vt.length > 0 && brute.ee.length > 0, 'the fold has pairs');
 }
+// a refitted BVH grown loose is built again (as test_broad_phase.cpp): three
+// cloths 6 cm apart, the top one slid 3 m away
+{
+	let layers = level(12, 4, 0);
+	for (let k = 1; k < 3; k++) layers = core.appendCloth(layers, level(12, 4, 0.06 * k));
+	const p = layers.particles, mesh = col.makeCollisionMesh(layers), bvh = new col.BvhBroadPhase(), out = { vt: [], ee: [] };
+	const same = () => {
+		const boxes = col.particleBoxes({ x: p.x, y: p.y, z: p.z }, null, p.n, 0.01), brute = col.findCandidatesBruteForce(mesh, boxes);
+		bvh.find(mesh, boxes, out);
+		return out.vt.length === brute.vt.length && out.ee.length === brute.ee.length;
+	};
+	check(same() && bvh.rebuilds === 0, 'loose BVH: built once');
+	for (let i = 0; i < p.n; i++) p.x[i] += 0.01 * Math.sin(i);
+	check(same() && bvh.rebuilds === 0, 'loose BVH: a small motion keeps the tree');
+	for (let i = 2 * 169; i < p.n; i++) p.x[i] += 3;
+	check(same() && bvh.rebuilds === 1, 'loose BVH: the top cloth slid away, built again');
+}
 
 // ---------------------------------------------------------------- self-collision
 // two sheets, the upper falling through the lower in one step: resolve()
@@ -201,8 +218,8 @@ for (const number of [4, 5, 8, 10]) {
 // (core/tests/test_contact_scenes.cpp), a second of each, finite, no
 // crossings, off the sphere, the held particles where they should be
 {
-	const counts = [441, 441, 451, 441], pinned = [0, 0, 22, 1];
-	for (let kind = 1; kind <= 4; kind++) {
+	const counts = [441, 441, 451, 441, 3 * 441], pinned = [0, 0, 22, 1, 0];
+	for (let kind = 1; kind <= 5; kind++) {
 		const d = new SelfCollisionDemo(10 + kind), s = d.scene, p = s.cloth.particles;
 		let held = 0;
 		for (let i = 0; i < p.n; i++) held += p.invMass[i] === 0 ? 1 : 0;
@@ -221,6 +238,15 @@ for (const number of [4, 5, 8, 10]) {
 				near(p.x[b], 0.475, 1e-4) && near(p.y[b], 1.5 + sin, 1e-4) && near(p.z[b], -cos, 1e-4), 'benchmark 3: the ends turned and closed in');
 		}
 		if (kind === 4) check(near(p.y[220], 1.7, 1e-4), 'benchmark 4: the middle pulled down 0.3 m in a second');
+		if (kind === 5) {		// each layer turned 15 degrees from the one below, 6 cm above it
+			const s0 = new SelfCollisionDemo(15).scene.cloth.particles;
+			let ok = true;
+			for (let l = 0; l < 3; l++) {
+				const a = 441 * l, b = a + 1;
+				ok = ok && near(Math.atan2(s0.z[b] - s0.z[a], s0.x[b] - s0.x[a]), (l * Math.PI) / 12, 1e-5) && near(s0.y[a], 0.9 + 0.06 * l, 1e-6);
+			}
+			check(ok && near(s.spinAt(1.4), 0, 0) && near(s.spinAt(2), 1.5, 1e-9), 'benchmark 5: the layers turned 15 degrees apart, the sphere spins up after 1.5 s');
+		}
 		if (kind === 2) check(near(s.spinAt(1.5), 1.5, 1e-9) && near(s.angleAt(3), 3 * 1.5, 1e-9) && near(s.spinAt(0.5), 0, 0), 'benchmark 2: the sphere spins up after 1 s');
 	}
 }
