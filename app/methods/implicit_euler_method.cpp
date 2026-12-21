@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // app/methods/implicit_euler_method.cpp: the mass-spring cloth with implicit
 // (backward) Euler after Baraff and Witkin, as in the OpenCloth_ImplicitEuler
 // demo: one linear solve (conjugate gradients) per step, stable at the full
@@ -171,7 +171,7 @@ public:
 
 protected:
 	void InitSolver() override {
-		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
 		f_.resize(cloth_.particles.size());
 		// a new solver: no derivatives until the first step; the settings stay
@@ -186,7 +186,7 @@ protected:
 		ImGui::SliderInt("CG iterations (max)", &solver_.max_iterations, 1, 200);
 		SliderReal("CG tolerance", &solver_.tolerance, 1e-5f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
 		if (SpringSliders(stiffness_)) {
-			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+			springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 			rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
 		}
 		ForceSliders(forces_);

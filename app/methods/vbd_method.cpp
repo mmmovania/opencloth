@@ -97,7 +97,7 @@ protected:
 		rest.particles = rest_;
 		solver_.Clear();
 		if (material_ == 0) {
-			solver_.AddSprings(opencloth::MakeSprings(rest, stiffness_));
+			solver_.AddSprings(opencloth::MakeSprings(rest, SceneSprings(stiffness_)));
 			// AVBD: the edges' springs (structural and shear; the soft body's
 			// tetrahedra's edges) hard, the bending springs ramped
 			if (augmented_ && inextensible_)
@@ -109,8 +109,8 @@ protected:
 			// the bending springs only
 			opencloth::SpringStiffness k;
 			k.ks_struct = k.ks_shear = 0;
-			k.ks_bend = ks_bend_;
-			k.kd_bend = -cloth_material_.beta * ks_bend_;
+			k.ks_bend = SceneBending(ks_bend_);
+			k.kd_bend = -cloth_material_.beta * k.ks_bend;
 			std::vector<opencloth::Spring> bend;
 			for (const opencloth::Spring& s : opencloth::MakeSprings(rest, k))
 				if (s.ks > 0) bend.push_back(s);

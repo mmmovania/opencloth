@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/sbd_method.cpp: strain based dynamics (opencloth/sbd.h, #61),
 // after Mueller, Chentanez, Kim and Macklin (SCA 2014) and the author's Game
 // Engine Gems 3 chapter: PBD whose constraints are the entries of each
@@ -52,9 +52,9 @@ protected:
 	opencloth::SbdStiffness Stiffness() const {
 		opencloth::SbdStiffness k;
 		k.stretch_u = k_[0]; k.stretch_v = k_[1]; k.stretch_w = k_[2];
-		k.shear_uv = k_[3]; k.shear_uw = k_[4]; k.shear_vw = k_[5];
+		k.shear_uv = SceneShear(k_[3]); k.shear_uw = k_[4]; k.shear_vw = k_[5];
 		k.area = k_[6];
-		k.bend = k_[7];
+		k.bend = SceneBending(k_[7]);
 		return k;
 	}
 

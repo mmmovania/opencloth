@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 21 December 2026
 // app/methods/verlet_method.cpp: the mass-spring cloth with position Verlet
 // integration, as in the OpenCloth_Verlet demo. Verlet keeps the previous
 // positions instead of velocities: x_new = x + (x - x_last) + dt^2/m f.
@@ -68,7 +68,7 @@ protected:
 
 	// the springs, and the substeps they need
 	void UpdateSprings() {
-		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(opencloth::MaxSpringRates(cloth_.particles, springs_))));
 	}
 

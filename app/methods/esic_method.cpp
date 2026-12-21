@@ -90,7 +90,7 @@ protected:
 	// the constraints on the warp and weft edges, the shear and bending springs
 	void Build() {
 		solver_.Clear();
-		solver_.AddCloth(cloth_, stiffness_);
+		solver_.AddCloth(cloth_, SceneSprings(stiffness_));
 		const std::vector<opencloth::Spring>& soft = solver_.springs;
 		required_ = RequiredSubsteps(opencloth::SemiImplicitStableStep(opencloth::MaxSpringRates(cloth_.particles, soft)));
 	}

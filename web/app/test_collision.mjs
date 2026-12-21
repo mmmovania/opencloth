@@ -231,11 +231,11 @@ for (const number of [4, 5, 8, 10]) {
 			if (s.obstacle === 2 && Math.hypot(p.x[i] - s.centre[0], p.y[i] - s.centre[1], p.z[i] - s.centre[2]) < s.radius) outside = false;
 		}
 		check(finite && outside && core.countIntersections(s.cloth, p) === 0, `benchmark ${kind}: a second, finite, off the sphere, no crossings`);
-		if (kind === 3) {		// after 1 s each end turned 22.5 degrees, the other way from the other, and moved 2.5 cm in
+		if (kind === 3) {		// after 1 s each end turned 22.5 degrees where it is, the other way from the other
 			const a = 0, b = 40;		// the first row's two ends: (-0.5, 1.5, -0.125) and (0.5, 1.5, -0.125) at the start
 			const sin = 0.125 * Math.sin(Math.PI / 8), cos = 0.125 * Math.cos(Math.PI / 8);
-			check(near(p.x[a], -0.475, 1e-4) && near(p.y[a], 1.5 - sin, 1e-4) && near(p.z[a], -cos, 1e-4) &&
-				near(p.x[b], 0.475, 1e-4) && near(p.y[b], 1.5 + sin, 1e-4) && near(p.z[b], -cos, 1e-4), 'benchmark 3: the ends turned and closed in');
+			check(near(p.x[a], -0.5, 1e-4) && near(p.y[a], 1.5 - sin, 1e-4) && near(p.z[a], -cos, 1e-4) &&
+				near(p.x[b], 0.5, 1e-4) && near(p.y[b], 1.5 + sin, 1e-4) && near(p.z[b], -cos, 1e-4), 'benchmark 3: the ends turned where they are');
 		}
 		if (kind === 4) check(near(p.y[220], 1.7, 1e-4), 'benchmark 4: the middle pulled down 0.3 m in a second');
 		if (kind === 5) {		// each layer turned 15 degrees from the one below, 6 cm above it

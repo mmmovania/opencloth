@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/corotated_fem_method.cpp: corotated linear finite elements
 // (opencloth/corotated_fem.h, #57). With the scene's soft body it simulates
 // the beam's tetrahedra as an elastic solid (the 0.1 demo
@@ -61,7 +61,7 @@ protected:
 		if (SoftBody())
 			fem_.InitTets(cloth_, body_.young, body_.poisson);
 		else
-			fem_.InitTriangles(cloth_, cloth_material_.young, cloth_material_.poisson, ks_bend_, kd_bend_);
+			fem_.InitTriangles(cloth_, cloth_material_.young, cloth_material_.poisson, SceneBending(ks_bend_), SceneBending(kd_bend_));
 		// the tetrahedron each surface triangle belongs to, to colour the surface
 		surface_owner_.clear();
 		if (SoftBody()) {

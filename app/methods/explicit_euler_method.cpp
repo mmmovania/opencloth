@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
 // OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
@@ -100,7 +100,7 @@ public:
 
 protected:
 	void InitSolver() override {
-		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		f_.resize(cloth_.particles.size());
 		UpdateRates();
 	}
@@ -128,7 +128,7 @@ protected:
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
 		AutoSubstepsUI(auto_substeps_, substeps_, required_);
 		if (SpringSliders(stiffness_)) {
-			springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+			springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 			UpdateRates();
 		}
 		ForceSliders(forces_);

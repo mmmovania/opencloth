@@ -65,7 +65,9 @@ function demoEllipsoid() {
 // the sphere and the funnel; the ground has the scene's friction.
 function benchmark(s, kind) {
 	const quads = 20;
-	Object.assign(s, { benchmark: kind, keepOff: 0.02, shapeMargin: 0.02 });
+	// the cloth softer than the demos' (opencloth::ContactScene::Soften): PBD's
+	// bending 0.5 times bend_scale 0.001 (its shear constraints are its stretch ones)
+	Object.assign(s, { benchmark: kind, keepOff: 0.02, shapeMargin: 0.02, kBend: 0.5 * 0.001 });
 	if (kind === 1) {
 		// a 2 m cloth falls onto a sphere of 0.5 m radius and settles round it
 		s.cloth = sheet(quads, 2, [0, 1.7, 0]);
@@ -79,9 +81,9 @@ function benchmark(s, kind) {
 		Object.assign(s, { obstacle: 2, centre: [0, 0.35, 0], radius: 0.35, friction: 0.8, duration: 8, target: [0, 0.3, 0], distance: 5.5, yaw: 30, pitch: 40 });
 	} else if (kind === 3) {
 		// a ribbon 1 m long and 25 cm wide held at its ends, which turn the
-		// opposite ways about its length (half a turn each in 8 s: a full turn
-		// between them) and close from 1 m to 0.6 m
-		const along = 2 * quads, across = quads / 2, row = along + 1, twist = Math.PI / 8, squeeze = 0.2 / 8;
+		// opposite ways about its length where they are (half a turn each in 8 s:
+		// a full turn between them)
+		const along = 2 * quads, across = quads / 2, row = along + 1, twist = Math.PI / 8;
 		s.cloth = core.makeGrid({ nx: along, ny: across, sizeU: 1, sizeV: 0.25, origin: [-0.5, 1.5, -0.125], axisU: [1, 0, 0], axisV: [0, 0, 1] });
 		const held = [], start = [];
 		for (let j = 0; j <= across; j++)
@@ -93,7 +95,7 @@ function benchmark(s, kind) {
 			}
 		s.animate = (sc, q, time) => held.forEach((k, m) => {
 			const [x, y, z] = start[m], side = x < 0 ? -1 : 1, a = side * twist * time, c = Math.cos(a), n = Math.sin(a), dy = y - 1.5;
-			put(q, k, [x - side * squeeze * time, 1.5 + c * dy - n * z, c * z + n * dy]);
+			put(q, k, [x, 1.5 + c * dy - n * z, c * z + n * dy]);
 		});
 		Object.assign(s, { twoTone: true, back: [0.93, 0.85, 0.7], friction: 0.3, duration: 8, target: [0, 1.3, 0], distance: 1.8, yaw: 25, pitch: 20 });
 	} else if (kind === 5) {

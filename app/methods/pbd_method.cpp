@@ -63,7 +63,7 @@ protected:
 
 	void InitSolver() override {
 		solver_.iterations = iterations_;
-		solver_.Init(cloth_, k_stretch_, k_bend_);
+		solver_.Init(cloth_, k_stretch_, SceneBending(k_bend_));
 	}
 
 	// the constraints' stiffness per iteration, after a change of a stiffness
@@ -71,7 +71,7 @@ protected:
 	void UpdateStiffness() {
 		solver_.iterations = iterations_;
 		const opencloth::Real ks = opencloth::IterationStiffness(k_stretch_, iterations_);
-		const opencloth::Real kb = opencloth::IterationStiffness(k_bend_, iterations_);
+		const opencloth::Real kb = opencloth::IterationStiffness(SceneBending(k_bend_), iterations_);
 		for (opencloth::DistanceConstraint& c : solver_.distance) c.k_prime = ks;
 		for (opencloth::BendingConstraint& c : solver_.bending) c.k_prime = kb;
 	}

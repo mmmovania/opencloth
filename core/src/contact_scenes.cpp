@@ -118,7 +118,7 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		s.axis = Vec3(1, 0, 0);
 		s.duration = 8;
 		s.twist = kPi / 8;					// each end half a turn in 8 s, a full turn between them
-		s.squeeze = Real(0.2) / s.duration;	// 0.2 m in each, so the ends end 0.6 m apart
+		s.squeeze = 0;						// the ends turn where they are
 		for (int j = 0; j <= across; j++)
 			for (int i : { 0, along }) {
 				const std::uint32_t k = GridIndex(along, i, j);

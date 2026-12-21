@@ -53,10 +53,10 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
     friction and camera: **1 drape on a sphere** (a 2 m cloth onto a sphere of 0.5 m radius), **2
     cloth on a rotating sphere** (a 3 m cloth on a sphere resting on the ground, spinning up after
     1 s), **3 twisted cloth** (a ribbon 1 m by 25 cm, its ends turned opposite ways, half a turn
-    each in 8 s, and closing from 1 m to 0.6 m) and **4 cloth through a funnel** (a 1 m cloth pulled down
+    each in 8 s, where they are) and **4 cloth through a funnel** (a 1 m cloth pulled down
     through a funnel's 50 cm neck by its middle particle) and **5 layers on a rotating sphere** (three 2 m
     cloths, each turned 15 degrees from the one below, onto scene 2's sphere, spinning up after 1.5 s). The quads and fabric apply (the ribbon has
-    twice the quads along and half across); the methods with optional self-collision (XPBD, VBD,
+    twice the quads along and half across); the cloth is softer than the 0.1 scene's (every method's bending ×0.001 and shear ×0.01; the sliders keep their values), scene 5's layers are drawn red, blue and yellow, and the methods with optional self-collision (XPBD, VBD,
     AVBD, PD, ESIC) turn it on when they enter one. PBD, XPBD, VBD, PD and ESIC move the held
     particles within each substep, so that their self-collision sees the motion; the others at each
     step's start. The GPU methods and meshless FEM run the 0.1 scene only.

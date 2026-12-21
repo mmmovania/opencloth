@@ -170,6 +170,15 @@ protected:
 			contact_scene_.HoldAt(scene_time_ + until, q.x.data(), q.y.data(), q.z.data());
 	}
 	virtual bool HoldsInSteps() const { return false; }
+	// In a contact scene the cloth is softer than the 0.1 demos'
+	// (ContactScene::Soften): the springs' bending and shear, and a method's
+	// own bending stiffness, scaled down; the sliders keep their values
+	opencloth::SpringStiffness SceneSprings(opencloth::SpringStiffness k) const {
+		if (InContactScene()) contact_scene_.Soften(k);
+		return k;
+	}
+	template <typename T> T SceneBending(T k) const { return InContactScene() ? T(k * contact_scene_.bend_scale) : k; }
+	template <typename T> T SceneShear(T k) const { return InContactScene() ? T(k * contact_scene_.shear_scale) : k; }
 	// the same for Verlet, whose velocity over a step of h is x - x_last
 	void CollideSceneVerlet(opencloth::Vec3Array& x_last, opencloth::Real h) {
 		opencloth::ParticleData& p = cloth_.particles;

@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/imex_method.cpp: the mass-spring cloth with implicit-explicit
 // (IMEX) integration, after Desbrun, Schröder and Barr (Graphics Interface
 // 1999), as in the OpenCloth_IMEX demo (opencloth/imex.h).
@@ -72,7 +72,7 @@ protected:
 
 	// the springs, and the filter for them (A depends on ks and h)
 	void UpdateSprings() {
-		springs_ = opencloth::MakeSprings(cloth_, stiffness_);
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		imex_.Init(cloth_.particles, springs_, opencloth::Real(1) / 60 / opencloth::Real(substeps_));
 	}
 

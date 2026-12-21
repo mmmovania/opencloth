@@ -83,14 +83,14 @@ protected:
 		rest.particles = rest_;
 		solver_.Clear();
 		if (material_ == 0) {
-			solver_.AddSprings(opencloth::MakeSprings(rest, stiffness_));
+			solver_.AddSprings(opencloth::MakeSprings(rest, SceneSprings(stiffness_)));
 		} else if (SoftBody()) {
 			solver_.AddTets(rest, opencloth::LameFromYoung(body_.young, body_.poisson).mu);
 		} else {
 			solver_.AddTriangles(rest, opencloth::MembraneLameFromYoung(cloth_material_.young, cloth_material_.poisson).mu);
 			opencloth::SpringStiffness k;		// the bending springs only
 			k.ks_struct = k.ks_shear = 0;
-			k.ks_bend = ks_bend_;
+			k.ks_bend = SceneBending(ks_bend_);
 			solver_.AddSprings(opencloth::MakeSprings(rest, k));
 		}
 	}

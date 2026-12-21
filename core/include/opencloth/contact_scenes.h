@@ -9,12 +9,10 @@
 //     cloth round while the ground holds back what lies on it (Bridson, Fedkiw
 //     and Anderson 2002, figure 2)
 //   3 twisted cloth: a ribbon 1 m long and 25 cm wide held at its two ends,
-//     which turn the opposite ways about its length, a full turn between
-//     them over the run, while they come from 1 m to 0.6 m apart; with the
-//     slack the twisted ribbon sags and folds onto itself (Selle et al. 2009
-//     twist a cloth with a rotating cylinder). It has twice the quads along
-//     and half across. (Two turns would leave the edges no length to
-//     do it without stretching: sqrt(0.6^2 + (4 pi 0.125)^2) = 1.7 m.)
+//     which turn the opposite ways about its length where they are, a full
+//     turn between them over the run; the twisted ribbon narrows in the middle
+//     and folds onto itself (Selle et al. 2009 twist a cloth with a rotating
+//     cylinder). It has twice the quads along and half across.
 //   4 cloth through a funnel: a 1 m square cloth falls into a funnel (an
 //     open cone, a triangle mesh, 1.6 m across at the top, 50 cm at the neck)
 //     and is pulled down through the neck by its middle particle; it
@@ -37,6 +35,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/contact.h"
+#include "opencloth/mass_spring.h"
 #include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
 
@@ -58,6 +57,20 @@ struct ContactScene {
 	Real duration = 5;				// how long the benchmark runs it (s)
 	Real friction = Real(0.3);		// with the obstacles and the ground
 	Real offset = Real(0.02);		// the cloth keeps this far off the obstacles (m)
+
+	// The cloth here is softer than the 0.1 demos': the methods' bending times
+	// bend_scale and their shear springs times shear_scale. The demos' bending
+	// springs are as stiff as their stretch springs (600 against 500 N/m), so
+	// on these smaller, lighter cloths they stood like rubber sheets: the
+	// drape's cloth balanced on the sphere as a board instead of falling round
+	// it. At a tenth of that they still slid off it to one side; at these
+	// scales the cloth drapes round it. Every method softens the same way (Soften(); the apps and
+	// bench_solvers), so they still compare.
+	Real bend_scale = Real(0.001), shear_scale = Real(0.01);
+	void Soften(SpringStiffness& k) const {
+		k.ks_bend *= bend_scale; k.kd_bend *= bend_scale;
+		k.ks_shear *= shear_scale; k.kd_shear *= shear_scale;
+	}
 	Ground ground;					// at y = 0, with the friction
 
 	// the sphere (scenes 1, 2 and 5), spinning about the vertical through its

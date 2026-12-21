@@ -352,8 +352,18 @@ void ClothMethod::DrawCloth(Renderer& renderer) {
 			// the wireframe is drawn over the surface: push the surface back a little
 			glEnable(GL_POLYGON_OFFSET_FILL);
 			glPolygonOffset(1.0f, 1.0f);
-			renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(),
-			              colored ? glm::vec4(0.35f, 0.35f, 0.38f, 1) : glm::vec4(0.85f, 0.45f, 0.25f, 1));
+			const int layers = InContactScene() && !colored ? contact_scene_.layers : 1;
+			if (layers > 1) {
+				// scene 5's layers each their own colour, so that one through another shows
+				static const glm::vec4 shades[3] = { glm::vec4(0.86f, 0.32f, 0.3f, 1), glm::vec4(0.3f, 0.55f, 0.86f, 1),
+				                                     glm::vec4(0.93f, 0.72f, 0.25f, 1) };
+				const std::size_t per = t.size() / std::size_t(layers);		// the layers are equal grids, one after another
+				for (int l = 0; l < layers; l++)
+					renderer.Mesh(xyz_.data(), normals_.data(), n, t.data() + std::size_t(l) * per, per, shades[l % 3]);
+			} else {
+				renderer.Mesh(xyz_.data(), normals_.data(), n, t.data(), t.size(),
+				              colored ? glm::vec4(0.35f, 0.35f, 0.38f, 1) : glm::vec4(0.85f, 0.45f, 0.25f, 1));
+			}
 			glDisable(GL_POLYGON_OFFSET_FILL);
 		}
 
@@ -450,8 +460,8 @@ void ClothMethod::DrawUI() {
 				"A 2 m cloth falls onto a sphere of 0.5 m radius and settles in folds round it.",
 				"A 3 m cloth falls onto a sphere resting on the ground, which spins up after 1 s; friction carries the cloth round "
 				"while the ground holds back what lies on it.",
-				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways (half a turn each in 8 s) and "
-				"close from 1 m to 0.6 m: twisted and slack, it sags and folds onto itself.",
+				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways where they are (half a turn "
+				"each in 8 s): it narrows in the middle and folds onto itself.",
 				"A 1 m cloth falls into a funnel and is pulled down through its 50 cm neck by its middle particle, crumpling in layers.",
 				"Three 2 m cloths, each turned 15 degrees from the one below, fall onto the sphere of scene 2, which spins up after "
 				"1.5 s; the layers drag on each other and on the ground.",
@@ -460,6 +470,8 @@ void ClothMethod::DrawUI() {
 			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f; obstacles kept %.0f cm off.", double(scene_time_),
 			                    double(contact_scene_.duration), double(contact_scene_.friction), double(contact_scene_.offset) * 100);
 			ImGui::TextDisabled("The methods with optional self-collision turn it on in these scenes.");
+			ImGui::TextDisabled("The cloth is softer here: every method's bending x%.3f, its shear x%.2f (the sliders keep their values).",
+			                    double(contact_scene_.bend_scale), double(contact_scene_.shear_scale));
 		} else {
 			if (scene.setup > 0 && CanSimulateCloth())
 				ImGui::TextDisabled("This method runs the 0.1 scene only.");

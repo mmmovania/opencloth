@@ -133,6 +133,12 @@ struct Sim {
 		self.max_correction = Real(0.5) * (cloth.particles.distance(0, 1));
 	}
 	const Ellipsoid* obstacle() const { return has_ellipsoid ? &ellipsoid : nullptr; }
+	// E: a scene's softer cloth (ContactScene::Soften), as the apps make it
+	SpringStiffness Soft(SpringStiffness k) const {
+		if (has_scene) scene.Soften(k);
+		return k;
+	}
+	Real Bend(Real k) const { return has_scene ? k * scene.bend_scale : k; }
 	virtual ~Sim() {}
 	virtual void Frame() = 0;
 	ParticleData& p() { return cloth.particles; }
@@ -202,7 +208,7 @@ struct MassSpring : Sim {
 		SpringStiffness k;		// the apps' defaults
 		const Real kd = integrator <= 2 ? -Real(1.0) : integrator <= 4 ? -Real(0.25) : -Real(2.0);
 		k.kd_struct = k.kd_shear = k.kd_bend = fair ? Real(0.0) : kd;
-		springs = MakeSprings(cloth, k);
+		springs = MakeSprings(cloth, Soft(k));
 		forces.damping = (fair || integrator >= 5) ? Real(0.0) : -Real(1.25);
 		const int defaults[7] = { 48, 48, 48, 24, 24, 2, 8 };
 		substeps = s.substeps ? s.substeps : defaults[integrator];
@@ -260,7 +266,7 @@ struct CorotatedFemSim : Sim {
 	CorotatedFem fem;
 	explicit CorotatedFemSim(const Setup& s) : Sim(s) {
 		fem.mass_damping = Real(0.5);
-		fem.InitTriangles(cloth, Real(1000.0), Real(0.3), Real(600.0), -Real(2.0));
+		fem.InitTriangles(cloth, Real(1000.0), Real(0.3), Bend(Real(600.0)), Bend(-Real(2.0)));
 	}
 	void Frame() override {
 		for (int s = 0; s < 4; s++) {
@@ -275,7 +281,7 @@ struct PbdSim : Sim {
 	explicit PbdSim(const Setup& s) : Sim(s) {
 		holds = true;
 		if (s.iterations) solver.iterations = s.iterations;
-		solver.Init(cloth, Real(1.0), Real(0.5));
+		solver.Init(cloth, Real(1.0), Bend(Real(0.5)));
 	}
 	void Frame() override {
 		solver.Predict(p(), kFrame);
@@ -290,7 +296,10 @@ struct SbdSim : Sim {
 	SbdSolver solver;
 	explicit SbdSim(const Setup& s) : Sim(s) {
 		if (s.iterations) solver.iterations = s.iterations;
-		solver.Init(cloth, SbdStiffness());
+		SbdStiffness k;
+		k.bend = Bend(k.bend);
+		if (has_scene) k.shear_uv *= scene.shear_scale;
+		solver.Init(cloth, k);
 	}
 	void Frame() override {
 		solver.Predict(p(), kFrame);
@@ -308,7 +317,7 @@ struct XpbdSim : Sim {
 		SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = s.fair ? Real(0.0) : -Real(0.25);
 		solver.iterations = s.iterations ? s.iterations : 2;
-		solver.Init(MakeSprings(cloth, k));
+		solver.Init(MakeSprings(cloth, Soft(k)));
 	}
 	void Frame() override {
 		const Real h = kFrame / Real(substeps);
@@ -332,6 +341,7 @@ struct VbdSim : Sim {
 		SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = s.fair ? Real(0.0) : -Real(0.25);
 		solver.augmented = augmented;
+		k = Soft(k);
 		if (stvk) {
 			solver.AddTriangles(cloth, MembraneLameFromYoung(1000, Real(0.3)), Real(0.0005));
 			k.ks_struct = k.ks_shear = 0;
@@ -377,7 +387,7 @@ struct PdSim : Sim {
 			solver.AddTriangles(cloth, MembraneLameFromYoung(1000, Real(0.3)).mu);
 			k.ks_struct = k.ks_shear = 0;
 		}
-		solver.AddSprings(MakeSprings(cloth, k));
+		solver.AddSprings(MakeSprings(cloth, Soft(k)));
 		solver.iterations = s.iterations ? s.iterations : 2;
 	}
 	void Frame() override {
@@ -397,7 +407,7 @@ struct EsicSim : Sim {
 	int substeps;
 	explicit EsicSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : 10) {
 		holds = true;
-		solver.AddCloth(cloth, SpringStiffness());
+		solver.AddCloth(cloth, Soft(SpringStiffness()));
 		if (s.tolerance > 0) solver.tolerance = s.tolerance;
 	}
 	void Frame() override {

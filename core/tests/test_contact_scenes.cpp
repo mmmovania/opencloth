@@ -42,6 +42,16 @@ static void TestBuild() {
 		CHECK(CountIntersections(MakeCollisionMesh(s.cloth), At(p)) == 0);
 	}
 	CHECK(MakeContactScene(0).kind == 1 && MakeContactScene(9).kind == kNumContactScenes);
+	// the softer cloth: bending and shear scaled, stretch kept
+	{
+		const ContactScene s = MakeContactScene(1);
+		SpringStiffness k;
+		s.Soften(k);
+		const SpringStiffness d;
+		CHECK(near(k.ks_bend, d.ks_bend * s.bend_scale, Real(1e-4)) && near(k.kd_bend, d.kd_bend * s.bend_scale, Real(1e-6)));
+		CHECK(near(k.ks_shear, d.ks_shear * s.shear_scale, Real(1e-4)) && k.ks_struct == d.ks_struct && k.kd_struct == d.kd_struct);
+		CHECK(s.bend_scale < 1 && s.shear_scale < 1);
+	}
 	// the layers: each 6 cm above the one below and turned 15 degrees from it
 	{
 		const ContactScene s = MakeContactScene(5, 20);
@@ -86,7 +96,7 @@ static void TestSpin() {
 }
 
 // the held edges: where they start at time 0, turned the opposite ways about
-// the axis, closer by the squeeze; the velocity MoveHeld gives is their rate
+// the axis, where they are; the velocity MoveHeld gives is their rate
 static void TestTwist() {
 	const ContactScene s = MakeContactScene(3, 10);
 	for (std::size_t k = 0; k < s.held.size(); k++)
@@ -98,8 +108,8 @@ static void TestTwist() {
 		const Real side = a.x < 0 ? -1 : 1;
 		CHECK(near(b, Vec3(a.x - side * s.squeeze * half, -a.y, -a.z), Real(1e-4)));
 	}
-	// at the end the ends are 0.6 m apart
-	CHECK(near(s.HeldPosition(1, s.duration).x - s.HeldPosition(0, s.duration).x, Real(0.6), Real(1e-4)));
+	// the ends stay 1 m apart: they turn where they are
+	CHECK(s.squeeze == 0 && near(s.HeldPosition(1, s.duration).x - s.HeldPosition(0, s.duration).x, Real(1.0), Real(1e-4)));
 	// the two ends turn opposite ways: a quarter turn in 4 s, up on one side, down on the other
 	const Vec3 left = s.HeldPosition(0, 4) - s.axis_point, right = s.HeldPosition(1, 4) - s.axis_point;
 	CHECK(near(left.y, -right.y, Real(1e-4)) && std::fabs(left.y) > Real(0.1));
@@ -184,7 +194,7 @@ static void TestRun() {
 		Cloth& cloth = s.cloth;
 		ParticleData& p = cloth.particles;
 		PbdSolver solver;
-		solver.Init(cloth, 1, Real(0.5));
+		solver.Init(cloth, 1, Real(0.5) * s.bend_scale);		// the scene's softer cloth
 		SelfCollision self;
 		self.Init(cloth);
 		self.max_correction = Real(0.5) * p.distance(0, 1);
@@ -220,10 +230,12 @@ static void TestRun() {
 		}
 		std::printf("scene %d (%s): %zu crossings over 2 s, lowest %.4f m, nearest the sphere %.4f m\n", k, ContactSceneName(k), crossings,
 		            double(lowest), double(nearest));
-		// under three layers the self-collision, which pushes the layers apart
-		// after the obstacles' contacts, presses the bottom one up to 2 cm into
-		// the ground and the sphere here (bench_solvers part E measures how deep)
-		const Real into = k == 5 ? Real(0.03) : Real(1e-3);
+		// the self-collision, which pushes folds and layers apart after the
+		// obstacles' contacts, can push the cloth back into the obstacles: up
+		// to 6 mm into the ground where the rotating sphere's cloth folds onto
+		// itself, up to 4 cm under the three layers (bench_solvers part E
+		// measures how deep; for #34 and #36)
+		const Real into = k == 5 ? Real(0.05) : Real(0.01);
 		CHECK(finite && lowest > -into && nearest > -into);
 		CHECK(crossings == 0);
 		CHECK(moved > Real(0.15));		// it fell, or (the ribbon) turned

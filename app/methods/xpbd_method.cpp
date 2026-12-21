@@ -72,11 +72,11 @@ protected:
 	}
 
 	void BuildConstraints() {
-		opencloth::SpringStiffness k = stiffness_;
+		opencloth::SpringStiffness k = SceneSprings(stiffness_);
 		if (bending_ == 1) k.ks_bend = 0;		// triangle bending instead of the bending springs
 		solver_.Init(opencloth::MakeSprings(cloth_, k));
 		if (bending_ == 1 && cloth_.num_bending() > 0)
-			solver_.AddTriangleBending(cloth_, k_triangle_bend_, beta_triangle_bend_);
+			solver_.AddTriangleBending(cloth_, SceneBending(k_triangle_bend_), beta_triangle_bend_);
 	}
 
 	void CreateSelfCollision() {
