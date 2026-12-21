@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // test_collision.mjs: the web app's collision code (collision.js, #50), checked
 // as core/tests/test_contact.cpp, test_broad_phase.cpp and test_ccd.cpp check
 // the C++ core, and steps a few of the self-collision page's scenes; and the
@@ -276,6 +276,27 @@ for (const number of [4, 5, 8, 10]) {
 	check(largest > 0 && worst < 1e-3 * largest, `meshless FEM: a squeezed block turned moves as the unturned one turned (${(worst / largest).toExponential(1)})`);
 	const nb = core.nearestNeighbours({ n: 5, x: [0, 1, 3, 4, 1.5], y: [0, 0, 0, 0, 0], z: [0, 0, 0, 0, 0] }, 3);
 	check(nb[4].join() === '1,0,2' && nb[0].join() === '1,4,2', 'nearest neighbours: nearest first, ties by index');
+}
+
+// the app's Meshless FEM picks its substeps from MeshlessFem.rates(), with h
+// within two thirds of the stable step: at them the beam is stable for 2 s;
+// at two thirds of the bare estimate (as core/tests/test_meshless_fem.cpp)
+// it blows up, so the estimate is not needlessly cautious
+for (const [young, poisson] of [[3e4, 0.33], [1e6, 0.33]]) {
+	ClothMethod.scene.body = 'soft body (tetrahedra)';
+	const blown = (m) => { const p = m.particles; for (let i = 0; i < p.n; i++) if (!Number.isFinite(p.x[i]) || Math.hypot(p.vx[i], p.vy[i], p.vz[i]) > 50) return true; return false; };
+	const m = new MeshlessFem();
+	Object.assign(m.material, { young, poisson });
+	m.init();
+	const needed = m.required();
+	for (let k = 0; k < 120; k++) m.step(1 / 60);
+	const stable = !blown(m);
+	m.autoSubsteps = false;
+	m.material.substeps = Math.max(1, Math.floor((Math.ceil(needed / 1.5) * 2) / 3));
+	m.init();
+	for (let k = 0; k < 120; k++) m.step(1 / 60);
+	check(stable && blown(m), `meshless FEM, E ${young} Pa: auto substeps (${needed}) keep it stable, two thirds of the bare estimate do not`);
+	ClothMethod.scene.body = 'cloth';
 }
 // the app's method: the beam, pulled at its tip and let go, stays finite and settles
 {

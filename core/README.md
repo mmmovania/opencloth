@@ -230,7 +230,11 @@ J = I + sum (u_j - u_i) d_j^T by moving least squares, the strain J^T J - I, the
 and volume-conserving forces on it and its neighbours. With ten neighbours the masses do not add up
 to the body's (the demo's 4 t block weighs 34 t, and is as much stiffer); `total_mass` scales the
 masses and the volumes together. `PhyxelStates()` gives each phyxel's J, rotation, strain, von Mises
-stress, det J and turn angle, for a debug view.
+stress, det J and turn angle, for a debug view. Leapfrog is explicit: `Rates()` gives the fastest
+damping and stiffness rates at the current state (the stiffest mode of M^-1 K by power iteration,
+K v from a forward difference of the forces), and `SemiImplicitStableStep(rates)` the largest stable
+step. `test_meshless_fem` checks it both ways: for soft, stiff and nearly incompressible beams,
+leapfrog at the substeps it asks for is stable, at two thirds of them it blows up.
 
 `#include "opencloth/wind.h"`: the wind (#59). `AddWindForces()` / `ComputeWindForces()` give each
 triangle the force 1/2 rho_air A (C_n |u_n| u_n + C_t |u_t| u_t), u the air's velocity relative to the
@@ -551,4 +555,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 20 December 2026_
+_Last modified: 21 December 2026_

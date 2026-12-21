@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // test_meshless_fem: meshless finite elements (#58).
 //   * NearestNeighbours: the k nearest, nearest first, ties by index
 //   * at rest, and after a rigid rotation and translation, the phyxels have
@@ -15,6 +15,10 @@
 //     neighbours among those at the same distance, and sags within 6 cm of it.
 //   * the app's beam with its masses scaled to its weight: it settles, with
 //     no NaNs, and the scaling does not change its sag
+//   * Rates() gives the stable step: for soft, stiff and nearly
+//     incompressible beams, leapfrog at the substeps it asks for stays
+//     stable for 2 s, and at two thirds of them it blows up (the estimate
+//     is neither too optimistic nor needlessly cautious)
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/meshless_fem.h"
@@ -22,6 +26,7 @@
 #include "opencloth/tet_mesh.h"
 #include "reference_0_1.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -309,6 +314,50 @@ static void TestBeam() {
 	CHECK(std::fabs(unscaled - sag) < Real(0.01));
 }
 
+// the app's beam (as BeamSag) with Young's modulus and Poisson's ratio, for
+// 2 s at 'substeps' (0: the substeps Rates() asks for, 5 % inside the
+// stable step, as the apps' auto substeps); whether it stayed finite and slow
+static bool BeamStable(Real young, Real poisson, int substeps, int* required) {
+	TetBlockDesc d;
+	d.cell[0] = d.cell[1] = d.cell[2] = Real(0.2);
+	d.origin[0] = -1; d.origin[1] = Real(3.2); d.origin[2] = Real(-0.3);
+	d.density = 15;
+	Cloth c = MakeTetBlock(d);
+	for (int j = 0; j <= d.nz; j++)
+		for (int k = 0; k <= d.ny; k++) c.Pin(TetBlockIndex(d, 0, j, k));
+	ParticleData& p = c.particles;
+	Real total = 0;
+	for (std::size_t i = 0; i < p.size(); i++) total += p.mass[i];
+	MeshlessFem f;
+	f.young = young;
+	f.poisson = poisson;
+	f.damping = 0;
+	f.mass_damping = 1;
+	f.Init(p, 15, 10, total);
+	const Real stable = SemiImplicitStableStep(f.Rates(p));
+	*required = std::max(1, int(std::ceil((1.0 / 60) / (0.95 * double(stable)))));
+	if (substeps == 0) substeps = *required;
+	for (int s = 0; s < 2 * 60 * substeps; s++) f.Step(p, Vec3(0, Real(-9.81), 0), MouseDrag(), Real(1.0) / Real(60 * substeps));
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i]) ||
+		    Length(Vec3(p.vx[i], p.vy[i], p.vz[i])) > Real(50.0))
+			return false;
+	return true;
+}
+
+static void TestStableStep() {
+	const Real materials[3][2] = { { Real(3e4), Real(0.33) }, { Real(1e6), Real(0.33) }, { Real(3e4), Real(0.49) } };
+	for (const auto& m : materials) {
+		int required = 0, ignored = 0;
+		const bool at = BeamStable(m[0], m[1], 0, &required);
+		const bool below = BeamStable(m[0], m[1], std::max(1, required * 2 / 3), &ignored);
+		std::printf("beam, E %g Pa, nu %g: %d substeps; stable at them %s, at two thirds %s\n", double(m[0]), double(m[1]), required,
+		            at ? "yes" : "no", below ? "yes" : "no");
+		CHECK(at);
+		CHECK(!below);
+	}
+}
+
 int main() {
 	TestNeighbours();
 	TestRestAndRigid();
@@ -316,6 +365,7 @@ int main() {
 	TestTurned();
 	TestDemo();
 	TestBeam();
+	TestStableStep();
 	if (failures == 0) std::printf("test_meshless_fem: all passed\n");
 	return failures ? 1 : 0;
 }

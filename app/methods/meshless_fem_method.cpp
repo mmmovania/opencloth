@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // app/methods/meshless_fem_method.cpp: meshless finite elements
 // (opencloth/meshless_fem.h, #58), after Mueller et al., "Point Based
 // Animation of Elastic, Plastic and Melting Objects", SCA 2004, as the 0.1
@@ -42,10 +42,11 @@ public:
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
-		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		Settings();
+		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, Required());
+		const opencloth::Real h = dt / opencloth::Real(substeps);
 		AdvanceWind(dt);
-		for (int s = 0; s < substeps_; s++) {
+		for (int s = 0; s < substeps; s++) {
 			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene();
 		}
@@ -60,6 +61,7 @@ protected:
 		opencloth::Real total = 0;
 		for (opencloth::Real m : cloth_.particles.mass) total += m;
 		fem_.Init(cloth_.particles, opencloth::Real(scene.density), neighbours_, total);
+		rated_ = false;		// a new body: its rates again
 	}
 
 	// the debug view of the phyxels, instead of the surface
@@ -149,7 +151,13 @@ protected:
 		ImGui::SliderInt("substeps", &substeps_, 1, 64);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Leapfrog is explicit: too few substeps for the stiffness and it blows up.");
-		ImGui::SliderFloat("Young's modulus (Pa)", &young_, 1e3f, 1e6f, "%.3g", ImGuiSliderFlags_Logarithmic);
+		AutoSubstepsUI(auto_substeps_, substeps_, Required());
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Raises the substeps to what the material needs: its stiffest mode, found by power iteration\n"
+			                  "on the forces (MeshlessFem::Rates), each time the material changes.");
+		// from 5 kPa: softer, the beam cannot hold its weight and its phyxels turn
+		// inside out (det J < 0 at 1 kPa), which this material never undoes
+		ImGui::SliderFloat("Young's modulus (Pa)", &young_, 5e3f, 1e6f, "%.3g", ImGuiSliderFlags_Logarithmic);
 		ImGui::SliderFloat("Poisson's ratio", &poisson_, 0.0f, 0.49f, "%.2f");
 		ImGui::SliderFloat("volume stiffness kv", &kv_, 0.0f, 1e4f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
@@ -213,6 +221,12 @@ private:
 	// sags about 9 cm where the tetrahedra sag 30. Leapfrog needs 16 substeps
 	// for it; the 0.1 demo's 500 N s/m on every phyxel is mass damping here.
 	int substeps_ = 16, neighbours_ = 10;
+	bool auto_substeps_ = true;
+	// the substeps the material needs (RequiredSubsteps of the stable step),
+	// for the material it was found for
+	int required_ = 1;
+	bool rated_ = false;
+	float rated_for_[4] = { 0, 0, 0, 0 };
 	float young_ = 3e4f, poisson_ = 0.33f, kv_ = 100.0f, mass_damping_ = 1.0f;
 	float gravity_ = -9.81f;
 	opencloth::MouseSpring mouse_spring_;
@@ -224,6 +238,23 @@ private:
 	float lo_ = 0.0f, hi_ = 1.0f;
 	std::vector<opencloth::MeshlessFem::PhyxelState> states_;
 	std::vector<float> values_, tri_xyz_, tri_nrm_, tri_rgb_, lines_, frame_xyz_, frame_rgb_;
+
+	// the substeps the material needs: its rates again when it changed
+	int Required() {
+		const float now[4] = { young_, poisson_, kv_, mass_damping_ };
+		if (!rated_ || !std::equal(now, now + 4, rated_for_)) {
+			Settings();
+			// h within two thirds of the stable step (the mass-spring methods keep
+			// 5 % inside theirs): the stable step is the free body's, and the
+			// contacts push phyxels within a step; a stiff beam whipping into the
+			// ellipsoid blew up with 5 %, not with 33 %
+			const double stable = double(opencloth::SemiImplicitStableStep(fem_.Rates(cloth_.particles)));
+			required_ = std::max(1, int(std::ceil((1.5 / 60) / stable)));
+			std::copy(now, now + 4, rated_for_);
+			rated_ = true;
+		}
+		return required_;
+	}
 
 	void Settings() {
 		fem_.young = young_;

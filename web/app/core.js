@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -1744,6 +1744,8 @@ export class MeshlessFem {
 			r[i] = nb[i].length ? sum / nb[i].length : 1;
 			h[i] = 3 * r[i];
 		}
+		this.spacing = n ? r.reduce((u, v) => u + v, 0) / n : 1;		// for rates()
+		if (!(this.spacing > 0)) this.spacing = 1;
 		this.weight = nb.map((list, i) => {
 			const factor = 315 / (64 * Math.PI * h[i] ** 9), h2 = h[i] * h[i];
 			return list.map((j) => factor * (h2 - ((rx[j] - rx[i]) ** 2 + (ry[j] - ry[i]) ** 2 + (rz[j] - rz[i]) ** 2)) ** 3);
@@ -1845,6 +1847,46 @@ export class MeshlessFem {
 		}
 		if (mouse && mouse.index !== -1) addMouseForce(mouse, p.x[mouse.index], p.y[mouse.index], p.z[mouse.index],
 			p.vx[mouse.index], p.vy[mouse.index], p.vz[mouse.index], f, mouse.index);
+	}
+	// The fastest rates at p, for the stable step, as opencloth::MeshlessFem::Rates:
+	// { damping: the largest damping / m + massDamping, stiffness: the largest
+	// eigenvalue w^2 of M^-1 K } with K v from a forward difference of the
+	// elastic and volume forces, by power iteration. Leapfrog is stable below
+	// semiImplicitStableStep(rates).
+	rates(p, iterations = 40) {
+		const n = this.n, out = { damping: 0, stiffness: 0 };
+		if (!n) return out;
+		for (let i = 0; i < n; i++) if (p.invMass[i] > 0) out.damping = Math.max(out.damping, this.damping * p.invMass[i] + this.massDamping);
+		// no velocities (no damping), no gravity, mouse or external forces
+		const zero = new Float64Array(n);
+		const q = { ...p, x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z), vx: zero, vy: zero, vz: zero };
+		this.forces(q, [0, 0, 0], null);
+		const f0 = { x: Float64Array.from(this.force.x), y: Float64Array.from(this.force.y), z: Float64Array.from(this.force.z) };
+		const v = new Float64Array(3 * n), w = new Float64Array(3 * n);
+		let norm = 0;
+		for (let i = 0; i < n; i++) {
+			if (!(p.invMass[i] > 0)) continue;
+			const s = i + 1;
+			v[3 * i] = Math.sin(12.9898 * s); v[3 * i + 1] = Math.sin(78.233 * s); v[3 * i + 2] = Math.sin(37.719 * s);
+			norm += v[3 * i] ** 2 + v[3 * i + 1] ** 2 + v[3 * i + 2] ** 2;
+		}
+		if (!(norm > 0)) return out;
+		for (let k = 0; k < 3 * n; k++) v[k] /= Math.sqrt(norm);
+		const eps = this.spacing * 1e-6;
+		for (let it = 0; it < iterations; it++) {
+			for (let i = 0; i < n; i++) { q.x[i] = p.x[i] + eps * v[3 * i]; q.y[i] = p.y[i] + eps * v[3 * i + 1]; q.z[i] = p.z[i] + eps * v[3 * i + 2]; }
+			this.forces(q, [0, 0, 0], null);
+			norm = 0;
+			for (let i = 0; i < n; i++) {
+				const s = p.invMass[i] > 0 ? p.invMass[i] / eps : 0;
+				w[3 * i] = (f0.x[i] - this.force.x[i]) * s; w[3 * i + 1] = (f0.y[i] - this.force.y[i]) * s; w[3 * i + 2] = (f0.z[i] - this.force.z[i]) * s;
+				norm += w[3 * i] ** 2 + w[3 * i + 1] ** 2 + w[3 * i + 2] ** 2;
+			}
+			out.stiffness = Math.sqrt(norm);
+			if (!(out.stiffness > 0)) break;
+			for (let k = 0; k < 3 * n; k++) v[k] = w[k] / out.stiffness;
+		}
+		return out;
 	}
 	// one leapfrog step of h; external: more forces (a vec array in N, e.g. the wind) or null
 	step(p, gravity, mouse, h, external = null) {
@@ -2442,55 +2484,70 @@ export class VbdSolver {
 				st.lambdaT = lt;
 			}
 	}
+	// One particle's Newton step on its 3 x 3 block. The hot loop of VBD: it
+	// runs for every particle, every iteration, every substep, so it keeps its
+	// vectors in reused typed arrays and writes the springs out as scalars
+	// (allocating a few small arrays per spring made the web VBD 7 times
+	// slower than the C++ one, mostly the garbage collector's work)
 	updateVertex(p, mouse, h, i, contacts) {
-		const q = this.positions, x = [q.x[i], q.y[i], q.z[i]], dx = [x[0] - p.x[i], x[1] - p.y[i], x[2] - p.z[i]];
+		if (!this.scratch) this.scratch = { x: new Float64Array(3), dx: new Float64Array(3), f: new Float64Array(3), H: new Float64Array(9) };
+		const q = this.positions, { x, dx, f, H } = this.scratch;
+		x[0] = q.x[i]; x[1] = q.y[i]; x[2] = q.z[i];
+		dx[0] = x[0] - p.x[i]; dx[1] = x[1] - p.y[i]; dx[2] = x[2] - p.z[i];
 		const inertia = p.mass[i] / (h * h);
-		const f = [-inertia * (x[0] - this.y.x[i]), -inertia * (x[1] - this.y.y[i]), -inertia * (x[2] - this.y.z[i])];
-		const H = [inertia, 0, 0, 0, inertia, 0, 0, 0, inertia];
-		const at = (j) => [q.x[j], q.y[j], q.z[j]];
-		for (const [kind, index, corner] of this.refs[i]) {
-			let g, he, beta, damp, dampDx;
+		f[0] = -inertia * (x[0] - this.y.x[i]); f[1] = -inertia * (x[1] - this.y.y[i]); f[2] = -inertia * (x[2] - this.y.z[i]);
+		H.fill(0);
+		H[0] = H[4] = H[8] = inertia;
+		const refs = this.refs[i], augmented = this.augmented;
+		for (let r = 0; r < refs.length; r++) {
+			const ref = refs[r], kind = ref[0], index = ref[1], corner = ref[2];
 			if (kind === 0) {
 				const s = this.springs[index], o = corner === 0 ? s.b : s.a;
 				const ux = x[0] - q.x[o], uy = x[1] - q.y[o], uz = x[2] - q.z[o], l = len3(ux, uy, uz);
 				if (!(l > 1e-6)) continue;
 				const nx = ux / l, ny = uy / l, nz = uz / l;
-				const nn = [nx * nx, nx * ny, nx * nz, ny * nx, ny * ny, ny * nz, nz * nx, nz * ny, nz * nz];
-				if (this.augmented && s.hard) {
-					// AVBD's hard spring, l <= rest: (k C + lambda) n while it pulls
+				if (augmented && s.hard) {
+					// AVBD's hard spring, l <= rest: (k C + lambda) n while it pulls;
+					// k n n^T, and lambda / l times the column norms of I - n n^T
 					const lam = s.k * (l - s.rest - this.avbd.alpha * s.c0) + s.lambda;
 					if (!(lam > 0)) continue;
-					g = [lam * nx, lam * ny, lam * nz];
-					he = nn.map((v) => s.k * v);
-					const geo = lam / l;
-					he[0] += geo * Math.sqrt(Math.max(0, 1 - nx * nx)); he[4] += geo * Math.sqrt(Math.max(0, 1 - ny * ny)); he[8] += geo * Math.sqrt(Math.max(0, 1 - nz * nz));
-					beta = 0;
-				} else {
-					const ks = this.augmented ? s.k : s.ks, c = ks * (l - s.rest), t = Math.max(0, 1 - s.rest / l);
-					g = [c * nx, c * ny, c * nz];
-					he = nn.map((v, k) => ks * (v + t * ((k % 4 === 0 ? 1 : 0) - v)));
-					beta = s.beta;
+					f[0] -= lam * nx; f[1] -= lam * ny; f[2] -= lam * nz;
+					const k = s.k, geo = lam / l;
+					H[0] += k * nx * nx + geo * Math.sqrt(Math.max(0, 1 - nx * nx)); H[1] += k * nx * ny; H[2] += k * nx * nz;
+					H[3] += k * ny * nx; H[4] += k * ny * ny + geo * Math.sqrt(Math.max(0, 1 - ny * ny)); H[5] += k * ny * nz;
+					H[6] += k * nz * nx; H[7] += k * nz * ny; H[8] += k * nz * nz + geo * Math.sqrt(Math.max(0, 1 - nz * nz));
+					continue;
 				}
-				if (beta > 0) {
-					// along the spring only (its own damping kd), on the ends' relative displacement
-					damp = nn.map((v) => s.ks * v);
-					const rel = [dx[0] - (q.x[o] - p.x[o]), dx[1] - (q.y[o] - p.y[o]), dx[2] - (q.z[o] - p.z[o])];
-					dampDx = m3.vec(damp, rel);
+				// ks (l - rest) n; the clamped Hessian ks (n n^T + t (I - n n^T)) = a n n^T + d I
+				const ks = augmented ? s.k : s.ks, c = ks * (l - s.rest), t = Math.max(0, 1 - s.rest / l);
+				f[0] -= c * nx; f[1] -= c * ny; f[2] -= c * nz;
+				let a = ks * (1 - t);
+				const d = ks * t;
+				if (s.beta > 0) {
+					// Rayleigh damping along the spring (its own kd) of the ends'
+					// relative displacement: (beta / h) ks n n^T, as opencloth::VbdSolver
+					const b = (s.beta / h) * s.ks;
+					const rx = dx[0] - (q.x[o] - p.x[o]), ry = dx[1] - (q.y[o] - p.y[o]), rz = dx[2] - (q.z[o] - p.z[o]);
+					const rn = b * (nx * rx + ny * ry + nz * rz);
+					f[0] -= rn * nx; f[1] -= rn * ny; f[2] -= rn * nz;
+					a += b;
 				}
-			} else {
-				const e = kind === 1 ? this.triangles[index] : this.tets[index];
-				beta = e.beta;
-				const ds = beta > 0 ? e.v.map((j) => [q.x[j] - p.x[j], q.y[j] - p.y[j], q.z[j] - p.z[j]]) : null;
-				({ g, h: he, damp, dampDx } = stvkVertex(e.rest, e.mu, e.lambda, e.v.map(at), corner, ds));
-				if (this.projectHessians) he = projectPositiveSemidefinite(he);
+				H[0] += a * nx * nx + d; H[1] += a * nx * ny; H[2] += a * nx * nz;
+				H[3] += a * ny * nx; H[4] += a * ny * ny + d; H[5] += a * ny * nz;
+				H[6] += a * nz * nx; H[7] += a * nz * ny; H[8] += a * nz * nz + d;
+				continue;
 			}
+			const e = kind === 1 ? this.triangles[index] : this.tets[index], beta = e.beta;
+			const ds = beta > 0 ? e.v.map((j) => [q.x[j] - p.x[j], q.y[j] - p.y[j], q.z[j] - p.z[j]]) : null;
+			let { g, h: he, damp, dampDx } = stvkVertex(e.rest, e.mu, e.lambda, e.v.map((j) => [q.x[j], q.y[j], q.z[j]]), corner, ds);
+			if (this.projectHessians) he = projectPositiveSemidefinite(he);
 			for (let k = 0; k < 3; k++) f[k] -= g[k];
 			for (let k = 0; k < 9; k++) H[k] += he[k];
 			if (beta > 0) {
 				// Rayleigh damping of the relative motion (the material part of the
 				// Hessian, so a rigid motion is not damped), as opencloth::VbdSolver
 				const b = beta / h;
-				for (let r = 0; r < 3; r++) f[r] -= b * dampDx[r];
+				for (let k = 0; k < 3; k++) f[k] -= b * dampDx[k];
 				for (let k = 0; k < 9; k++) H[k] += b * damp[k];
 			}
 		}
@@ -2544,10 +2601,15 @@ export class VbdSolver {
 					for (let col = 0; col < 3; col++) H[3 * r + col] += kc * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
 				}
 			}
-		const det = m3.det(H);
+		// H^-1 f by the cofactors (H is symmetric)
+		const c00 = H[4] * H[8] - H[5] * H[7], c01 = H[5] * H[6] - H[3] * H[8], c02 = H[3] * H[7] - H[4] * H[6];
+		const det = H[0] * c00 + H[1] * c01 + H[2] * c02;
 		if (!(Math.abs(det) > 1e-20 * inertia * inertia * inertia)) return;
-		const step = m3.vec(m3.inv(H), f);
-		q.x[i] = x[0] + step[0]; q.y[i] = x[1] + step[1]; q.z[i] = x[2] + step[2];
+		const c10 = H[2] * H[7] - H[1] * H[8], c11 = H[0] * H[8] - H[2] * H[6], c12 = H[1] * H[6] - H[0] * H[7];
+		const c20 = H[1] * H[5] - H[2] * H[4], c21 = H[2] * H[3] - H[0] * H[5], c22 = H[0] * H[4] - H[1] * H[3];
+		q.x[i] = x[0] + (c00 * f[0] + c10 * f[1] + c20 * f[2]) / det;
+		q.y[i] = x[1] + (c01 * f[0] + c11 * f[1] + c21 * f[2]) / det;
+		q.z[i] = x[2] + (c02 * f[0] + c12 * f[1] + c22 * f[2]) / det;
 	}
 	finish(p, h) {
 		const q = this.positions;

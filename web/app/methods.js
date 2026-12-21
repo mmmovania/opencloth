@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 21 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -750,6 +750,9 @@ export class MeshlessFem extends ClothMethod {
 		this.gravity = -9.81;
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
 		this.phyxelView = { colorBy: 'off', links: false, frames: false, autoRange: true, from: 0, to: 1 };
+		this.autoSubsteps = true;
+		this.ratedFor = null;		// the material the substeps it needs were found for
+		this.requiredSubsteps = 1;
 	}
 	get name() { return 'Meshless FEM'; }
 	get description() { return 'Meshless finite elements (Mueller et al. 2004, as the 0.1 demo): the soft body\'s particles as phyxels, each deformation fitted to its nearest neighbours; leapfrog steps. Solids only.'; }
@@ -764,13 +767,29 @@ export class MeshlessFem extends ClothMethod {
 		let total = 0;
 		for (let i = 0; i < p.n; i++) total += p.mass[i];
 		this.solver.init(p, ClothMethod.scene.density, this.material.neighbours, total);
+		this.ratedFor = null;		// a new body: its rates again
 	}
+	// the substeps the material needs, found again when it changes: h within
+	// two thirds of the stable step (the mass-spring methods keep 5 % inside
+	// theirs). The stable step is the free body's; the contacts push phyxels
+	// within a step, and a stiff beam whipping into the ellipsoid blew up with
+	// 5 %, not with 33 %
+	required() {
+		const m = this.material, key = [m.young, m.poisson, m.volumeStiffness, m.massDamping].join();
+		if (this.ratedFor !== key) {
+			this.settings();
+			this.requiredSubsteps = Math.max(1, Math.ceil((1.5 / 60) / core.semiImplicitStableStep(this.solver.rates(this.particles))));
+			this.ratedFor = key;
+		}
+		return this.requiredSubsteps;
+	}
+	effectiveSubsteps() { return this.autoSubsteps ? Math.max(this.material.substeps, this.required()) : this.material.substeps; }
 	step(dt) {
-		const p = this.particles, m = this.material, h = dt / m.substeps;
+		const p = this.particles, substeps = this.effectiveSubsteps(), h = dt / substeps;
 		this.settings();
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
-		for (let s = 0; s < m.substeps; s++) {
+		for (let s = 0; s < substeps; s++) {
 			this.solver.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
 			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
@@ -840,7 +859,22 @@ export class MeshlessFem extends ClothMethod {
 	drawUI(folder) {
 		const m = this.material;
 		folder.add(m, 'substeps', 1, 64, 1);
-		folder.add(m, 'young', 1e3, 1e6).name("Young's modulus (Pa)");
+		folder.add(this, 'autoSubsteps').name('auto substeps');
+		const stable = document.createElement('div');
+		stable.className = 'note';
+		folder.$children.appendChild(stable);
+		const show = () => {
+			if (!stable.isConnected) return;
+			const req = this.required(), eff = this.effectiveSubsteps();
+			if (eff > m.substeps) { stable.style.color = '#ffcc4d'; stable.textContent = `${eff} substeps (stable from ${req})`; }
+			else if (m.substeps < req) { stable.style.color = '#ff664d'; stable.textContent = `unstable below ${req} substeps`; }
+			else { stable.style.color = ''; stable.textContent = `stable from ${req} substeps`; }
+			setTimeout(show, 300);
+		};
+		show();
+		// from 5 kPa: softer, the beam cannot hold its weight and its phyxels turn
+		// inside out (det J < 0 at 1 kPa), which this material never undoes
+		folder.add(m, 'young', 5e3, 1e6).name("Young's modulus (Pa)");
 		folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
 		folder.add(m, 'volumeStiffness', 0, 1e4).name('volume stiffness kv');
 		folder.add(m, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
@@ -848,7 +882,7 @@ export class MeshlessFem extends ClothMethod {
 		folder.add(this, 'gravity', -20, 0, 0.01).name('gravity (m/s²)');
 		const info = document.createElement('div');
 		info.className = 'note';
-		info.textContent = `${this.solver.n} phyxels. Solids only: with the cloth scene it shows the soft body. Leapfrog is explicit: too few substeps for the stiffness and it blows up. Changing the neighbours restarts.`;
+		info.textContent = `${this.solver.n} phyxels. Solids only: with the cloth scene it shows the soft body. Leapfrog is explicit: too few substeps for the stiffness and it blows up, so auto substeps raises them to what the material needs (its stiffest mode, by power iteration on the forces). Changing the neighbours restarts.`;
 		folder.$children.appendChild(info);
 	}
 }

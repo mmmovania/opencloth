@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // opencloth/meshless_fem.h: meshless finite elements (#58), after Mueller,
 // Keiser, Nealen, Pauly, Gross and Alexa, "Point Based Animation of Elastic,
 // Plastic and Melting Objects", Symposium on Computer Animation 2004, and
@@ -80,6 +80,17 @@ public:
 	// same at both force evaluations); fixed particles do not move.
 	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external = nullptr);
 
+	// The fastest rates of the body at p, for its stable step: the largest
+	// damping rate per kg (damping / m + mass_damping) and the largest
+	// eigenvalue w^2 of M^-1 K, K the Jacobian of the elastic and volume
+	// forces, found by power iteration with K v from a forward difference of
+	// the forces (the phyxels have no explicit Jacobian). Leapfrog is stable
+	// below the step SemiImplicitStableStep(rates) gives (mass_spring.h),
+	// h w <= 2 without damping. The forces are nonlinear: a deformed or
+	// squeezed body is stiffer than at rest, so the apps keep a margin and
+	// take it again when the material changes.
+	SpringRates Rates(const ParticleData& p, int iterations = 40);
+
 	// What a debug view draws for each phyxel: its deformation gradient J, its
 	// rotation (polar decomposition of J), the size of its Green strain
 	// (J^T J - I)/2, the von Mises stress of sigma = C (J^T J - I) (Pa), det J
@@ -103,6 +114,7 @@ private:
 	std::vector<Vec3> di_;
 	std::vector<Real> volume_;
 	std::vector<Vec3> force_, acc0_;
+	Real spacing_ = 1;					// the mean distance to the neighbours, for Rates()
 
 	Mat3 Jacobian(const ParticleData& p, std::size_t i) const;
 	void Forces(const ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, const Vec3Array* external);

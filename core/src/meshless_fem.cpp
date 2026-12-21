@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 21 December 2026
 // opencloth/meshless_fem.cpp: see opencloth/meshless_fem.h. The numbers in
 // comments are the equations of Mueller et al. 2004.
 #include "opencloth/meshless_fem.h"
@@ -72,6 +72,9 @@ void MeshlessFem::Init(ParticleData& p, Real density, const std::vector<std::vec
 		r[i] = neighbours_[i].empty() ? Real(1.0) : sum / Real(neighbours_[i].size());
 		h[i] = 3 * r[i];
 	}
+	spacing_ = 0;
+	for (std::size_t i = 0; i < n; i++) spacing_ += r[i] / Real(n);
+	if (!(spacing_ > 0)) spacing_ = 1;
 	// the kernel weights (equation 9)
 	for (std::size_t i = 0; i < n; i++) {
 		const Real factor = Real(315.0) / (64 * kPi * std::pow(h[i], Real(9.0))), h2 = h[i] * h[i];
@@ -189,6 +192,53 @@ void MeshlessFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mo
 		const Vec3 v = Vel(p, i) + (force_[i] / p.mass[i] + acc0_[i]) * (h * Real(0.5));
 		p.vx[i] = v.x; p.vy[i] = v.y; p.vz[i] = v.z;
 	}
+}
+
+SpringRates MeshlessFem::Rates(const ParticleData& p, int iterations) {
+	SpringRates r;
+	const std::size_t n = p.size();
+	if (n == 0 || rest_.size() != n) return r;
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) r.damping = std::fmax(r.damping, damping * p.inv_mass[i] + mass_damping);
+	// the elastic and volume forces only: no velocities (no damping), no
+	// gravity, mouse or external forces (they do not depend on x)
+	ParticleData q = p;
+	std::fill(q.vx.begin(), q.vx.end(), Real(0.0));
+	std::fill(q.vy.begin(), q.vy.end(), Real(0.0));
+	std::fill(q.vz.begin(), q.vz.end(), Real(0.0));
+	Forces(q, Vec3(0, 0, 0), MouseDrag(), nullptr);
+	const std::vector<Vec3> f0 = force_;
+	// a fixed start, not orthogonal to the stiffest mode in practice
+	std::vector<Vec3> v(n), w(n);
+	Real norm = 0;
+	for (std::size_t i = 0; i < n; i++) {
+		const Real s = Real(i) + 1;
+		v[i] = p.inv_mass[i] > 0 ? Vec3(std::sin(12.9898f * s), std::sin(78.233f * s), std::sin(37.719f * s)) : Vec3(0, 0, 0);
+		norm += Dot(v[i], v[i]);
+	}
+	if (!(norm > 0)) return r;
+	for (std::size_t i = 0; i < n; i++) v[i] = v[i] / std::sqrt(norm);
+	// a small step for the difference: about the square root of the
+	// precision, relative to the phyxel spacing
+	const Real eps = spacing_ * (sizeof(Real) == sizeof(float) ? Real(1e-3) : Real(1e-6));
+	Real lambda = 0;
+	for (int it = 0; it < iterations; it++) {
+		for (std::size_t i = 0; i < n; i++) {
+			q.x[i] = p.x[i] + eps * v[i].x; q.y[i] = p.y[i] + eps * v[i].y; q.z[i] = p.z[i] + eps * v[i].z;
+		}
+		Forces(q, Vec3(0, 0, 0), MouseDrag(), nullptr);
+		norm = 0;
+		for (std::size_t i = 0; i < n; i++) {
+			// M^-1 K v = -M^-1 (f(x + eps v) - f(x)) / eps
+			w[i] = p.inv_mass[i] > 0 ? (f0[i] - force_[i]) * (p.inv_mass[i] / eps) : Vec3(0, 0, 0);
+			norm += Dot(w[i], w[i]);
+		}
+		lambda = std::sqrt(norm);		// |A v| with |v| = 1
+		if (!(lambda > 0)) break;
+		for (std::size_t i = 0; i < n; i++) v[i] = w[i] / lambda;
+	}
+	r.stiffness = lambda;
+	return r;
 }
 
 void MeshlessFem::PhyxelStates(const ParticleData& p, std::vector<PhyxelState>& out) const {
