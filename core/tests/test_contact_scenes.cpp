@@ -30,7 +30,9 @@ static void TestBuild() {
 		const ParticleData& p = s.cloth.particles;
 		CHECK(s.kind == k && p.size() == (k == 3 ? 41u * 11u : k == 5 ? 3u * 21u * 21u : 21u * 21u));		// the ribbon: 40 x 10 quads; three layers
 		CHECK(s.layers == (k == 5 ? 3 : 1));
-		CHECK(s.duration > 0 && s.friction > 0 && s.ground.friction == s.friction);
+		CHECK(s.duration > 0 && s.friction > 0);
+		// the spinning sphere grips, the ground under it lets the cloth slide
+		CHECK(s.ground.friction == (k == 2 || k == 5 ? Real(0.3) : s.friction) && (k == 2 || k == 5 ? s.friction == Real(0.8) : true));
 		CHECK(s.sphere == (k <= 2 || k == 5));
 		CHECK(s.funnel.triangles.empty() == (k != 4));
 		std::size_t pinned = 0;
@@ -61,7 +63,7 @@ static void TestBuild() {
 			const std::size_t a = std::size_t(l) * 441, b = a + 1;		// the first two particles of the layer's first row
 			const Real angle = std::atan2(p.z[b] - p.z[a], p.x[b] - p.x[a]);
 			CHECK(near(angle, Real(l) * Real(3.14159265358979) / 12, Real(1e-5)));
-			CHECK(near(p.y[a], Real(0.9) + Real(0.06) * Real(l), Real(1e-5)));
+			CHECK(near(p.y[a], Real(1.2) + Real(0.06) * Real(l), Real(1e-5)));
 			Real cx = 0, cz = 0;		// centred over the sphere
 			for (std::size_t i = a; i < a + 441; i++) { cx += p.x[i]; cz += p.z[i]; }
 			CHECK(near(cx / 441, 0, Real(1e-4)) && near(cz / 441, 0, Real(1e-4)));
@@ -138,7 +140,7 @@ static void TestTwist() {
 // with its surface), the funnel (also a path that crossed its wall)
 static void TestContacts() {
 	const ContactScene s = MakeContactScene(2);
-	const Real x[3] = { Real(0.3), 0, Real(0.1) }, y[3] = { Real(0.35), -Real(0.1), Real(-0.05) }, z[3] = { 0, 2, 0 };
+	const Real x[3] = { Real(0.3), 0, Real(0.1) }, y[3] = { Real(0.5), -Real(0.1), Real(-0.05) }, z[3] = { 0, 2, 0 };
 	std::vector<Contact> c;
 	s.FindContacts(Points{ x, y, z }, nullptr, 3, 4, c);
 	// particle 0 inside the sphere; 1 under the ground; 2 under the ground, then
@@ -148,6 +150,7 @@ static void TestContacts() {
 	CHECK(near(c[0].n, Vec3(1, 0, 0), Real(1e-5)) && near(c[0].friction, s.friction, Real(1e-6)));
 	CHECK(near(c[0].velocity, s.SphereVelocity(c[0].target, 4), Real(1e-5)) && Length(c[0].velocity) > 0);
 	CHECK(c[1].i[0] == 1 && near(c[1].target, Vec3(0, 0, 2), Real(1e-6)) && near(c[1].n, Vec3(0, 1, 0), Real(1e-6)));
+	CHECK(near(c[1].friction, s.ground.friction, Real(1e-6)) && c[1].friction < c[0].friction);		// the ground's own
 	CHECK(c[2].i[0] == 2 && near(c[2].target.y, 0, Real(1e-6)) && c[3].i[0] == 2);
 	CHECK(near(Length(c[3].target - s.centre), s.radius + s.offset, Real(1e-5)));
 

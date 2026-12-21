@@ -82,17 +82,20 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		s.view_pitch = 25;
 		break;
 	case ContactSceneKind::RotatingSphere:
-		s.cloth = LevelCloth(quads, Real(3.0), Real(0.8), gsm);
+		// the sphere rests on the ground, the cloth falls onto it from 20 cm
+		// above its top; the sphere grips (0.8), the ground lets it slide (0.3)
+		s.cloth = LevelCloth(quads, Real(2.0), Real(1.2), gsm);
 		s.sphere = true;
-		s.centre = Vec3(0, Real(0.35), 0);
-		s.radius = Real(0.35);
+		s.centre = Vec3(0, Real(0.5), 0);
+		s.radius = Real(0.5);
 		s.friction = Real(0.8);
+		s.ground_friction = Real(0.3);
 		s.spin = Real(3.0);
-		s.spin_from = 1;
+		s.spin_from = Real(1.5);
 		s.duration = 8;
-		s.look_at = Vec3(0, Real(0.3), 0);
-		s.view_distance = Real(5.5);
-		s.view_pitch = 40;
+		s.look_at = Vec3(0, Real(0.5), 0);
+		s.view_distance = Real(4.2);
+		s.view_pitch = 35;
 		break;
 	case ContactSceneKind::Twist: {
 		// a ribbon 1 m long and a quarter of that wide, twice as many quads
@@ -130,19 +133,20 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 	case ContactSceneKind::Layers:
 		// three cloths, each turned 15 degrees from the one below and 6 cm above it
 		s.layers = 3;
-		s.cloth = LevelCloth(quads, Real(2.0), Real(0.9), gsm);
+		s.cloth = LevelCloth(quads, Real(2.0), Real(1.2), gsm);
 		for (int k = 1; k < s.layers; k++)
-			s.cloth.Append(LevelCloth(quads, Real(2.0), Real(0.9) + Real(0.06) * Real(k), gsm, kPi / 12 * Real(k)));
-		s.sphere = true;
-		s.centre = Vec3(0, Real(0.35), 0);
-		s.radius = Real(0.35);
+			s.cloth.Append(LevelCloth(quads, Real(2.0), Real(1.2) + Real(0.06) * Real(k), gsm, kPi / 12 * Real(k)));
+		s.sphere = true;		// scene 2's
+		s.centre = Vec3(0, Real(0.5), 0);
+		s.radius = Real(0.5);
 		s.friction = Real(0.8);
+		s.ground_friction = Real(0.3);
 		s.spin = Real(3.0);
 		s.spin_from = Real(1.5);
 		s.duration = 8;
-		s.look_at = Vec3(0, Real(0.3), 0);
-		s.view_distance = Real(4.5);
-		s.view_pitch = 40;
+		s.look_at = Vec3(0, Real(0.5), 0);
+		s.view_distance = Real(4.2);
+		s.view_pitch = 35;
 		break;
 	case ContactSceneKind::Funnel: {
 		// falls flat into it, nothing held: it slides down the funnel's wall and
@@ -159,7 +163,7 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		break;
 	}
 	}
-	s.ground = Ground(0, s.friction);
+	s.ground = Ground(0, s.ground_friction < 0 ? s.friction : s.ground_friction);
 	return s;
 }
 

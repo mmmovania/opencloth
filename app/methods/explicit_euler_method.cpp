@@ -59,6 +59,7 @@ public:
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 		};
 		for (int s = 0; s < substeps; s++) {
+			SubstepStart();
 			compute_forces();
 			if (semi_implicit_)
 				opencloth::IntegrateSemiImplicitEuler(p, f_, h);
@@ -68,9 +69,10 @@ public:
 				opencloth::IntegrateMidpoint(p, f_, h, compute_forces);
 			else
 				opencloth::IntegrateRK4(p, f_, h, compute_forces);
-			CollideScene();
+			CollideScene(opencloth::Real(s + 1) * h, h);
 			if (strain_limit_)
 				opencloth::LimitStrain(p, springs_, h, max_stretch_);
+			CollideSelf(h);
 		}
 	}
 

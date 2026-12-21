@@ -4,9 +4,10 @@
 //
 //   1 drape on a sphere: a 2 m square cloth dropped flat onto a sphere of
 //     0.5 m radius, 1 m above the ground; it settles in folds round it
-//   2 cloth on a rotating sphere: the cloth dropped onto a sphere resting on
-//     the ground, which then spins about the vertical; friction carries the
-//     cloth round while the ground holds back what lies on it (Bridson, Fedkiw
+//   2 cloth on a rotating sphere: a 2 m cloth dropped onto a sphere of 0.5 m
+//     radius resting on the ground, which spins up about the vertical after
+//     1.5 s; the sphere's friction (0.8) winds the cloth round it while the
+//     ground's (0.3) holds back the hem that lies on it (Bridson, Fedkiw
 //     and Anderson 2002, figure 2)
 //   3 twisted cloth: a ribbon 1 m long and 25 cm wide held at its two ends,
 //     which turn the opposite ways about its length where they are, a full
@@ -55,7 +56,8 @@ struct ContactScene {
 	Cloth cloth;					// the held particles are pinned
 	int layers = 1;					// scene 5: the cloth is this many grids, one after another
 	Real duration = 5;				// how long the benchmark runs it (s)
-	Real friction = Real(0.3);		// with the obstacles and the ground
+	Real friction = Real(0.3);		// with the obstacles (and the ground, unless ground_friction is given)
+	Real ground_friction = -1;		// the ground's, if not 'friction' (scenes 2 and 5: 0.3, the sphere 0.8)
 	Real offset = Real(0.02);		// the cloth keeps this far off the obstacles (m)
 
 	// The cloth here is softer than the 0.1 demos': the methods' bending times

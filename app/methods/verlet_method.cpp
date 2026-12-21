@@ -33,13 +33,15 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		h_ = h;
 		for (int s = 0; s < substeps; s++) {
+			SubstepStart();
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			forces_.external = WindForces(&v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);
 			opencloth::IntegrateVerlet(p, x_last_, f_, h);
-			CollideSceneVerlet(x_last_, h);
+			CollideSceneVerlet(x_last_, opencloth::Real(s + 1) * h, h);
 			if (strain_limit_)
 				opencloth::LimitStrainPositions(p, springs_, max_stretch_);
+			CollideSelf(h, &x_last_);
 		}
 	}
 

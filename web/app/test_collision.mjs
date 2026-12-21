@@ -243,11 +243,13 @@ for (const number of [4, 5, 8, 10]) {
 			let ok = true;
 			for (let l = 0; l < 3; l++) {
 				const a = 441 * l, b = a + 1;
-				ok = ok && near(Math.atan2(s0.z[b] - s0.z[a], s0.x[b] - s0.x[a]), (l * Math.PI) / 12, 1e-5) && near(s0.y[a], 0.9 + 0.06 * l, 1e-6);
+				ok = ok && near(Math.atan2(s0.z[b] - s0.z[a], s0.x[b] - s0.x[a]), (l * Math.PI) / 12, 1e-5) && near(s0.y[a], 1.2 + 0.06 * l, 1e-6);
 			}
 			check(ok && near(s.spinAt(1.4), 0, 0) && near(s.spinAt(2), 1.5, 1e-9), 'benchmark 5: the layers turned 15 degrees apart, the sphere spins up after 1.5 s');
 		}
-		if (kind === 2) check(near(s.spinAt(1.5), 1.5, 1e-9) && near(s.angleAt(3), 3 * 1.5, 1e-9) && near(s.spinAt(0.5), 0, 0), 'benchmark 2: the sphere spins up after 1 s');
+		if (kind === 2)
+			check(near(s.spinAt(2), 1.5, 1e-9) && near(s.angleAt(3.5), 3 * 1.5, 1e-9) && near(s.spinAt(1.4), 0, 0) && s.radius === 0.5 &&
+				s.friction === 0.8 && s.groundFriction === 0.3, 'benchmark 2: the sphere of 0.5 m spins up after 1.5 s; it grips (0.8), the ground lets the cloth slide (0.3)');
 	}
 }
 

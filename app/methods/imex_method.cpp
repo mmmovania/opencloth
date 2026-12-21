@@ -39,12 +39,14 @@ public:
 		imex_.correct_rotation = correct_rotation_;
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
+			SubstepStart();
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			imex_.Step(p, f_, h);		// builds the filter again when h changed
-			CollideScene();
+			CollideScene(opencloth::Real(s + 1) * h, h);
 			if (strain_limit_)
 				opencloth::LimitStrain(p, springs_, h, max_stretch_);
+			CollideSelf(h);
 		}
 	}
 

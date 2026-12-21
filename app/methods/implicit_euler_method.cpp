@@ -139,12 +139,14 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
+			SubstepStart();
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
-			CollideScene();
+			CollideScene(opencloth::Real(s + 1) * h, h);
 			if (strain_limit_)
 				opencloth::LimitStrain(p, springs_, h, max_stretch_);
+			CollideSelf(h);
 		}
 	}
 

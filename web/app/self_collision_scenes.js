@@ -73,12 +73,13 @@ function benchmark(s, kind) {
 		s.cloth = sheet(quads, 2, [0, 1.7, 0]);
 		Object.assign(s, { obstacle: 2, centre: [0, 1, 0], radius: 0.5, friction: 0.3, duration: 5, target: [0, 0.8, 0], distance: 4.2, yaw: 30, pitch: 25 });
 	} else if (kind === 2) {
-		// a 3 m cloth on a sphere resting on the ground, which spins up after 1 s
-		s.cloth = sheet(quads, 3, [0, 0.8, 0]);
-		const spin = 3, from = 1;
+		// a 2 m cloth on a sphere of 0.5 m radius resting on the ground, which
+		// spins up after 1.5 s; the sphere grips (0.8), the ground lets it slide (0.3)
+		s.cloth = sheet(quads, 2, [0, 1.2, 0]);
+		const spin = 3, from = 1.5;
 		s.spinAt = (t) => (t <= from ? 0 : spin * Math.min(t - from, 1));		// up to speed over a second
 		s.angleAt = (t) => (t <= from ? 0 : t < from + 1 ? (spin * (t - from) ** 2) / 2 : spin * (t - from - 0.5));
-		Object.assign(s, { obstacle: 2, centre: [0, 0.35, 0], radius: 0.35, friction: 0.8, duration: 8, target: [0, 0.3, 0], distance: 5.5, yaw: 30, pitch: 40 });
+		Object.assign(s, { obstacle: 2, centre: [0, 0.5, 0], radius: 0.5, friction: 0.8, groundFriction: 0.3, duration: 8, target: [0, 0.5, 0], distance: 4.2, yaw: 30, pitch: 35 });
 	} else if (kind === 3) {
 		// a ribbon 1 m long and 25 cm wide held at its ends, which turn the
 		// opposite ways about its length where they are (half a turn each in 8 s:
@@ -103,14 +104,14 @@ function benchmark(s, kind) {
 		// above it, onto scene 2's sphere, which spins up after 1.5 s
 		const colors = [[0.86, 0.32, 0.3], [0.3, 0.55, 0.86], [0.93, 0.72, 0.25]];
 		for (let k = 0; k < 3; k++) {
-			const piece = sheet(quads, 2, [0, 0.9 + 0.06 * k, 0], (Math.PI / 12) * k), from = s.cloth ? s.cloth.particles.n : 0;
+			const piece = sheet(quads, 2, [0, 1.2 + 0.06 * k, 0], (Math.PI / 12) * k), from = s.cloth ? s.cloth.particles.n : 0;
 			s.cloth = s.cloth ? core.appendCloth(s.cloth, piece) : piece;
 			paint(s, from, ...colors[k]);
 		}
 		const spin = 3, from = 1.5;
 		s.spinAt = (t) => (t <= from ? 0 : spin * Math.min(t - from, 1));
 		s.angleAt = (t) => (t <= from ? 0 : t < from + 1 ? (spin * (t - from) ** 2) / 2 : spin * (t - from - 0.5));
-		Object.assign(s, { obstacle: 2, centre: [0, 0.35, 0], radius: 0.35, friction: 0.8, duration: 8, layers: 3, target: [0, 0.3, 0], distance: 4.5, yaw: 30, pitch: 40 });
+		Object.assign(s, { obstacle: 2, centre: [0, 0.5, 0], radius: 0.5, friction: 0.8, groundFriction: 0.3, duration: 8, layers: 3, target: [0, 0.5, 0], distance: 4.2, yaw: 30, pitch: 35 });
 	} else {
 		// a 1 m cloth falls flat into a funnel (1.6 m across, its neck 50 cm),
 		// nothing held: it slides down the wall and through the neck
@@ -120,7 +121,7 @@ function benchmark(s, kind) {
 		s.cloth = sheet(quads, 1, [0, 2, 0]);
 		Object.assign(s, { friction: 0.1, duration: 7, neck: 0.7, target: [0, 1, 0], distance: 3.6, yaw: 30, pitch: 40 });
 	}
-	s.groundFriction = s.friction;
+	if (s.groundFriction === undefined) s.groundFriction = s.friction;
 	if (kind !== 5) paint(s, 0, ...[[0.86, 0.45, 0.25], [0.3, 0.55, 0.86], [0.86, 0.32, 0.3], [0.38, 0.74, 0.42]][kind - 1]);
 }
 

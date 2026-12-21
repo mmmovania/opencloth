@@ -82,9 +82,15 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   fail-safe), so the cloth never passes through itself, and finds the obstacles' contacts along the
   paths (a mesh's triangle crossed in a step). The position-based methods (PBD, XPBD, SBD, VBD, AVBD,
   PD, ESIC) run it in every substep on the solver's end positions, with the obstacles' Coulomb
-  friction (VBD's solve has its own); the force-based ones (explicit, semi-implicit, Verlet, implicit,
-  IMEX, corotated FEM) once a step on the step's motion, the correction added to their velocities
-  (Verlet: to its last positions). The **broad phase** is a refitted BVH (rebuilt when it grows
+  friction (VBD's solve has its own). The force-based ones (explicit, semi-implicit, Verlet, implicit,
+  IMEX, corotated FEM) take many small substeps, and pushing positions apart once a step tore a
+  twisted cloth, so their self-collision is on the velocities (Bridson, Fedkiw and Anderson 2002):
+  the pairs that may come within the thickness are gathered at the step's start, and in every
+  substep impulses stop their approach at the thickness (inelastic, with friction; Jacobi sweeps,
+  so two sheets meeting stop together rather than bounce apart); CCD then runs once a step on the
+  step's motion as the fail-safe, its correction added to their velocities (Verlet: to its last
+  positions). Their held particles (the twisted ribbon's ends) move in every substep too. The
+  thickness is at most a fifth of the cloth's spacing. The **broad phase** is a refitted BVH (rebuilt when it grows
   loose) or a spatial hash; **show BVH** draws one level of it. Both are off in the 0.1 scene and
   turned on by the contact scenes. PBD, XPBD and SBD leave the ground to the pass, so it has its
   friction (their own projections put a particle back on it without). This replaces "PBD +

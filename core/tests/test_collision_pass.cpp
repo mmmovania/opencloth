@@ -144,6 +144,59 @@ int main() {
 		CHECK(std::fabs(moved[0] - Real(0.1)) < Real(1e-6) && moved[1] < Real(0.096));
 	}
 
+	// velocity-level self-collision (force-based integrators): the upper
+	// sheet coming down at 1 m/s onto the lower, 5 cm below, nothing else
+	// acting; ten frames of ten substeps, the pairs gathered ahead at each
+	// frame's start
+	{
+		Cloth c = TwoSheets(1, Real(0.05));
+		ParticleData& p = c.particles;
+		for (std::size_t i = half; i < p.size(); i++) p.vy[i] = -1;
+		CollisionPass pass;
+		pass.Init(c, Real(0.125));
+		const Real frame = Real(1.0) / Real(60.0), sub = frame / 10;
+		Real momentum0 = 0;
+		for (std::size_t i = 0; i < p.size(); i++) momentum0 += p.mass[i] * p.vy[i];
+		for (int f = 0; f < 10; f++) {
+			std::vector<Real> ax(p.size()), ay(p.size()), az(p.size());
+			for (std::size_t i = 0; i < p.size(); i++) { ax[i] = p.x[i] + frame * p.vx[i]; ay[i] = p.y[i] + frame * p.vy[i]; az[i] = p.z[i] + frame * p.vz[i]; }
+			pass.GatherAhead(At(p.x, p.y, p.z), At(ax, ay, az));
+			for (int k = 0; k < 10; k++) {
+				for (std::size_t i = 0; i < p.size(); i++) { p.x[i] += sub * p.vx[i]; p.y[i] += sub * p.vy[i]; p.z[i] += sub * p.vz[i]; }
+				pass.ApplyVelocities(p.x.data(), p.y.data(), p.z.data(), p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data(), sub);
+			}
+		}
+		// the sheets apart: the upper one's lowest point above the lower's
+		// highest by about the thickness; their mean velocities equal (an
+		// inelastic stop); the momentum kept
+		Real low = 1, high = -1, upper = 0, lower = 0, mu = 0, ml = 0, momentum = 0;
+		for (std::size_t i = 0; i < half; i++) {
+			low = std::min(low, p.y[half + i]);
+			high = std::max(high, p.y[i]);
+			upper += p.mass[half + i] * p.vy[half + i]; mu += p.mass[half + i];
+			lower += p.mass[i] * p.vy[i]; ml += p.mass[i];
+		}
+		for (std::size_t i = 0; i < p.size(); i++) momentum += p.mass[i] * p.vy[i];
+		const Real gap = low - high, closing = lower / ml - upper / mu;
+		std::printf("velocities: gap %.4f m, mean velocities %.4f and %.4f m/s, momentum %.6f -> %.6f\n", double(gap), double(upper / mu),
+		            double(lower / ml), double(momentum0), double(momentum));
+		CHECK(gap > Real(0.5) * pass.Thickness() && gap < Real(0.02));
+		CHECK(std::fabs(closing) < Real(0.01) && upper / mu > -Real(0.6));		// stopped together, not bounced apart
+		CHECK(std::fabs(momentum - momentum0) < Real(1e-4) * std::fabs(momentum0));
+		CHECK(CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z)) == 0);
+	}
+
+	// the thickness: at most max_thickness x the spacing
+	{
+		Cloth c = TwoSheets(1, Real(0.5));
+		CollisionPass pass;
+		pass.Init(c, Real(0.025));
+		pass.thickness = Real(0.01);
+		CHECK(std::fabs(pass.Thickness() - Real(0.005)) < Real(1e-6));
+		pass.Init(c, Real(0.125));
+		CHECK(std::fabs(pass.Thickness() - Real(0.01)) < Real(1e-6));
+	}
+
 	std::printf("test_collision_pass: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

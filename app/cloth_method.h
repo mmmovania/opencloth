@@ -173,9 +173,12 @@ protected:
 	// the start of the step (PBD), so that the table's mesh also catches a
 	// particle that crossed it; without it, only where they are counts.
 	const std::vector<opencloth::Contact>& SceneContacts(const opencloth::Points& x, const opencloth::Points* start = nullptr);
-	// after a step of the velocity methods: pushed out, then the velocity
+	// after a substep h of the velocity methods, 'until' seconds into the
+	// step: in a contact scene the held particles where they are then (with
+	// their velocity), then the obstacles: pushed out, then the velocity
 	// slides or stops
-	void CollideScene() {
+	void CollideScene(opencloth::Real until, opencloth::Real h) {
+		HoldSubstep(until, h);
 		opencloth::ParticleData& p = cloth_.particles;
 		for (const opencloth::Contact& c : SceneContacts(opencloth::Points{ p.x.data(), p.y.data(), p.z.data() })) {
 			opencloth::ApplyContactPosition(c, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data());
@@ -191,6 +194,20 @@ protected:
 		if (InContactScene())
 			contact_scene_.HoldAt(scene_time_ + until, q.x.data(), q.y.data(), q.z.data());
 	}
+	// A force-based method's held particles in a contact scene, after a
+	// substep h ending 'until' seconds into the step: where they are then,
+	// moving at their rate (moved all at once at the step's start, a twisted
+	// ribbon's ends tore from their neighbours in the explicit methods).
+	// Verlet's x_last: they were where they are, at rest relative to it.
+	void HoldSubstep(opencloth::Real until, opencloth::Real h, opencloth::Vec3Array* x_last = nullptr);
+	// A force-based method's self-collision, on the velocities (Bridson et
+	// al. 2002, opencloth/collision_pass.h): SubstepStart() at each
+	// substep's start; CollideSelf() at its end, after the obstacles and the
+	// strain limit: the close pairs gathered at the step's start (BeforeStep)
+	// are stopped at the thickness by impulses. Verlet passes x_last, its
+	// velocity being (x - x_last) / h.
+	void SubstepStart();
+	void CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last = nullptr);
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
 	// they call CollideStep() in each substep; the others get the collision
 	// pass once a step (AfterStep)
@@ -228,7 +245,8 @@ protected:
 	template <typename T> T SceneBending(T k) const { return InContactScene() ? T(k * contact_scene_.bend_scale) : k; }
 	template <typename T> T SceneShear(T k) const { return InContactScene() ? T(k * contact_scene_.shear_scale) : k; }
 	// the same for Verlet, whose velocity over a step of h is x - x_last
-	void CollideSceneVerlet(opencloth::Vec3Array& x_last, opencloth::Real h) {
+	void CollideSceneVerlet(opencloth::Vec3Array& x_last, opencloth::Real until, opencloth::Real h) {
+		HoldSubstep(until, h, &x_last);
 		opencloth::ParticleData& p = cloth_.particles;
 		const opencloth::Points x{ p.x.data(), p.y.data(), p.z.data() };
 		for (const opencloth::Contact& c : SceneContacts(x)) {
@@ -250,6 +268,8 @@ private:
 	opencloth::CollisionPassStats pass_stats_;
 	double pass_ms_ = 0;				// the collision pass, per step
 	opencloth::Vec3Array frame_start_, corrected_, delta_;		// AfterStep()
+	bool velocity_self_ = false;		// a force-based method's self-collision is on the velocities this step
+	opencloth::Vec3Array ahead_, sub_start_, verlet_v_;		// BeforeStep(), SubstepStart(), CollideSelf()
 	void InitCollisionPass();
 	void RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction);
 	void DrawCollisionUI();

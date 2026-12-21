@@ -216,7 +216,13 @@ void ClothMethod::AfterStep(opencloth::Real dt) {
 	// own), self-collision and CCD
 	opencloth::ParticleData& p = cloth_.particles;
 	corrected_.x = p.x; corrected_.y = p.y; corrected_.z = p.z;
+	// the self-collision was on the velocities (CollideSelf): CCD here, as the fail-safe
+	const bool self = collision.self;
+	if (velocity_self_) collision.self = false;
 	RunPass(opencloth::Points{ frame_start_.x.data(), frame_start_.y.data(), frame_start_.z.data() }, corrected_, dt, false);
+	collision.self = self;
+	if (velocity_self_)
+		pass_stats_.gathered = pass_.self().gathered().size();		// the pairs CollideSelf() watched
 	delta_.resize(p.size());
 	for (std::size_t i = 0; i < p.size(); i++) {
 		delta_.x[i] = corrected_.x[i] - p.x[i];
@@ -247,12 +253,74 @@ void ClothMethod::BeforeStep(opencloth::Real dt) {
 				MovePinned(int(contact_scene_.held[k]), contact_scene_.HeldPosition(k, scene_time_));
 	}
 	// a force-based method's collision pass starts from here (AfterStep)
+	velocity_self_ = false;
 	if (!PositionBased() && Collides()) {
 		const opencloth::ParticleData& p = cloth_.particles;
 		frame_start_.x = p.x; frame_start_.y = p.y; frame_start_.z = p.z;
+		// its self-collision: the pairs that may come within the thickness
+		// over the step, on the straight paths the velocities and gravity give
+		if (collision.self && pass_ready_) {
+			const auto t0 = std::chrono::steady_clock::now();
+			pass_.thickness = collision.thickness;
+			pass_.self_friction = collision.self_friction;
+			ahead_.resize(p.size());
+			const opencloth::Real fall = opencloth::Real(0.5 * 9.81) * dt * dt;
+			for (std::size_t i = 0; i < p.size(); i++) {
+				ahead_.x[i] = p.x[i] + dt * p.vx[i];
+				ahead_.y[i] = p.y[i] + dt * p.vy[i] - fall;
+				ahead_.z[i] = p.z[i] + dt * p.vz[i];
+			}
+			pass_.GatherAhead(opencloth::Points{ p.x.data(), p.y.data(), p.z.data() },
+			                  opencloth::Points{ ahead_.x.data(), ahead_.y.data(), ahead_.z.data() });
+			velocity_self_ = true;
+			pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		}
 	} else {
 		frame_start_.x.clear(); frame_start_.y.clear(); frame_start_.z.clear();
 	}
+}
+
+void ClothMethod::HoldSubstep(opencloth::Real until, opencloth::Real h, opencloth::Vec3Array* x_last) {
+	if (!InContactScene() || PositionBased())
+		return;
+	opencloth::ParticleData& p = cloth_.particles;
+	if (x_last)
+		for (std::uint32_t i : contact_scene_.held) {
+			x_last->x[i] = p.x[i]; x_last->y[i] = p.y[i]; x_last->z[i] = p.z[i];
+		}
+	contact_scene_.HoldAt(scene_time_ + until, p.x.data(), p.y.data(), p.z.data());
+	for (std::size_t k = 0; k < contact_scene_.held.size(); k++) {
+		const opencloth::Vec3 v = (contact_scene_.HeldPosition(k, scene_time_ + until + h) - contact_scene_.HeldPosition(k, scene_time_ + until)) / h;
+		p.set_velocity(int(contact_scene_.held[k]), v.x, v.y, v.z);
+	}
+}
+
+void ClothMethod::SubstepStart() {
+	if (!velocity_self_)
+		return;
+	const opencloth::ParticleData& p = cloth_.particles;
+	sub_start_.x = p.x; sub_start_.y = p.y; sub_start_.z = p.z;
+}
+
+void ClothMethod::CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last) {
+	if (!velocity_self_ || sub_start_.size() != cloth_.particles.size())
+		return;
+	const auto t0 = std::chrono::steady_clock::now();
+	opencloth::ParticleData& p = cloth_.particles;
+	const opencloth::Points from{ sub_start_.x.data(), sub_start_.y.data(), sub_start_.z.data() };
+	if (!x_last) {
+		pass_.ApplyVelocities(p.x.data(), p.y.data(), p.z.data(), p.vx.data(), p.vy.data(), p.vz.data(), p.inv_mass.data(), h, &from);
+	} else {
+		verlet_v_.resize(p.size());
+		for (std::size_t i = 0; i < p.size(); i++) {
+			verlet_v_.x[i] = (p.x[i] - x_last->x[i]) / h;
+			verlet_v_.y[i] = (p.y[i] - x_last->y[i]) / h;
+			verlet_v_.z[i] = (p.z[i] - x_last->z[i]) / h;
+		}
+		pass_.ApplyVelocities(p.x.data(), p.y.data(), p.z.data(), verlet_v_.x.data(), verlet_v_.y.data(), verlet_v_.z.data(),
+		                      p.inv_mass.data(), h, &from);
+	}
+	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 bool ClothMethod::TakeView(glm::vec3& target, float& distance, float& yaw, float& pitch) {
@@ -400,7 +468,7 @@ void ClothMethod::DrawCollisionUI() {
 		ImGui::SetTooltip("Continuous collision detection: the motion checked from start to end, contacts pushed apart, and a "
 		                  "fail-safe that puts back what still crosses, so the cloth never passes through itself; the obstacles' "
 		                  "contacts are also found along the paths.");
-	ImGui::TextDisabled(PositionBased() ? "Every substep, on the solver's end positions." : "Once a step, on the step's motion; the velocities take the correction.");
+	ImGui::TextDisabled(PositionBased() ? "Every substep, on the solver's end positions." : "In each substep, impulses on the velocities stop close pairs (Bridson et al. 2002); once a step, CCD on the step's motion.");
 	if (!collision.self && !collision.ccd)
 		return;
 	ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
@@ -597,8 +665,8 @@ void ClothMethod::DrawUI() {
 			static const char* about[] = {
 				"",
 				"A 2 m cloth falls onto a sphere of 0.5 m radius and settles in folds round it.",
-				"A 3 m cloth falls onto a sphere resting on the ground, which spins up after 1 s; friction carries the cloth round "
-				"while the ground holds back what lies on it.",
+				"A 2 m cloth falls onto a sphere of 0.5 m radius resting on the ground, which spins up after 1.5 s: the sphere's "
+				"friction (0.8) winds the cloth round it while the ground's (0.3) holds back the hem lying on it.",
 				"A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways where they are (half a turn "
 				"each in 8 s): it narrows in the middle and folds onto itself.",
 				"A 1 m cloth falls flat into a funnel, nothing held: it slides down the wall, takes the funnel's shape and crumples through its 50 cm neck.",
@@ -606,8 +674,9 @@ void ClothMethod::DrawUI() {
 				"1.5 s; the layers drag on each other and on the ground.",
 			};
 			ImGui::TextWrapped("%s", about[scene.setup]);
-			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f; obstacles kept %.0f cm off.", double(scene_time_),
-			                    double(contact_scene_.duration), double(contact_scene_.friction), double(contact_scene_.offset) * 100);
+			ImGui::TextDisabled("%.1f s of %.0f s; friction %.2f, the ground's %.2f; obstacles kept %.0f cm off.", double(scene_time_),
+			                    double(contact_scene_.duration), double(contact_scene_.friction), double(contact_scene_.ground.friction),
+			                    double(contact_scene_.offset) * 100);
 			ImGui::TextDisabled("Entering these scenes turns on self-collision and CCD (Collision, below).");
 			ImGui::TextDisabled("The cloth is softer here: every method's bending x%.3f, its shear x%.2f (the sliders keep their values).",
 			                    double(contact_scene_.bend_scale), double(contact_scene_.shear_scale));

@@ -50,8 +50,10 @@ public:
 		Settings();
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps; s++) {
+			SubstepStart();
 			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
-			CollideScene();
+			CollideScene(opencloth::Real(s + 1) * h, h);
+			CollideSelf(h);
 		}
 	}
 

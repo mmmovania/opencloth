@@ -19,9 +19,19 @@
 //
 // Position-based solvers (PBD, XPBD, VBD, PD, ESIC, SBD) run it on their end
 // positions in each substep, before their velocities come from the
-// positions. Force-based ones (explicit, implicit, IMEX, FEM) run it once a
-// frame on the frame's motion and add the correction over the frame to their
-// velocities (the apps' ClothMethod).
+// positions.
+//
+// Force-based ones (explicit, implicit, IMEX, FEM) take many small substeps
+// for stability, and position pushes once a frame tore a tightly twisted
+// cloth. For them the self-collision is on the velocities, as Bridson,
+// Fedkiw and Anderson (2002) do it: at the step's start GatherAhead() finds
+// the pairs that may come within the thickness over the step (from where
+// the particles are to where their velocities take them); in each substep
+// ApplyVelocities() stops those pairs' approach at the thickness, inelastic,
+// with Coulomb friction on their sliding; at the step's end Apply(), with
+// self_collision off, runs the obstacles and CCD on the step's motion as the
+// fail-safe, and the correction goes into the velocities (the apps'
+// ClothMethod).
 #pragma once
 
 #include "opencloth/ccd.h"
@@ -50,6 +60,17 @@ public:
 	int iterations = 4;				// times the close pairs are pushed apart
 	Real self_friction = Real(0.3);	// Coulomb friction between layers
 	int passes = 2;					// CCD resolve passes before the fail-safe
+	// the thickness is at most this times the cloth's spacing: thicker,
+	// neighbouring particles of a flat cloth (a ribbon of 2.5 cm quads) are
+	// "within the thickness" of each other's triangles, and pushing them
+	// apart tears it
+	Real max_thickness = Real(0.2);
+	// ApplyVelocities(): a pair found inside the thickness comes out over this time (s)
+	Real separation_time = Real(0.02);
+	int velocity_sweeps = 4;		// ApplyVelocities(): Jacobi sweeps over the pairs
+	// GatherAhead(): pairs within the thickness and this times the spacing of
+	// the straight paths are gathered
+	Real gather_margin = Real(0);
 
 	// the obstacles' contacts of the particles at x, also along their paths
 	// from 'start' when it is given (opencloth/contact.h's contacts)
@@ -63,12 +84,34 @@ public:
 	// step's end, moved in place; h: the step (for friction)
 	CollisionPassStats Apply(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, Real h, const Obstacles& obstacles);
 
+	// Velocity-level self-collision (force-based integrators): the pairs
+	// that may come within the thickness between x0 and x1 (where the
+	// velocities take the particles over the step); how many
+	std::size_t GatherAhead(const Points& x0, const Points& x1);
+	// after a substep of h that took the particles to x with velocities v
+	// (x = the substep's start + h v): each gathered pair, its closest points
+	// and normal found again where it is, that ends inside
+	// the thickness has its relative normal velocity raised so that it ends
+	// at it (no bounce; one that started inside comes out over
+	// separation_time), and its sliding slowed by Coulomb friction (self_friction);
+	// x moves with it; velocity_sweeps Jacobi sweeps. 'from': where the
+	// particles were at the substep's start, if kept (otherwise x - h v, true
+	// of the semi-implicit and implicit integrators). Verlet passes its
+	// implied velocities in a scratch array.
+	void ApplyVelocities(Real* x, Real* y, Real* z, Real* vx, Real* vy, Real* vz, const Real* inv_mass, Real h,
+	                     const Points* from = nullptr);
+	Real Thickness() const;		// the thickness used: thickness, at most max_thickness x spacing
+
 	SelfCollision& self() { return self_; }
 	const std::vector<char>& frozen() const { return frozen_; }		// per particle, by the last fail-safe
 
 private:
 	SelfCollision self_;
+	Real spacing_ = 1;
 	std::vector<Contact> contacts_, more_;
+	Vec3Array start_;		// ApplyVelocities() without 'from'
+	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs
+	std::vector<int> hits_;
 	std::vector<char> frozen_, again_;
 	// the obstacles' contacts found again where the particles are now, and
 	// applied (positions only); how many

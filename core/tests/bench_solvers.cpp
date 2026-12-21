@@ -152,18 +152,34 @@ struct Sim {
 	// method moves them within its steps, HoldAt), the step
 	bool holds = false;		// position-based: the collision pass in each substep
 	Vec3Array frame_start, corrected, delta;
+	Vec3Array ahead, scratch;
 	void Advance() {
 		ParticleData& q = p();
 		if (has_scene && !holds) {
 			scene.MoveHeld(time, q);
 			frame_start.x = q.x; frame_start.y = q.y; frame_start.z = q.z;
+			// the velocity-level self-collision's pairs: those that may come
+			// within the thickness over the frame (as the app's BeforeStep)
+			if (self_on) {
+				ahead.resize(q.size());
+				const Real fall = Real(0.5 * 9.81) * kFrame * kFrame;
+				for (std::size_t i = 0; i < q.size(); i++) {
+					ahead.x[i] = q.x[i] + kFrame * q.vx[i];
+					ahead.y[i] = q.y[i] + kFrame * q.vy[i] - fall;
+					ahead.z[i] = q.z[i] + kFrame * q.vz[i];
+				}
+				pass.GatherAhead(Points{ q.x.data(), q.y.data(), q.z.data() }, Points{ ahead.x.data(), ahead.y.data(), ahead.z.data() });
+			}
 		}
 		Frame();
 		if (has_scene && !holds) {
 			// a force-based method: the collision pass on the frame's motion (the
 			// obstacles' friction is the integrator's), the correction into the velocities
 			corrected.x = q.x; corrected.y = q.y; corrected.z = q.z;
+			// the fail-safe: the self-collision was on the velocities
+			pass.self_collision = false;
 			Pass(Points{ frame_start.x.data(), frame_start.y.data(), frame_start.z.data() }, corrected, kFrame, false);
+			pass.self_collision = self_on;
 			delta.resize(q.size());
 			for (std::size_t i = 0; i < q.size(); i++) {
 				delta.x[i] = corrected.x[i] - q.x[i]; delta.y[i] = corrected.y[i] - q.y[i]; delta.z[i] = corrected.z[i] - q.z[i];
@@ -206,14 +222,56 @@ struct Sim {
 		Pass(Points{ q.x.data(), q.y.data(), q.z.data() }, x, h, obstacle_friction);
 	}
 
-	// the obstacles on the particles themselves, then the velocities slide
-	void CollideVelocities() {
+	// the obstacles on the particles themselves, then the velocities slide;
+	// the self-collision on the velocities
+	void CollideVelocities(Real h) {
 		ParticleData& q = p();
 		Obstacles(Points{ q.x.data(), q.y.data(), q.z.data() }, nullptr);
 		for (const Contact& c : contacts) {
 			ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
 			ApplyContactVelocity(c, q.vx.data(), q.vy.data(), q.vz.data(), q.inv_mass.data());
 		}
+		SelfVelocities(h);
+	}
+	// E: a force-based method's held particles, after a substep ending
+	// 'until' seconds into the frame: where they are then, as the app's
+	// HoldSubstep (not all at once at the frame's start, which tore a
+	// twisted ribbon's ends from their neighbours in the explicit methods)
+	void HoldSubstep(Real until, Real h, Vec3Array* x_last = nullptr) {
+		if (!has_scene || holds) return;
+		ParticleData& q = p();
+		if (x_last)		// Verlet: where they were, at rest relative to it
+			for (std::uint32_t i : scene.held) { x_last->x[i] = q.x[i]; x_last->y[i] = q.y[i]; x_last->z[i] = q.z[i]; }
+		scene.HoldAt(time + until, q.x.data(), q.y.data(), q.z.data());
+		for (std::size_t k = 0; k < scene.held.size(); k++) {
+			const std::uint32_t i = scene.held[k];
+			const Vec3 v = (scene.HeldPosition(k, time + until + h) - scene.HeldPosition(k, time + until)) / h;
+			q.vx[i] = v.x; q.vy[i] = v.y; q.vz[i] = v.z;
+		}
+	}
+	// E: a force-based method's substep: where the particles start it, then
+	// after it the gathered pairs kept apart by impulses on the velocities
+	// (CollisionPass::ApplyVelocities)
+	Vec3Array sub_start;
+	void SubstepStart() {
+		if (!has_scene || holds || !self_on) return;
+		const ParticleData& q = p();
+		sub_start.x = q.x; sub_start.y = q.y; sub_start.z = q.z;
+	}
+	void SelfVelocities(Real h, const Vec3Array* x_last = nullptr) {
+		if (!has_scene || holds || !self_on) return;
+		ParticleData& q = p();
+		const Points from{ sub_start.x.data(), sub_start.y.data(), sub_start.z.data() };
+		if (!x_last) {
+			pass.ApplyVelocities(q.x.data(), q.y.data(), q.z.data(), q.vx.data(), q.vy.data(), q.vz.data(), q.inv_mass.data(), h, &from);
+			return;
+		}
+		// Verlet: its velocity is (x - x_last) / h; moving x changes it
+		scratch.resize(q.size());
+		for (std::size_t i = 0; i < q.size(); i++) {
+			scratch.x[i] = (q.x[i] - x_last->x[i]) / h; scratch.y[i] = (q.y[i] - x_last->y[i]) / h; scratch.z[i] = (q.z[i] - x_last->z[i]) / h;
+		}
+		pass.ApplyVelocities(q.x.data(), q.y.data(), q.z.data(), scratch.x.data(), scratch.y.data(), scratch.z.data(), q.inv_mass.data(), h, &from);
 	}
 	// the obstacles on solved positions x, with Coulomb friction on the slide
 	// from the particles' positions (XPBD, PD, ESIC)
@@ -284,6 +342,7 @@ struct MassSpring : Sim {
 		}
 		auto compute = [&]() { ComputeForces(q, springs, forces, mouse, f); };
 		for (int s = 0; s < substeps; s++) {
+			SubstepStart();
 			switch (integrator) {
 			case 0: compute(); IntegrateExplicitEuler(q, f, h); break;
 			case 1: compute(); IntegrateMidpoint(q, f, h, compute); break;
@@ -297,6 +356,7 @@ struct MassSpring : Sim {
 			case 5: compute(); implicit.Step(q, springs, f, mouse, h); break;
 			case 6: compute(); imex.Step(q, f, h); break;
 			}
+			HoldSubstep(Real(s + 1) * h, h, integrator == 4 ? &x_last : nullptr);
 			Obstacles(Points{ q.x.data(), q.y.data(), q.z.data() }, nullptr);
 			for (const Contact& c : contacts) {
 				ApplyContactPosition(c, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
@@ -306,9 +366,11 @@ struct MassSpring : Sim {
 				else
 					ApplyContactVelocity(c, q.vx.data(), q.vy.data(), q.vz.data(), q.inv_mass.data());
 			}
-			if (fair) continue;
-			if (integrator == 4) LimitStrainPositions(q, springs);
-			else LimitStrain(q, springs, h);
+			if (!fair) {
+				if (integrator == 4) LimitStrainPositions(q, springs);
+				else LimitStrain(q, springs, h);
+			}
+			SelfVelocities(h, integrator == 4 ? &x_last : nullptr);
 		}
 	}
 };
@@ -321,8 +383,10 @@ struct CorotatedFemSim : Sim {
 	}
 	void Frame() override {
 		for (int s = 0; s < 4; s++) {
+			SubstepStart();
 			fem.Step(p(), Vec3(0, -Real(9.81), 0), MouseDrag(), kFrame / 4);
-			CollideVelocities();
+			HoldSubstep(Real(s + 1) * kFrame / 4, kFrame / 4);
+			CollideVelocities(kFrame / 4);
 		}
 	}
 };
@@ -724,8 +788,9 @@ static void Resolution(const std::vector<MethodInfo>& all, const char* dir, bool
 static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, bool quick, const char* only, int only_scene) {
 	std::printf("\n## E. The contact benchmark scenes (opencloth/contact_scenes.h)\n\n");
 	std::printf("Every method with the apps' collision pass (opencloth/collision_pass.h) on, as the contact scenes turn it: "
-	            "self-collision (thickness 1 cm, 4 pushes, friction 0.3 between layers) and CCD (2 passes and the fail-safe), "
-	            "in each substep for the position-based methods, once a frame for the force-based ones. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
+	            "self-collision (thickness 1 cm, at most a fifth of the spacing; friction 0.3 between layers) and CCD (2 passes and the fail-safe). "
+	            "The position-based methods push close pairs apart in each substep; the force-based ones stop their approach with impulses "
+	            "on the velocities in each substep (Bridson et al. 2002) and run the CCD once a frame. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
 	            "end and the most at any frame; frozen: particles the fail-safe put back, summed over the run's substeps.\n");
 	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,frozen,stretch,deepest,extra");
 	const double pi = 3.14159265358979;
