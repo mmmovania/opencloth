@@ -76,7 +76,6 @@ void CollisionPass::ApplyVelocities(Real* x, Real* y, Real* z, Real* vx, Real* v
 	}
 	const Points x0 = from ? *from : Points{ start_.x.data(), start_.y.data(), start_.z.data() };
 	const Points x1{ x, y, z };
-	const Real far = Real(1e30);
 	dv_.resize(n); dx_.resize(n);
 	hits_.assign(n, 0);
 	Contact c;
@@ -91,11 +90,16 @@ void CollisionPass::ApplyVelocities(Real* x, Real* y, Real* z, Real* vx, Real* v
 		bool any = false;
 		for (const Contact& g : pairs) {
 			// the pair where it is now: its closest points and normal (the
-			// ones gathered were where it might be at the step's end)
-			if (g.w[0] == 1)		// a vertex and a triangle (proximity.h)
-				VertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, far, c, &x0);
-			else
-				EdgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, far, c, &x0);
+			// ones gathered were where it might be at the step's end), if
+			// closer than the thickness (the reach was 1e30 once: the tests
+			// then took every pair as touching, its normal the triangle's or
+			// the edges' cross product, its distance along it, so a vertex
+			// beside a triangle in its plane counted as touching it)
+			const bool near = g.w[0] == 1		// a vertex and a triangle (proximity.h)
+				? VertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, t, c, &x0)
+				: EdgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, t, c, &x0);
+			if (!near)
+				continue;
 			const Real end = c.distance;
 			if (end >= t)
 				continue;
