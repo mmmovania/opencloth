@@ -2,7 +2,7 @@
 // bench_solvers: the solver comparison (#60). Not a test: run it by hand in a
 // Release build,
 //
-//   bench_solvers [--csv directory] [--quick] [--part A-E] [--scene N] [--method name]
+//   bench_solvers [--csv directory] [--quick] [--part A-E] [--scene N] [--skip-scene N] [--method name]
 //
 // It prints five parts of tables (Markdown) and, with --csv, writes them as CSV files
 // for tools/plot_solver_comparison.py. Every method is run as its own short
@@ -43,7 +43,9 @@
 //    went into the ground or the sphere; how far the cloth's
 //    corners turned with the spinning sphere (scenes 2 and 5) and how much
 //    of the cloth got below the funnel's neck (scene 4). --scene N runs one
-//    scene, --method name the methods whose names contain it.
+//    scene, --skip-scene N leaves one out (scene 5, the three layers, is
+//    about 45 minutes of the part's two hours), --method name the methods
+//    whose names contain it.
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
 #include "opencloth/ccd.h"
@@ -54,6 +56,7 @@
 #include "opencloth/energy.h"
 #include "opencloth/fast_projection.h"
 #include "opencloth/imex.h"
+#include "opencloth/ipc.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
 #include "opencloth/pd.h"
@@ -596,6 +599,50 @@ struct EsicSim : Sim {
 
 // ---------------------------------------------------------------- the methods by name
 
+// IPC (#66): its contacts are its own barrier's (the collision pass is not
+// run), 2 substeps, the springs' stiffness and the obstacles as the app's
+struct IpcSim : Sim {
+	IpcSolver solver;
+	int substeps;
+	explicit IpcSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : 2) {
+		holds = true;
+		SpringStiffness k;
+		if (has_scene) {
+			solver.ground = scene.ground.height;
+			solver.ground_friction = scene.ground.friction;
+			if (scene.sphere) {
+				IpcSphere sp;
+				sp.centre = scene.centre;
+				sp.radius = scene.radius + scene.offset;
+				sp.friction = scene.friction;
+				solver.spheres.push_back(sp);
+			}
+			if (!scene.funnel.triangles.empty()) solver.SetMesh(&scene.funnel, scene.friction);
+		} else {
+			solver.ground = ground.height;
+			solver.ground_friction = kFriction;
+			if (has_ellipsoid) {
+				IpcEllipsoid e;
+				e.inverse = ellipsoid.inverse;
+				e.radius = ellipsoid.radius;
+				e.friction = kFriction;
+				solver.ellipsoids.push_back(e);
+			}
+		}
+		solver.Init(cloth, MakeSprings(cloth, Soft(k)));
+	}
+	void Frame() override {
+		const Real h = kFrame / Real(substeps);
+		ParticleData& q = p();
+		for (int sub = 0; sub < substeps; sub++) {
+			const Real until = time + Real(sub + 1) * h;
+			if (!solver.spheres.empty()) solver.spheres[0].omega = Vec3(0, scene.SphereSpin(until - h / 2), 0);
+			if (has_scene) scene.HoldAt(until, q.x.data(), q.y.data(), q.z.data());
+			solver.Step(q, h);
+		}
+	}
+};
+
 struct MethodInfo {
 	const char* name;
 	std::function<std::unique_ptr<Sim>(const Setup&)> make;
@@ -616,6 +663,7 @@ static std::vector<MethodInfo> Methods() {
 	m.push_back({ "PD", [](const Setup& s) { return std::unique_ptr<Sim>(new PdSim(s, false)); } });
 	m.push_back({ "PD (strain)", [](const Setup& s) { return std::unique_ptr<Sim>(new PdSim(s, true)); } });
 	m.push_back({ "ESIC", [](const Setup& s) { return std::unique_ptr<Sim>(new EsicSim(s)); } });
+	m.push_back({ "IPC", [](const Setup& s) { return std::unique_ptr<Sim>(new IpcSim(s)); } });
 	return m;
 }
 
@@ -838,18 +886,19 @@ static void Resolution(const std::vector<MethodInfo>& all, const char* dir, bool
 }
 
 // E. the contact benchmark scenes (#64)
-static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, bool quick, const char* only, int only_scene) {
+static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, bool quick, const char* only, int only_scene, const std::vector<int>& skip) {
 	std::printf("\n## E. The contact benchmark scenes (opencloth/contact_scenes.h)\n\n");
 	std::printf("Every method with the apps' collision pass (opencloth/collision_pass.h) on, as the contact scenes turn it: "
 	            "self-collision (thickness 1 cm, at most a fifth of the spacing; friction 0.3 between layers) and CCD (2 passes, rigid impact zones and the fail-safe). "
 	            "The position-based methods push close pairs apart in each substep; the force-based ones stop their approach with impulses "
-	            "on the velocities in each substep (Bridson et al. 2002) and run the CCD once a frame. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
+	            "on the velocities in each substep (Bridson et al. 2002) and run the CCD once a frame. IPC has no collision pass: its barrier and line search keep the cloth apart. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
 	            "end and the most at any frame; in zones: particles moved in rigid impact zones (#36), and frozen: particles the "
 	            "last fail-safe put back, each summed over the run's substeps.\n");
 	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,zoned,frozen,stretch,deepest,extra");
 	const double pi = 3.14159265358979;
 	for (int k = 1; k <= kNumContactScenes; k++) {
 		if (only_scene && k != only_scene) continue;
+		if (std::find(skip.begin(), skip.end(), k) != skip.end()) continue;
 		const ContactScene probe = MakeContactScene(k);
 		const int frames = int(std::lround(double(probe.duration) * 60)) / (quick ? 4 : 1);
 		const double seconds = double(frames) / 60;
@@ -928,14 +977,16 @@ int main(int argc, char** argv) {
 	const char* part = nullptr;		// only this part (A to E)
 	const char* only = nullptr;		// E: only the methods whose names contain this
 	int only_scene = 0;				// E: only this scene
+	std::vector<int> skip;			// E: scenes left out
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--csv") && i + 1 < argc) dir = argv[++i];
 		else if (!std::strcmp(argv[i], "--quick")) quick = true;
 		else if (!std::strcmp(argv[i], "--part") && i + 1 < argc) part = argv[++i];
 		else if (!std::strcmp(argv[i], "--method") && i + 1 < argc) only = argv[++i];
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) only_scene = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--skip-scene") && i + 1 < argc) skip.push_back(std::atoi(argv[++i]));
 		else {
-			std::printf("usage: %s [--csv directory] [--quick] [--part A|B|C|D|E] [--method name] [--scene 1-4]\n", argv[0]);
+			std::printf("usage: %s [--csv directory] [--quick] [--part A|B|C|D|E] [--method name] [--scene 1-5] [--skip-scene 1-5]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -946,6 +997,6 @@ int main(int argc, char** argv) {
 	if (run('B')) SameSprings(all, dir, quick);
 	if (run('C')) StretchAgainstTime(all, dir, quick);
 	if (run('D')) Resolution(all, dir, quick);
-	if (run('E')) ContactScenes(all, dir, quick, only, only_scene);
+	if (run('E')) ContactScenes(all, dir, quick, only, only_scene, skip);
 	return 0;
 }

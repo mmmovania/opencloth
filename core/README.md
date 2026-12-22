@@ -456,13 +456,14 @@ compares the CPU cloth methods on fixed scenes and prints four tables:
 - C: the inextensible methods (PBD, SBD, AVBD, ESIC): stretch against time;
 - D: the time per frame at 10, 20 and 40 quads per side;
 - E: the contact benchmark scenes (`contact_scenes.h`, #64), every method with self-collision where
-  the apps have it: the time per frame, the cloth's crossings at the end and the most at any frame
+  the apps have it (IPC with its own barrier, as in the app): the time per frame, the cloth's crossings at the end and the most at any frame
   (`CountIntersections`), the particles moved in impact zones and those the fail-safe put back, the stretch, the deepest a particle
   went into the ground or the sphere, how far the cloth turned with the spinning sphere and how
   much of it got through the funnel's neck.
 `--csv dir` writes them for `tools/plot_solver_comparison.py`; `--quick` runs a short version;
 `--part X` runs one part, and in E `--scene N` one scene and `--method name` the methods whose
-names contain it. Each
+names contain it. `--skip-scene N` leaves a scene out
+(`--skip-scene 5`: the three layers, about 45 minutes of E's two hours). Each
 method is a short loop over the core's solvers, as in `test_stability`. The results are on the
 wiki's Solver Comparison page.
 
