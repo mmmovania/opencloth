@@ -18,6 +18,7 @@
 
 #include "opencloth/cloth.h"
 #include "opencloth/colliders.h"
+#include "opencloth/mass_spring.h"
 #include "opencloth/vec3.h"
 
 #include <functional>
@@ -29,6 +30,7 @@ struct DistanceConstraint {
 	int a, b;
 	Real rest;			// rest length (m)
 	Real k_prime;		// stiffness per iteration (IterationStiffness)
+	Real ks = 0;		// InitSprings(): the spring's stiffness (N/m) k_prime comes from
 };
 
 // keeps the middle particle c at its rest distance from the centre of the
@@ -78,6 +80,18 @@ public:
 	// constraints on every bending triple with k_bend (both 0..1). Set
 	// 'iterations' first.
 	void Init(const Cloth& cloth, Real k_stretch, Real k_bend);
+	// Or the mass-spring methods' and XPBD's springs (MakeSprings): a
+	// distance constraint on each, no bending constraints, its stiffness
+	// from the spring's ks for a step of h (SetSpringStiffness), so that PBD's
+	// cloth is as stiff as XPBD's on the same springs: one projection closes
+	// the fraction w / (w + 1 / (ks h^2)) of the error (w: the two inverse
+	// masses), what a single XPBD iteration closes; spread over the
+	// iterations. XPBD's multipliers make that hold however many iterations;
+	// PBD's iterations still stiffen a cloth of many springs.
+	void InitSprings(const Cloth& cloth, const std::vector<Spring>& springs, Real h);
+	// the springs' constraints' stiffness for a step of h (after a change of
+	// the step or of 'iterations')
+	void SetSpringStiffness(const ParticleData& p, Real h);
 
 	// gravity, damping and the predicted positions (fixed particles stay put);
 	// external: more forces (N) on the particles, e.g. the wind (wind.h)

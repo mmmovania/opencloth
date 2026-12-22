@@ -5,6 +5,7 @@
 // velocities from the change. Self-collision and CCD (#49, the former "PBD +
 // self-collision") are the collision pass every CPU method has (Collision).
 #include "methods.h"
+#include "mass_spring_ui.h"
 #include "real_slider.h"
 #include "../cloth_method.h"
 #include "../renderer.h"
@@ -28,6 +29,13 @@ public:
 		mouse.target = MouseTarget();
 		mouse.k_prime = opencloth::IterationStiffness(k_mouse_, solver_.iterations);
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
+		// XPBD's springs: their stiffness for this step
+		if (springs_ && (h != spring_h_ || iterations_ != spring_iterations_)) {
+			solver_.iterations = iterations_;
+			solver_.SetSpringStiffness(p, h);
+			spring_h_ = h;
+			spring_iterations_ = iterations_;
+		}
 		opencloth::Vec3Array& q = solver_.predicted;
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
@@ -51,15 +59,30 @@ protected:
 	bool PositionBased() const override { return true; }
 
 	void InitSolver() override {
+		// the contact scenes: ten substeps and XPBD's springs (the cloth as
+		// soft as XPBD's there); the 0.1 scene: the demo's constraints
+		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_);
+		if (was != scene_substeps_) springs_ = scene_substeps_;
 		solver_.iterations = iterations_;
-		solver_.Init(cloth_, k_stretch_, SceneBending(k_bend_));
+		if (springs_) {
+			opencloth::SpringStiffness k = SceneSprings(stiffness_);
+			spring_h_ = opencloth::Real(1.0 / 60.0) / opencloth::Real(substeps_);
+			spring_iterations_ = iterations_;
+			solver_.InitSprings(cloth_, opencloth::MakeSprings(cloth_, k), spring_h_);
+		} else {
+			solver_.Init(cloth_, k_stretch_, SceneBending(k_bend_));
+		}
 	}
 
 	// the constraints' stiffness per iteration, after a change of a stiffness
 	// or of the number of iterations (their rest lengths stay)
 	void UpdateStiffness() {
 		solver_.iterations = iterations_;
+		if (springs_) {
+			spring_iterations_ = -1;		// Step() sets them for its step
+			return;
+		}
 		const opencloth::Real ks = opencloth::IterationStiffness(k_stretch_, iterations_);
 		const opencloth::Real kb = opencloth::IterationStiffness(SceneBending(k_bend_), iterations_);
 		for (opencloth::DistanceConstraint& c : solver_.distance) c.k_prime = ks;
@@ -70,9 +93,24 @@ protected:
 		bool changed = false;
 		changed |= ImGui::SliderInt("iterations", &iterations_, 1, 100);
 		ImGui::SliderInt("substeps", &substeps_, 1, 20);
-		ImGui::TextUnformatted("Stiffness per step (0..1)");
-		changed |= ImGui::SliderFloat("stretch", &k_stretch_, 0.0f, 1.0f, "%.3f");
-		changed |= ImGui::SliderFloat("bending", &k_bend_, 0.0f, 1.0f, "%.3f");
+		const char* kinds[] = { "PBD's (distance + triangle bending)", "XPBD's springs (N/m)" };
+		int kind = springs_ ? 1 : 0;
+		if (ImGui::Combo("constraints", &kind, kinds, 2)) {
+			springs_ = kind == 1;
+			Init();		// from the start: the demo's bending rest shapes are the cloth's at the start
+			return;
+		}
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("XPBD's springs: a distance constraint on each of the mass-spring methods' springs, its stiffness "
+			                  "per step from ks so that the cloth is as stiff as XPBD's (the contact scenes' default).");
+		if (springs_) {
+			if (SpringSliders(stiffness_))
+				InitSolver();		// keeps the positions; the springs' rest lengths are the cloth's
+		} else {
+			ImGui::TextUnformatted("Stiffness per step (0..1)");
+			changed |= ImGui::SliderFloat("stretch", &k_stretch_, 0.0f, 1.0f, "%.3f");
+			changed |= ImGui::SliderFloat("bending", &k_bend_, 0.0f, 1.0f, "%.3f");
+		}
 		if (changed)
 			UpdateStiffness();
 		SliderReal("velocity damping", &solver_.velocity_damping, 0.9f, 1.0f, "%.3f");
@@ -85,6 +123,11 @@ protected:
 	int iterations_ = 10;
 	int substeps_ = 1;
 	bool scene_substeps_ = false;
+	// XPBD's springs instead of the demo's constraints (the contact scenes)
+	bool springs_ = false;
+	opencloth::SpringStiffness stiffness_;		// XPBD's: ks 500/500/600 N/m
+	opencloth::Real spring_h_ = 0;
+	int spring_iterations_ = 0;
 	float k_stretch_ = 1.0f;
 	float k_bend_ = 0.5f;
 	float k_mouse_ = 0.5f;		// fraction of the distance to the mouse closed per step

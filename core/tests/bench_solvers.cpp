@@ -416,7 +416,9 @@ struct PbdSim : Sim {
 	explicit PbdSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : has_scene ? 10 : 1) {
 		holds = true;
 		if (s.iterations) solver.iterations = s.iterations;
-		solver.Init(cloth, Real(1.0), Bend(Real(0.5)));
+		// the contact scenes: XPBD's springs, as the app (as soft as XPBD's cloth)
+		if (has_scene) solver.InitSprings(cloth, MakeSprings(cloth, Soft(SpringStiffness())), kFrame / Real(substeps));
+		else solver.Init(cloth, Real(1.0), Bend(Real(0.5)));
 	}
 	void Frame() override {
 		const Real h = kFrame / Real(substeps);

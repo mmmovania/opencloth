@@ -57,6 +57,29 @@ void PbdSolver::Init(const Cloth& cloth, Real k_stretch, Real k_bend) {
 	}
 }
 
+void PbdSolver::InitSprings(const Cloth& cloth, const std::vector<Spring>& springs, Real h) {
+	const ParticleData& p = cloth.particles;
+	predicted.x = p.x; predicted.y = p.y; predicted.z = p.z;
+	r_.resize(p.size());
+	distance.clear();
+	bending.clear();
+	for (const Spring& s : springs) {
+		DistanceConstraint c;
+		c.a = s.a; c.b = s.b; c.rest = s.rest; c.ks = s.ks; c.k_prime = 0;
+		distance.push_back(c);
+	}
+	SetSpringStiffness(p, h);
+}
+
+void PbdSolver::SetSpringStiffness(const ParticleData& p, Real h) {
+	for (DistanceConstraint& c : distance) {
+		if (c.ks <= 0) continue;
+		const Real w = p.inv_mass[c.a] + p.inv_mass[c.b];
+		const Real k = w > 0 ? w / (w + Real(1) / (c.ks * h * h)) : Real(0);
+		c.k_prime = IterationStiffness(k, iterations);
+	}
+}
+
 void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	if (predicted.size() != n)
