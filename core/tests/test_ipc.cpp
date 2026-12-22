@@ -174,6 +174,28 @@ int main() {
 		CHECK(top > Real(0.3) && top < Real(0.45));		// resting on it
 	}
 
+	// 8. the thickness (C-IPC's offset): a sheet dropped onto another lying on
+	// the ground rests at least 2 cm above it, and about 2.5 cm
+	{
+		Cloth c = Sheet(Real(0.002));
+		c.Append(Sheet(Real(0.3), Real(0.013), Real(0.017)));
+		IpcSolver ipc;
+		ipc.ground = 0;
+		ipc.thickness = Real(0.02);
+		ipc.Init(c, MakeSprings(c, k));
+		ParticleData& p = c.particles;
+		const std::size_t half = p.size() / 2;
+		Real gap = 1;
+		for (int f = 0; f < 90; f++) {
+			ipc.Step(p, h);
+			Real low = 1, high = -1;
+			for (std::size_t i = 0; i < half; i++) { high = std::max(high, p.y[i]); low = std::min(low, p.y[half + i]); }
+			if (f > 60) gap = std::min(gap, low - high);
+		}
+		std::printf("thickness 2 cm: the upper sheet rests %.4f m above the lower\n", double(gap));
+		CHECK(gap > Real(0.019) && gap < Real(0.03));
+	}
+
 	std::printf("test_ipc: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
