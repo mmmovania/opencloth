@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // opencloth/contact_scenes.cpp: see contact_scenes.h
 #include "opencloth/contact_scenes.h"
 
@@ -185,6 +185,7 @@ Vec3 ContactScene::SphereVelocity(const Vec3& x, Real time) const {
 }
 
 Vec3 ContactScene::HeldPosition(std::size_t k, Real time) const {
+	time = std::min(time, duration);		// still after the scene's time (the ribbon twisted on and on, into a knot)
 	const Vec3 r = held_start[k] - axis_point;
 	const Real d = Dot(r, axis);
 	const Real side = d < 0 ? -Real(1.0) : Real(1.0);
@@ -196,7 +197,7 @@ void ContactScene::MoveHeld(Real time, ParticleData& p) const {
 		const Vec3 x = HeldPosition(k, time);
 		const Vec3 r = held_start[k] - axis_point;
 		const Real side = Dot(r, axis) < 0 ? -Real(1.0) : Real(1.0);
-		const Vec3 v = -side * squeeze * axis + side * twist * Cross(axis, x - axis_point);
+		const Vec3 v = time < duration ? -side * squeeze * axis + side * twist * Cross(axis, x - axis_point) : Vec3(0, 0, 0);
 		p.set_position(held[k], x.x, x.y, x.z);
 		p.set_velocity(held[k], v.x, v.y, v.z);
 	}

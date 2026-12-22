@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // opencloth/contact_scenes.h: the standard contact benchmark scenes (#64),
 // the same for every method, so that their contact handling can be compared:
 //
@@ -109,6 +109,7 @@ struct ContactScene {
 	Vec3 SphereVelocity(const Vec3& x, Real time) const;
 
 	// where held particle k is at 'time'
+	// where held particle k is at 'time'; still after 'duration'
 	Vec3 HeldPosition(std::size_t k, Real time) const;
 	// moves the held particles there (their velocity: the rate they move at),
 	// at the start of a frame, for a solver that does not use HoldAt()
