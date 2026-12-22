@@ -108,7 +108,6 @@ struct ContactScene {
 	// the velocity of the sphere's surface at point x
 	Vec3 SphereVelocity(const Vec3& x, Real time) const;
 
-	// where held particle k is at 'time'
 	// where held particle k is at 'time'; still after 'duration'
 	Vec3 HeldPosition(std::size_t k, Real time) const;
 	// moves the held particles there (their velocity: the rate they move at),
