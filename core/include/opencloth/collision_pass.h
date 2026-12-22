@@ -127,6 +127,8 @@ public:
 	Real Thickness() const;		// the thickness used: thickness, at most max_thickness x spacing
 
 	SelfCollision& self() { return self_; }
+	// the last tangled step's untangling (empty after a step that was not), for drawing it
+	const UntangleDebug& untangle_debug() const { return untangle_debug_; }
 	const std::vector<char>& frozen() const { return frozen_; }		// per particle, by the last fail-safe
 
 private:
@@ -134,7 +136,8 @@ private:
 	Real spacing_ = 1;
 	std::vector<Contact> contacts_, more_, predicted_;		// predicted_: Predict()'s obstacle contacts
 	bool predicted_ready_ = false;
-	bool clean_ = false;		// the last step ended free of intersections (CCD ran on a clean start, or none were found)		// Predict() gathered the pairs Apply() is to finish
+	bool clean_ = false;
+	UntangleDebug untangle_debug_;		// the last step ended free of intersections (CCD ran on a clean start, or none were found)		// Predict() gathered the pairs Apply() is to finish
 	std::vector<char> touched_;			// Apply(): the particles with a predicted obstacle contact
 	Vec3Array start_;		// ApplyVelocities() without 'from'
 	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs

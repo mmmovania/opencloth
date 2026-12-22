@@ -316,8 +316,10 @@ std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x) {
 	return found.size();
 }
 
-UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness) {
+UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness,
+                       UntangleDebug* debug) {
 	UntangleStats stats;
+	if (debug) debug->clear();
 	std::vector<Intersection> found;
 	FindIntersections(mesh, Points{ x, y, z }, found);
 	stats.intersections = found.size();
@@ -327,6 +329,9 @@ UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, con
 	// the cut edges; the particles' neighbours over the others
 	std::vector<char> cut(mesh.num_edges(), 0);
 	for (const Intersection& in : found) cut[std::size_t(in.edge)] = 1;
+	if (debug)
+		for (std::size_t e = 0; e < cut.size(); e++)
+			if (cut[e]) debug->cut_edges.push_back(int(e));
 	std::vector<std::vector<int>> next(n);
 	for (std::size_t e = 0; e < mesh.num_edges(); e++) {
 		if (cut[e]) continue;
@@ -368,6 +373,9 @@ UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, con
 	std::vector<char> through(size.size(), 0);
 	for (std::size_t r = 0; r < size.size(); r++)
 		if (largest[std::size_t(find(int(r)))] != int(r)) { through[r] = 1; stats.regions++; }
+	if (debug)
+		for (std::size_t i = 0; i < n; i++)
+			if (through[std::size_t(region[i])]) debug->through.push_back(int(i));
 	// each crossing edge: the end that went through goes back, the
 	// thickness beyond the triangle's plane on its other end's side (along
 	// the normal); one move per particle, the deepest
@@ -395,6 +403,7 @@ UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, con
 		if (move[i] > 0) {
 			x[i] += move[i] * dir[i].x; y[i] += move[i] * dir[i].y; z[i] += move[i] * dir[i].z;
 			stats.moved++;
+			if (debug) debug->moved.push_back(int(i));
 		}
 	return stats;
 }
@@ -637,6 +646,19 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
 				}
 			stats.zones = MoveZones(x0, x, y, z, inv_mass, stats.zone_particles);
 			stats.zone_iterations = it + 1;
+		}
+	}
+	// the zones of two or more particles, numbered, for drawing them
+	zone_ids_.assign(mesh_.num_particles, -1);
+	if (stats.zone_iterations > 0) {
+		std::vector<int> count(zone_.size(), 0), id(zone_.size(), -1);
+		for (std::size_t i = 0; i < zone_.size(); i++) count[std::size_t(Zone(int(i)))]++;
+		int next = 0;
+		for (std::size_t i = 0; i < zone_.size(); i++) {
+			const std::size_t r = std::size_t(Zone(int(i)));
+			if (count[r] < 2) continue;
+			if (id[r] < 0) id[r] = next++;
+			zone_ids_[i] = id[r];
 		}
 	}
 	// 3. the last fail-safe: whatever still passes through the cloth goes back

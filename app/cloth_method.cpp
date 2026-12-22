@@ -202,6 +202,7 @@ void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& 
 		                          out.insert(out.end(), c.begin(), c.end());
 	                          });
 	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	KeepCollisionDebug();
 }
 
 void ClothMethod::PredictContacts(const opencloth::Points& start, opencloth::Real until, opencloth::Vec3Array& q,
@@ -221,6 +222,77 @@ void ClothMethod::PredictContacts(const opencloth::Points& start, opencloth::Rea
 	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	const opencloth::Real* inv_mass = cloth_.particles.inv_mass.data();
 	hook = [this, &q, inv_mass]() { pass_.Constrain(q.x.data(), q.y.data(), q.z.data(), inv_mass); };
+}
+
+void ClothMethod::KeepCollisionDebug() {
+	const std::vector<int>& zones = pass_.self().zones();
+	if (pass_stats_.ccd.zone_iterations > 0 && std::any_of(zones.begin(), zones.end(), [](int z) { return z >= 0; })) {
+		shown_zones_ = zones;
+		zones_hold_ = 60;
+	}
+	const opencloth::UntangleDebug& u = pass_.untangle_debug();
+	if (!u.cut_edges.empty()) {
+		shown_untangle_ = u;
+		untangle_hold_ = 60;
+	}
+}
+
+void ClothMethod::DrawCollisionDebug(Renderer& renderer) {
+	const opencloth::ParticleData& p = cloth_.particles;
+	const opencloth::CollisionMesh& mesh = pass_.self().mesh();
+	auto at = [&](std::vector<float>& out, int i) {
+		out.push_back(float(p.x[std::size_t(i)])); out.push_back(float(p.y[std::size_t(i)])); out.push_back(float(p.z[std::size_t(i)]));
+	};
+	// the close pairs: a line from one side's closest point to the other's
+	if (collision.show_pairs) {
+		lines_.clear();
+		for (const opencloth::Contact& c : pass_.self().gathered()) {
+			opencloth::Vec3 a(0, 0, 0), b(0, 0, 0);
+			for (int k = 0; k < c.count; k++) {
+				const std::size_t i = std::size_t(c.i[k]);
+				const opencloth::Vec3 x(p.x[i], p.y[i], p.z[i]);
+				if (c.w[k] > 0) a += c.w[k] * x; else b -= c.w[k] * x;
+			}
+			lines_.insert(lines_.end(), { float(a.x), float(a.y), float(a.z), float(b.x), float(b.y), float(b.z) });
+		}
+		if (!lines_.empty()) renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(1.0f, 0.9f, 0.2f, 1));
+	}
+	// the impact zones: each its colour, its particles and its edges
+	if (collision.show_zones && zones_hold_ > 0 && shown_zones_.size() == p.size()) {
+		static const glm::vec4 palette[6] = { glm::vec4(0.2f, 0.9f, 1.0f, 1.0f), glm::vec4(1.0f, 0.3f, 0.9f, 1.0f),
+		                                      glm::vec4(0.5f, 1.0f, 0.3f, 1.0f), glm::vec4(1.0f, 0.6f, 0.1f, 1.0f),
+		                                      glm::vec4(0.6f, 0.5f, 1.0f, 1.0f), glm::vec4(1.0f, 1.0f, 0.4f, 1.0f) };
+		for (int k = 0; k < 6; k++) {
+			debug_points_.clear();
+			lines_.clear();
+			for (std::size_t i = 0; i < p.size(); i++)
+				if (shown_zones_[i] >= 0 && shown_zones_[i] % 6 == k) at(debug_points_, int(i));
+			for (std::size_t e = 0; e < mesh.num_edges(); e++) {
+				const int a = int(mesh.edges[2 * e]), b = int(mesh.edges[2 * e + 1]);
+				const int za = shown_zones_[std::size_t(a)];
+				if (za >= 0 && za == shown_zones_[std::size_t(b)] && za % 6 == k) { at(lines_, a); at(lines_, b); }
+			}
+			if (!debug_points_.empty()) renderer.Points(debug_points_.data(), debug_points_.size() / 3, 7.0f, palette[k]);
+			if (!lines_.empty()) renderer.Lines(lines_.data(), lines_.size() / 3, palette[k]);
+		}
+	}
+	// the untangling: the cut edges, the regions that went through, the particles moved back
+	if (collision.show_untangle && untangle_hold_ > 0) {
+		lines_.clear();
+		for (int e : shown_untangle_.cut_edges) {
+			at(lines_, int(mesh.edges[2 * std::size_t(e)]));
+			at(lines_, int(mesh.edges[2 * std::size_t(e) + 1]));
+		}
+		if (!lines_.empty()) renderer.Lines(lines_.data(), lines_.size() / 3, glm::vec4(1.0f, 0.15f, 0.1f, 1));
+		debug_points_.clear();
+		for (int i : shown_untangle_.through) at(debug_points_, i);
+		if (!debug_points_.empty()) renderer.Points(debug_points_.data(), debug_points_.size() / 3, 6.0f, glm::vec4(1.0f, 0.55f, 0.1f, 1));
+		debug_points_.clear();
+		for (int i : shown_untangle_.moved) at(debug_points_, i);
+		if (!debug_points_.empty()) renderer.Points(debug_points_.data(), debug_points_.size() / 3, 9.0f, glm::vec4(1, 1, 1, 1));
+	}
+	if (zones_hold_ > 0) zones_hold_--;
+	if (untangle_hold_ > 0) untangle_hold_--;
 }
 
 void ClothMethod::CollideStep(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
@@ -457,6 +529,8 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 	DrawCloth(renderer);
 	if (collision.show_bvh && Collides() && pass_ready_)
 		DrawBvh(renderer);
+	if (Collides() && pass_ready_)
+		DrawCollisionDebug(renderer);
 }
 
 // one level of the collision pass's BVH over the triangles (or the leaves),
@@ -526,6 +600,19 @@ void ClothMethod::DrawCollisionUI() {
 		ImGui::Text("tangled: %zu crossings, %zu regions through, %zu particles moved back", s.untangle.intersections, s.untangle.regions,
 		            s.untangle.moved);
 	ImGui::Text("%.2f ms per step", pass_ms_);
+	ImGui::TextUnformatted("show");
+	ImGui::SameLine();
+	ImGui::Checkbox("close pairs", &collision.show_pairs);
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Yellow: a line between the closest points of each pair of the cloth kept apart.");
+	ImGui::SameLine();
+	ImGui::Checkbox("zones", &collision.show_zones);
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Each rigid impact zone in its colour: its particles and edges (held a second after the last step that had one).");
+	ImGui::SameLine();
+	ImGui::Checkbox("untangling", &collision.show_untangle);
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Red: the edges that cross the cloth (the cut); orange: the regions that went through; white: the particles "
+		                  "moved back (held a second).");
 	if (const auto* bvh = pass_ready_ ? dynamic_cast<const opencloth::BvhBroadPhase*>(&pass_.self().broad_phase()) : nullptr) {
 		const int depth = bvh->triangle_tree().depth();
 		ImGui::Checkbox("show BVH", &collision.show_bvh);

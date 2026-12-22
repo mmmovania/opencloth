@@ -97,7 +97,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   step's motion as the fail-safe, its correction added to their velocities (Verlet: to its last
   positions). Their held particles (the twisted ribbon's ends) move in every substep too. The
   thickness is at most a fifth of the cloth's spacing. The **broad phase** is a refitted BVH (rebuilt when it grows
-  loose) or a spatial hash; **show BVH** draws one level of it. Both are off in the 0.1 scene and
+  loose) or a spatial hash; **show BVH**, and **show** close pairs (yellow lines between each pair's closest points), zones (each rigid impact zone in its colour) and untangling (the cut edges red, the regions that went through orange, the particles moved back white; zones and untangling held a second) draws one level of it. Both are off in the 0.1 scene and
   turned on by the contact scenes. PBD, XPBD and SBD leave the ground to the pass, so it has its
   friction (their own projections put a particle back on it without). This replaces "PBD +
   self-collision" and the methods' own self-collision checkboxes.

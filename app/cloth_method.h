@@ -96,6 +96,12 @@ public:
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
+		// debug drawing: the close pairs (yellow), the rigid impact zones
+		// (each zone its colour, its particles and edges; held a second
+		// after the last step that had one), the untangling (the cut edges
+		// red, the regions that went through orange, the particles moved
+		// back white; held a second)
+		bool show_pairs = false, show_zones = false, show_untangle = false;
 	};
 	static Collision collision;
 
@@ -292,6 +298,12 @@ private:
 	void RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction);
 	void DrawCollisionUI();
 	void DrawBvh(Renderer& renderer);
+	void DrawCollisionDebug(Renderer& renderer);
+	void KeepCollisionDebug();		// after a pass: what the debug drawing shows
+	std::vector<int> shown_zones_;
+	opencloth::UntangleDebug shown_untangle_;
+	int zones_hold_ = 0, untangle_hold_ = 0;		// frames left to show them
+	std::vector<float> debug_points_;
 	float spacing_ = 0.2f;
 	bool entered_contact_scene_ = false;
 	int last_setup_ = -1;				// the scene this method last built

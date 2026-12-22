@@ -185,7 +185,7 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 		if (!clean_ || !ccd)
 			tangled = CountIntersections(self_.mesh(), x0) > 0;
 		if (tangled) {
-			stats.untangle = Untangle(self_.mesh(), x, y, z, inv_mass, thickness);
+			stats.untangle = Untangle(self_.mesh(), x, y, z, inv_mass, thickness, &untangle_debug_);
 			Reproject(x0, x, y, z, inv_mass, obstacles);
 			clean_ = CountIntersections(self_.mesh(), end) == 0;
 			predicted_ready_ = false;
@@ -193,6 +193,7 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 			return stats;
 		}
 	}
+	untangle_debug_.clear();
 	clean_ = ccd;		// CCD from a clean start ends clean
 	// 2. the cloth's own layers apart, the obstacles kept after each push,
 	// then friction between the layers

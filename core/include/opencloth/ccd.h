@@ -86,7 +86,16 @@ struct UntangleStats {
 	std::size_t regions = 0;		// regions that went through (every one but the largest)
 	std::size_t moved = 0;			// particles moved back
 };
-UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness);
+// What Untangle() found, for drawing it: the cut edges (mesh edge indices),
+// the particles of the regions that went through, and the particles moved.
+struct UntangleDebug {
+	std::vector<int> cut_edges;
+	std::vector<int> through;
+	std::vector<int> moved;
+	void clear() { cut_edges.clear(); through.clear(); moved.clear(); }
+};
+UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness,
+                       UntangleDebug* debug = nullptr);
 
 struct SelfCollisionStats {
 	std::size_t contacts = 0;		// found in the first pass
@@ -133,6 +142,9 @@ public:
 	const std::vector<Contact>& gathered() const { return gathered_; }
 
 	const CollisionMesh& mesh() const { return mesh_; }
+	// the last Resolve()'s impact zones, for drawing them: per particle its
+	// zone (0, 1, ...), or -1 outside every zone of two or more
+	const std::vector<int>& zones() const { return zone_ids_; }
 	BroadPhase& broad_phase() { return *broad_; }
 
 private:
@@ -145,6 +157,7 @@ private:
 											// how much of its sliding friction took back
 	bool backwards_ = false;
 	std::vector<int> zone_;		// impact zones: union-find parents
+	std::vector<int> zone_ids_;	// zones()
 	int Zone(int i);
 	// moves every zone of two or more particles rigidly from x0; how many zones
 	std::size_t MoveZones(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, std::size_t& particles);
