@@ -326,6 +326,11 @@ struct MassSpring : Sim {
 		forces.damping = (fair || integrator >= 5) ? Real(0.0) : -Real(1.25);
 		const int defaults[7] = { 48, 48, 48, 24, 24, 2, 8 };
 		substeps = s.substeps ? s.substeps : defaults[integrator];
+		// implicit Euler in the contact scenes: 16 substeps, as the app (its
+		// contacts are outside its solve; with 2 the ribbon's folds were left to
+		// the CCD and the impact zones, which tore it: 111 % stretch, 23 % with
+		// 8, 9.6 % with 16)
+		if (!s.substeps && integrator == 5 && has_scene) substeps = 16;
 		if (!s.substeps && integrator <= 4) {		// auto substeps
 			const SpringRates r = MaxSpringRates(cloth.particles, springs);
 			substeps = std::max(substeps, Required(integrator <= 2 ? ExplicitStableStep(r) : SemiImplicitStableStep(r)));

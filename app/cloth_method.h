@@ -262,11 +262,14 @@ protected:
 		if (InContactScene()) contact_scene_.Soften(k);
 		return k;
 	}
-	// PBD's and SBD's substeps: their demos' one step a frame, ten in a
-	// contact scene (one step stretched them 20-55 % and let them sink 2 cm
-	// into the sphere); a number the user chose stays until the scene changes
-	void SceneSubsteps(int& substeps, bool& in_scene) const {
-		if (InContactScene() != in_scene) substeps = InContactScene() ? 10 : 1;
+	// A method's substeps in the contact scenes: PBD's and SBD's demos take one
+	// step a frame, ten in a contact scene (one step stretched them 20-55 % and
+	// let them sink 2 cm into the sphere); implicit Euler two and sixteen (its
+	// contacts are outside its solve: with two, the twisted ribbon's folds
+	// were left to the CCD and the impact zones, which tore it). A number the
+	// user chose stays until the scene changes.
+	void SceneSubsteps(int& substeps, bool& in_scene, int scene = 10, int plain = 1) const {
+		if (InContactScene() != in_scene) substeps = InContactScene() ? scene : plain;
 		in_scene = InContactScene();
 	}
 	template <typename T> T SceneBending(T k) const { return InContactScene() ? T(k * contact_scene_.bend_scale) : k; }
