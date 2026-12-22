@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/xpbd_method.cpp: extended position based dynamics
 // (opencloth/xpbd.h, #31), after Macklin, Mueller and Chentanez (MIG 2016) and
 // "Small Steps in Physics Simulation" (Macklin et al., SCA 2019). The
@@ -36,11 +36,14 @@ public:
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces());
+			// predictive contacts (#34): the obstacles and the close pairs kept
+			// inside the iterations
+			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
 			solver_.Project(p, mouse, NoGround(), h);		// the ground is the collision pass's, with its friction
 			// the obstacles' contacts on the predicted positions, with Coulomb
 			// friction on how far a particle slid, and self-collision and CCD
 			// when they are on: the velocities come from the positions in Finish()
-			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
 			CollideStep(start, opencloth::Real(s + 1) * h, h, q);
 			solver_.Finish(p, h);
 		}

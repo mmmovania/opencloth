@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/xpbd.h: extended position based dynamics (#31), after Macklin,
 // Mueller and Chentanez, "XPBD: Position-Based Simulation of Compliant
 // Constrained Dynamics" (Motion in Games 2016), and Macklin, Storey, Lu,
@@ -43,6 +43,7 @@
 #include "opencloth/mass_spring.h"
 #include "opencloth/vec3.h"
 
+#include <functional>
 #include <vector>
 
 namespace opencloth {
@@ -68,6 +69,10 @@ class XpbdSolver {
 public:
 	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));
 	int iterations = 1;				// per step
+	// called after each iteration, with the predicted positions as they are:
+	// a collision pass's predictive contacts (CollisionPass::Constrain, #34)
+	std::function<void()> after_iteration;
+
 	std::vector<XpbdDistance> distance;
 	std::vector<XpbdBending> bending;
 	Vec3Array predicted;			// positions during a step

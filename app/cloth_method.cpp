@@ -203,6 +203,25 @@ void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& 
 	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+void ClothMethod::PredictContacts(const opencloth::Points& start, opencloth::Real until, opencloth::Vec3Array& q,
+                                  std::function<void()>& hook) {
+	hook = nullptr;
+	if (!collision.predictive || !Collides() || !pass_ready_)
+		return;
+	HoldStep(until, q);
+	pass_.self_collision = collision.self;
+	pass_.thickness = collision.thickness;
+	const auto t0 = std::chrono::steady_clock::now();
+	pass_.Predict(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() },
+	              [&](const opencloth::Points& x, const opencloth::Points* from, std::vector<opencloth::Contact>& out) {
+		              const std::vector<opencloth::Contact>& c = SceneContacts(x, from);
+		              out.insert(out.end(), c.begin(), c.end());
+	              });
+	pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	const opencloth::Real* inv_mass = cloth_.particles.inv_mass.data();
+	hook = [this, &q, inv_mass]() { pass_.Constrain(q.x.data(), q.y.data(), q.z.data(), inv_mass); };
+}
+
 void ClothMethod::CollideStep(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
                               bool obstacle_friction) {
 	HoldStep(until, q);
@@ -484,6 +503,11 @@ void ClothMethod::DrawCollisionUI() {
 			ImGui::SetTooltip("Rigid impact zones (Provot 1997, Bridson et al. 2002): the particles of pairs that still cross after "
 			                  "the resolve passes move together as rigid bodies, merged until nothing crosses; only then does the "
 			                  "fail-safe put particles back where they started.");
+		ImGui::SameLine();
+		ImGui::Checkbox("predictive", &collision.predictive);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Predictive contacts (PBD, XPBD, SBD): the obstacles' contacts and the close pairs found after the "
+			                  "solver predicts, and kept inside its iterations with its constraints, instead of pushed apart after them.");
 	}
 	const char* broad[2] = { "BVH (refitted)", "spatial hash" };
 	if (ImGui::Combo("broad phase", &collision.broad_phase, broad, 2))

@@ -186,6 +186,40 @@ int main() {
 		CHECK(CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z)) == 0);
 	}
 
+	// predictive contacts (#34): the upper sheet coming down at 1 m/s onto
+	// the lower, a PBD-like step (predict, contacts kept in four iterations,
+	// then Apply and the velocities from the positions): it comes to rest on
+	// it, the thickness above, and the CCD after the iterations has nothing
+	// to resolve
+	{
+		Cloth c = TwoSheets(1, Real(0.05));
+		ParticleData& p = c.particles;
+		for (std::size_t i = half; i < p.size(); i++) p.vy[i] = -1;
+		CollisionPass pass;
+		pass.Init(c, Real(0.125));
+		const Real h = Real(1.0) / Real(60.0);
+		std::size_t ccd = 0, predicted = 0;
+		std::vector<Real> qx, qy, qz;
+		for (int f = 0; f < 20; f++) {
+			qx = p.x; qy = p.y; qz = p.z;
+			for (std::size_t i = 0; i < p.size(); i++) { qx[i] += h * p.vx[i]; qy[i] += h * p.vy[i]; qz[i] += h * p.vz[i]; }
+			const Points start = At(p.x, p.y, p.z);
+			predicted += pass.Predict(start, At(qx, qy, qz), nullptr);
+			for (int it = 0; it < 4; it++) pass.Constrain(qx.data(), qy.data(), qz.data(), p.inv_mass.data());
+			ccd += pass.Apply(start, qx.data(), qy.data(), qz.data(), p.inv_mass.data(), h, nullptr).ccd.contacts;
+			for (std::size_t i = 0; i < p.size(); i++) {
+				p.vx[i] = (qx[i] - p.x[i]) / h; p.vy[i] = (qy[i] - p.y[i]) / h; p.vz[i] = (qz[i] - p.z[i]) / h;
+				p.x[i] = qx[i]; p.y[i] = qy[i]; p.z[i] = qz[i];
+			}
+		}
+		Real low = 1, high = -1;
+		for (std::size_t i = 0; i < half; i++) { low = std::min(low, p.y[half + i]); high = std::max(high, p.y[i]); }
+		std::printf("predictive: %zu contacts predicted, %zu left for the CCD, gap %.4f m\n", predicted, ccd, double(low - high));
+		CHECK(predicted > 0 && ccd == 0);
+		CHECK(low - high > Real(0.9) * pass.Thickness() && low - high < Real(0.03));
+		CHECK(CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z)) == 0);
+	}
+
 	// the thickness: at most max_thickness x the spacing
 	{
 		Cloth c = TwoSheets(1, Real(0.5));

@@ -26,6 +26,33 @@ std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z
 
 Real CollisionPass::Thickness() const { return std::min(thickness, max_thickness * spacing_); }
 
+std::size_t CollisionPass::Predict(const Points& x0, const Points& x1, const Obstacles& obstacles) {
+	predicted_.clear();
+	if (obstacles) obstacles(x1, &x0, predicted_);
+	std::size_t pairs = 0;
+	if (self_collision) {
+		self_.thickness = Thickness();
+		pairs = self_.Gather(x0, x1, self_.thickness);
+	}
+	predicted_ready_ = true;
+	return predicted_.size() + pairs;
+}
+
+void CollisionPass::Constrain(Real* x, Real* y, Real* z, const Real* inv_mass) {
+	// an obstacle's contact as an inequality: the particle kept on the
+	// outside of the plane through its target (putting it at the target
+	// would pin it there for the step)
+	for (const Contact& c : predicted_) {
+		if (c.count != 1) { ApplyContactPosition(c, x, y, z, inv_mass); continue; }
+		const int i = c.i[0];
+		if (inv_mass[i] <= 0) continue;
+		const Real d = Dot(c.n, Vec3(x[i], y[i], z[i]) - c.target);
+		if (d >= 0) continue;
+		x[i] -= d * c.n.x; y[i] -= d * c.n.y; z[i] -= d * c.n.z;
+	}
+	if (self_collision) self_.ApplyGathered(x, y, z, inv_mass);
+}
+
 std::size_t CollisionPass::GatherAhead(const Points& x0, const Points& x1) {
 	self_.thickness = Thickness();
 	// a margin of a thickness and gather_margin x the spacing: the forces
@@ -134,17 +161,34 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 	contacts_.clear();
 	if (obstacles) obstacles(end, ccd ? &x0 : nullptr, contacts_);
 	stats.obstacles = contacts_.size();
+	// with predictive contacts the iterations kept the particles out, so
+	// they are hardly inside now: their friction goes with how far inside
+	// the prediction was (the normal force), and these contacts' own is left
+	// out for them
+	const bool predicted = predicted_ready_ && !predicted_.empty();
+	if (predicted) {
+		touched_.assign(frozen_.size(), 0);
+		for (const Contact& c : predicted_)
+			if (c.count == 1) touched_[std::size_t(c.i[0])] = 1;
+	}
 	for (const Contact& c : contacts_) {
 		ApplyContactPosition(c, x, y, z, inv_mass);
-		if (obstacle_friction) ApplyContactPositionFriction(c, x0, h, x, y, z);
+		if (obstacle_friction && !(predicted && c.count == 1 && touched_[std::size_t(c.i[0])]))
+			ApplyContactPositionFriction(c, x0, h, x, y, z);
 	}
+	if (predicted && obstacle_friction)
+		for (const Contact& c : predicted_) ApplyContactPositionFriction(c, x0, h, x, y, z);
 	// 2. the cloth's own layers apart, the obstacles kept after each push,
 	// then friction between the layers
 	if (self_collision) {
 		self_.thickness = thickness;
-		stats.gathered = self_.Gather(x0, end, thickness);
+		// with predictive contacts the solver's iterations kept the pairs
+		// Predict() gathered: one more push for what the last iteration's
+		// constraints moved, then their friction
+		const bool kept = predicted_ready_;		// (Predict() gathered them: self_collision was on)
+		stats.gathered = kept ? self_.gathered().size() : self_.Gather(x0, end, thickness);
 		if (stats.gathered) {
-			for (int k = 0; k < iterations; k++) {
+			for (int k = 0; k < (kept ? 1 : iterations); k++) {
 				self_.ApplyGathered(x, y, z, inv_mass);
 				for (const Contact& c : contacts_) ApplyContactPosition(c, x, y, z, inv_mass);
 			}
@@ -154,6 +198,7 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 			Reproject(x0, x, y, z, inv_mass, obstacles);
 		}
 	}
+	predicted_ready_ = false;
 	// 3. the motion checked: nothing passes through
 	if (ccd) {
 		self_.thickness = thickness;

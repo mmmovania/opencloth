@@ -20,6 +20,7 @@
 #include "opencloth/colliders.h"
 #include "opencloth/vec3.h"
 
+#include <functional>
 #include <vector>
 
 namespace opencloth {
@@ -63,6 +64,10 @@ public:
 	Real k_damp = Real(0.00125);		// centre-of-mass damping (0..1) each damping_step: pull towards the rigid motion
 	Real damping_step = Real(1.0) / Real(60.0);
 	int iterations = 10;
+	// called after each iteration, with the predicted positions as they are:
+	// a collision pass's predictive contacts (CollisionPass::Constrain, #34)
+	std::function<void()> after_iteration;
+
 	Real epsilon = Real(0.0000001);
 
 	std::vector<DistanceConstraint> distance;

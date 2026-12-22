@@ -19,6 +19,7 @@
 #include "opencloth/wind.h"
 
 #include <glm/glm.hpp>
+#include <functional>
 #include <vector>
 
 class ClothMethod : public Method {
@@ -90,6 +91,7 @@ public:
 		int iterations = 4;				// times the close pairs are pushed apart
 		int passes = 2;					// CCD resolve passes before the fail-safe
 		bool impact_zones = true;		// rigid impact zones (#36) before the last fail-safe
+		bool predictive = true;			// predictive contacts (#34) inside PBD's, XPBD's and SBD's iterations
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
@@ -225,6 +227,13 @@ protected:
 	// self-collision and CCD
 	void CollideStep(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
 	                 bool obstacle_friction = true);
+	// Predictive contacts (#34) for the solvers that iterate (PBD, XPBD,
+	// SBD): after predicting q from 'start', the held particles where they
+	// are at 'until', then the obstacles' contacts and the close pairs found
+	// at q; 'hook' (the solver's after_iteration) keeps them in each of its
+	// iterations. Off (hook empty) when the panel's "predictive contacts" is,
+	// or there is no collision pass.
+	void PredictContacts(const opencloth::Points& start, opencloth::Real until, opencloth::Vec3Array& q, std::function<void()>& hook);
 	// the ground for a solver's own projection: none (far below), so that the
 	// collision pass's ground, with friction, is the one that acts
 	static const opencloth::Ground& NoGround() {

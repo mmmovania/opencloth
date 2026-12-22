@@ -85,6 +85,19 @@ public:
 	// step's end, moved in place; h: the step (for friction)
 	CollisionPassStats Apply(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, Real h, const Obstacles& obstacles);
 
+	// Predictive contacts (#34) for solvers that iterate (PBD, XPBD, SBD):
+	// after predicting x1 from x0, Predict() finds the obstacles' contacts
+	// and the cloth's pairs within twice the thickness at x1 (normals from
+	// x0); Constrain(), called after each of the solver's iterations, keeps
+	// them (positions only, inequalities), so that the solver finds positions
+	// where its constraints and the contacts hold together instead of the
+	// pass pushing its result apart afterwards. Apply() still runs after the
+	// iterations: the obstacles with friction, one more push of the gathered
+	// pairs (instead of gathering and pushing 'iterations' times), the
+	// friction between them, and the CCD. How many contacts and pairs.
+	std::size_t Predict(const Points& x0, const Points& x1, const Obstacles& obstacles);
+	void Constrain(Real* x, Real* y, Real* z, const Real* inv_mass);
+
 	// Velocity-level self-collision (force-based integrators): the pairs
 	// that may come within the thickness between x0 and x1 (where the
 	// velocities take the particles over the step); how many
@@ -109,7 +122,9 @@ public:
 private:
 	SelfCollision self_;
 	Real spacing_ = 1;
-	std::vector<Contact> contacts_, more_;
+	std::vector<Contact> contacts_, more_, predicted_;		// predicted_: Predict()'s obstacle contacts
+	bool predicted_ready_ = false;		// Predict() gathered the pairs Apply() is to finish
+	std::vector<char> touched_;			// Apply(): the particles with a predicted obstacle contact
 	Vec3Array start_;		// ApplyVelocities() without 'from'
 	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs
 	std::vector<int> hits_;

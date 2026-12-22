@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/sbd.h: strain based dynamics (#61), after Mueller, Chentanez, Kim
 // and Macklin, "Strain Based Dynamics" (SCA 2014), and M. M. Movania,
 // "Simulating Soft Bodies Using Strain Based Dynamics", Game Engine Gems 3
@@ -63,6 +63,10 @@ struct SbdElement {
 class SbdSolver {
 public:
 	int iterations = 10;
+	// called after each iteration (not pbd's), with the predicted positions as they are:
+	// a collision pass's predictive contacts (CollisionPass::Constrain, #34)
+	std::function<void()> after_iteration;
+
 	bool modified_stretch = true;	// C = |f_i| - 1 (else S_ii - 1)
 	bool normalized_shear = true;	// C = S_ij / (|f_i| |f_j|) (else S_ij)
 	PbdSolver pbd;					// the prediction, damping, bending, mouse and ground

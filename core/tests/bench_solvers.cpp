@@ -218,6 +218,19 @@ struct Sim {
 	// held particles where they are at the step's end 'until', then the
 	// collision pass from the particles ('from', or where they are) to x: the
 	// obstacles (with friction unless the solver has its own), self-collision, CCD
+	// E: predictive contacts (#34) for PBD, XPBD and SBD: after predicting x,
+	// the obstacles' contacts and the close pairs, kept inside the solver's
+	// iterations (CollisionPass::Predict and Constrain), as the app's
+	bool predictive = true;
+	void PredictContacts(Vec3Array& x, Real until, std::function<void()>& hook) {
+		hook = nullptr;
+		if (!has_scene || !predictive) return;
+		const ParticleData& q = p();
+		scene.HoldAt(until, x.x.data(), x.y.data(), x.z.data());
+		pass.Predict(Points{ q.x.data(), q.y.data(), q.z.data() }, Points{ x.x.data(), x.y.data(), x.z.data() },
+		             [&](const Points& at, const Points* from, std::vector<Contact>& out) { scene.FindContacts(at, from, q.size(), time, out); });
+		hook = [this, &x]() { pass.Constrain(x.x.data(), x.y.data(), x.z.data(), p().inv_mass.data()); };
+	}
 	void SelfCollide(Vec3Array& x, Real until, Real h, const ParticleData* from = nullptr, bool obstacle_friction = true) {
 		if (!has_scene) return;
 		const ParticleData& q = from ? *from : p();
@@ -409,6 +422,7 @@ struct PbdSim : Sim {
 		const Real h = kFrame / Real(substeps);
 		for (int k = 0; k < substeps; k++) {
 			solver.Predict(p(), h);
+			PredictContacts(solver.predicted, time + Real(k + 1) * h, solver.after_iteration);
 			solver.Project(p(), PbdMouse(), SolverGround());
 			CollidePositions(solver.predicted, h, false);
 			SelfCollide(solver.predicted, time + Real(k + 1) * h, h);
@@ -432,6 +446,7 @@ struct SbdSim : Sim {
 		const Real h = kFrame / Real(substeps);
 		for (int k = 0; k < substeps; k++) {
 			solver.Predict(p(), h);
+			PredictContacts(solver.predicted(), time + Real(k + 1) * h, solver.after_iteration);
 			solver.Project(p(), PbdMouse(), SolverGround());
 			CollidePositions(solver.predicted(), h, false);
 			SelfCollide(solver.predicted(), time + Real(k + 1) * h, h);
@@ -454,6 +469,7 @@ struct XpbdSim : Sim {
 		const Real h = kFrame / Real(substeps);
 		for (int sub = 0; sub < substeps; sub++) {
 			solver.Predict(p(), h);
+			PredictContacts(solver.predicted, time + Real(sub + 1) * h, solver.after_iteration);
 			solver.Project(p(), MouseDrag(), SolverGround(), h);
 			CollidePositions(solver.predicted, h, false);
 			SelfCollide(solver.predicted, time + Real(sub + 1) * h, h);

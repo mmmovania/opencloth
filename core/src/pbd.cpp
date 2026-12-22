@@ -167,6 +167,7 @@ void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Grou
 		}
 		CollideGround(ground, predicted.x.data(), predicted.y.data(), predicted.z.data(),
 		              nullptr, nullptr, nullptr, predicted.size(), [](std::size_t) {});
+		if (after_iteration) after_iteration();
 	}
 }
 

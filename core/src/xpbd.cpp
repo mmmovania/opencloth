@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/xpbd.cpp: see opencloth/xpbd.h.
 #include "opencloth/xpbd.h"
 
@@ -117,6 +117,7 @@ void XpbdSolver::Project(const ParticleData& p, const MouseDrag& mouse, const Gr
 		}
 		CollideGround(ground, predicted.x.data(), predicted.y.data(), predicted.z.data(), nullptr, nullptr, nullptr, predicted.size(),
 		              [](std::size_t) {});
+		if (after_iteration) after_iteration();
 	}
 }
 

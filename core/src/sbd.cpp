@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/sbd.cpp: see opencloth/sbd.h. Equation numbers are those of
 // Mueller et al. 2014.
 #include "opencloth/sbd.h"
@@ -182,6 +182,7 @@ void SbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Grou
 	for (int it = 0; it < iterations; it++) {
 		for (const SbdElement& e : elements) ProjectElement(p, e);
 		pbd.Project(p, mouse, ground);		// the bending, the mouse and the ground, once
+		if (after_iteration) after_iteration();
 	}
 }
 

@@ -32,13 +32,16 @@ public:
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces());
+			// predictive contacts (#34): the obstacles and the close pairs kept
+			// inside the iterations
+			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
 			// the ground is the collision pass's, with its friction (in the
 			// projection it would put the particles back on it without)
 			solver_.Project(p, mouse, NoGround());
 			// the obstacles' contacts on the predicted positions, with Coulomb
 			// friction on how far a particle slid, and self-collision and CCD
 			// when they are on: PBD takes the velocities from the positions
-			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
 			CollideStep(start, opencloth::Real(s + 1) * h, h, q);
 			solver_.Finish(p, h);
 		}
