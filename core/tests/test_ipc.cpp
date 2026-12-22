@@ -130,6 +130,50 @@ int main() {
 		CHECK(std::fabs(turned) > Real(0.5));		// (counter-clockwise from above: -z)
 	}
 
+	// 6. a sheet dropped onto a box (a triangle mesh) and 7. onto an
+	// ellipsoid twice as wide as it is tall: it rests on them, closer than
+	// dhat and never inside, without crossing itself
+	for (int shape = 0; shape < 2; shape++) {
+		Cloth c = Sheet(Real(0.45));
+		IpcSolver ipc;
+		ipc.ground = 0;
+		TriangleMesh box = BoxMesh(Vec3(-Real(0.2), 0, -Real(0.2)), Vec3(Real(0.2), Real(0.3), Real(0.2)));
+		IpcEllipsoid e;		// world -> sphere space: x and z halved, y as it is, centred at (0, 0.2, 0); radius 0.2 (a 0.8 x 0.4 x 0.8 ellipsoid)
+		e.inverse.m[0] = Real(0.5); e.inverse.m[10] = Real(0.5); e.inverse.m[13] = -Real(0.2);
+		e.radius = Real(0.2);
+		if (shape) ipc.ellipsoids.push_back(e);
+		else ipc.SetMesh(&box, Real(0.3));
+		ipc.Init(c, MakeSprings(c, k));
+		ParticleData& p = c.particles;
+		Real nearest = 1;
+		std::size_t crossings = 0;
+		for (int f = 0; f < 90; f++) {
+			ipc.Step(p, h);
+			crossings = std::max(crossings, CountIntersections(ipc.mesh(), Points{ p.x.data(), p.y.data(), p.z.data() }));
+			for (std::size_t i = 0; i < p.size(); i++) {
+				const Vec3 x(p.x[i], p.y[i], p.z[i]);
+				Real d;
+				if (shape) {
+					const Vec3 q = e.inverse.Transform(x, 1);
+					d = (Length(q) - e.radius) * 2;		// (at most the distance: the gradient is between 0.5 and 1)
+				} else {
+					d = 1;
+					for (std::size_t t = 0; t < box.num_triangles(); t++)
+						d = std::min(d, Length(x - ClosestPointOnTriangle(x, box.vertices[box.triangles[3 * t]], box.vertices[box.triangles[3 * t + 1]],
+						                                                   box.vertices[box.triangles[3 * t + 2]])));
+					if (std::fabs(x.x) < Real(0.2) && std::fabs(x.z) < Real(0.2) && x.y < Real(0.3)) d = -d;		// inside
+				}
+				nearest = std::min(nearest, d);
+			}
+		}
+		Real top = -1;
+		for (std::size_t i = 0; i < p.size(); i++) top = std::max(top, p.y[i]);
+		std::printf("%s: nearest %.5f m, the cloth's top at %.3f m, most crossings %zu\n", shape ? "ellipsoid" : "box mesh", double(nearest),
+		            double(top), crossings);
+		CHECK(nearest > 0 && crossings == 0);
+		CHECK(top > Real(0.3) && top < Real(0.45));		// resting on it
+	}
+
 	std::printf("test_ipc: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
