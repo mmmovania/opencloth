@@ -89,7 +89,7 @@ bool IpcSolver::EllipsoidDistance(std::size_t k, const Vec3& x, Real& d, Vec3& n
 	return true;
 }
 
-void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
+void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x, bool reuse) {
 	pairs_.clear();
 	const Points at = At(x);
 	const std::size_t n = p.size();
@@ -151,8 +151,10 @@ void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
 		}
 	}
 	// the cloth's own: the pairs whose boxes, grown by dhat, overlap
-	ParticleBoxes(at, nullptr, n, dhat, boxes_);
-	broad_->Find(mesh_, boxes_, candidates_);
+	if (!reuse) {
+		ParticleBoxes(at, nullptr, n, dhat, boxes_);
+		broad_->Find(mesh_, boxes_, candidates_);
+	}
 	Contact c;
 	auto take = [&](const Contact& k) {
 		Pair q;
@@ -247,35 +249,62 @@ void IpcSolver::Gradient(const ParticleData& p, const Vec3Array& x, Vec3Array& g
 
 // H v: the masses, the springs' Hessians projected to their positive parts,
 // the contacts' Gauss-Newton parts kappa b'' (g . v) g
+void IpcSolver::Prepare(const Vec3Array& x) {
+	spring_u_.resize(springs_.size());
+	spring_across_.resize(springs_.size());
+	for (std::size_t k = 0; k < springs_.size(); k++) {
+		const Spring& s = springs_[k];
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real len = Length(d);
+		spring_u_[k] = len < Real(1e-12) ? Vec3(0, 0, 0) : d / len;
+		spring_across_[k] = len < Real(1e-12) ? Real(0) : std::max(Real(0), Real(1) - s.rest / len);
+	}
+	pair_k_.resize(pairs_.size());
+	for (std::size_t j = 0; j < pairs_.size(); j++) pair_k_[j] = kappa_ * Barrier2(pairs_[j].d, dhat);
+	// friction: mu lambda f1(y) / y across the motion u, mu lambda f1'(y)
+	// along it (f1'(y) = 2 / eps - 2 y / eps^2 sticking, 0 sliding)
+	friction_k_.resize(friction_.size());
+	friction_along_.resize(friction_.size());
+	friction_dir_.resize(friction_.size());
+	for (std::size_t j = 0; j < friction_.size(); j++) {
+		Real scale;
+		const Vec3 u = Slide(friction_[j], x, scale);
+		const Real y = Length(u);
+		friction_k_[j] = friction_[j].k * scale;
+		friction_along_[j] = friction_[j].k * (y < eps_ ? 2 / eps_ - 2 * y / (eps_ * eps_) : Real(0));
+		friction_dir_[j] = y > Real(1e-12) ? u / y : Vec3(0, 0, 0);
+	}
+}
+
 void IpcSolver::Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Array& v, Vec3Array& out) {
 	const std::size_t n = p.size();
 	out.resize(n);
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] > 0) Set(out, i, (p.mass[i] / h2_) * Get(v, i));
-	for (const Spring& s : springs_) {
-		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
-		const Real len = Length(d);
-		if (len < Real(1e-12)) continue;
-		const Vec3 u = d / len;
+	(void)x;		// (its parts are Prepare()'s)
+	for (std::size_t k = 0; k < springs_.size(); k++) {
+		const Spring& s = springs_[k];
+		const Vec3& u = spring_u_[k];
 		const Vec3 dv = Get(v, std::size_t(s.a)) - Get(v, std::size_t(s.b));
-		const Real along = Dot(u, dv), across = std::max(Real(0), Real(1) - s.rest / len);
-		const Vec3 f = s.ks * (along * u + across * (dv - along * u));
+		const Real along = Dot(u, dv);
+		const Vec3 f = s.ks * (along * u + spring_across_[k] * (dv - along * u));
 		Add(out, std::size_t(s.a), f);
 		Add(out, std::size_t(s.b), -f);
 	}
-	for (const Pair& c : pairs_) {
+	for (std::size_t j = 0; j < pairs_.size(); j++) {
+		const Pair& c = pairs_[j];
 		Real gv = 0;
 		for (int m = 0; m < c.count; m++) gv += c.w[m] * Dot(c.n, Get(v, std::size_t(c.i[m])));
-		const Real k = kappa_ * Barrier2(c.d, dhat) * gv;
+		const Real k = pair_k_[j] * gv;
 		for (int m = 0; m < c.count; m++) Add(out, std::size_t(c.i[m]), (k * c.w[m]) * c.n);
 	}
 	// friction: mu lambda f1(y) / y P (sum w v), P the tangent plane's projector
-	for (const Friction& f : friction_) {
-		Real scale;
-		Slide(f, x, scale);
+	for (std::size_t j = 0; j < friction_.size(); j++) {
+		const Friction& f = friction_[j];
 		Vec3 sv(0, 0, 0);
 		for (int m = 0; m < f.count; m++) sv += f.w[m] * Get(v, std::size_t(f.i[m]));
-		const Vec3 t = (f.k * scale) * (sv - Dot(sv, f.n) * f.n);
+		const Vec3 pv = sv - Dot(sv, f.n) * f.n, e = friction_dir_[j];
+		const Vec3 t = friction_k_[j] * pv + ((friction_along_[j] - friction_k_[j]) * Dot(e, pv)) * e;
 		for (int m = 0; m < f.count; m++) Add(out, std::size_t(f.i[m]), f.w[m] * t);
 	}
 	for (std::size_t i = 0; i < n; i++)
@@ -304,17 +333,19 @@ void IpcSolver::Diagonal(const ParticleData& p, const Vec3Array& x, Vec3Array& d
 		for (int m = 0; m < c.count; m++)
 			Add(dg, std::size_t(c.i[m]), (k * c.w[m] * c.w[m]) * Vec3(c.n.x * c.n.x, c.n.y * c.n.y, c.n.z * c.n.z));
 	}
-	for (const Friction& f : friction_) {
-		Real scale;
-		Slide(f, x, scale);
-		const Vec3 pd(1 - f.n.x * f.n.x, 1 - f.n.y * f.n.y, 1 - f.n.z * f.n.z);
-		for (int m = 0; m < f.count; m++) Add(dg, std::size_t(f.i[m]), (f.k * scale * f.w[m] * f.w[m]) * pd);
+	for (std::size_t j = 0; j < friction_.size(); j++) {		// (Prepare()'s parts)
+		const Friction& f = friction_[j];
+		const Vec3 e = friction_dir_[j];
+		const Real k = friction_k_[j], a = friction_along_[j] - k;
+		const Vec3 pd(k * (1 - f.n.x * f.n.x) + a * e.x * e.x, k * (1 - f.n.y * f.n.y) + a * e.y * e.y, k * (1 - f.n.z * f.n.z) + a * e.z * e.z);
+		for (int m = 0; m < f.count; m++) Add(dg, std::size_t(f.i[m]), (f.w[m] * f.w[m]) * pd);
 	}
 }
 
 // H dir = -g by conjugate gradients with the diagonal as preconditioner
 int IpcSolver::Solve(const ParticleData& p, const Vec3Array& x, const Vec3Array& g, Vec3Array& dir) {
 	const std::size_t n = p.size();
+	Prepare(x);
 	Diagonal(p, x, diag_);
 	dir.resize(n);
 	r_.resize(n);
@@ -350,8 +381,9 @@ int IpcSolver::Solve(const ParticleData& p, const Vec3Array& x, const Vec3Array&
 }
 
 // the largest step along dir that keeps every pair 10 % of its distance
-// apart: a pair's distance falls by at most the largest motion of either
-// side's vertices along dir, summed
+// apart: a pair's distance falls by at most the largest relative motion of
+// a vertex of one side and one of the other (an obstacle's: the particle's
+// motion)
 Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Array& dir) {
 	const std::size_t n = p.size();
 	Real alpha = 1;
@@ -397,7 +429,12 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
 		const std::size_t t = std::size_t(vt[k + 1]);
 		const int a = int(mesh_.triangles[3 * t]), b = int(mesh_.triangles[3 * t + 1]), cc = int(mesh_.triangles[3 * t + 2]);
-		const Real move = speed[std::size_t(vt[k])] + std::max(speed[std::size_t(a)], std::max(speed[std::size_t(b)], speed[std::size_t(cc)]));
+		// how fast the two sides can close: the largest relative motion of a
+		// vertex of one and one of the other (a convex combination of the
+		// differences), not the sum of their speeds, which held a sheet
+		// falling as a whole to small steps
+		const Vec3 dp = Get(dir, std::size_t(vt[k]));
+		const Real move = std::max(Length(dp - Get(dir, std::size_t(a))), std::max(Length(dp - Get(dir, std::size_t(b))), Length(dp - Get(dir, std::size_t(cc)))));
 		if (move <= 0) continue;
 		if (VertexTriangleProximity(vt[k], a, b, cc, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
 	}
@@ -405,7 +442,8 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
 		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
 		const int a = int(mesh_.edges[2 * e]), b = int(mesh_.edges[2 * e + 1]), q1 = int(mesh_.edges[2 * f]), q2 = int(mesh_.edges[2 * f + 1]);
-		const Real move = std::max(speed[std::size_t(a)], speed[std::size_t(b)]) + std::max(speed[std::size_t(q1)], speed[std::size_t(q2)]);
+		const Vec3 da = Get(dir, std::size_t(a)), db = Get(dir, std::size_t(b)), d1 = Get(dir, std::size_t(q1)), d2 = Get(dir, std::size_t(q2));
+		const Real move = std::max(std::max(Length(da - d1), Length(da - d2)), std::max(Length(db - d1), Length(db - d2)));
 		if (move <= 0) continue;
 		if (EdgeEdgeProximity(a, b, q1, q2, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
 	}
@@ -461,7 +499,7 @@ IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
 		for (int k = 0; k < 30; k++) {
 			trial_ = x_;
 			for (std::size_t i = 0; i < n; i++) Add(trial_, i, alpha * Get(dir_, i));
-			FindPairs(p, trial_);
+			FindPairs(p, trial_, true);
 			const Real e = EnergyAt(p, trial_);
 			if (e <= energy + Real(1e-4) * alpha * slope || alpha < Real(1e-6)) {
 				energy = e;
@@ -471,7 +509,7 @@ IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
 		}
 		stats.min_step = std::min(stats.min_step, alpha);
 		x_ = trial_;
-		if (alpha * biggest / h < tolerance) { stats.converged = true; break; }
+		if (alpha * biggest / h < tolerance) break;		// stalled: the line search makes no headway
 	}
 	// the velocities from the motion
 	stats.contacts = pairs_.size();
