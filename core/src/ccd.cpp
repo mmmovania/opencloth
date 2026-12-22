@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 22 December 2026
 // src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
 // OpenCloth_PBD_SelfCollision_CCD, in double.
 #include "opencloth/ccd.h"
@@ -425,6 +425,82 @@ void SelfCollision::ApplyGatheredFriction(const Points& x0, Real friction, Real*
 		}
 }
 
+int SelfCollision::Zone(int i) {
+	while (zone_[std::size_t(i)] != i) {
+		zone_[std::size_t(i)] = zone_[std::size_t(zone_[std::size_t(i)])];
+		i = zone_[std::size_t(i)];
+	}
+	return i;
+}
+
+std::size_t SelfCollision::MoveZones(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, std::size_t& particles) {
+	const std::size_t n = zone_.size();
+	// the zones' members, grouped by root
+	std::vector<std::vector<int>> members;
+	std::vector<int> index(n, -1);
+	for (std::size_t i = 0; i < n; i++) {
+		const int r = Zone(int(i));
+		if (index[std::size_t(r)] < 0) {
+			index[std::size_t(r)] = int(members.size());
+			members.emplace_back();
+		}
+		members[std::size_t(index[std::size_t(r)])].push_back(int(i));
+	}
+	std::size_t zones = 0;
+	particles = 0;
+	for (const std::vector<int>& m : members) {
+		if (m.size() < 2)		// (a zone of one is no zone)
+			continue;
+		zones++;
+		particles += m.size();
+		// a zone holding a fixed particle (pinned or held) cannot move as
+		// the others would have it: it stays where it started, but for the
+		// fixed particles, which go where they are put
+		bool fixed = false;
+		double mass = 0;
+		Vec3 c0(0, 0, 0), d(0, 0, 0);
+		for (int i : m) {
+			if (inv_mass[i] <= 0) { fixed = true; continue; }
+			const Real w = Real(1) / inv_mass[i];
+			mass += double(w);
+			c0 += w * x0(i);
+			d += w * (Vec3(x[i], y[i], z[i]) - x0(i));
+		}
+		if (fixed || mass <= 0) {
+			for (int i : m)
+				if (inv_mass[i] > 0) { x[i] = x0.x[i]; y[i] = x0.y[i]; z[i] = x0.z[i]; }
+			continue;
+		}
+		c0 = c0 / Real(mass);
+		d = d / Real(mass);		// the mean motion
+		// the angular momentum of the motion about the centre, the inertia
+		Vec3 l(0, 0, 0);
+		Mat3 inertia(Real(0));
+		Real trace = 0;
+		for (int i : m) {
+			const Real w = Real(1) / inv_mass[i];
+			const Vec3 r = x0(i) - c0, u = Vec3(x[i], y[i], z[i]) - x0(i) - d;
+			l += w * Cross(r, u);
+			const Real rr = Dot(r, r);
+			trace += w * rr;
+			inertia += w * (Mat3(rr) - OuterProduct(r, r));
+		}
+		// (regularised: a zone on a line has no inertia about it)
+		inertia += Mat3(Real(1e-6) * trace + Real(1e-12));
+		const Vec3 omega = Inverse(inertia) * l;		// the rotation over the step: axis times angle
+		const Real angle = Length(omega);
+		const Vec3 k = angle > Real(1e-12) ? omega / angle : Vec3(0, 0, 0);
+		const Real co = std::cos(angle), si = std::sin(angle);
+		for (int i : m) {
+			const Vec3 r = x0(i) - c0;
+			const Vec3 rot = r * co + Cross(k, r) * si + k * (Dot(k, r) * (Real(1) - co));
+			const Vec3 p = c0 + d + rot;
+			x[i] = p.x; y[i] = p.y; z[i] = p.z;
+		}
+	}
+	return zones;
+}
+
 SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass,
                                           std::vector<char>* frozen) {
 	SelfCollisionStats stats;
@@ -447,9 +523,28 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
 			for (std::size_t k = 0; k < n; k++)
 				ApplyContactPosition(contacts_[sweep % 2 ? n - 1 - k : k], x, y, z, inv_mass, thickness, max_correction);
 	}
-	// 2. the fail-safe: whatever still passes through the cloth goes back to its
-	// start, which is free of intersections; that can make new crossings with
-	// moving neighbours, so again until none is left
+	// 2. rigid impact zones: the particles of each crossing pair join one
+	// zone, every zone moves rigidly; until nothing crosses
+	if (impact_zones) {
+		zone_.resize(mesh_.num_particles);
+		for (std::size_t i = 0; i < zone_.size(); i++) zone_[i] = int(i);
+		for (int it = 0; it < zone_iterations; it++) {
+			// the zones' rigid motion can leave the first broad phase's boxes
+			Detect(x0, x1, false, it > 0 || passes <= 0, thickness, contacts_);
+			if (contacts_.empty())
+				break;
+			for (const Contact& c : contacts_)
+				for (int k = 1; k < c.count; k++) {
+					const int a = Zone(c.i[0]), b = Zone(c.i[k]);
+					if (a != b) zone_[std::size_t(b)] = a;
+				}
+			stats.zones = MoveZones(x0, x, y, z, inv_mass, stats.zone_particles);
+			stats.zone_iterations = it + 1;
+		}
+	}
+	// 3. the last fail-safe: whatever still passes through the cloth goes back
+	// to its start, which is free of intersections; that can make new
+	// crossings with moving neighbours, so again until none is left
 	if (frozen)
 		frozen->assign(mesh_.num_particles, 0);
 	std::vector<char> back(mesh_.num_particles, 0);

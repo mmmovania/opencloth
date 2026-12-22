@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // opencloth/collision_pass.cpp: see collision_pass.h
 #include "opencloth/collision_pass.h"
 
@@ -158,12 +158,15 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 	if (ccd) {
 		self_.thickness = thickness;
 		self_.passes = passes;
+		self_.impact_zones = impact_zones;
 		stats.ccd = self_.Resolve(x0, x, y, z, inv_mass, &frozen_);
 		// the same for its pushes; if that moved anything, the motion is
 		// checked once more, so that nothing crosses at the end
 		if (stats.ccd.contacts > 0 && Reproject(x0, x, y, z, inv_mass, obstacles) > 0) {
 			const SelfCollisionStats again = self_.Resolve(x0, x, y, z, inv_mass, &again_);
 			stats.ccd.frozen += again.frozen;
+			stats.ccd.zones += again.zones;
+			stats.ccd.zone_particles += again.zone_particles;
 			for (std::size_t i = 0; i < again_.size(); i++) frozen_[i] |= again_[i];
 		}
 	}

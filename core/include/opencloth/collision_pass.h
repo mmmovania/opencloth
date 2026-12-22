@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // opencloth/collision_pass.h: one collision pass for any integrator. Given
 // where the particles were at the start of a step (x0) and where the
 // integrator put them (x), it moves x so that the cloth
@@ -60,6 +60,7 @@ public:
 	int iterations = 4;				// times the close pairs are pushed apart
 	Real self_friction = Real(0.3);	// Coulomb friction between layers
 	int passes = 2;					// CCD resolve passes before the fail-safe
+	bool impact_zones = true;		// rigid impact zones (#36) before the last fail-safe (SelfCollision)
 	// the thickness is at most this times the cloth's spacing: thicker,
 	// neighbouring particles of a flat cloth (a ribbon of 2.5 cm quads) are
 	// "within the thickness" of each other's triangles, and pushing them

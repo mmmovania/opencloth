@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -192,6 +192,7 @@ void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& 
 	pass_.self_friction = collision.self_friction;
 	pass_.iterations = collision.iterations;
 	pass_.passes = collision.passes;
+	pass_.impact_zones = collision.impact_zones;
 	pass_.obstacle_friction = obstacle_friction;
 	const auto t0 = std::chrono::steady_clock::now();
 	pass_stats_ = pass_.Apply(start, q.x.data(), q.y.data(), q.z.data(), cloth_.particles.inv_mass.data(), h,
@@ -476,14 +477,20 @@ void ClothMethod::DrawCollisionUI() {
 		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
 	}
-	if (collision.ccd)
+	if (collision.ccd) {
 		ImGui::SliderInt("resolve passes", &collision.passes, 1, 20);
+		ImGui::Checkbox("impact zones", &collision.impact_zones);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Rigid impact zones (Provot 1997, Bridson et al. 2002): the particles of pairs that still cross after "
+			                  "the resolve passes move together as rigid bodies, merged until nothing crosses; only then does the "
+			                  "fail-safe put particles back where they started.");
+	}
 	const char* broad[2] = { "BVH (refitted)", "spatial hash" };
 	if (ImGui::Combo("broad phase", &collision.broad_phase, broad, 2))
 		InitCollisionPass();
 	const opencloth::CollisionPassStats& s = pass_stats_;
-	ImGui::Text("obstacles %zu, close pairs %zu; CCD contacts %zu, passes %d, put back %zu", s.obstacles, s.gathered, s.ccd.contacts,
-	            s.ccd.passes, s.ccd.frozen);
+	ImGui::Text("obstacles %zu, close pairs %zu; CCD contacts %zu, passes %d, in %zu zones %zu, put back %zu", s.obstacles,
+	            s.gathered, s.ccd.contacts, s.ccd.passes, s.ccd.zones, s.ccd.zone_particles, s.ccd.frozen);
 	ImGui::Text("%.2f ms per step", pass_ms_);
 	if (const auto* bvh = pass_ready_ ? dynamic_cast<const opencloth::BvhBroadPhase*>(&pass_.self().broad_phase()) : nullptr) {
 		const int depth = bvh->triangle_tree().depth();

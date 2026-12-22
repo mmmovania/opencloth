@@ -127,6 +127,7 @@ struct Sim {
 	bool self_on;
 	CollisionPass pass;
 	std::size_t frozen = 0;		// particles the fail-safe put back, summed over the run
+	std::size_t zoned = 0;		// particles moved in rigid impact zones, summed over the run
 	explicit Sim(const Setup& s)
 		: scene(s.scene ? MakeContactScene(s.scene, s.quads) : ContactScene()), has_scene(s.scene > 0),
 		  cloth(has_scene ? scene.cloth : MakeCloth(s.quads)), has_ellipsoid(s.ellipsoid && !has_scene), self_on(s.self) {
@@ -198,10 +199,12 @@ struct Sim {
 	}
 	void Pass(const Points& start, Vec3Array& x, Real h, bool obstacle_friction) {
 		pass.obstacle_friction = obstacle_friction;
-		frozen += pass.Apply(start, x.x.data(), x.y.data(), x.z.data(), p().inv_mass.data(), h,
-		                     [&](const Points& at, const Points* from, std::vector<Contact>& out) {
-			                     scene.FindContacts(at, from, p().size(), time, out);
-		                     }).ccd.frozen;
+		const SelfCollisionStats st = pass.Apply(start, x.x.data(), x.y.data(), x.z.data(), p().inv_mass.data(), h,
+		                                         [&](const Points& at, const Points* from, std::vector<Contact>& out) {
+			                                         scene.FindContacts(at, from, p().size(), time, out);
+		                                         }).ccd;
+		frozen += st.frozen;
+		zoned += st.zone_particles;
 	}
 
 	// the obstacles' contacts at x: the scene's, or the ground's and the
@@ -799,11 +802,12 @@ static void Resolution(const std::vector<MethodInfo>& all, const char* dir, bool
 static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, bool quick, const char* only, int only_scene) {
 	std::printf("\n## E. The contact benchmark scenes (opencloth/contact_scenes.h)\n\n");
 	std::printf("Every method with the apps' collision pass (opencloth/collision_pass.h) on, as the contact scenes turn it: "
-	            "self-collision (thickness 1 cm, at most a fifth of the spacing; friction 0.3 between layers) and CCD (2 passes and the fail-safe). "
+	            "self-collision (thickness 1 cm, at most a fifth of the spacing; friction 0.3 between layers) and CCD (2 passes, rigid impact zones and the fail-safe). "
 	            "The position-based methods push close pairs apart in each substep; the force-based ones stop their approach with impulses "
 	            "on the velocities in each substep (Bridson et al. 2002) and run the CCD once a frame. Crossings: the edge-triangle pairs of the cloth that cross (CountIntersections), at the "
-	            "end and the most at any frame; frozen: particles the fail-safe put back, summed over the run's substeps.\n");
-	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,frozen,stretch,deepest,extra");
+	            "end and the most at any frame; in zones: particles moved in rigid impact zones (#36), and frozen: particles the "
+	            "last fail-safe put back, each summed over the run's substeps.\n");
+	Csv csv(dir, "e_contact.csv", "scene,method,self,ms,crossings_end,crossings_most,zoned,frozen,stretch,deepest,extra");
 	const double pi = 3.14159265358979;
 	for (int k = 1; k <= kNumContactScenes; k++) {
 		if (only_scene && k != only_scene) continue;
@@ -817,8 +821,8 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 		const bool spinning = probe.spin > 0;
 		const char* extra = spinning ? " corners turned |" : k == 4 ? " below the neck |" : "";
 		if (spinning) std::printf("The sphere turns %.0f degrees.\n\n", double(probe.SphereAngle(Real(seconds))) * 180 / pi);
-		std::printf("| Method | ms per frame | crossings at the end | most | frozen | largest stretch at the end | deepest in the ground or sphere |%s\n", extra);
-		std::printf("|---|---|---|---|---|---|---|%s\n", *extra ? "---|" : "");
+		std::printf("| Method | ms per frame | crossings at the end | most | in zones | frozen | largest stretch at the end | deepest in the ground or sphere |%s\n", extra);
+		std::printf("|---|---|---|---|---|---|---|---|%s\n", *extra ? "---|" : "");
 		for (const MethodInfo& m : all) {
 			if (only && !std::strstr(m.name, only)) continue;
 			Setup s;
@@ -859,7 +863,7 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 				}
 			});
 			if (!r.finite) {
-				std::printf("| %s | %.2f | blew up | | | | |%s\n", m.name, r.ms, *extra ? " |" : "");
+				std::printf("| %s | %.2f | blew up | | | | | |%s\n", m.name, r.ms, *extra ? " |" : "");
 				if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,-1,-1,-1,-1,-1,-1\n", k, m.name, int(s.self), r.ms);
 				continue;
 			}
@@ -869,11 +873,11 @@ static void ContactScenes(const std::vector<MethodInfo>& all, const char* dir, b
 			const double value = spinning ? turned : double(below) / double(q.size());
 			const std::size_t end = crossings();
 			const double stretch = Stretch(sim->cloth);
-			std::printf("| %s | %.2f | %zu | %zu | %zu | %.1f %% | %.1f cm |", m.name, r.ms, end, most, sim->frozen, stretch * 100, deepest * 100);
+			std::printf("| %s | %.2f | %zu | %zu | %zu | %zu | %.1f %% | %.1f cm |", m.name, r.ms, end, most, sim->zoned, sim->frozen, stretch * 100, deepest * 100);
 			if (spinning) std::printf(" %.0f |", value);
 			if (k == 4) std::printf(" %.0f %% |", value * 100);
 			std::printf("\n");
-			if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,%zu,%zu,%zu,%.6f,%.5f,%.4f\n", k, m.name, int(s.self), r.ms, end, most, sim->frozen, stretch, deepest, value);
+			if (csv.f) std::fprintf(csv.f, "%d,%s,%d,%.4f,%zu,%zu,%zu,%zu,%.6f,%.5f,%.4f\n", k, m.name, int(s.self), r.ms, end, most, sim->zoned, sim->frozen, stretch, deepest, value);
 			std::fflush(stdout);
 		}
 	}

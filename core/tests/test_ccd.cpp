@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 22 December 2026
 // test_ccd: continuous collision detection and the self-collision step
 // (opencloth/ccd.h, #28). Run by ctest, or on its own; prints each failed
 // check and returns 1 if any failed.
@@ -139,6 +139,57 @@ static void TestSelfCollision() {
 		std::printf("  two sheets (lower %s): %zu contacts, %d passes, %zu frozen\n", lower_pinned ? "pinned" : "free",
 		            st.contacts, st.passes, st.frozen);
 	}
+	// rigid impact zones (#36): no resolve passes, so the crossings go
+	// straight to the zones. The upper sheet tilting through the lower: free,
+	// both sheets' particles in the crossing pairs move as rigid bodies, and
+	// nothing crosses, nothing is put back, the momentum of the motion is
+	// kept; the lower sheet pinned, the upper's zones stay where they started
+	for (int lower_pinned = 0; lower_pinned < 2; lower_pinned++) {
+		Cloth cloth = TwoSheets(8, Real(0.05));
+		ParticleData& p = cloth.particles;
+		const std::size_t half = p.size() / 2;
+		if (lower_pinned)
+			for (std::size_t i = 0; i < half; i++) cloth.Pin(std::uint32_t(i));
+		const std::vector<Real> x0 = p.x, y0 = p.y, z0 = p.z;
+		for (std::size_t i = half; i < p.size(); i++) { p.y[i] -= Real(0.1) * p.x[i]; p.x[i] += Real(0.02); }
+		Vec3 momentum0(0, 0, 0);
+		for (std::size_t i = 0; i < p.size(); i++)
+			if (p.inv_mass[i] > 0) momentum0 += p.mass[i] * Vec3(p.x[i] - x0[i], p.y[i] - y0[i], p.z[i] - z0[i]);
+		SelfCollision self;
+		self.Init(cloth);
+		self.passes = 0;
+		const Points start{ x0.data(), y0.data(), z0.data() }, end{ p.x.data(), p.y.data(), p.z.data() };
+		CHECK(CountIntersections(self.mesh(), end) > 0);
+		std::vector<char> frozen;
+		const SelfCollisionStats st = self.Resolve(start, p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data(), &frozen);
+		Vec3 momentum(0, 0, 0);
+		for (std::size_t i = 0; i < p.size(); i++)
+			if (p.inv_mass[i] > 0) momentum += p.mass[i] * Vec3(p.x[i] - x0[i], p.y[i] - y0[i], p.z[i] - z0[i]);
+		std::printf("  impact zones (lower %s): %zu zones of %zu particles, %d iterations, %zu frozen; momentum (%.4f %.4f) -> (%.4f %.4f)\n",
+		            lower_pinned ? "pinned" : "free", st.zones, st.zone_particles, st.zone_iterations, st.frozen,
+		            double(momentum0.x), double(momentum0.y), double(momentum.x), double(momentum.y));
+		CHECK(st.zones > 0 && st.zone_iterations > 0 && st.frozen == 0);
+		CHECK(CountIntersections(self.mesh(), end) == 0);
+		if (lower_pinned) {
+			for (std::size_t j = 0; j < half; j++) CHECK(p.y[j] == 0);
+		} else {
+			CHECK(Length(momentum - momentum0) < Real(1e-4) * Length(momentum0));
+		}
+		// without the zones the last fail-safe puts the same particles back
+		Cloth again = TwoSheets(8, Real(0.05));
+		ParticleData& q = again.particles;
+		if (lower_pinned)
+			for (std::size_t i = 0; i < half; i++) again.Pin(std::uint32_t(i));
+		for (std::size_t i = half; i < q.size(); i++) { q.y[i] -= Real(0.1) * q.x[i]; q.x[i] += Real(0.02); }
+		SelfCollision plain;
+		plain.Init(again);
+		plain.passes = 0;
+		plain.impact_zones = false;
+		const SelfCollisionStats st2 = plain.Resolve(start, q.x.data(), q.y.data(), q.z.data(), q.inv_mass.data());
+		CHECK(st2.frozen > 0 && st2.zones == 0);
+		CHECK(CountIntersections(plain.mesh(), Points{ q.x.data(), q.y.data(), q.z.data() }) == 0);
+	}
+
 	// a cloth folded onto itself: each step moves one half towards the other;
 	// it never passes through
 	GridDesc g;

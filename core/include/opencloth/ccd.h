@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 22 December 2026
 // opencloth/ccd.h: continuous collision detection for self-collision (#28),
 // moved from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD.
 //
@@ -16,9 +16,17 @@
 //
 // SelfCollision resolves a step: it moves the end positions until no pair
 // crosses or ends closer than the thickness, in a few passes of
-// ApplyContactPosition; whatever still crosses afterwards is put back at its
-// start position (the fail-safe; the start is free of intersections, so this
-// always ends, at worst with everything involved where it started).
+// ApplyContactPosition. What still crosses afterwards goes into rigid impact
+// zones (#36; Provot 1997, Bridson et al. 2002): the particles of each
+// crossing pair are merged into a zone, and each zone moves over the step as
+// a rigid body with its particles' momentum (the mass-weighted mean motion
+// and the rotation of their angular momentum, from their start positions,
+// which are free of intersections, so a zone cannot cross itself); a zone
+// still crossing another merges with it, again, until nothing crosses or
+// zone_iterations are used. Whatever still crosses then is put back at its
+// start position (the last fail-safe; the start is free of intersections,
+// so this always ends, at worst with everything involved where it
+// started).
 #pragma once
 
 #include "opencloth/broad_phase.h"
@@ -53,6 +61,9 @@ std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x);
 struct SelfCollisionStats {
 	std::size_t contacts = 0;		// found in the first pass
 	int passes = 0;					// resolve passes used
+	std::size_t zones = 0;			// rigid impact zones at the end
+	std::size_t zone_particles = 0;	// particles in them
+	int zone_iterations = 0;		// times the zones were moved (and merged)
 	std::size_t frozen = 0;			// particles put back at their start by the fail-safe
 };
 
@@ -62,6 +73,8 @@ public:
 	int passes = 2;					// resolve passes (detection, then sweeps) before the fail-safe
 	int sweeps = 4;					// times a pass applies its contacts (Gauss-Seidel)
 	Real max_correction = Real(0.1);	// the furthest a contact moves a particle in one pass (m)
+	bool impact_zones = true;		// rigid impact zones before the last fail-safe
+	int zone_iterations = 20;		// times the zones are merged and moved before it
 
 	// the cloth's triangles and edges; the broad phase is a refitted BVH
 	// unless another is given
@@ -70,7 +83,8 @@ public:
 	// x0: the positions at the start of the step, free of intersections; x1:
 	// the end, moved in place. frozen (optional, one per particle): 1 for the
 	// particles the fail-safe put back at x0, whose velocity the solver may
-	// want to reset.
+	// want to reset (an impact zone's particles are not: their motion is the
+	// zone's, and a velocity from it is right).
 	SelfCollisionStats Resolve(const Points& x0, Real* x1, Real* y1, Real* z1, const Real* inv_mass,
 	                           std::vector<char>* frozen = nullptr);
 
@@ -100,6 +114,10 @@ private:
 	std::vector<Real> pushed_, used_;		// per gathered pair: how far inside the thickness it was, and
 											// how much of its sliding friction took back
 	bool backwards_ = false;
+	std::vector<int> zone_;		// impact zones: union-find parents
+	int Zone(int i);
+	// moves every zone of two or more particles rigidly from x0; how many zones
+	std::size_t MoveZones(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, std::size_t& particles);
 	// candidates: true to run the broad phase again (boxes grown by 'margin'),
 	// false to keep its last pairs
 	void Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin, std::vector<Contact>& out);
