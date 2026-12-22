@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/meshless_fem_method.cpp: meshless finite elements
 // (opencloth/meshless_fem.h, #58), after Mueller et al., "Point Based
 // Animation of Elastic, Plastic and Melting Objects", SCA 2004, as the 0.1
@@ -47,7 +47,7 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene(opencloth::Real(s + 1) * h, h);
 			CollideSelf(h);

@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/corotated_fem_method.cpp: corotated linear finite elements
 // (opencloth/corotated_fem.h, #57). With the scene's soft body it simulates
 // the beam's tetrahedra as an elastic solid (the 0.1 demo
@@ -50,7 +50,7 @@ public:
 		Settings();
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene(opencloth::Real(s + 1) * h, h);
 			CollideSelf(h);
@@ -59,6 +59,8 @@ public:
 
 protected:
 	void InitSolver() override {
+		if (!SoftBody())		// sixteen substeps in the contact scenes (its contacts are outside its solve)
+			SceneSubsteps(cloth_material_.substeps, scene_substeps_, 16, 4);
 		Settings();
 		if (SoftBody())
 			fem_.InitTets(cloth_, body_.young, body_.poisson);
@@ -274,6 +276,7 @@ private:
 	// springs; 4 substeps, or it lands deep in the ellipsoid and the contact's
 	// push puts energy in (there is no strain limiting to take it up)
 	Material cloth_material_ = { 1000.0f, 0.3f, 0.5f, 0.0f, 4 };
+	bool scene_substeps_ = false;
 	float ks_bend_ = 600.0f, kd_bend_ = -2.0f;
 	bool warping_ = true, plasticity_ = false;
 	float yield_ = 0.04f, creep_ = 0.2f, max_plastic_ = 0.2f;

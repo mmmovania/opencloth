@@ -370,6 +370,7 @@ void ClothMethod::BeforeStep(opencloth::Real dt) {
 			pass_.GatherAhead(opencloth::Points{ p.x.data(), p.y.data(), p.z.data() },
 			                  opencloth::Points{ ahead_.x.data(), ahead_.y.data(), ahead_.z.data() });
 			velocity_self_ = true;
+			substep_count_ = 0;
 			pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		}
 	} else {
@@ -392,11 +393,31 @@ void ClothMethod::HoldSubstep(opencloth::Real until, opencloth::Real h, openclot
 	}
 }
 
-void ClothMethod::SubstepStart() {
+void ClothMethod::SubstepStart(opencloth::Real h) {
 	if (!velocity_self_)
 		return;
 	const opencloth::ParticleData& p = cloth_.particles;
 	sub_start_.x = p.x; sub_start_.y = p.y; sub_start_.z = p.z;
+	// the close pairs gathered again every collision.regather substeps, on
+	// the paths over twice that
+	// (and at least eight times a 1/60 s frame: a method of few substeps, as
+	// implicit Euler's sixteen, still crumpled a tightening twist)
+	const int per_frame = int(std::lround(1.0 / (60.0 * double(h))));
+	const int every = std::min(collision.regather, std::max(1, per_frame / 8));
+	if (collision.regather > 0 && ++substep_count_ % every == 0) {
+		const auto t0 = std::chrono::steady_clock::now();
+		const opencloth::Real span = 2 * opencloth::Real(every) * h;
+		const opencloth::Real fall = opencloth::Real(0.5 * 9.81) * span * span;
+		ahead_.resize(p.size());
+		for (std::size_t i = 0; i < p.size(); i++) {
+			ahead_.x[i] = p.x[i] + span * p.vx[i];
+			ahead_.y[i] = p.y[i] + span * p.vy[i] - fall;
+			ahead_.z[i] = p.z[i] + span * p.vz[i];
+		}
+		pass_.GatherAhead(opencloth::Points{ p.x.data(), p.y.data(), p.z.data() },
+		                  opencloth::Points{ ahead_.x.data(), ahead_.y.data(), ahead_.z.data() });
+		pass_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	}
 }
 
 void ClothMethod::CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last) {
@@ -574,6 +595,12 @@ void ClothMethod::DrawCollisionUI() {
 	if (collision.self) {
 		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
+		if (!PositionBased()) {
+			ImGui::SliderInt("gather every (substeps)", &collision.regather, 1, 64);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("The close pairs gathered again every this many substeps, on the paths the velocities give. "
+				                  "Fewer: cleaner tight folds and twists, slower; more: faster, but a tightening twist crumples.");
+		}
 	}
 	if (collision.ccd) {
 		ImGui::SliderInt("resolve passes", &collision.passes, 1, 20);

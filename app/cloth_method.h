@@ -92,7 +92,13 @@ public:
 		int passes = 2;					// CCD resolve passes before the fail-safe
 		bool impact_zones = true;		// rigid impact zones (#36) before the last fail-safe
 		bool predictive = true;
-		bool untangle = true;			// untangling (#37) a step that starts through itself			// predictive contacts (#34) inside PBD's, XPBD's and SBD's iterations
+		bool untangle = true;			// untangling (#37) a step that starts through itself
+		// the force-based methods' self-collision: its close pairs gathered
+		// again every this many substeps, and at least eight times a frame (on
+		// the paths the velocities give over twice as long); gathered once a
+		// step, they went stale over the hundred-odd substeps of a step and a
+		// tightening twist crumpled
+		int regather = 8;
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
@@ -216,10 +222,12 @@ protected:
 	// A force-based method's self-collision, on the velocities (Bridson et
 	// al. 2002, opencloth/collision_pass.h): SubstepStart() at each
 	// substep's start; CollideSelf() at its end, after the obstacles and the
-	// strain limit: the close pairs gathered at the step's start (BeforeStep)
-	// are stopped at the thickness by impulses. Verlet passes x_last, its
+	// strain limit: the close pairs gathered at the step's start (BeforeStep),
+	// and again every collision.regather substeps (SubstepStart(h)), are
+	// stopped at the thickness by impulses. Verlet passes x_last, its
 	// velocity being (x - x_last) / h.
-	void SubstepStart();
+	void SubstepStart(opencloth::Real h);
+	int substep_count_ = 0;
 	void CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last = nullptr);
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
 	// they call CollideStep() in each substep; the others get the collision
@@ -262,11 +270,14 @@ protected:
 		if (InContactScene()) contact_scene_.Soften(k);
 		return k;
 	}
-	// PBD's and SBD's substeps: their demos' one step a frame, ten in a
-	// contact scene (one step stretched them 20-55 % and let them sink 2 cm
-	// into the sphere); a number the user chose stays until the scene changes
-	void SceneSubsteps(int& substeps, bool& in_scene) const {
-		if (InContactScene() != in_scene) substeps = InContactScene() ? 10 : 1;
+	// A method's substeps in the contact scenes: PBD's and SBD's demos take one
+	// step a frame, ten in a contact scene (one step stretched them 20-55 % and
+	// let them sink 2 cm into the sphere); implicit Euler two and sixteen (its
+	// contacts are outside its solve: with two, the twisted ribbon's folds
+	// were left to the CCD and the impact zones, which tore it). A number the
+	// user chose stays until the scene changes.
+	void SceneSubsteps(int& substeps, bool& in_scene, int scene = 10, int plain = 1) const {
+		if (InContactScene() != in_scene) substeps = InContactScene() ? scene : plain;
 		in_scene = InContactScene();
 	}
 	template <typename T> T SceneBending(T k) const { return InContactScene() ? T(k * contact_scene_.bend_scale) : k; }

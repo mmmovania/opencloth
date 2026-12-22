@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
 // OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
@@ -59,7 +59,7 @@ public:
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 		};
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			compute_forces();
 			if (semi_implicit_)
 				opencloth::IntegrateSemiImplicitEuler(p, f_, h);

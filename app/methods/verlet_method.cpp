@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/verlet_method.cpp: the mass-spring cloth with position Verlet
 // integration, as in the OpenCloth_Verlet demo. Verlet keeps the previous
 // positions instead of velocities: x_new = x + (x - x_last) + dt^2/m f.
@@ -33,7 +33,7 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		h_ = h;
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			forces_.external = WindForces(&v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);

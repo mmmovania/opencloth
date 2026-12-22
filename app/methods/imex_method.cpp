@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/imex_method.cpp: the mass-spring cloth with implicit-explicit
 // (IMEX) integration, after Desbrun, Schröder and Barr (Graphics Interface
 // 1999), as in the OpenCloth_IMEX demo (opencloth/imex.h).
@@ -39,7 +39,7 @@ public:
 		imex_.correct_rotation = correct_rotation_;
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			imex_.Step(p, f_, h);		// builds the filter again when h changed

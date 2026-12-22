@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/implicit_euler_method.cpp: the mass-spring cloth with implicit
 // (backward) Euler after Baraff and Witkin, as in the OpenCloth_ImplicitEuler
 // demo: one linear solve (conjugate gradients) per step, stable at the full
@@ -139,7 +139,7 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
@@ -173,6 +173,7 @@ public:
 
 protected:
 	void InitSolver() override {
+		SceneSubsteps(substeps_, scene_substeps_, 16, 2);		// sixteen in the contact scenes
 		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
 		f_.resize(cloth_.particles.size());
@@ -247,6 +248,7 @@ private:
 	// falling cloth land 0.15 m deep in the ellipsoid and gain energy when it is
 	// pushed out (test_stability)
 	int substeps_ = 2;
+	bool scene_substeps_ = false;
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -2.0f;

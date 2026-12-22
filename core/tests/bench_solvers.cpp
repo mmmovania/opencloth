@@ -170,6 +170,7 @@ struct Sim {
 					ahead.z[i] = q.z[i] + kFrame * q.vz[i];
 				}
 				pass.GatherAhead(Points{ q.x.data(), q.y.data(), q.z.data() }, Points{ ahead.x.data(), ahead.y.data(), ahead.z.data() });
+				substep_count = 0;
 			}
 		}
 		Frame();
@@ -268,11 +269,25 @@ struct Sim {
 	// E: a force-based method's substep: where the particles start it, then
 	// after it the gathered pairs kept apart by impulses on the velocities
 	// (CollisionPass::ApplyVelocities)
+	// (and every 'regather' substeps the close pairs gathered again, as the
+	// app's ClothMethod::SubstepStart)
 	Vec3Array sub_start;
-	void SubstepStart() {
+	int substep_count = 0, regather = 8;
+	void SubstepStart(Real h) {
 		if (!has_scene || holds || !self_on) return;
 		const ParticleData& q = p();
 		sub_start.x = q.x; sub_start.y = q.y; sub_start.z = q.z;
+		const int every = std::min(regather, std::max(1, int(std::lround(double(kFrame / h))) / 8));
+		if (regather > 0 && ++substep_count % every == 0) {
+			const Real span = 2 * Real(every) * h, fall = Real(0.5 * 9.81) * span * span;
+			ahead.resize(q.size());
+			for (std::size_t i = 0; i < q.size(); i++) {
+				ahead.x[i] = q.x[i] + span * q.vx[i];
+				ahead.y[i] = q.y[i] + span * q.vy[i] - fall;
+				ahead.z[i] = q.z[i] + span * q.vz[i];
+			}
+			pass.GatherAhead(Points{ q.x.data(), q.y.data(), q.z.data() }, Points{ ahead.x.data(), ahead.y.data(), ahead.z.data() });
+		}
 	}
 	void SelfVelocities(Real h, const Vec3Array* x_last = nullptr) {
 		if (!has_scene || holds || !self_on) return;
@@ -326,6 +341,10 @@ struct MassSpring : Sim {
 		forces.damping = (fair || integrator >= 5) ? Real(0.0) : -Real(1.25);
 		const int defaults[7] = { 48, 48, 48, 24, 24, 2, 8 };
 		substeps = s.substeps ? s.substeps : defaults[integrator];
+		// implicit Euler in the contact scenes: 16 substeps, as the app (its
+		// contacts are outside its solve; with 2 the twisted ribbon's folds were
+		// left to the CCD and the impact zones, which tore it)
+		if (!s.substeps && integrator == 5 && has_scene) substeps = 16;
 		if (!s.substeps && integrator <= 4) {		// auto substeps
 			const SpringRates r = MaxSpringRates(cloth.particles, springs);
 			substeps = std::max(substeps, Required(integrator <= 2 ? ExplicitStableStep(r) : SemiImplicitStableStep(r)));
@@ -358,7 +377,7 @@ struct MassSpring : Sim {
 		}
 		auto compute = [&]() { ComputeForces(q, springs, forces, mouse, f); };
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart();
+			SubstepStart(h);
 			switch (integrator) {
 			case 0: compute(); IntegrateExplicitEuler(q, f, h); break;
 			case 1: compute(); IntegrateMidpoint(q, f, h, compute); break;
@@ -393,16 +412,18 @@ struct MassSpring : Sim {
 
 struct CorotatedFemSim : Sim {
 	CorotatedFem fem;
-	explicit CorotatedFemSim(const Setup& s) : Sim(s) {
+	int substeps;		// 4, as the app; 16 in the contact scenes (its contacts are outside its solve)
+	explicit CorotatedFemSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : has_scene ? 16 : 4) {
 		fem.mass_damping = Real(0.5);
 		fem.InitTriangles(cloth, Real(1000.0), Real(0.3), Bend(Real(600.0)), Bend(-Real(2.0)));
 	}
 	void Frame() override {
-		for (int s = 0; s < 4; s++) {
-			SubstepStart();
-			fem.Step(p(), Vec3(0, -Real(9.81), 0), MouseDrag(), kFrame / 4);
-			HoldSubstep(Real(s + 1) * kFrame / 4, kFrame / 4);
-			CollideVelocities(kFrame / 4);
+		const Real h = kFrame / Real(substeps);
+		for (int s = 0; s < substeps; s++) {
+			SubstepStart(h);
+			fem.Step(p(), Vec3(0, -Real(9.81), 0), MouseDrag(), h);
+			HoldSubstep(Real(s + 1) * h, h);
+			CollideVelocities(h);
 		}
 	}
 };
