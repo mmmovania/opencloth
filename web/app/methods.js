@@ -24,6 +24,7 @@
 import * as core from './core.js';
 import * as collision from './collision.js';
 import { makeContactScene, CONTACT_SCENES } from './contact_scenes.js';
+import { IpcSolver } from './ipc.js';
 
 // ---------------------------------------------------------------- the shared scene
 
@@ -1940,6 +1941,107 @@ export class Esic extends ClothMethod {
 	}
 }
 
+// ---------------------------------------------------------------- incremental potential contact
+// The C++ app's "IPC" (#66, ipc.js, Li et al. 2020; C-IPC, Li et al. 2021):
+// implicit Euler's step as the minimum of the incremental potential with a
+// barrier on every contact, by Newton's method and a line search that never
+// lets the cloth pass through itself. The springs are its elasticity (the
+// mass-spring methods' and XPBD's); the ground, the contact scenes' spheres
+// (spinning) and funnel, the 0.1 scene's ellipsoid and table are the
+// barrier's, with lagged friction (the torus, a distance field, is pushed
+// out after the step). Its contacts are its own: no collision pass.
+export class Ipc extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new IpcSolver();
+		this.substeps = 2;
+		this.stiffness = { ksStruct: 500, kdStruct: 0, ksShear: 500, kdShear: 0, ksBend: 600, kdBend: 0 };
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+		this.stats = { newton: 0, cg: 0, contacts: 0, minDistance: 0, minStep: 1, converged: true };
+		this.newton = 0; this.cg = 0; this.converged = true; this.ms = 0;
+	}
+	get name() { return 'IPC'; }
+	get description() {
+		return 'Incremental potential contact (Li et al. 2020): implicit Euler\'s step as the minimum of the incremental potential with a barrier on every contact, ' +
+			'by Newton\'s method and a line search that never lets the cloth pass through itself.';
+	}
+	canSimulateSoftBody() { return false; }
+	positionBased() { return true; }
+	canCollide() { return false; }		// its contacts are its own: the collision pass is not run for it
+	get springs() { return this.solver.springs; }		// (the tests' spring energy)
+	initSolver() { this.build(); }
+	build() { this.solver.init(this.cloth, core.makeSprings(this.cloth, this.sceneSprings(this.stiffness))); }
+	stepSolver(dt) {
+		const t0 = performance.now(), p = this.particles, sv = this.solver, sc = ClothMethod.scene, h = dt / this.substeps;
+		this.advanceWind(dt);
+		// the obstacles the barrier keeps off
+		const cs = this.inContactScene() ? this.contactScene : null;
+		sv.ground = cs ? cs.ground.height : 0;
+		sv.groundFriction = cs ? cs.ground.friction : 0;
+		sv.spheres = cs && cs.sphere ? [{ centre: cs.centre, radius: cs.radius + cs.offset, omega: [0, 0, 0], friction: cs.friction }] : [];
+		sv.ellipsoids = !cs && sc.ellipsoid ? [{ inverse: this.ellipsoid.inverse, radius: 1 + sc.margin, friction: sc.friction }] : [];
+		const shapes = sceneShapes();
+		if (cs && cs.funnel) sv.setMesh(cs.funnel, cs.friction);
+		else if (!cs && sc.shape === shapes.names[1]) sv.setMesh(shapes.tableMesh, sc.friction);
+		else sv.setMesh(null, 0);
+		const pushOut = !cs && sc.shape === shapes.names[2];		// the torus, a distance field
+		this.newton = this.cg = 0;
+		this.converged = true;
+		for (let s = 0; s < this.substeps; s++) {
+			const until = (s + 1) * h;
+			if (sv.spheres.length) sv.spheres[0].omega = [0, cs.sphereSpin(this.sceneTime + until - h / 2), 0];
+			if (cs) cs.holdAt(this.sceneTime + until, p);		// the held particles where they are at the substep's end
+			// the wind and the mouse's spring as external forces
+			let external = this.windForces();
+			const m = this.mouseIndex();
+			if (m >= 0) {
+				const f = (this.forcesMouse = this.forcesMouse && this.forcesMouse.x.length === p.n ? this.forcesMouse : core.makeVecArray(p.n));
+				if (external) { f.x.set(external.x); f.y.set(external.y); f.z.set(external.z); } else { f.x.fill(0); f.y.fill(0); f.z.fill(0); }
+				const ms = this.mouseSpring, t = this.dragTarget;
+				f.x[m] += ms.ks * (t[0] - p.x[m]) + ms.kd * p.vx[m]; f.y[m] += ms.ks * (t[1] - p.y[m]) + ms.kd * p.vy[m]; f.z[m] += ms.ks * (t[2] - p.z[m]) + ms.kd * p.vz[m];
+				external = f;
+			}
+			this.stats = sv.step(p, h, external);
+			this.newton += this.stats.newton;
+			this.cg += this.stats.cg;
+			this.converged = this.converged && this.stats.converged;
+			if (pushOut) this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+		}
+		this.ms = performance.now() - t0;
+	}
+	drawUI(folder) {
+		const sv = this.solver, rebuild = () => this.build();
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(sv, 'dhat', 0.001, 0.05, 0.001).name('dhat (m)').onFinishChange(rebuild);
+		folder.add(sv, 'thickness', 0, 0.02, 0.0005).name('thickness (m)');
+		folder.add(sv, 'kappa', 0, 100, 0.001).name('kappa (0: auto)').onFinishChange(rebuild);
+		folder.add(sv, 'selfFriction', 0, 1, 0.01).name('friction between layers');
+		folder.add(sv, 'epsilonV', 1e-5, 0.1, 1e-5).name('friction stick speed (m/s)');
+		folder.add(sv, 'tolerance', 1e-5, 0.1, 1e-5).name('tolerance (m/s)');
+		folder.add(sv, 'maxNewton', 1, 100, 1).name('Newton iterations (max)');
+		folder.add(sv, 'maxCg', 10, 1000, 1).name('CG iterations (max)');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m)');
+		f.add(k, 'ksStruct', 1, 5000, 1).name('ks structural').onFinishChange(rebuild);
+		f.add(k, 'ksShear', 1, 5000, 1).name('ks shear').onFinishChange(rebuild);
+		f.add(k, 'ksBend', 1, 5000, 1).name('ks bend').onFinishChange(rebuild);
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		const note = document.createElement('div');
+		note.className = 'note';
+		folder.$children.appendChild(note);
+		const update = () => {
+			if (!note.isConnected) return;
+			const st = this.stats;
+			note.textContent = `Newton iterations ${this.newton}, CG iterations ${this.cg} per frame${this.converged ? '' : ' (not converged)'}; ` +
+				`contacts ${st.contacts}, closest ${(st.minDistance * 1000).toFixed(2)} mm, smallest step ${st.minStep.toFixed(3)}; ${this.ms.toFixed(1)} ms per frame. ` +
+				'dhat: the barrier acts closer than this (the cloth rests about half of it apart); thickness: C-IPC\'s offset, at most about 0.7 of the spacing less dhat. ' +
+				'The ground, the spheres, the ellipsoid, the funnel and the table are the barrier\'s; the torus is pushed out after the step.';
+			setTimeout(update, 250);
+		};
+		update();
+	}
+}
+
 // ---------------------------------------------------------------- Verlet with constraints on the GPU
 // The cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003:
 // Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
@@ -2107,5 +2209,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
 }

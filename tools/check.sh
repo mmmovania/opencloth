@@ -68,6 +68,7 @@ case $web in
 yes)	say "running the web app's collision and stability tests"
 	node web/app/test_collision.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's collision test"; exit 1; }
 	node web/app/test_collision_pass.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's collision pass test"; exit 1; }
+	node web/app/test_ipc.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's IPC test"; exit 1; }
 	node web/app/test_stability.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's stability test"; exit 1; } ;;
 no)	say "Node.js not found: the web app's test was skipped" ;;
 esac
