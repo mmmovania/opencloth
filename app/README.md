@@ -85,7 +85,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   paths (a mesh's triangle crossed in a step). The position-based methods (PBD, XPBD, SBD, VBD, AVBD,
   PD, ESIC) run it in every substep on the solver's end positions (PBD, XPBD and SBD with
   **predictive** contacts, #34: the obstacles' contacts and the close pairs found after their
-  prediction and kept inside their iterations), with the obstacles' Coulomb
+  prediction and kept inside their iterations, with the obstacles' friction, #38), with the obstacles' Coulomb
   friction (VBD's solve has its own). The force-based ones (explicit, semi-implicit, Verlet, implicit,
   IMEX, corotated FEM) take many small substeps, and pushing positions apart once a step tore a
   twisted cloth, so their self-collision is on the velocities (Bridson, Fedkiw and Anderson 2002):

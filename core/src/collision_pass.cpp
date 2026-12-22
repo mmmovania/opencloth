@@ -26,9 +26,12 @@ std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z
 
 Real CollisionPass::Thickness() const { return std::min(thickness, max_thickness * spacing_); }
 
-std::size_t CollisionPass::Predict(const Points& x0, const Points& x1, const Obstacles& obstacles) {
+std::size_t CollisionPass::Predict(const Points& x0, const Points& x1, const Obstacles& obstacles, Real h) {
 	predicted_.clear();
 	if (obstacles) obstacles(x1, &x0, predicted_);
+	predicted_x0_ = x0;
+	predicted_h_ = h;
+	friction_used_.assign(predicted_.size(), 0);
 	std::size_t pairs = 0;
 	if (self_collision) {
 		self_.thickness = Thickness();
@@ -47,10 +50,34 @@ void CollisionPass::Constrain(Real* x, Real* y, Real* z, const Real* inv_mass) {
 		const int i = c.i[0];
 		if (inv_mass[i] <= 0) continue;
 		const Real d = Dot(c.n, Vec3(x[i], y[i], z[i]) - c.target);
-		if (d >= 0) continue;
-		x[i] -= d * c.n.x; y[i] -= d * c.n.y; z[i] -= d * c.n.z;
+		if (d < 0) { x[i] -= d * c.n.x; y[i] -= d * c.n.y; z[i] -= d * c.n.z; }
 	}
+	// their Coulomb friction (#38) in the iterations too, so that the
+	// solver's next iteration works with it instead of undoing it after
+	// them (PBD's cloth slid off a spinning sphere)
+	if (obstacle_friction && predicted_h_ > 0)
+		for (std::size_t k = 0; k < predicted_.size(); k++) PredictedFriction(k, x, y, z);
 	if (self_collision) self_.ApplyGathered(x, y, z, inv_mass);
+}
+
+void CollisionPass::PredictedFriction(std::size_t k, Real* x, Real* y, Real* z) {
+	// ApplyContactPositionFriction with a budget: a contact takes back at
+	// most friction x the prediction's depth of sliding over all the times
+	// it is applied (each iteration, then Apply), so that applying it again
+	// does not stop a sliding particle
+	const Contact& c = predicted_[k];
+	if (c.count != 1 || c.friction <= 0)
+		return;
+	const int i = c.i[0];
+	const Vec3 d = Vec3(x[i], y[i], z[i]) - predicted_x0_(i) - predicted_h_ * c.velocity;	// the motion relative to the surface
+	const Vec3 slide = d - Dot(d, c.n) * c.n;
+	const Real length = Length(slide), most = c.friction * (c.distance < 0 ? -c.distance : 0) - friction_used_[k];
+	if (length <= 0 || most <= 0)
+		return;
+	const Real take = length <= most ? length : most;		// sticks, or slides on less far
+	friction_used_[k] += length <= most ? 0 : take;		// a sticking contact keeps its budget for the next time
+	const Real f = take / length;
+	x[i] -= f * slide.x; y[i] -= f * slide.y; z[i] -= f * slide.z;
 }
 
 std::size_t CollisionPass::GatherAhead(const Points& x0, const Points& x1) {
@@ -176,8 +203,10 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 		if (obstacle_friction && !(predicted && c.count == 1 && touched_[std::size_t(c.i[0])]))
 			ApplyContactPositionFriction(c, x0, h, x, y, z);
 	}
-	if (predicted && obstacle_friction)
-		for (const Contact& c : predicted_) ApplyContactPositionFriction(c, x0, h, x, y, z);
+	if (predicted && obstacle_friction) {
+		if (predicted_h_ <= 0) predicted_h_ = h;
+		for (std::size_t k = 0; k < predicted_.size(); k++) PredictedFriction(k, x, y, z);
+	}
 	// 2. the cloth's own layers apart, the obstacles kept after each push,
 	// then friction between the layers
 	if (self_collision) {

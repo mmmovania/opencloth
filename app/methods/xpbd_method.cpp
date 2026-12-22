@@ -39,7 +39,7 @@ public:
 			// predictive contacts (#34): the obstacles and the close pairs kept
 			// inside the iterations
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
-			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
+			PredictContacts(start, opencloth::Real(s + 1) * h, h, q, solver_.after_iteration);
 			solver_.Project(p, mouse, NoGround(), h);		// the ground is the collision pass's, with its friction
 			// the obstacles' contacts on the predicted positions, with Coulomb
 			// friction on how far a particle slid, and self-collision and CCD
