@@ -183,6 +183,9 @@ protected:
 	// the start of the step (PBD), so that the table's mesh also catches a
 	// particle that crossed it; without it, only where they are counts.
 	const std::vector<opencloth::Contact>& SceneContacts(const opencloth::Points& x, const opencloth::Points* start = nullptr);
+	// the 0.1 scene's still shape as a triangle mesh (the table), or null
+	// (none, or the torus, which is a distance field)
+	const opencloth::TriangleMesh* StillShapeMesh() const;
 	// after a substep h of the velocity methods, 'until' seconds into the
 	// step: in a contact scene the held particles where they are then (with
 	// their velocity), then the obstacles: pushed out, then the velocity

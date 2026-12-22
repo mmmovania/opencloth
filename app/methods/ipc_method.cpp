@@ -5,8 +5,9 @@
 // potential with a barrier on every contact, by Newton's method and a line
 // search that never lets two pieces of cloth meet. The cloth is the springs'
 // (as the mass-spring methods' and XPBD's); its contacts with itself, the
-// ground and the contact scenes' spheres are the barrier's; the other
-// obstacles (the ellipsoid, the funnel) are pushed out after the step.
+// ground, the contact scenes' spheres and funnel, the 0.1 scene's ellipsoid
+// and still table are the barrier's (the torus, a distance field, is
+// pushed out after the step).
 // Lagged friction with the obstacles (the scene's) and between the layers.
 // The cloth only.
 #include "methods.h"
@@ -48,6 +49,23 @@ public:
 			s.friction = contact_scene_.friction;
 			solver_.spheres.push_back(s);
 		}
+		// the 0.1 scene's ellipsoid, and a mesh: the funnel, or the still table
+		solver_.ellipsoids.clear();
+		if (!InContactScene() && scene.ellipsoid) {
+			opencloth::IpcEllipsoid e;
+			e.inverse = ellipsoid_.inverse;
+			e.radius = 1 + opencloth::Real(scene.margin);
+			e.friction = opencloth::Real(scene.friction);
+			solver_.ellipsoids.push_back(e);
+		}
+		if (InContactScene() && !contact_scene_.funnel.triangles.empty())
+			solver_.SetMesh(&contact_scene_.funnel, contact_scene_.friction);
+		else if (const opencloth::TriangleMesh* still = StillShapeMesh())
+			solver_.SetMesh(still, opencloth::Real(scene.friction));
+		else
+			solver_.SetMesh(nullptr, 0);
+		// what the barrier does not know (the torus, a distance field) is pushed out after the step
+		const bool push_out = !InContactScene() && scene.shape == 2;
 		newton_ = cg_ = 0;
 		converged_ = true;
 		for (int s = 0; s < substeps_; s++) {
@@ -75,8 +93,8 @@ public:
 			newton_ += stats_.newton;
 			cg_ += stats_.cg;
 			converged_ = converged_ && stats_.converged;
-			// the obstacles the barrier does not know (the ellipsoid, the funnel)
-			CollideScene(until, h);
+			if (push_out)
+				CollideScene(until, h);
 		}
 		ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	}
@@ -125,7 +143,7 @@ protected:
 		ImGui::Text("contacts %zu, closest %.2f mm, smallest step %.3f", stats_.contacts, double(stats_.min_distance) * 1000.0,
 		            double(stats_.min_step));
 		ImGui::Text("solver: %.2f ms per frame", ms_);
-		ImGui::TextDisabled("The ellipsoid and the funnel are pushed out after the step.");
+		ImGui::TextDisabled("The ground, the spheres, the ellipsoid, the funnel and the table are the barrier's; the torus is pushed out after the step.");
 		ImGui::Separator();
 	}
 

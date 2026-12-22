@@ -35,13 +35,15 @@
 // others', is kept positive semi-definite. A step or two more of Newton.
 //
 // The springs are the elasticity (the mass-spring methods' and XPBD's);
-// self-contact and the ground and spheres as obstacles. Held and pinned
+// self-contact; the ground, spheres, ellipsoids and a still triangle mesh
+// as obstacles. Held and pinned
 // particles (inv_mass 0) stay where they are put.
 #pragma once
 
 #include "opencloth/broad_phase.h"
 #include "opencloth/cloth.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/mesh_collider.h"
 #include "opencloth/vec3.h"
 
 #include <memory>
@@ -53,6 +55,16 @@ struct IpcSphere {
 	Vec3 centre;
 	Real radius = 1;
 	Vec3 omega;						// spinning about its centre (rad/s): its surface moves at omega x (x - centre)
+	Real friction = 0;
+};
+
+// An ellipsoid: the sphere of 'radius' in sphere space, 'inverse' world ->
+// sphere space (as opencloth::Ellipsoid). Its distance is the first-order
+// one, (|q| - radius) / |grad|, q the point in sphere space: exact for a
+// sphere, close near the surface of any ellipsoid, where the barrier acts.
+struct IpcEllipsoid {
+	Mat4 inverse;
+	Real radius = 1;
 	Real friction = 0;
 };
 
@@ -83,6 +95,11 @@ public:
 	// obstacles: the ground (y = ground; far below: none) and spheres
 	Real ground = -Real(1e30);
 	std::vector<IpcSphere> spheres;
+	std::vector<IpcEllipsoid> ellipsoids;
+	// a still triangle mesh (the funnel, a table): each particle's distance to
+	// each of its triangles closer than dhat; SetMesh() builds a tree over it
+	// (null: none) and keeps the pointer
+	void SetMesh(const TriangleMesh* mesh, Real friction);
 
 	// the cloth's triangles and edges for its contacts, the springs for its elasticity
 	void Init(const Cloth& cloth, const std::vector<Spring>& springs);
@@ -102,7 +119,7 @@ private:
 		Real w[4] = { 0, 0, 0, 0 };
 		Vec3 n;						// d = n . sum w x
 		Real d = 0;
-		int obstacle = -2;			// -2 the cloth itself, -1 the ground, k sphere k
+		int obstacle = -2;			// -2 the cloth itself, -1 the ground, -3 the mesh, k sphere k, spheres + k ellipsoid k
 	};
 	struct Friction {				// a contact found at the step's start, for the step
 		int count = 0;
@@ -113,6 +130,12 @@ private:
 		Real k = 0;					// mu lambda
 	};
 	std::vector<Friction> friction_;
+	const TriangleMesh* obstacle_mesh_ = nullptr;
+	Real mesh_friction_ = 0;
+	Bvh mesh_tree_;
+	Real ObstacleFriction(int obstacle) const;
+	// a particle's distance to ellipsoid k (first order) and its direction
+	bool EllipsoidDistance(std::size_t k, const Vec3& x, Real& d, Vec3& n) const;
 	Real eps_ = 1;					// epsilon_v h
 	// a friction contact's tangential motion u and f1(|u|) / |u|
 	Vec3 Slide(const Friction& f, const Vec3Array& x, Real& scale) const;

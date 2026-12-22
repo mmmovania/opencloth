@@ -60,6 +60,10 @@ namespace {
 int last_view_setup = 0;		// the scene the camera was last set for (0: the 0.1 scene)
 }
 
+const opencloth::TriangleMesh* ClothMethod::StillShapeMesh() const {
+	return !InContactScene() && scene.shape == 1 ? &GetShapes().table_collider.mesh() : nullptr;
+}
+
 const std::vector<opencloth::Contact>& ClothMethod::SceneContacts(const opencloth::Points& x, const opencloth::Points* start) {
 	contacts_.clear();
 	if (InContactScene()) {

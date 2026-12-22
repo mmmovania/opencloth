@@ -53,6 +53,42 @@ void IpcSolver::Init(const Cloth& cloth, const std::vector<Spring>& springs) {
 	kappa_ = kappa > 0 ? kappa : 10 * m * Length(gravity) / (std::fabs(Barrier1(dhat / 2, dhat)) + Real(1e-12));
 }
 
+void IpcSolver::SetMesh(const TriangleMesh* mesh, Real friction) {
+	mesh_friction_ = friction;
+	if (mesh == obstacle_mesh_) return;
+	obstacle_mesh_ = mesh;
+	if (!mesh) return;
+	std::vector<Box> boxes(mesh->num_triangles());
+	for (std::size_t t = 0; t < boxes.size(); t++)
+		for (int k = 0; k < 3; k++) boxes[t].Add(mesh->vertices[mesh->triangles[3 * t + std::size_t(k)]]);
+	mesh_tree_.Build(boxes);
+}
+
+Real IpcSolver::ObstacleFriction(int obstacle) const {
+	if (obstacle == -2) return self_friction;
+	if (obstacle == -1) return ground_friction;
+	if (obstacle == -3) return mesh_friction_;
+	const std::size_t k = std::size_t(obstacle);
+	return k < spheres.size() ? spheres[k].friction : ellipsoids[k - spheres.size()].friction;
+}
+
+bool IpcSolver::EllipsoidDistance(std::size_t k, const Vec3& x, Real& d, Vec3& n) const {
+	const IpcEllipsoid& e = ellipsoids[k];
+	const Vec3 q = e.inverse.Transform(x, 1);
+	const Real len = Length(q);
+	if (len < Real(1e-12)) return false;
+	const Vec3 u = q / len;
+	// grad (|q| - radius) = J^T u, J the inverse's linear part
+	const Vec3 jx = e.inverse.Transform(Vec3(1, 0, 0), 0), jy = e.inverse.Transform(Vec3(0, 1, 0), 0),
+	           jz = e.inverse.Transform(Vec3(0, 0, 1), 0);
+	const Vec3 g(Dot(u, jx), Dot(u, jy), Dot(u, jz));
+	const Real gl = Length(g);
+	if (gl < Real(1e-12)) return false;
+	d = (len - e.radius) / gl;
+	n = g / gl;
+	return true;
+}
+
 void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
 	pairs_.clear();
 	const Points at = At(x);
@@ -82,6 +118,36 @@ void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
 				c.obstacle = int(k);
 				pairs_.push_back(c);
 			}
+		}
+		for (std::size_t k = 0; k < ellipsoids.size(); k++) {
+			Real de;
+			Vec3 ne;
+			if (EllipsoidDistance(k, xi, de, ne) && de < dhat && de > 0) {
+				c.n = ne;
+				c.d = de;
+				c.obstacle = int(spheres.size() + k);
+				pairs_.push_back(c);
+			}
+		}
+		// the mesh: the particle and each triangle closer than dhat
+		if (obstacle_mesh_) {
+			Box b;
+			b.Add(xi);
+			b.Grow(dhat);
+			const TriangleMesh& m = *obstacle_mesh_;
+			mesh_tree_.Query(b, [&](int t) {
+				const std::size_t tt = std::size_t(t);
+				const Vec3 cp = ClosestPointOnTriangle(xi, m.vertices[m.triangles[3 * tt]], m.vertices[m.triangles[3 * tt + 1]],
+				                                       m.vertices[m.triangles[3 * tt + 2]]);
+				const Vec3 r = xi - cp;
+				const Real dm = Length(r);
+				if (dm < dhat && dm > Real(1e-12)) {
+					c.n = r / dm;
+					c.d = dm;
+					c.obstacle = -3;
+					pairs_.push_back(c);
+				}
+			});
 		}
 	}
 	// the cloth's own: the pairs whose boxes, grown by dhat, overlap
@@ -300,6 +366,25 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 			const Real ds = Length(xi - s.centre) - s.radius;
 			if (ds > 0 && ds < speed[i]) alpha = std::min(alpha, Real(0.9) * ds / speed[i]);
 		}
+		for (std::size_t k = 0; k < ellipsoids.size(); k++) {
+			Real de;
+			Vec3 ne;
+			if (EllipsoidDistance(k, xi, de, ne) && de > 0 && de < speed[i]) alpha = std::min(alpha, Real(0.9) * de / speed[i]);
+		}
+		// the mesh: its triangles near the particle's path
+		if (obstacle_mesh_) {
+			Box b;
+			b.Add(xi);
+			b.Add(xi + di);
+			b.Grow(dhat);
+			const TriangleMesh& m = *obstacle_mesh_;
+			mesh_tree_.Query(b, [&](int t) {
+				const std::size_t tt = std::size_t(t);
+				const Real dm = Length(xi - ClosestPointOnTriangle(xi, m.vertices[m.triangles[3 * tt]], m.vertices[m.triangles[3 * tt + 1]],
+				                                                   m.vertices[m.triangles[3 * tt + 2]]));
+				if (dm > 0 && dm < speed[i]) alpha = std::min(alpha, Real(0.9) * dm / speed[i]);
+			});
+		}
 	}
 	// the cloth's pairs that the motion could bring together
 	trial_ = x;
@@ -349,14 +434,14 @@ IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
 	FindPairs(p, x_);
 	// the lagged friction: each contact now, its normal force and normal for the step
 	for (const Pair& c : pairs_) {
-		const Real mu = c.obstacle == -2 ? self_friction : c.obstacle == -1 ? ground_friction : spheres[std::size_t(c.obstacle)].friction;
+		const Real mu = ObstacleFriction(c.obstacle);
 		if (mu <= 0) continue;
 		Friction f;
 		f.count = c.count;
 		for (int m = 0; m < c.count; m++) { f.i[m] = c.i[m]; f.w[m] = c.w[m]; }
 		f.n = c.n;
 		f.k = mu * kappa_ * std::fabs(Barrier1(c.d, dhat));
-		if (c.obstacle >= 0) {
+		if (c.obstacle >= 0 && std::size_t(c.obstacle) < spheres.size()) {
 			const IpcSphere& s = spheres[std::size_t(c.obstacle)];
 			f.moved = h * Cross(s.omega, Get(x_, std::size_t(c.i[0])) - s.centre);
 		}
