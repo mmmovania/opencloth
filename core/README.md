@@ -324,6 +324,20 @@ converge in `max_iterations` again as two halves (the paper's remedy for its cas
 `max_halvings` deep. `ConstraintForce()` gives the force that held each edge, `MaxStrain()` the
 largest strain.
 
+`#include "opencloth/ipc.h"`: `IpcSolver`, incremental potential contact (#66; Li, Ferguson,
+Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, SIGGRAPH 2020, and C-IPC, Li, Kaufman and
+Jiang, SIGGRAPH 2021). `Init(cloth, springs)`, then `Step(p, h)`: implicit Euler as the minimum of
+the incremental potential, the inertia m/(2h^2) |x - x^|^2, the springs 1/2 ks (len - l)^2 and
+`kappa` times the barrier -(d - dhat)^2 ln(d / dhat) on every contact closer than `dhat` (a vertex and
+a triangle or two edges of the cloth, from the proximity tests, and a particle and the `ground` or
+one of the `spheres`). Newton's method, the Hessian positive semi-definite (each spring's projected
+to its positive part, each contact's kappa b''(d) g g^T with g the distance's gradient), solved by
+conjugate gradients with the diagonal as preconditioner; the line search keeps every pair 10 % of
+its distance apart (its distance can fall by at most its two sides' largest vertex motions, so the
+step is at most 0.9 d over that), then backtracks until the energy falls: the cloth never passes
+through itself. `kappa` 0 sets it from the masses (ten times a particle's weight at dhat / 2).
+Pinned and held particles stay where the caller puts them. No friction yet.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi

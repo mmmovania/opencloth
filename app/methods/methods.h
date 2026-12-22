@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/methods.h: the methods the app hosts. Adding a method: write a
 // class that implements Method (cloth methods derive from ClothMethod), add a
 // Make function here and a line in MakeMethods() in main.cpp.
@@ -21,6 +21,7 @@ std::unique_ptr<Method> MakeVbd();		// vertex block descent, Chen et al. 2024 (#
 std::unique_ptr<Method> MakeAvbd();		// augmented vertex block descent, Giles et al. 2025 (#62)
 std::unique_ptr<Method> MakePd();		// projective dynamics, Liu et al. 2013, Bouaziz et al. 2014 (#33)
 std::unique_ptr<Method> MakeEsic();		// inextensible cloth by fast projection, Goldenthal et al. 2007
+std::unique_ptr<Method> MakeIpc();		// incremental potential contact, Li et al. 2020 (#66)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
 std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)
 std::unique_ptr<Method> MakeGpuImplicit();	// GPU Implicit Euler (GLSL), after Rodriguez-Navarro and Susin, VRIPHYS 2006

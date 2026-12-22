@@ -1,0 +1,347 @@
+// Last modified: 22 December 2026
+// opencloth/ipc.cpp: see opencloth/ipc.h.
+#include "opencloth/ipc.h"
+
+#include "opencloth/proximity.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace opencloth {
+
+namespace {
+
+inline Vec3 Get(const Vec3Array& a, std::size_t i) { return Vec3(a.x[i], a.y[i], a.z[i]); }
+inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[i] = v.y; a.z[i] = v.z; }
+inline void Add(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] += v.x; a.y[i] += v.y; a.z[i] += v.z; }
+inline Points At(const Vec3Array& a) { return Points{ a.x.data(), a.y.data(), a.z.data() }; }
+
+Real Dot(const Vec3Array& a, const Vec3Array& b) {
+	Real s = 0;
+	for (std::size_t i = 0; i < a.size(); i++) s += a.x[i] * b.x[i] + a.y[i] * b.y[i] + a.z[i] * b.z[i];
+	return s;
+}
+
+// the barrier and its first two derivatives, for 0 < d < dhat
+Real Barrier(Real d, Real dhat) {
+	const Real u = d - dhat;
+	return -u * u * std::log(d / dhat);
+}
+Real Barrier1(Real d, Real dhat) {
+	const Real u = d - dhat;
+	return -2 * u * std::log(d / dhat) - u * u / d;
+}
+Real Barrier2(Real d, Real dhat) {
+	const Real u = d - dhat;
+	return -2 * std::log(d / dhat) - 4 * u / d + u * u / (d * d);
+}
+
+}	// namespace
+
+void IpcSolver::Init(const Cloth& cloth, const std::vector<Spring>& springs) {
+	springs_ = springs;
+	mesh_ = MakeCollisionMesh(cloth);
+	broad_.reset(new BvhBroadPhase());
+	const ParticleData& p = cloth.particles;
+	// the barrier's stiffness: a particle at dhat / 2 is pushed off with ten
+	// times its weight
+	Real mass = 0;
+	std::size_t free = 0;
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (p.inv_mass[i] > 0) { mass += p.mass[i]; free++; }
+	const Real m = free ? mass / Real(free) : Real(1);
+	kappa_ = kappa > 0 ? kappa : 10 * m * Length(gravity) / (std::fabs(Barrier1(dhat / 2, dhat)) + Real(1e-12));
+}
+
+void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
+	pairs_.clear();
+	const Points at = At(x);
+	const std::size_t n = p.size();
+	// the obstacles
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] <= 0) continue;
+		const Vec3 xi = Get(x, i);
+		Pair c;
+		c.count = 1;
+		c.i[0] = int(i);
+		c.w[0] = 1;
+		const Real dg = xi.y - ground;
+		if (dg < dhat && dg > 0) {
+			c.n = Vec3(0, 1, 0);
+			c.d = dg;
+			pairs_.push_back(c);
+		}
+		for (const IpcSphere& s : spheres) {
+			const Vec3 r = xi - s.centre;
+			const Real len = Length(r), ds = len - s.radius;
+			if (ds < dhat && ds > 0 && len > Real(1e-12)) {
+				c.n = r / len;
+				c.d = ds;
+				pairs_.push_back(c);
+			}
+		}
+	}
+	// the cloth's own: the pairs whose boxes, grown by dhat, overlap
+	ParticleBoxes(at, nullptr, n, dhat, boxes_);
+	broad_->Find(mesh_, boxes_, candidates_);
+	Contact c;
+	auto take = [&](const Contact& k) {
+		Pair q;
+		q.count = k.count;
+		for (int m = 0; m < k.count; m++) { q.i[m] = k.i[m]; q.w[m] = k.w[m]; }
+		q.n = k.n;
+		q.d = k.distance;
+		if (q.d > 0) pairs_.push_back(q);
+	};
+	const std::vector<int>& vt = candidates_.vt;
+	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
+		const std::size_t t = std::size_t(vt[k + 1]);
+		if (VertexTriangleProximity(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]), at,
+		                            dhat, c))
+			take(c);
+	}
+	const std::vector<int>& ee = candidates_.ee;
+	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
+		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		if (EdgeEdgeProximity(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]), at,
+		                      dhat, c))
+			take(c);
+	}
+}
+
+Real IpcSolver::EnergyAt(const ParticleData& p, const Vec3Array& x) {
+	Real e = 0;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		if (p.inv_mass[i] <= 0) continue;
+		const Vec3 d = Get(x, i) - Get(hat_, i);
+		e += p.mass[i] / (2 * h2_) * Dot(d, d);
+	}
+	for (const Spring& s : springs_) {
+		const Real l = Length(Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b))) - s.rest;
+		e += s.ks / 2 * l * l;
+	}
+	for (const Pair& c : pairs_) e += kappa_ * Barrier(c.d, dhat);
+	return e;
+}
+
+Real IpcSolver::Energy(const ParticleData& p, const Vec3Array& x, Real h) {
+	h2_ = h * h;
+	if (hat_.size() != p.size()) {
+		hat_.resize(p.size());
+		for (std::size_t i = 0; i < p.size(); i++) Set(hat_, i, Vec3(p.x[i], p.y[i], p.z[i]) + h * Vec3(p.vx[i], p.vy[i], p.vz[i]) + h2_ * gravity);
+	}
+	FindPairs(p, x);
+	return EnergyAt(p, x);
+}
+
+void IpcSolver::Gradient(const ParticleData& p, const Vec3Array& x, Vec3Array& g) {
+	const std::size_t n = p.size();
+	g.resize(n);
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) Set(g, i, (p.mass[i] / h2_) * (Get(x, i) - Get(hat_, i)));
+	for (const Spring& s : springs_) {
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real len = Length(d);
+		if (len < Real(1e-12)) continue;
+		const Vec3 f = (s.ks * (len - s.rest) / len) * d;
+		Add(g, std::size_t(s.a), f);
+		Add(g, std::size_t(s.b), -f);
+	}
+	for (const Pair& c : pairs_) {
+		const Real b1 = kappa_ * Barrier1(c.d, dhat);
+		for (int m = 0; m < c.count; m++) Add(g, std::size_t(c.i[m]), (b1 * c.w[m]) * c.n);
+	}
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] <= 0) Set(g, i, Vec3(0, 0, 0));
+}
+
+// H v: the masses, the springs' Hessians projected to their positive parts,
+// the contacts' Gauss-Newton parts kappa b'' (g . v) g
+void IpcSolver::Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Array& v, Vec3Array& out) {
+	const std::size_t n = p.size();
+	out.resize(n);
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) Set(out, i, (p.mass[i] / h2_) * Get(v, i));
+	for (const Spring& s : springs_) {
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real len = Length(d);
+		if (len < Real(1e-12)) continue;
+		const Vec3 u = d / len;
+		const Vec3 dv = Get(v, std::size_t(s.a)) - Get(v, std::size_t(s.b));
+		const Real along = Dot(u, dv), across = std::max(Real(0), Real(1) - s.rest / len);
+		const Vec3 f = s.ks * (along * u + across * (dv - along * u));
+		Add(out, std::size_t(s.a), f);
+		Add(out, std::size_t(s.b), -f);
+	}
+	for (const Pair& c : pairs_) {
+		Real gv = 0;
+		for (int m = 0; m < c.count; m++) gv += c.w[m] * Dot(c.n, Get(v, std::size_t(c.i[m])));
+		const Real k = kappa_ * Barrier2(c.d, dhat) * gv;
+		for (int m = 0; m < c.count; m++) Add(out, std::size_t(c.i[m]), (k * c.w[m]) * c.n);
+	}
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] <= 0) Set(out, i, Vec3(0, 0, 0));
+}
+
+void IpcSolver::Diagonal(const ParticleData& p, const Vec3Array& x, Vec3Array& dg) {
+	const std::size_t n = p.size();
+	dg.resize(n);
+	for (std::size_t i = 0; i < n; i++) {
+		const Real m = p.inv_mass[i] > 0 ? p.mass[i] / h2_ : Real(1);
+		Set(dg, i, Vec3(m, m, m));
+	}
+	for (const Spring& s : springs_) {
+		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
+		const Real len = Length(d);
+		if (len < Real(1e-12)) continue;
+		const Vec3 u = d / len;
+		const Real across = std::max(Real(0), Real(1) - s.rest / len);
+		const Vec3 k = s.ks * Vec3(u.x * u.x + across * (1 - u.x * u.x), u.y * u.y + across * (1 - u.y * u.y), u.z * u.z + across * (1 - u.z * u.z));
+		Add(dg, std::size_t(s.a), k);
+		Add(dg, std::size_t(s.b), k);
+	}
+	for (const Pair& c : pairs_) {
+		const Real k = kappa_ * Barrier2(c.d, dhat);
+		for (int m = 0; m < c.count; m++)
+			Add(dg, std::size_t(c.i[m]), (k * c.w[m] * c.w[m]) * Vec3(c.n.x * c.n.x, c.n.y * c.n.y, c.n.z * c.n.z));
+	}
+}
+
+// H dir = -g by conjugate gradients with the diagonal as preconditioner
+int IpcSolver::Solve(const ParticleData& p, const Vec3Array& x, const Vec3Array& g, Vec3Array& dir) {
+	const std::size_t n = p.size();
+	Diagonal(p, x, diag_);
+	dir.resize(n);
+	r_.resize(n);
+	z_.resize(n);
+	for (std::size_t i = 0; i < n; i++) Set(r_, i, -Get(g, i));
+	auto precondition = [&]() {
+		for (std::size_t i = 0; i < n; i++) {
+			z_.x[i] = r_.x[i] / diag_.x[i]; z_.y[i] = r_.y[i] / diag_.y[i]; z_.z[i] = r_.z[i] / diag_.z[i];
+		}
+	};
+	precondition();
+	s_ = z_;
+	Real rz = Dot(r_, z_);
+	const Real stop = cg_tolerance * cg_tolerance * Dot(r_, r_);
+	int it = 0;
+	for (; it < max_cg; it++) {
+		if (Dot(r_, r_) <= stop) break;
+		Multiply(p, x, s_, q_);
+		const Real sq = Dot(s_, q_);
+		if (!(sq > 0)) break;
+		const Real a = rz / sq;
+		for (std::size_t i = 0; i < n; i++) {
+			Add(dir, i, a * Get(s_, i));
+			Add(r_, i, -a * Get(q_, i));
+		}
+		precondition();
+		const Real rz2 = Dot(r_, z_);
+		const Real beta = rz2 / rz;
+		rz = rz2;
+		for (std::size_t i = 0; i < n; i++) Set(s_, i, Get(z_, i) + beta * Get(s_, i));
+	}
+	return it;
+}
+
+// the largest step along dir that keeps every pair 10 % of its distance
+// apart: a pair's distance falls by at most the largest motion of either
+// side's vertices along dir, summed
+Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Array& dir) {
+	const std::size_t n = p.size();
+	Real alpha = 1;
+	std::vector<Real> speed(n);
+	for (std::size_t i = 0; i < n; i++) speed[i] = Length(Get(dir, i));
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] <= 0 || speed[i] <= 0) continue;
+		const Vec3 xi = Get(x, i), di = Get(dir, i);
+		const Real dg = xi.y - ground;
+		if (di.y < 0 && dg > 0) alpha = std::min(alpha, Real(0.9) * dg / -di.y);
+		for (const IpcSphere& s : spheres) {
+			const Real ds = Length(xi - s.centre) - s.radius;
+			if (ds > 0 && ds < speed[i]) alpha = std::min(alpha, Real(0.9) * ds / speed[i]);
+		}
+	}
+	// the cloth's pairs that the motion could bring together
+	trial_ = x;
+	for (std::size_t i = 0; i < n; i++) Add(trial_, i, Get(dir, i));
+	const Points at = At(x), end = At(trial_);
+	ParticleBoxes(at, &end, n, dhat, boxes_);
+	broad_->Find(mesh_, boxes_, candidates_);
+	Contact c;		// (the proximity tests' reach is the motion: a pair further apart cannot close)
+	const std::vector<int>& vt = candidates_.vt;
+	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
+		const std::size_t t = std::size_t(vt[k + 1]);
+		const int a = int(mesh_.triangles[3 * t]), b = int(mesh_.triangles[3 * t + 1]), cc = int(mesh_.triangles[3 * t + 2]);
+		const Real move = speed[std::size_t(vt[k])] + std::max(speed[std::size_t(a)], std::max(speed[std::size_t(b)], speed[std::size_t(cc)]));
+		if (move <= 0) continue;
+		if (VertexTriangleProximity(vt[k], a, b, cc, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
+	}
+	const std::vector<int>& ee = candidates_.ee;
+	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
+		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		const int a = int(mesh_.edges[2 * e]), b = int(mesh_.edges[2 * e + 1]), q1 = int(mesh_.edges[2 * f]), q2 = int(mesh_.edges[2 * f + 1]);
+		const Real move = std::max(speed[std::size_t(a)], speed[std::size_t(b)]) + std::max(speed[std::size_t(q1)], speed[std::size_t(q2)]);
+		if (move <= 0) continue;
+		if (EdgeEdgeProximity(a, b, q1, q2, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
+	}
+	return std::max(alpha, Real(0));
+}
+
+IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
+	IpcStats stats;
+	const std::size_t n = p.size();
+	h2_ = h * h;
+	// x^: the inertial positions (and the external forces' share)
+	hat_.resize(n);
+	x_.resize(n);
+	for (std::size_t i = 0; i < n; i++) {
+		const Vec3 xi(p.x[i], p.y[i], p.z[i]);
+		Set(x_, i, xi);
+		if (p.inv_mass[i] <= 0) { Set(hat_, i, xi); continue; }
+		Vec3 a = gravity;
+		if (external) a += p.inv_mass[i] * Get(*external, i);
+		Set(hat_, i, xi + h * Vec3(p.vx[i], p.vy[i], p.vz[i]) + h2_ * a);
+	}
+	// Newton from the start positions, which are free of intersections
+	FindPairs(p, x_);
+	Real energy = EnergyAt(p, x_);
+	for (int it = 0; it < max_newton; it++) {
+		stats.newton = it + 1;
+		Gradient(p, x_, grad_);
+		stats.cg += Solve(p, x_, grad_, dir_);
+		Real biggest = 0;
+		for (std::size_t i = 0; i < n; i++) biggest = std::max(biggest, Length(Get(dir_, i)));
+		if (biggest / h < tolerance) { stats.converged = true; break; }
+		// the line search: no closer than 10 % of any distance, then backtracking
+		Real alpha = MaxStep(p, x_, dir_);
+		const Real slope = Dot(grad_, dir_);
+		for (int k = 0; k < 30; k++) {
+			trial_ = x_;
+			for (std::size_t i = 0; i < n; i++) Add(trial_, i, alpha * Get(dir_, i));
+			FindPairs(p, trial_);
+			const Real e = EnergyAt(p, trial_);
+			if (e <= energy + Real(1e-4) * alpha * slope || alpha < Real(1e-6)) {
+				energy = e;
+				break;
+			}
+			alpha /= 2;
+		}
+		stats.min_step = std::min(stats.min_step, alpha);
+		x_ = trial_;
+		if (alpha * biggest / h < tolerance) { stats.converged = true; break; }
+	}
+	// the velocities from the motion
+	stats.contacts = pairs_.size();
+	stats.min_distance = 0;
+	for (const Pair& c : pairs_)
+		if (stats.min_distance == 0 || c.d < stats.min_distance) stats.min_distance = c.d;
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] <= 0) continue;
+		p.vx[i] = (x_.x[i] - p.x[i]) / h; p.vy[i] = (x_.y[i] - p.y[i]) / h; p.vz[i] = (x_.z[i] - p.z[i]) / h;
+		p.x[i] = x_.x[i]; p.y[i] = x_.y[i]; p.z[i] = x_.z[i];
+	}
+	return stats;
+}
+
+}	// namespace opencloth

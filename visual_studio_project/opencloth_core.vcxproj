@@ -86,6 +86,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\fast_projection.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\ipc.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\sbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
@@ -115,6 +116,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\fast_projection.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ipc.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\sbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\proximity.h" />
