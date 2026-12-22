@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 22 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -14,9 +14,10 @@
 // Mouse: left drag on the cloth pulls a particle (a pinned corner follows the
 // mouse), left drag elsewhere turns the camera, right or middle drag moves it,
 // the wheel zooms. Keys: Space pauses, S steps when paused, R resets.
-// URL: ?method=N starts with method N (0 = the first); ?shape=N with still
-// shape N (0 none, 1 the table, 2 the torus); ?body=1 with the soft body;
-// ?wind=S with the wind on at S m/s.
+// URL: ?method=N starts with method N (0 = the first); ?scene=N with contact
+// benchmark scene N (1 to 5; 0 the 0.1 demos'); ?shape=N with still shape N
+// (0 none, 1 the table, 2 the torus); ?body=1 with the soft body; ?wind=S
+// with the wind on at S m/s.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
@@ -88,6 +89,15 @@ class View {
 			scene.add(mesh);
 			return mesh;
 		});
+		// the contact scenes' sphere (with eight meridians turning with it) and funnel
+		this.sphere = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 30), new THREE.MeshStandardMaterial({ color: 0x8c8c99, roughness: 0.8 }));
+		this.meridians = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x4d4d59 }));
+		this.funnel = null;
+		for (const o of [this.sphere, this.meridians]) { o.visible = false; o.frustumCulled = false; scene.add(o); }
+		// the collision pass's debug drawing (drawDebug())
+		this.debugLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false }));
+		this.debugPoints = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ vertexColors: true, size: 7, sizeAttenuation: false, depthTest: false }));
+		for (const o of [this.debugLines, this.debugPoints]) { o.visible = false; o.frustumCulled = false; o.renderOrder = 1; scene.add(o); }
 		// the wind's arrow (drawArrow())
 		this.arrow = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x66ccff }));
 		this.arrow.frustumCulled = false;
@@ -113,7 +123,7 @@ class View {
 		this.arrow.visible = true;
 	}
 
-	build(cloth) {
+	build(cloth, layers = 1) {
 		this.group.clear();
 		const p = cloth.particles;
 		this.n = p.n;
@@ -124,9 +134,18 @@ class View {
 		const surface = new THREE.BufferGeometry();
 		surface.setAttribute('position', this.position);
 		surface.setIndex(new THREE.BufferAttribute(cloth.triangles, 1));
+		// scene 5's layers each their own colour (red, blue, yellow), so that one
+		// through another shows; they are equal grids, one after another
+		this.layered = layers > 1;
+		if (this.layered) {
+			const shades = [[0.86, 0.32, 0.3], [0.3, 0.55, 0.86], [0.93, 0.72, 0.25]], per = p.n / layers, colors = new Float32Array(3 * p.n);
+			const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+			for (let i = 0; i < p.n; i++) shades[Math.floor(i / per) % 3].forEach((c, k) => { colors[3 * i + k] = linear(c); });
+			surface.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+		}
 		this.surfaceGeometry = surface;
 		this.surface = new THREE.Mesh(surface, new THREE.MeshStandardMaterial({
-			color: 0xd97340, side: THREE.DoubleSide, roughness: 0.9,
+			color: 0xd97340, side: THREE.DoubleSide, roughness: 0.9, vertexColors: this.layered,
 			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,	// the edges are drawn over it
 		}));
 
@@ -161,12 +180,12 @@ class View {
 		}
 	}
 
-	// called by ClothMethod.render()
-	drawCloth(cloth, ellipsoidTransform, drag, dragTarget) {
+	// called by ClothMethod.render(); contact: { scene, time } in a contact scene (contact_scenes.js), else null
+	drawCloth(cloth, ellipsoidTransform, drag, dragTarget, contact = null) {
 		const p = cloth.particles;
 		this.group.visible = true;
 		if (this.gpuGroup) this.gpuGroup.visible = false;
-		if (p.n !== this.n || cloth !== this.built) this.build(cloth);
+		if (p.n !== this.n || cloth !== this.built) this.build(cloth, contact ? contact.scene.layers : 1);
 		const a = this.position.array;
 		for (let i = 0; i < p.n; i++) { a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i]; }
 		this.position.needsUpdate = true;
@@ -178,12 +197,14 @@ class View {
 		this.arrow.visible = false;						// drawArrow() shows it
 		this.elementMesh.visible = this.elementEdges.visible = this.elementFrames.visible = false;	// drawElements() shows them
 		if (this.gpuDrag) this.gpuDrag.visible = false;
-		this.surface.material.color.setHex(0xd97340);
+		this.debugLines.visible = this.debugPoints.visible = false;		// drawDebug() shows them
+		this.surface.material.color.setHex(this.layered ? 0xffffff : 0xd97340);
 		if (this.display.surface) this.surfaceGeometry.computeVertexNormals();
 
-		this.ellipsoid.visible = ClothMethod.scene.ellipsoid;
+		this.ellipsoid.visible = ClothMethod.scene.ellipsoid && !contact;
 		this.ellipsoid.matrix.fromArray(ellipsoidTransform);
-		this.shapes.forEach((m, k) => { m.visible = ClothMethod.scene.shape === sceneShapes().names[k + 1]; });
+		this.shapes.forEach((m, k) => { m.visible = !contact && ClothMethod.scene.shape === sceneShapes().names[k + 1]; });
+		this.drawContactScene(contact);
 
 		const dragging = drag !== -1;
 		this.dragLine.visible = this.dragPoint.visible = dragging;
@@ -198,11 +219,70 @@ class View {
 		}
 	}
 
+	// a contact scene's obstacles: the sphere, turned as far as it has spun, and the funnel
+	drawContactScene(contact) {
+		const s = contact && contact.scene;
+		this.sphere.visible = this.meridians.visible = !!(s && s.sphere);
+		if (this.funnel) this.funnel.visible = false;
+		if (!s) return;
+		if (s.sphere) {
+			this.sphere.position.set(...s.centre);
+			this.sphere.scale.setScalar(s.radius);
+			const turn = s.sphereAngle(contact.time), lift = 1.003 * s.radius, c = s.centre, pts = [];
+			for (let m = 0; m < 8; m++) {
+				const a = turn + (m * Math.PI) / 4;
+				for (let k = 0; k < 24; k++)
+					for (let e = 0; e < 2; e++) {
+						const t = ((k + e) * Math.PI) / 24;
+						pts.push(c[0] + lift * Math.sin(t) * Math.cos(a), c[1] + lift * Math.cos(t), c[2] - lift * Math.sin(t) * Math.sin(a));
+					}
+			}
+			this.meridians.geometry.dispose();
+			this.meridians.geometry = new THREE.BufferGeometry();
+			this.meridians.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+		}
+		if (s.funnel) {
+			if (!this.funnel || this.funnelOf !== s.funnel) {
+				if (this.funnel) scene.remove(this.funnel);
+				const g = new THREE.BufferGeometry();
+				g.setAttribute('position', new THREE.Float32BufferAttribute(s.funnel.vertices.flat(), 3));
+				g.setIndex(s.funnel.triangles);
+				g.computeVertexNormals();
+				this.funnel = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x9e9a94, roughness: 0.8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 }));
+				this.funnelOf = s.funnel;
+				scene.add(this.funnel);
+			}
+			this.funnel.visible = true;
+		}
+	}
+
+	// the collision pass's debug drawing (ClothMethod.collisionDebug()): { lines:
+	// [{ points, color }], points: [{ points, color }] }, over everything. After drawCloth().
+	drawDebug(data) {
+		const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+		const fill = (object, groups) => {
+			const pos = [], col = [];
+			for (const g of groups) {
+				const c = g.color.map(linear);
+				for (let k = 0; k < g.points.length; k += 3) { pos.push(g.points[k], g.points[k + 1], g.points[k + 2]); col.push(...c); }
+			}
+			object.geometry.dispose();
+			object.geometry = new THREE.BufferGeometry();
+			object.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+			object.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+			object.visible = pos.length > 0;
+		};
+		fill(this.debugLines, data.lines);
+		fill(this.debugPoints, data.points);
+	}
+
 	// a method that draws its own cloth (the GPU methods: from their textures), with
 	// the dragged particle at dragPosition (or null)
 	drawGpu(method, dragPosition) {
 		this.group.visible = false;
 		this.arrow.visible = false;
+		this.debugLines.visible = this.debugPoints.visible = false;
+		this.drawContactScene(null);
 		if (this.gpuGroup !== method.group) {
 			if (this.gpuGroup) scene.remove(this.gpuGroup);
 			this.gpuGroup = method.group;
@@ -362,6 +442,20 @@ function reset() {
 	app.steps = 0;
 	dragging = false;
 	controls.enabled = true;
+	takeView();
+	// entering a contact scene turns on self-collision and CCD: the panel shows it
+	if (typeof gui !== 'undefined') { showSceneControls(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
+}
+
+// the camera of a scene just entered (a contact scene's own view, or the 0.1 scene's)
+function takeView() {
+	const v = app.method.takeView ? app.method.takeView() : null;
+	if (!v) return;
+	const t = v === 'plain' ? [0, 2.2, 0.8] : v.target, yaw = THREE.MathUtils.degToRad(v === 'plain' ? 55 : v.yaw);
+	const pitch = THREE.MathUtils.degToRad(v === 'plain' ? 18 : v.pitch), distance = v === 'plain' ? 10 : v.distance;
+	controls.target.set(...t);
+	camera.position.set(t[0] + distance * Math.sin(yaw) * Math.cos(pitch), t[1] + distance * Math.sin(pitch), t[2] + distance * Math.cos(yaw) * Math.cos(pitch));
+	controls.update();
 }
 
 function select(i) {
@@ -428,24 +522,47 @@ gui.$children.appendChild(statsLine);
 
 const sceneFolder = gui.addFolder('Scene');
 const sc = ClothMethod.scene;
-const showBody = () => {
-	const soft = sc.body !== 'cloth';
-	quadsControl.show(!soft); gsmControl.show(!soft); densityControl.show(soft);
-};
-sceneFolder.add(sc, 'body', ['cloth', 'soft body (tetrahedra)']).onChange(() => { showBody(); reset(); });
+// the scene: the 0.1 demos', or a contact benchmark scene (#64), the same for
+// every CPU method but meshless FEM, to compare their contact handling
+const setupNames = Object.fromEntries(ClothMethod.setups.map((name, k) => [name, k]));
+sceneFolder.add(sc, 'setup', setupNames).name('scene').onChange(reset);
+const showBody = () => showSceneControls();
+const bodyControl = sceneFolder.add(sc, 'body', ['cloth', 'soft body (tetrahedra)']).onChange(() => { showBody(); reset(); });
 const quadsControl = sceneFolder.add(sc, 'quads', 4, 60, 1).name('quads per side').onFinishChange(reset);
 const gsmControl = sceneFolder.add(sc, 'gsm', 50, 500, 1).name('fabric (g/m²)').onFinishChange(reset);
 const densityControl = sceneFolder.add(sc, 'density', 2, 200, 1).name('density (kg/m³)').onFinishChange(reset);
-showBody();
-sceneFolder.add(sc, 'ellipsoid').onChange(reset);
-sceneFolder.add(sc, 'shape', sceneShapes().names).name('still shape').onChange(reset);
-sceneFolder.add(sc, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
-sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction');
-sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin');
+const demoControls = [
+	sceneFolder.add(sc, 'ellipsoid').onChange(reset),
+	sceneFolder.add(sc, 'shape', sceneShapes().names).name('still shape').onChange(reset),
+	sceneFolder.add(sc, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact'),
+	sceneFolder.add(sc, 'friction', 0, 1, 0.01).name('contact friction'),
+	sceneFolder.add(sc, 'margin', 0, 0.2, 0.005).name('collision margin'),
+];
 const note = document.createElement('div');
 note.className = 'note';
-note.textContent = 'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only, meshless FEM the soft body only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
 sceneFolder.$children.appendChild(note);
+const ABOUT = [
+	'',
+	'A 2 m cloth falls onto a sphere of 0.5 m radius and settles in folds round it.',
+	'A 2 m cloth falls onto a sphere of 0.5 m radius resting on the ground, which spins up after 1.5 s: the sphere\'s friction (0.8) winds the cloth round it while the ground\'s (0.3) holds back the hem lying on it.',
+	'A ribbon 1 m long and 25 cm wide, held at its ends, which turn opposite ways where they are (half a turn each in 8 s): it narrows in the middle and folds onto itself.',
+	'A 1 m cloth falls flat into a funnel, nothing held: it slides down the wall, takes the funnel\'s shape and crumples through its 50 cm neck.',
+	'Three 2 m cloths, each turned 15 degrees from the one below, fall onto the sphere of scene 2, which spins up after 1.5 s; the layers drag on each other and on the ground.',
+];
+// the 0.1 scene's controls, or a contact scene's quads, fabric and description
+function showSceneControls() {
+	const m = app.method, inScene = !!(m.inContactScene && m.inContactScene() && m.contactScene), soft = sc.body !== 'cloth';
+	bodyControl.show(!inScene);
+	quadsControl.show(inScene || !soft); gsmControl.show(inScene || !soft); densityControl.show(!inScene && soft);
+	for (const c of demoControls) c.show(!inScene);
+	if (inScene) {
+		const s = m.contactScene;
+		note.textContent = `${ABOUT[sc.setup]} ${s.duration} s; friction ${s.friction}, the ground's ${s.ground.friction}; obstacles kept ${s.offset * 100} cm off. ` +
+			`Entering these scenes turns on self-collision and CCD (Collision, below). The cloth is softer here: every method's bending ×${s.bendScale}, its shear ×${s.shearScale} (the sliders keep their values).`;
+	} else
+		note.textContent = (sc.setup > 0 ? 'This method runs the 0.1 scene only. ' : '') +
+			'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only, meshless FEM the soft body only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid only.';
+}
 
 // the wind (#59), shared by the methods; it does not restart them
 const wind = ClothMethod.wind, windFolder = gui.addFolder('Wind').close();
@@ -467,8 +584,61 @@ displayFolder.add(view.display, 'surface');
 displayFolder.add(view.display, 'edges');
 displayFolder.add(view.display, 'particles');
 
+// the collision pass (methods.js ClothMethod.collision), shared by the CPU
+// cloth methods; built again with the method (the force-based ones have
+// "gather every")
+let collisionFolder = null;
+function buildCollisionUI() {
+	if (collisionFolder) { collisionFolder.destroy(); collisionFolder = null; }
+	const m = app.method;
+	if (!m.collides || !m.canCollide() || m.softBody()) return;
+	const c = ClothMethod.collision, f = (collisionFolder = gui.addFolder('Collision'));
+	const shown = [];
+	const show = () => { for (const [ctrl, when] of shown) ctrl.show(when()); };
+	f.add(c, 'self').name('self-collision').onChange(show);
+	f.add(c, 'ccd').name('CCD').onChange(show);
+	const how = document.createElement('div');
+	how.className = 'note';
+	how.textContent = m.positionBased() ? 'Every substep, on the solver\'s end positions.'
+		: 'In each substep, impulses on the velocities stop close pairs (Bridson et al. 2002); once a step, CCD on the step\'s motion.';
+	f.$children.appendChild(how);
+	const any = () => c.self || c.ccd;
+	shown.push([f.add(c, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)'), any]);
+	shown.push([f.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers'), () => c.self]);
+	shown.push([f.add(c, 'iterations', 1, 20, 1).name('push iterations'), () => c.self]);
+	if (!m.positionBased()) shown.push([f.add(c, 'regather', 1, 64, 1).name('gather every (substeps)'), () => c.self]);
+	shown.push([f.add(c, 'passes', 1, 20, 1).name('resolve passes'), () => c.ccd]);
+	shown.push([f.add(c, 'impactZones').name('impact zones'), () => c.ccd]);
+	if (m.positionBased()) shown.push([f.add(c, 'predictive').name('predictive contacts'), () => c.ccd]);
+	shown.push([f.add(c, 'untangle'), () => c.ccd]);
+	shown.push([f.add(c, 'broadPhase', ['BVH (refitted)', 'spatial hash']).name('broad phase').onChange(() => m.initCollisionPass()), any]);
+	shown.push([f.add(c, 'showPairs').name('show close pairs'), any]);
+	shown.push([f.add(c, 'showZones').name('show zones'), any]);
+	shown.push([f.add(c, 'showUntangle').name('show untangling'), any]);
+	shown.push([f.add(c, 'showBvh').name('show BVH'), any]);
+	shown.push([f.add(c, 'bvhLevel', 0, 16, 1).name('BVH level'), any]);
+	show();
+	const stats = document.createElement('div');
+	stats.className = 'note';
+	f.$children.appendChild(stats);
+	const update = () => {
+		if (!stats.isConnected) return;
+		const st = m.passStats;
+		stats.textContent = !any() ? 'Self-collision keeps the layers apart with friction between them; CCD checks the motion so the cloth never passes through itself. ' +
+			'Show: yellow the close pairs, each impact zone in its colour, the untangling\'s cut edges red, the regions through orange, the particles moved back white.'
+			: st ? `obstacles ${st.obstacles}, close pairs ${st.gathered}; CCD contacts ${st.ccd.contacts}, passes ${st.ccd.passes}, in ${st.ccd.zones} zones ${st.ccd.zoneParticles}, put back ${st.ccd.frozen}` +
+				(st.untangle.intersections ? `; tangled: ${st.untangle.intersections} crossings, ${st.untangle.regions} regions through, ${st.untangle.moved} moved back` : '') +
+				`; ${m.passMs.toFixed(2)} ms per step` : '';
+		setTimeout(update, 250);
+	};
+	update();
+}
+
 let solverFolder = null, methodDisplayFolder = null;
 function buildSolverUI() {
+	buildCollisionUI();
+	showSceneControls();
+	app.method.rebuildUI = buildSolverUI;
 	if (solverFolder) solverFolder.destroy();
 	if (methodDisplayFolder) { methodDisplayFolder.destroy(); methodDisplayFolder = null; }
 	// a method's own display settings (corotated FEM's elements), under Display
@@ -972,9 +1142,12 @@ if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.len
 if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body = 'soft body (tetrahedra)'; showBody(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
 if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
+const setup = Number(new URLSearchParams(window.location.search).get('scene'));
+if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();
+takeView();
 buildSolverUI();
 showIntegrators(app.method.circleShown);
 

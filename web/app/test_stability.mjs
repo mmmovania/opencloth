@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 22 December 2026
 // test_stability.mjs: the web app's methods run without a window, checked for
 // NaNs and bounded energy, as core/tests/test_stability.cpp checks the C++
 // core (issue #24). Run with Node.js 18 or later:
@@ -21,10 +21,11 @@
 // core.GridSpringVerlet and core.GridImplicitEuler, the same computation as
 // the shaders); GPU PBD once, as it has no contact settings. The "crossings"
 // column: the most edges through a triangle at any step (#48,
-// core.countIntersections); "PBD + self-collision" (#50) must have none, for
-// the other methods it is for information.
+// core.countIntersections); PBD and XPBD with the collision pass's
+// self-collision and CCD (#50, ClothMethod.collision) must have none, for the
+// other methods it is for information.
 import { countIntersections } from './core.js';
-import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, PbdSelfCollision, Xpbd, Sbd, Vbd, Avbd, Pd, Esic, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
+import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, Xpbd, Sbd, Vbd, Avbd, Pd, Esic, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 const STEP = 1 / 60, STEPS = 600, MAX_STEPS = 1200, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
@@ -60,7 +61,9 @@ function energy(m) {
 	return { kinetic, total: kinetic + gravity + spring };
 }
 
-function check(name, m) {
+// collide: the collision pass's self-collision and CCD on for this run
+function check(name, m, collide = false) {
+	ClothMethod.collision.self = ClothMethod.collision.ccd = collide;
 	m.init();
 	if (m.mouseSpring) m.mouseSpring.maxForce = 500;		// a hard pull
 	const p = m.particles, M = m.ellipsoid.inverse, radius = 1 + ClothMethod.scene.margin;
@@ -98,7 +101,7 @@ function check(name, m) {
 		if (ClothMethod.scene.contact === 'slide' && !(end.kinetic < SETTLED * e0)) problems.push('the cloth has not settled');
 		if (deepest > MAX_PENETRATION) problems.push('particles went into the ellipsoid');
 		if (lowest > 1e-4) problems.push('particles went below the ground');
-		if ((m instanceof PbdSelfCollision || (m instanceof Xpbd && m.selfCollision)) && crossings > 0) problems.push('the cloth passed through itself');
+		if (collide && crossings > 0) problems.push('the cloth passed through itself');
 	}
 	for (const what of problems) console.log(`FAILED ${name}: ${what}`);
 	failures += problems.length;
@@ -113,8 +116,8 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 	Object.assign(ClothMethod.scene, defaults, { contact, margin });
 	const label = contact.split(' ')[0];
 	const methods = [['explicit Euler', () => new ExplicitEuler()], ['semi-implicit Euler', () => new SemiImplicitEuler()], ['Verlet', () => new Verlet()],
-		['implicit Euler', () => new ImplicitEuler()], ['IMEX', () => new Imex()], ['corotated FEM', () => new CorotatedFem()], ['PBD', () => new Pbd()], ['PBD + self-collision', () => new PbdSelfCollision()],
-		['XPBD', () => new Xpbd()], ['XPBD + self-collision', () => { const m = new Xpbd(); m.selfCollision = true; return m; }], ['SBD', () => new Sbd()],
+		['implicit Euler', () => new ImplicitEuler()], ['IMEX', () => new Imex()], ['corotated FEM', () => new CorotatedFem()], ['PBD', () => new Pbd()], ['PBD + self-collision', () => new Pbd(), true],
+		['XPBD', () => new Xpbd()], ['XPBD + self-collision', () => new Xpbd(), true], ['SBD', () => new Sbd()],
 		['VBD', () => new Vbd()], ['VBD (StVK)', () => { const m = new Vbd(); m.material = 'StVK (triangles or tetrahedra)'; return m; }],
 		['AVBD (inextensible)', () => new Avbd()], ['PD', () => new Pd()], ['PD (strain)', () => { const m = new Pd(); m.material = 'strain (triangles or tetrahedra)'; return m; }],
 		['ESIC', () => new Esic()]];
@@ -125,7 +128,7 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 	if (label === 'slide') methods.push(['GPU PBD (CPU version)', () => new GpuVerletReference()]);
 	methods.push(['GPU Mass Spring Verlet (CPU version)', () => new GpuSpringReference()]);
 	methods.push(['GPU Implicit Euler (CPU version)', () => new GpuImplicitReference()]);
-	for (const [name, make] of methods) check(`${name}, contact ${label}`, make());
+	for (const [name, make, collide] of methods) check(`${name}, contact ${label}`, make(), !!collide);
 }
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 process.exit(failures ? 1 : 0);

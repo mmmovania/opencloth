@@ -2479,7 +2479,8 @@ export class VbdSolver {
 			}
 		}
 	}
-	// contacts: [{ i, n: [x, y, z], target: [x, y, z], friction, stop }], found at
+	// contacts: [{ i, n: [x, y, z], target: [x, y, z], friction, stop, velocity
+	// (optional: the obstacle's surface's, its friction relative to it) }], found at
 	// solver.y; mouse: { index, target, ks, maxForce } (index -1: none)
 	solve(p, mouse, h) {
 		const n = p.n, q = this.positions, byParticle = new Map(), av = this.avbd;
@@ -2535,7 +2536,8 @@ export class VbdSolver {
 				st.lambdaN = Math.min(0, lamN);
 				if (lamN < 0) st.kN = Math.min(av.kMax, st.kN + av.beta * Math.abs(cn));
 				if (!(c.friction > 0) && !c.stop) continue;
-				const dx = [q.x[i] - p.x[i], q.y[i] - p.y[i], q.z[i] - p.z[i]], dn = v3.dot(dx, nrm), u = v3.sub(dx, v3.scale(nrm, dn));
+				const sv = c.velocity || [0, 0, 0];		// the obstacle's surface (a spinning sphere's)
+				const dx = [q.x[i] - p.x[i] - h * sv[0], q.y[i] - p.y[i] - h * sv[1], q.z[i] - p.z[i] - h * sv[2]], dn = v3.dot(dx, nrm), u = v3.sub(dx, v3.scale(nrm, dn));
 				let lt = v3.add(v3.scale(u, st.kT), st.lambdaT);
 				const bound = c.stop ? 1e30 : -c.friction * st.lambdaN, ll = v3.len(lt);
 				if (ll > bound) lt = ll > 0 ? v3.scale(lt, bound / ll) : [0, 0, 0];
@@ -2632,7 +2634,8 @@ export class VbdSolver {
 				if (!(lamN < 0)) continue;
 				let lt = [0, 0, 0], kt = 0;
 				if (c.friction > 0 || c.stop) {
-					const dn = v3.dot(dx, nrm), u = v3.sub(dx, v3.scale(nrm, dn));
+					const sv = c.velocity || [0, 0, 0], rel = [dx[0] - h * sv[0], dx[1] - h * sv[1], dx[2] - h * sv[2]];
+					const dn = v3.dot(rel, nrm), u = v3.sub(rel, v3.scale(nrm, dn));
 					lt = v3.add(v3.scale(u, st.kT), st.lambdaT);
 					const bound = c.stop ? 1e30 : -c.friction * lamN, ll = v3.len(lt), ul = v3.len(u);
 					kt = st.kT;
@@ -2648,7 +2651,8 @@ export class VbdSolver {
 				const nrm = c.n, depth = nrm[0] * (c.target[0] - x[0]) + nrm[1] * (c.target[1] - x[1]) + nrm[2] * (c.target[2] - x[2]);
 				if (!(depth > 0)) continue;
 				const kc = this.contactStiffness, lambda = kc * depth;
-				const dn = v3.dot(dx, nrm), u = [dx[0] - dn * nrm[0], dx[1] - dn * nrm[1], dx[2] - dn * nrm[2]];
+				const sv = c.velocity || [0, 0, 0], rx = dx[0] - h * sv[0], ry = dx[1] - h * sv[1], rz = dx[2] - h * sv[2];
+				const dn = rx * nrm[0] + ry * nrm[1] + rz * nrm[2], u = [rx - dn * nrm[0], ry - dn * nrm[1], rz - dn * nrm[2]];
 				let kt = 0;
 				if (c.stop) kt = kc;
 				else if (c.friction > 0) {

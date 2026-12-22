@@ -99,6 +99,57 @@ export function applyContactPositionFriction(c, start, h, X) {
 	X.x[i] -= f * slide[0]; X.y[i] -= f * slide[1]; X.z[i] -= f * slide[2];
 }
 
+// The velocity response of a contact (opencloth::ApplyContactVelocity), on
+// V ({ x, y, z } arrays): an obstacle's particle slides along it relative to
+// its surface's velocity, its tangential part reduced by the friction, or
+// stops ('stop', the 0.1 demos'); a pair of the cloth has its approach ended,
+// shared in proportion to w / m, its sliding reduced by Coulomb friction
+function respond(c, v, invMass) {
+	if (c.count === 1) {
+		const u = c.velocity || [0, 0, 0];
+		if (c.stop) { v[0] = [...u]; return; }
+		const r = sub(v[0], u), vn = dot(r, c.n), t = sub(r, scale(c.n, vn)), keep = 1 - c.friction;
+		v[0] = add(add(scale(t, keep), scale(c.n, vn < 0 ? 0 : vn)), u);
+		return;
+	}
+	let rel = [0, 0, 0], denom = 0;
+	for (let k = 0; k < c.count; k++) { rel = add(rel, scale(v[k], c.w[k])); denom += c.w[k] * c.w[k] * invMass[c.i[k]]; }
+	const vn = dot(c.n, rel);
+	if (vn >= 0 || denom <= 1e-12) return;
+	let change = scale(c.n, -vn);
+	const slide = sub(rel, scale(c.n, vn)), len = length(slide);
+	if (len > 0) change = sub(change, scale(slide, c.friction * -vn >= len ? 1 : (c.friction * -vn) / len));
+	for (let k = 0; k < c.count; k++) v[k] = add(v[k], scale(change, (c.w[k] * invMass[c.i[k]]) / denom));
+}
+export function applyContactVelocity(c, V, invMass) {
+	const v = [];
+	for (let k = 0; k < c.count; k++) v.push(at(V, c.i[k]));
+	respond(c, v, invMass);
+	for (let k = 0; k < c.count; k++) { const i = c.i[k]; V.x[i] = v[k][0]; V.y[i] = v[k][1]; V.z[i] = v[k][2]; }
+}
+// the same for Verlet, whose velocity over a step of h is (X - XL) / h: XL moves
+export function applyContactVerlet(c, X, XL, invMass, h) {
+	if (c.count === 1) {
+		// in displacements per step, as the Verlet methods always had it
+		const i = c.i[0], p = at(X, i), u = scale(c.velocity || [0, 0, 0], h);
+		let d;
+		if (c.stop) d = u;
+		else {
+			const r = sub(sub(p, at(XL, i)), u), vn = dot(r, c.n), t = sub(r, scale(c.n, vn));
+			d = add(add(scale(t, 1 - c.friction), scale(c.n, vn < 0 ? 0 : vn)), u);
+		}
+		XL.x[i] = p[0] - d[0]; XL.y[i] = p[1] - d[1]; XL.z[i] = p[2] - d[2];
+		return;
+	}
+	const v = [];
+	for (let k = 0; k < c.count; k++) v.push(scale(sub(at(X, c.i[k]), at(XL, c.i[k])), 1 / h));
+	respond(c, v, invMass);
+	for (let k = 0; k < c.count; k++) {
+		const i = c.i[k];
+		XL.x[i] = X.x[i] - h * v[k][0]; XL.y[i] = X.y[i] - h * v[k][1]; XL.z[i] = X.z[i] - h * v[k][2];
+	}
+}
+
 // A capsule { a, b, radius }: the points within radius of the segment a-b.
 // A particle i at x inside it as a contact (else null): the normal from the
 // segment's closest point, the target on the surface; the caller sets the

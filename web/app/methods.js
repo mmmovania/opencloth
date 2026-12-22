@@ -1,20 +1,29 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
 //
 //   init()                    builds the scene and the solver (also on Reset)
-//   step(dt)                  advances the simulation by one fixed step dt (s)
+//   step(dt)                  advances the simulation by one fixed step dt (s):
+//                             ClothMethod's beforeStep(), the method's
+//                             stepSolver(), afterStep()
 //   render(view)              hands its particles to the view (main.js draws them)
 //   drawUI(folder)            adds its parameter controls to a lil-gui folder
 //   onMouse(type, origin, dir) picking and dragging along the mouse ray;
 //                             type 'press', 'move' or 'release'; true if used
 //
-// The cloth methods share the scene of the 0.1 demos (ClothMethod): a 4 m
-// cloth held at two corners above an ellipsoid and the ground. No rendering
-// or user interface library is imported here.
+// The cloth methods share the scene (ClothMethod): the 0.1 demos' (a 4 m
+// cloth held at two corners above an ellipsoid and the ground) or one of the
+// contact benchmark scenes (#64, contact_scenes.js), and the collision pass
+// (collision.js CollisionPass, as the C++ app's ClothMethod): self-collision
+// and CCD, with rigid impact zones (#36), predictive contacts (#34) and
+// untangling (#37). The position-based methods run it in each substep on
+// their end positions; the force-based ones keep their layers apart with
+// impulses on the velocities in each substep (Bridson et al. 2002) and run
+// the CCD once a step. No rendering or user interface library is imported here.
 import * as core from './core.js';
 import * as collision from './collision.js';
+import { makeContactScene, CONTACT_SCENES } from './contact_scenes.js';
 
 // ---------------------------------------------------------------- the shared scene
 
@@ -31,11 +40,26 @@ function ellipsoidMatrices() {
 
 export class ClothMethod {
 	init() {
-		const sc = ClothMethod.scene;
+		const sc = ClothMethod.scene, inScene = this.inContactScene();
+		// entering a contact scene turns on self-collision and CCD: its point
+		this.enteredContactScene = inScene && this.lastSetup !== sc.setup;
+		this.lastSetup = inScene ? sc.setup : 0;
+		if (this.lastSetup !== ClothMethod.lastViewSetup) {
+			ClothMethod.viewPending = true;		// main.js moves the camera (takeView())
+			if (this.lastSetup > 0) ClothMethod.collision.self = ClothMethod.collision.ccd = true;
+			ClothMethod.lastViewSetup = this.lastSetup;
+		}
+		this.sceneTime = this.nextTime = 0;
+		this.contactScene = null;
 		this.cloth = core.makeGrid({ quads: sc.quads, size: sc.size, origin: [-sc.size / 2, sc.size + 1, 0], gsm: sc.gsm });
 		core.pin(this.cloth, 0);
 		core.pin(this.cloth, sc.quads);
-		if (this.softBody()) {
+		if (inScene) {
+			this.contactScene = makeContactScene(sc.setup, sc.quads, sc.gsm);
+			this.cloth = this.contactScene.cloth;
+			const p = this.cloth.particles;
+			this.sceneSpacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);
+		} else if (this.softBody()) {
 			// the soft body (#56): a beam of 10 x 3 x 3 cubes of 20 cm cut into
 			// tetrahedra, from x = -1 to 1 over the ellipsoid, held at its x = -1 end
 			const cell = ClothMethod.softBodyCell;
@@ -49,7 +73,252 @@ export class ClothMethod {
 		this.dragTarget = [0, 0, 0];
 		this.gusts = new core.Gusts(1);
 		this.air = [0, 0, 0];
+		this.initCollisionPass();
 		this.initSolver();
+	}
+
+	// ------------------------------------------------ the contact scenes and the collision pass
+	// false for a method that runs the 0.1 scene only (the GPU methods)
+	canRunContactScenes() { return true; }
+	inContactScene() { return ClothMethod.scene.setup > 0 && this.canRunContactScenes() && this.canSimulateCloth(); }
+	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
+	// the collision pass in each substep (collideStep()); the others get it once a step (afterStep())
+	positionBased() { return false; }
+	// false for the GPU methods, which have none of it
+	canCollide() { return true; }
+	// whether the collision pass's self-collision or CCD is on for this method
+	collides() { const c = ClothMethod.collision; return this.canCollide() && !this.softBody() && (c.self || c.ccd); }
+	// a position-based method's obstacles go through the collision pass (with
+	// friction): in a contact scene, or with the pass on
+	usesPass() { return this.inContactScene() || this.collides(); }
+	// the camera for a scene just entered: { target, distance, yaw, pitch }
+	// once (null otherwise; the 0.1 scene: 'plain')
+	takeView() {
+		if (!ClothMethod.viewPending) return null;
+		ClothMethod.viewPending = false;
+		const s = this.contactScene;
+		return s ? { target: s.lookAt, distance: s.viewDistance, yaw: s.viewYaw, pitch: s.viewPitch } : 'plain';
+	}
+	// the contact scene's softer cloth (ContactScene.soften): a copy of the stiffness
+	sceneSprings(k) { const c = { ...k }; if (this.inContactScene()) this.contactScene.soften(c); return c; }
+	sceneBending(k) { return this.inContactScene() ? k * this.contactScene.bendScale : k; }
+	sceneShear(k) { return this.inContactScene() ? k * this.contactScene.shearScale : k; }
+	// a method's substeps in the contact scenes ('scene') and the 0.1 scene
+	// ('plain'): obj[key] set when the scene changes; a number the user chose
+	// stays until then
+	sceneSubsteps(obj, key, scene = 10, plain = 1) {
+		const inScene = this.inContactScene();
+		if (inScene !== !!this.substepsInScene) obj[key] = inScene ? scene : plain;
+		this.substepsInScene = inScene;
+	}
+
+	initCollisionPass() {
+		this.passReady = false;
+		this.passStats = null;
+		if (!this.canCollide() || this.softBody()) return;
+		this.pass = new collision.CollisionPass();
+		const spacing = this.spacing();
+		this.pass.init(this.cloth, spacing, ClothMethod.collision.broadPhase === 'spatial hash' ? new collision.HashBroadPhase(2 * spacing) : null);
+		this.passReady = true;
+		this.passMs = 0;
+		this.shownZones = null; this.zonesHold = 0;
+		this.shownUntangle = null; this.untangleHold = 0;
+	}
+	// the obstacles' contacts of the particles at X (collision.js contacts):
+	// the contact scene's, or the 0.1 scene's ground, ellipsoid ('slide' with
+	// the friction, or 'stop') and still shape; 'start': where the particles
+	// were at the step's start, so that the table also catches a path through it
+	sceneContacts(X, start = null) {
+		const n = this.particles.n, out = [];
+		if (this.inContactScene()) return this.contactScene.findContacts(X, start, n, this.sceneTime, out);
+		const sc = ClothMethod.scene, stop = sc.contact === 'stop (0.1 demos)', one = { x: new Float64Array(1), y: new Float64Array(1), z: new Float64Array(1) };
+		for (let i = 0; i < n; i++) {
+			let at = [X.x[i], X.y[i], X.z[i]];
+			if (at[1] < 0) {
+				const c = collision.makeContact();
+				c.count = 1; c.i[0] = i; c.w[0] = 1; c.n = [0, 1, 0]; c.target = [at[0], 0, at[2]]; c.distance = at[1];
+				out.push(c);
+				at = c.target;
+			}
+			if (!sc.ellipsoid) continue;
+			one.x[0] = at[0]; one.y[0] = at[1]; one.z[0] = at[2];
+			let normal = null;
+			core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, one, 1, (k, nx, ny, nz) => { normal = [nx, ny, nz]; }, 1 + sc.margin);
+			if (!normal) continue;
+			const c = collision.makeContact();
+			c.count = 1; c.i[0] = i; c.w[0] = 1; c.n = normal; c.target = [one.x[0], one.y[0], one.z[0]];
+			c.distance = -Math.hypot(one.x[0] - at[0], one.y[0] - at[1], one.z[0] - at[2]);
+			c.friction = sc.friction; c.stop = stop;
+			out.push(c);
+		}
+		if (sc.shape !== 'none') {
+			const shapes = sceneShapes(), keepOff = Math.max(sc.margin, 0.01), from = out.length;
+			if (sc.shape === shapes.names[1]) shapes.table.findContacts(start || X, X, n, keepOff, sc.friction, out);
+			else shapes.torus.findContacts(X, n, keepOff, sc.friction, out);
+			for (let k = from; k < out.length; k++) out[k].stop = stop;
+		}
+		return out;
+	}
+	runPass(start, q, h, obstacleFriction) {
+		const c = ClothMethod.collision, pass = this.pass, on = this.collides() && this.passReady;
+		if (!this.passReady) return;
+		Object.assign(pass, { selfCollision: on && c.self, ccd: on && c.ccd, thickness: c.thickness, selfFriction: c.selfFriction, iterations: c.iterations,
+			passes: c.passes, impactZones: c.impactZones, untangle: c.untangle, obstacleFriction });
+		const t0 = performance.now();
+		this.passStats = pass.apply(start, q, this.particles.invMass, h, (X, from, out) => { for (const k of this.sceneContacts(X, from)) out.push(k); });
+		this.passMs += performance.now() - t0;
+		this.keepCollisionDebug();
+	}
+	// what the debug drawing shows: the last zones and untangling, held a second
+	keepCollisionDebug() {
+		const st = this.passStats, ids = this.pass.self.zoneIds;
+		if (st && st.ccd.zoneIterations > 0 && ids && ids.some((z) => z >= 0)) { this.shownZones = Int32Array.from(ids); this.zonesHold = 60; }
+		const u = this.pass.untangleDebug;
+		if (u.cutEdges.length) { this.shownUntangle = u; this.untangleHold = 60; }
+	}
+	// a position-based method's substep in a contact scene or with the pass
+	// on, from 'start' to its end positions q, 'until' seconds into the step:
+	// the held particles where they are then, the obstacles' contacts with
+	// friction (none if the solver has its own: VBD), self-collision and CCD
+	collideStep(start, until, h, q, obstacleFriction = true) {
+		if (this.inContactScene()) this.contactScene.holdAt(this.sceneTime + until, q);
+		this.runPass(start, q, h, obstacleFriction);
+	}
+	// predictive contacts (#34) for PBD, XPBD and SBD: after predicting q from
+	// 'start', the held particles where they are at 'until', the obstacles'
+	// contacts and the close pairs found at q; the hook it returns (the
+	// solver's afterIteration) keeps them in each iteration. null when off.
+	predictContacts(start, until, q) {
+		if (!ClothMethod.collision.predictive || !this.usesPass() || !this.passReady) return null;
+		if (this.inContactScene()) this.contactScene.holdAt(this.sceneTime + until, q);
+		this.pass.selfCollision = this.collides() && ClothMethod.collision.self;
+		this.pass.thickness = ClothMethod.collision.thickness;
+		const t0 = performance.now();
+		this.pass.predict(start, q, (X, from, out) => { for (const k of this.sceneContacts(X, from)) out.push(k); });
+		this.passMs += performance.now() - t0;
+		const invMass = this.particles.invMass;
+		return () => this.pass.constrain(q, invMass);
+	}
+
+	// a step: the scene's time and held particles, the force-based methods'
+	// gathering ahead; the method's stepSolver(); their collision pass
+	step(dt) {
+		this.beforeStep(dt);
+		this.stepSolver(dt);
+		this.afterStep(dt);
+	}
+	beforeStep(dt) {
+		this.passMs = 0;
+		const p = this.particles, c = ClothMethod.collision;
+		if (this.inContactScene()) {
+			this.sceneTime = this.nextTime;
+			this.nextTime += dt;
+			if (!this.positionBased())
+				this.contactScene.held.forEach((i, k) => this.movePinned(i, this.contactScene.heldPosition(k, this.sceneTime)));
+		}
+		// a force-based method's collision pass starts from here (afterStep)
+		this.velocitySelf = false;
+		this.frameStart = null;
+		if (this.positionBased() || !this.collides() || !this.passReady) return;
+		this.frameStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		// its self-collision: the pairs that may come within the thickness over
+		// the step, on the straight paths the velocities and gravity give
+		if (c.self) {
+			const t0 = performance.now();
+			Object.assign(this.pass, { thickness: c.thickness, selfFriction: c.selfFriction });
+			this.pass.gatherAhead(p, this.ahead(dt, dt));
+			this.velocitySelf = true;
+			this.substepCount = 0;
+			this.passMs += performance.now() - t0;
+		}
+	}
+	// where the velocities and gravity take the particles over 'span'
+	ahead(span) {
+		const p = this.particles, fall = 0.5 * 9.81 * span * span;
+		const a = (this.aheadX = this.aheadX && this.aheadX.x.length === p.n ? this.aheadX : { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) });
+		for (let i = 0; i < p.n; i++) { a.x[i] = p.x[i] + span * p.vx[i]; a.y[i] = p.y[i] + span * p.vy[i] - fall; a.z[i] = p.z[i] + span * p.vz[i]; }
+		return a;
+	}
+	afterStep(dt) {
+		if (this.positionBased() || !this.frameStart) return;
+		// the step's motion, from where the particles were before it to where
+		// the integrator put them: the obstacles (their friction is the
+		// integrator's own), the CCD (the self-collision was on the velocities)
+		const p = this.particles, c = ClothMethod.collision;
+		const q = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		const self = c.self;
+		if (this.velocitySelf) c.self = false;
+		this.runPass(this.frameStart, q, dt, false);
+		c.self = self;
+		if (this.velocitySelf && this.passStats) this.passStats.gathered = this.pass.self.gathered.length;
+		this.applyCorrection(q, dt);
+	}
+	// the collision pass's correction (the positions moved to q over dt): the
+	// velocities change by it too (Verlet moves its last positions instead)
+	applyCorrection(q, dt) {
+		const p = this.particles;
+		for (let i = 0; i < p.n; i++) {
+			const dx = q.x[i] - p.x[i], dy = q.y[i] - p.y[i], dz = q.z[i] - p.z[i];
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+			if (p.invMass[i] > 0) { p.vx[i] += dx / dt; p.vy[i] += dy / dt; p.vz[i] += dz / dt; }
+		}
+	}
+	// a force-based method's substep start: where the particles are (for
+	// collideSelf), and every 'regather' substeps (and at least eight times a
+	// frame) the close pairs gathered again, on the paths over twice that
+	substepStart(h) {
+		if (!this.velocitySelf) return;
+		const p = this.particles, c = ClothMethod.collision;
+		this.subStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		const perFrame = Math.round(1 / (60 * h)), every = Math.min(c.regather, Math.max(1, Math.floor(perFrame / 8)));
+		if (c.regather > 0 && ++this.substepCount % every === 0) {
+			const t0 = performance.now();
+			this.pass.gatherAhead(p, this.ahead(2 * every * h));
+			this.passMs += performance.now() - t0;
+		}
+	}
+	// a force-based method's substep end, after the obstacles and the strain
+	// limit: the gathered pairs stopped at the thickness by impulses on the
+	// velocities. Verlet passes xl, its velocity being (x - xl) / h.
+	collideSelf(h, xl = null) {
+		if (!this.velocitySelf || !this.subStart) return;
+		const p = this.particles, t0 = performance.now();
+		if (!xl) this.pass.applyVelocities(p, { x: p.vx, y: p.vy, z: p.vz }, p.invMass, h, this.subStart);
+		else {
+			const v = (this.verletV = this.verletV && this.verletV.x.length === p.n ? this.verletV : { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) });
+			for (let i = 0; i < p.n; i++) { v.x[i] = (p.x[i] - xl.x[i]) / h; v.y[i] = (p.y[i] - xl.y[i]) / h; v.z[i] = (p.z[i] - xl.z[i]) / h; }
+			// (as the C++ app: the positions it moves carry the change into x - xl)
+			this.pass.applyVelocities(p, v, p.invMass, h, this.subStart);
+		}
+		this.passMs += performance.now() - t0;
+	}
+	// a force-based method's held particles in a contact scene, after a
+	// substep h ending 'until' seconds into the step: where they are then,
+	// moving at their rate (Verlet's xl: where they are, at rest relative to it)
+	holdSubstep(until, h, xl = null) {
+		if (!this.inContactScene() || this.positionBased()) return;
+		const p = this.particles, s = this.contactScene;
+		if (xl) for (const i of s.held) { xl.x[i] = p.x[i]; xl.y[i] = p.y[i]; xl.z[i] = p.z[i]; }
+		s.holdAt(this.sceneTime + until, p);
+		s.held.forEach((i, k) => {
+			const a = s.heldPosition(k, this.sceneTime + until), b = s.heldPosition(k, this.sceneTime + until + h);
+			p.vx[i] = (b[0] - a[0]) / h; p.vy[i] = (b[1] - a[1]) / h; p.vz[i] = (b[2] - a[2]) / h;
+		});
+	}
+	// after a substep h of a force-based method, 'until' seconds into the
+	// step: in a contact scene the held particles, then the obstacles (pushed
+	// out, the velocity slides along them with their friction, or stops); in
+	// the 0.1 scene the ground, the ellipsoid and the still shape, hit(i, nx,
+	// ny, nz) for each particle pushed out. Verlet passes xl.
+	collideSubstep(until, h, hit, xl = null) {
+		const p = this.particles, X = { x: p.x, y: p.y, z: p.z };
+		if (!this.inContactScene()) { this.collideScene(X, hit); this.collideShape(X, hit); return; }
+		this.holdSubstep(until, h, xl);
+		for (const c of this.sceneContacts(X)) {
+			collision.applyContactPosition(c, X, p.invMass);
+			if (xl) collision.applyContactVerlet(c, X, xl, p.invMass, h);
+			else collision.applyContactVelocity(c, { x: p.vx, y: p.vy, z: p.vz }, p.invMass);
+		}
 	}
 
 	// false for a method that simulates the grid cloth only (the GPU methods)
@@ -70,9 +339,13 @@ export class ClothMethod {
 	}
 	// false for a method that simulates solids only (meshless FEM): it gets the soft body
 	canSimulateCloth() { return true; }
-	softBody() { return this.canSimulateSoftBody() && (ClothMethod.scene.body === 'soft body (tetrahedra)' || !this.canSimulateCloth()); }
+	softBody() { return !this.inContactScene() && this.canSimulateSoftBody() && (ClothMethod.scene.body === 'soft body (tetrahedra)' || !this.canSimulateCloth()); }
 	// the distance between neighbouring particles at rest (m)
-	spacing() { const sc = ClothMethod.scene; return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads; }
+	spacing() {
+		const sc = ClothMethod.scene;
+		if (this.inContactScene()) return this.sceneSpacing;
+		return this.softBody() ? ClothMethod.softBodyCell : sc.size / sc.quads;
+	}
 	// the largest stretch of a structural edge, (length - rest) / rest, for the
 	// stretch plots (#60); the soft body's edges are all structural
 	largestStretch() {
@@ -155,18 +428,91 @@ export class ClothMethod {
 	}
 
 	render(view) {
-		view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget);
-		// the air's velocity: an arrow half a metre above the middle of the held edge, 0.25 m per m/s
-		if (ClothMethod.wind.on && ClothMethod.wind.arrow && this.hasWind() && view.drawArrow)
-			view.drawArrow([0, ClothMethod.scene.size + 1.5, 0], this.air.map((u) => 0.25 * u));
+		view.drawCloth(this.cloth, this.ellipsoid.transform, this.drag, this.dragTarget,
+			this.inContactScene() ? { scene: this.contactScene, time: this.sceneTime } : null);
+		// the air's velocity: an arrow half a metre above the middle of the held
+		// edge (a contact scene: a metre above where the camera looks), 0.25 m per m/s
+		if (ClothMethod.wind.on && ClothMethod.wind.arrow && this.hasWind() && view.drawArrow) {
+			const at = this.inContactScene() ? this.contactScene.lookAt.map((c, k) => c + (k === 1 ? 1 : 0)) : [0, ClothMethod.scene.size + 1.5, 0];
+			view.drawArrow(at, this.air.map((u) => 0.25 * u));
+		}
+		if (this.collides() && this.passReady && view.drawDebug) view.drawDebug(this.collisionDebug());
+	}
+	// the collision pass's debug drawing (main.js View.drawDebug): one level
+	// of the BVH; the close pairs (yellow, between each pair's closest
+	// points); each rigid impact zone in its colour (its particles and
+	// edges); the untangling (the cut edges red, the regions that went
+	// through orange, the particles moved back white); the last two held a
+	// second after the step that had them
+	collisionDebug() {
+		const c = ClothMethod.collision, p = this.particles, mesh = this.pass.self.mesh, lines = [], points = [];
+		const at = (out, i) => out.push(p.x[i], p.y[i], p.z[i]);
+		const broad = this.pass.self.broadPhase;
+		if (c.showBvh && broad instanceof collision.BvhBroadPhase && broad.triangles && broad.triangles.count) {
+			const tree = broad.triangles, level = Math.min(c.bvhLevel, tree.depth), out = [];
+			tree.forEachNode((B, o, depth, leaf) => { if (depth === level || (leaf && depth < level)) collision.appendBoxLines(B, o, out); });
+			const t = tree.depth > 0 ? level / tree.depth : 0;
+			lines.push({ points: out, color: [0.3 + 0.7 * t, 0.9 - 0.4 * t, 1 - 0.8 * t] });
+		}
+		if (c.showPairs) {
+			const out = [];
+			for (const g of this.pass.self.gathered) {
+				const a = [0, 0, 0], b = [0, 0, 0];
+				for (let k = 0; k < g.count; k++) {
+					const i = g.i[k], w = g.w[k], x = [p.x[i], p.y[i], p.z[i]];
+					for (let d = 0; d < 3; d++) if (w > 0) a[d] += w * x[d]; else b[d] -= w * x[d];
+				}
+				out.push(...a, ...b);
+			}
+			lines.push({ points: out, color: [1, 0.9, 0.2] });
+		}
+		if (c.showZones && this.zonesHold > 0 && this.shownZones && this.shownZones.length === p.n) {
+			const palette = [[0.2, 0.9, 1], [1, 0.3, 0.9], [0.5, 1, 0.3], [1, 0.6, 0.1], [0.6, 0.5, 1], [1, 1, 0.4]], z = this.shownZones;
+			for (let k = 0; k < 6; k++) {
+				const pts = [], ln = [];
+				for (let i = 0; i < p.n; i++) if (z[i] >= 0 && z[i] % 6 === k) at(pts, i);
+				for (let e = 0; e < mesh.numEdges; e++) {
+					const a = mesh.edges[2 * e], b = mesh.edges[2 * e + 1];
+					if (z[a] >= 0 && z[a] === z[b] && z[a] % 6 === k) { at(ln, a); at(ln, b); }
+				}
+				points.push({ points: pts, color: palette[k] });
+				lines.push({ points: ln, color: palette[k] });
+			}
+		}
+		if (c.showUntangle && this.untangleHold > 0 && this.shownUntangle) {
+			const u = this.shownUntangle, cut = [], through = [], moved = [];
+			for (const e of u.cutEdges) { at(cut, mesh.edges[2 * e]); at(cut, mesh.edges[2 * e + 1]); }
+			for (const i of u.through) at(through, i);
+			for (const i of u.moved) at(moved, i);
+			lines.push({ points: cut, color: [1, 0.15, 0.1] });
+			points.push({ points: through, color: [1, 0.55, 0.1] }, { points: moved, color: [1, 1, 1] });
+		}
+		if (this.zonesHold > 0) this.zonesHold--;
+		if (this.untangleHold > 0) this.untangleHold--;
+		return { lines, points };
 	}
 }
 
 // shared by all methods, so they can be compared; changing quads or gsm restarts.
 // margin: the cloth keeps this fraction of the radius away from the ellipsoid,
 // so its triangles do not cut into it between the particles.
-ClothMethod.scene = { quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none',
+// setup: 0 the 0.1 demos' scene; 1 to 5 a contact benchmark scene (#64)
+// with its own obstacles and the quads and fabric here. The GPU methods and
+// meshless FEM run the 0.1 scene only.
+ClothMethod.scene = { setup: 0, quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none',
 	body: 'cloth', density: 15 };
+ClothMethod.setups = ["the 0.1 demos' scene", ...CONTACT_SCENES.map((name, k) => `${k + 1} ${name}`)];
+ClothMethod.lastViewSetup = 0;		// the scene the camera was last set for
+ClothMethod.viewPending = false;
+// The collision pass every CPU cloth method can turn on (the Collision
+// panel), shared by all of them; the contact scenes turn self-collision and
+// CCD on. regather: the force-based methods' close pairs gathered again
+// every this many substeps, and at least eight times a frame (gathered once
+// a step, they went stale over a hundred-odd substeps and a tightening twist
+// crumpled). show*: the debug drawing.
+ClothMethod.collision = { self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
+	predictive: true, untangle: true, regather: 8, broadPhase: 'BVH (refitted)', showBvh: false, bvhLevel: 3,
+	showPairs: false, showZones: false, showUntangle: false };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)
 ClothMethod.softBodyCell = 0.2;
 // the wind: speed (m/s), direction (degrees about y: 0 blows along +z, off the
@@ -206,7 +552,7 @@ class MassSpringMethod extends ClothMethod {
 		this.required = 1;
 	}
 	initSolver() {
-		this.springs = core.makeSprings(this.cloth, this.stiffness);
+		this.springs = core.makeSprings(this.cloth, this.sceneSprings(this.stiffness));
 		this.f = core.makeVecArray(this.particles.n);
 		this.springsChanged();
 	}
@@ -240,7 +586,7 @@ class MassSpringMethod extends ClothMethod {
 
 	// the sliders the mass-spring methods share
 	springUI(folder) {
-		const rebuild = () => { this.springs = core.makeSprings(this.cloth, this.stiffness); this.springsChanged(); };
+		const rebuild = () => { this.springs = core.makeSprings(this.cloth, this.sceneSprings(this.stiffness)); this.springsChanged(); };
 		const k = this.stiffness;
 		const f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
 		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
@@ -290,20 +636,21 @@ export class ExplicitEuler extends MassSpringMethod {
 	get name() { return 'Explicit Euler'; }
 	get description() { return 'Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.'; }
 
-	step(dt) {
+	stepSolver(dt) {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		const forces = () => { this.forces.external = this.windForces(); core.computeForces(p, v, this.springs, this.forces, mouse, this.f); };
 		for (let s = 0; s < substeps; s++) {
+			this.substepStart(h);
 			forces();
 			if (this.integrator === 'midpoint (RK2)') core.integrateMidpoint(p, this.f, h, forces);
 			else if (this.integrator === 'Runge-Kutta (RK4)') core.integrateRK4(p, this.f, h, forces);
 			else core.integrateExplicitEuler(p, this.f, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+			this.collideSelf(h);
 		}
 	}
 	drawUI(folder) {
@@ -333,18 +680,19 @@ export class SemiImplicitEuler extends ExplicitEuler {
 	}
 	get name() { return 'Semi-implicit Euler'; }
 	get description() { return 'Mass-spring cloth, semi-implicit (symplectic) Euler: the new velocity moves the particles.'; }
-	step(dt) {
+	stepSolver(dt) {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
+			this.substepStart(h);
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			core.integrateSemiImplicitEuler(p, this.f, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+			this.collideSelf(h);
 		}
 	}
 	drawUI(folder) {
@@ -373,11 +721,24 @@ export class Verlet extends MassSpringMethod {
 		super.movePinned(i, t);
 		this.xLast.x[i] = t[0]; this.xLast.y[i] = t[1]; this.xLast.z[i] = t[2];
 	}
-	step(dt) {
+	// the collision pass's correction over the step dt: its last positions
+	// move by (1 - h / dt) of it, so that its velocity (x - x_last) / h
+	// changes by delta / dt, as the other methods' does
+	applyCorrection(q, dt) {
+		const p = this.particles, xl = this.xLast, keep = 1 - this.lastH / dt;
+		for (let i = 0; i < p.n; i++) {
+			const dx = q.x[i] - p.x[i], dy = q.y[i] - p.y[i], dz = q.z[i] - p.z[i];
+			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
+			xl.x[i] += keep * dx; xl.y[i] += keep * dy; xl.z[i] += keep * dz;
+		}
+	}
+	stepSolver(dt) {
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps, xl = this.xLast;
+		this.lastH = h;
 		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
+			this.substepStart(h);
 			core.verletVelocities(p, xl, h, this.v);
 			this.forces.external = this.windForces(this.v);
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
@@ -388,9 +749,9 @@ export class Verlet extends MassSpringMethod {
 				const v = core.contactVelocity(p.x[i] - xl.x[i], p.y[i] - xl.y[i], p.z[i] - xl.z[i], nx, ny, nz, ClothMethod.scene.friction);
 				xl.x[i] = p.x[i] - v[0]; xl.y[i] = p.y[i] - v[1]; xl.z[i] = p.z[i] - v[2];
 			};
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, hit);
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, hit);
+			this.collideSubstep((s + 1) * h, h, hit, xl);
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch, false);
+			this.collideSelf(h, xl);
 		}
 	}
 	drawUI(folder) {
@@ -419,6 +780,10 @@ export class ImplicitEuler extends MassSpringMethod {
 		this.derivatives = { colorBy: 'off', springs: 'structural + shear', autoRange: true, min: 0, max: 1000, plots: false };
 	}
 	initSolver() {
+		// sixteen substeps in the contact scenes, two in the 0.1 scene: its
+		// contacts are outside its solve, and with two the twisted ribbon's folds
+		// were left to the CCD and the impact zones, which tore it
+		this.sceneSubsteps(this, 'substeps', 16, 2);
 		super.initSolver();
 		// a new solver: no derivatives until the first step; the settings stay
 		const { tolerance, maxIterations } = this.solver;
@@ -498,21 +863,22 @@ export class ImplicitEuler extends MassSpringMethod {
 	get name() { return 'Implicit Euler'; }
 	get description() { return 'Mass-spring cloth, backward Euler (Baraff & Witkin), conjugate gradients; stable at large steps.'; }
 
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
+			this.substepStart(h);
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.springs, this.f, mouse, h);
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+			this.collideSelf(h);
 		}
 	}
 	drawUI(folder) {
-		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(this, 'substeps', 1, 32, 1);
 		folder.add(this.solver, 'maxIterations', 1, 200, 1).name('CG iterations (max)');
 		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
 		this.springUI(folder);
@@ -545,33 +911,48 @@ export class Imex extends MassSpringMethod {
 		this.solver = new core.Imex();
 	}
 	get name() { return 'IMEX'; }
-	get description() { return 'Mass-spring cloth, implicit-explicit (Desbrun et al. 1999): the forces filtered through one constant matrix, factored once, then the spurious rotation removed.'; }
-	// the springs changed: the filter A = M + h^2 L depends on their ks
+	get description() { return 'Mass-spring cloth, implicit-explicit (Desbrun, Schröder and Barr 1999): the forces filtered through one constant matrix, factored once, then the spurious rotation removed. Fast, not accurate under large deformation.'; }
+	initSolver() {
+		// the contact scenes hold the cloth or let it lie on obstacles: its
+		// angular momentum is not conserved there, and the corrector, which
+		// assumes a free cloth, took out the rotation the held ends drive (the
+		// twisted ribbon ballooned). Off in them, on in the 0.1 scene; a choice
+		// stays until the scene changes.
+		if (this.inContactScene() !== !!this.correctorInScene) this.solver.correctRotation = !this.inContactScene();
+		this.correctorInScene = this.inContactScene();
+		super.initSolver();
+	}
+	// the springs changed: the filter A = M + h^2 L + h D depends on their ks and kd
 	springsChanged() { this.solver.init(this.particles, this.springs, 1 / 60 / this.substeps); }
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, mouse = this.mouse(), h = dt / this.substeps;
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
+			this.substepStart(h);
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
-			this.solver.step(p, this.f, h);		// builds the filter again when h changed
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.solver.step(p, this.f, h);		// builds the filter again when h or the pinned particles changed
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
+			this.collideSelf(h);
 		}
 		if (this.updateInfo) this.updateInfo();
 	}
 	drawUI(folder) {
 		folder.add(this, 'substeps', 1, 200, 1);
 		folder.add(this.solver, 'correctRotation').name('angular momentum correction');
+		folder.add(this.solver, 'filterDamping').name('damping in the filter').onChange(() => this.springsChanged());
 		const info = document.createElement('div');
 		info.className = 'note';
 		folder.$children.appendChild(info);
 		this.updateInfo = () => {
 			const f = this.solver.filter;
-			info.textContent = f ? `filter: ${f.n} × ${f.n}, bandwidth ${f.bw}, factored once for h = 1/${Math.round(1 / this.solver.h)} s; ` +
-				`rotation removed, last substep: ${this.solver.lastCorrection.toPrecision(2)} rad/s` : '';
+			info.textContent = (f ? `filter: ${f.n} × ${f.n}, bandwidth ${f.bw}, factored once for h = 1/${Math.round(1 / this.solver.h)} s; ` +
+				`rotation removed, last substep: ${this.solver.lastCorrection.toPrecision(2)} rad/s. ` : '') +
+				'Damping in the filter (on): the springs\' damping implicit too, stable with light particles; off: the 0.1 demo. ' +
+				'Fast, not accurate under large deformation: the filter is the rest shape\'s, the same in every direction ' +
+				'(for a twisted ribbon: implicit Euler, IPC).';
 		};
 		this.updateInfo();
 		this.springUI(folder);
@@ -600,9 +981,11 @@ export class CorotatedFem extends ClothMethod {
 	get description() { return 'Corotated linear finite elements: tetrahedra for the soft body (as the 0.1 demo), triangles for the cloth (Etzmuss et al. 2003); implicit Euler with conjugate gradients.'; }
 	material() { return this.softBody() ? this.body : this.clothMaterial; }
 	initSolver() {
+		// sixteen substeps in the contact scenes (its contacts are outside its solve)
+		if (!this.softBody()) this.sceneSubsteps(this.clothMaterial, 'substeps', 16, 4);
 		const m = this.material();
 		if (this.softBody()) this.solver.initTets(this.cloth, m.young, m.poisson);
-		else this.solver.initTriangles(this.cloth, m.young, m.poisson, this.bend.ks, this.bend.kd);
+		else this.solver.initTriangles(this.cloth, m.young, m.poisson, this.sceneBending(this.bend.ks), this.sceneBending(this.bend.kd));
 		// the tetrahedron each surface triangle belongs to, to colour the surface
 		this.surfaceOwner = null;
 		if (this.softBody()) {
@@ -673,15 +1056,16 @@ export class CorotatedFem extends ClothMethod {
 			edges: Float32Array.from(edges), frames });
 		if (this.updateLegend) this.updateLegend();
 	}
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, m = this.material(), h = dt / m.substeps, sv = this.solver;
 		sv.massDamping = m.massDamping; sv.stiffnessDamping = m.stiffnessDamping;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
 		for (let s = 0; s < m.substeps; s++) {
+			this.substepStart(h);
 			sv.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
-			this.collideScene({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
-			this.collideShape({ x: p.x, y: p.y, z: p.z }, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSelf(h);
 		}
 		if (this.updateInfo) this.updateInfo();
 	}
@@ -757,6 +1141,7 @@ export class MeshlessFem extends ClothMethod {
 	get name() { return 'Meshless FEM'; }
 	get description() { return 'Meshless finite elements (Mueller et al. 2004, as the 0.1 demo): the soft body\'s particles as phyxels, each deformation fitted to its nearest neighbours; leapfrog steps. Solids only.'; }
 	canSimulateCloth() { return false; }
+	canCollide() { return false; }
 	settings() {
 		const m = this.material, sv = this.solver;
 		sv.young = m.young; sv.poisson = m.poisson; sv.volumeStiffness = m.volumeStiffness; sv.damping = 0; sv.massDamping = m.massDamping;
@@ -897,17 +1282,50 @@ export class Pbd extends ClothMethod {
 		this.kStretch = 1;
 		this.kBend = 0.5;
 		this.kMouse = 0.5;		// fraction of the distance to the mouse closed per step
+		// XPBD's springs instead of the demo's constraints (the contact scenes' default)
+		this.constraints = "PBD's (distance + triangle bending)";
+		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
 	}
 	get name() { return 'PBD'; }
 	get description() { return 'Position based dynamics: distance and triangle bending constraints, solved by projection, iteration after iteration.'; }
+	positionBased() { return true; }
+	springs() { return this.constraints !== "PBD's (distance + triangle bending)"; }
 
-	initSolver() { this.solver.init(this.cloth, this.kStretch, this.kBend); }
-	step(dt) {
+	// the contact scenes: ten substeps and XPBD's springs (the cloth as soft as
+	// XPBD's there); the 0.1 scene: the demo's constraints
+	initSolver() {
+		const was = !!this.substepsInScene;
+		this.sceneSubsteps(this, 'substeps');
+		if (was !== this.substepsInScene) this.constraints = this.substepsInScene ? "XPBD's springs (N/m)" : "PBD's (distance + triangle bending)";
+		if (this.springs()) {
+			this.springH = 1 / 60 / this.substeps;
+			this.springIterations = this.solver.iterations;
+			this.solver.initSprings(this.cloth, core.makeSprings(this.cloth, this.sceneSprings(this.stiffness)), this.springH);
+		} else this.solver.init(this.cloth, this.kStretch, this.sceneBending(this.kBend));
+	}
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, q = () => this.solver.predicted;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, kPrime: core.iterationStiffness(this.kMouse, this.solver.iterations) };
+		// XPBD's springs: their stiffness for this step
+		if (this.springs() && (h !== this.springH || this.solver.iterations !== this.springIterations)) {
+			this.solver.setSpringStiffness(p, h);
+			this.springH = h;
+			this.springIterations = this.solver.iterations;
+		}
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
 			this.solver.predict(p, h, this.windForces());
+			if (this.usesPass()) {
+				// predictive contacts (#34), the ground the collision pass's (with its
+				// friction), then the obstacles, self-collision and CCD on the end positions
+				const start = { x: p.x, y: p.y, z: p.z };
+				this.solver.afterIteration = this.predictContacts(start, (s + 1) * h, q());
+				this.solver.project(p, mouse, -1e30);
+				this.solver.afterIteration = null;
+				this.collideStep(start, (s + 1) * h, h, q());
+				this.solver.finish(p, h);
+				continue;
+			}
 			this.solver.project(p, mouse, 0);
 			// PBD takes the velocities from the positions in finish(), so a
 			// particle pushed out slides along the surface whatever is set here
@@ -915,112 +1333,35 @@ export class Pbd extends ClothMethod {
 				core.collideEllipsoid(this.ellipsoid.transform, this.ellipsoid.inverse, q(), p.n,
 				                      (i) => { p.vx[i] = p.vy[i] = p.vz[i] = 0; }, 1 + ClothMethod.scene.margin);
 			this.collideShape(q(), () => {}, { x: p.x, y: p.y, z: p.z });
-			this.afterProject();
 			this.solver.finish(p, h);
 		}
 	}
 	drawUI(folder) {
-		const update = () => this.solver.setStiffness(this.kStretch, this.kBend);
+		const update = () => { if (this.springs()) this.springIterations = -1; else this.solver.setStiffness(this.kStretch, this.sceneBending(this.kBend)); };
 		folder.add(this.solver, 'iterations', 1, 100, 1).onChange(update);
 		folder.add(this, 'substeps', 1, 20, 1);
-		folder.add(this, 'kStretch', 0, 1, 0.001).name('stretch stiffness').onChange(update);
-		folder.add(this, 'kBend', 0, 1, 0.001).name('bending stiffness').onChange(update);
+		folder.add(this, 'constraints', ["PBD's (distance + triangle bending)", "XPBD's springs (N/m)"]).onChange(() => { this.init(); if (this.rebuildUI) this.rebuildUI(); });
+		if (this.springs()) {
+			const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m)'), rebuild = () => this.initSolver();
+			f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural').onChange(rebuild);
+			f.add(k, 'ksShear', 10, 5000, 1).name('ks shear').onChange(rebuild);
+			f.add(k, 'ksBend', 10, 5000, 1).name('ks bend').onChange(rebuild);
+		} else {
+			folder.add(this, 'kStretch', 0, 1, 0.001).name('stretch stiffness').onChange(update);
+			folder.add(this, 'kBend', 0, 1, 0.001).name('bending stiffness').onChange(update);
+		}
 		folder.add(this.solver, 'velocityDamping', 0.9, 1, 0.001).name('velocity damping');
 		folder.add(this.solver, 'kDamp', 0, 0.1, 0.00001).name('rigid-motion damping');
 		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this, 'kMouse', 0, 1, 0.01).name('mouse stiffness');
-	}
-	// between projecting and finish(): the predicted positions may still move
-	afterProject() {}
-}
-
-// ---------------------------------------------------------------- PBD with self-collision
-// The C++ app's "PBD + self-collision" (#49, #50): after PBD's projection, the
-// motion of every particle from where it was to where PBD put it is checked
-// (continuous collision detection, collision.js): pairs meeting on the way or
-// ending closer than the thickness are pushed apart, and what still crosses
-// goes back (the fail-safe). The cloth never passes through itself. The BVH
-// over the triangles can be shown, one level at a time.
-export class PbdSelfCollision extends Pbd {
-	constructor() {
-		super();
-		this.self = new collision.SelfCollision();
-		this.enabled = true;
-		this.thickness = 0.01;
-		this.passes = 2;
-		this.broadPhase = 'BVH (refitted)';
-		this.showBvh = false;
-		this.bvhLevel = 3;
-		this.stats = { contacts: 0, passes: 0, frozen: 0 };
-		this.ms = 0;
-	}
-	get name() { return 'PBD + self-collision'; }
-	get description() {
-		return 'Position based dynamics with self-collision: continuous collision detection between the start and the end of ' +
-			'each substep, contacts pushed apart, a fail-safe for what still crosses. The cloth never passes through itself.';
-	}
-	initSolver() {
-		super.initSolver();
-		this.createSelfCollision();
-	}
-	createSelfCollision() {
-		const spacing = this.spacing();
-		// the hash's cells: twice the particle spacing, as the 0.1 demo
-		this.self.init(this.cloth, this.broadPhase === 'spatial hash' ? new collision.HashBroadPhase(2 * spacing) : null);
-		this.self.thickness = this.thickness;
-		this.self.passes = this.passes;
-		this.self.maxCorrection = 0.5 * spacing;
-	}
-	afterProject() {
-		if (!this.enabled) return;
-		const p = this.particles, t0 = performance.now();
-		this.stats = this.self.resolve({ x: p.x, y: p.y, z: p.z }, this.solver.predicted, p.invMass);
-		this.ms = performance.now() - t0;
-	}
-	// the BVH over the triangles: the boxes of one level (or the leaves above
-	// it), from cool (the root) to warm (the leaves)
-	bvhLines() {
-		const tree = this.self.broadPhase.triangles;
-		if (!this.showBvh || !(this.self.broadPhase instanceof collision.BvhBroadPhase) || !tree.numNodes) return null;
-		const level = Math.min(this.bvhLevel, tree.depth), out = [];
-		tree.forEachNode((B, o, depth, leaf) => { if (depth === level || (leaf && depth < level)) collision.appendBoxLines(B, o, out); });
-		const t = tree.depth > 0 ? level / tree.depth : 0;
-		return { points: out, color: [0.3 + 0.7 * t, 0.9 - 0.4 * t, 1 - 0.8 * t] };
-	}
-	render(view) {
-		super.render(view);
-		view.drawLines(this.bvhLines());
-	}
-	drawUI(folder) {
-		super.drawUI(folder);
-		const f = folder.addFolder('Self-collision');
-		f.add(this, 'enabled').name('self-collision');
-		f.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
-		f.add(this, 'passes', 1, 20, 1).name('resolve passes').onChange((v) => { this.self.passes = v; });
-		f.add(this, 'broadPhase', ['BVH (refitted)', 'spatial hash']).name('broad phase').onChange(() => this.createSelfCollision());
-		f.add(this, 'showBvh').name('show BVH');
-		f.add(this, 'bvhLevel', 0, 16, 1).name('BVH level');
-		const note = document.createElement('div');
-		note.className = 'note';
-		f.$children.appendChild(note);
-		// the counts, refreshed while the panel shows them
-		const update = () => {
-			if (!note.isConnected) return;
-			const tree = this.self.broadPhase && this.self.broadPhase.triangles;
-			const bvh = tree && tree.numNodes ? `; BVH ${tree.numNodes} nodes, depth ${tree.depth}` : '';
-			note.textContent = `contacts ${this.stats.contacts}, passes ${this.stats.passes}, frozen ${this.stats.frozen}; ` +
-				`${this.ms.toFixed(2)} ms per substep${bvh}`;
-			setTimeout(update, 250);
-		};
-		update();
 	}
 }
 
 // ---------------------------------------------------------------- XPBD
 // The C++ app's "XPBD" (#31, core.XpbdSolver): the mass-spring methods' springs
 // as constraints with their real stiffness (compliance 1/ks), small steps of
-// few iterations, optionally PBD's triangle bending, and self-collision as
-// PBD + self-collision has it.
+// few iterations, optionally PBD's triangle bending; the collision pass in
+// each substep, with predictive contacts.
 export class Xpbd extends ClothMethod {
 	constructor() {
 		super();
@@ -1032,36 +1373,36 @@ export class Xpbd extends ClothMethod {
 		this.kTriangleBend = 2000;
 		this.betaTriangleBend = 0;
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
-		this.self = new collision.SelfCollision();
-		this.selfCollision = false;
-		this.thickness = 0.01;
-		this.passes = 2;
 		this.stretch = 0;
 	}
+	positionBased() { return true; }
 	get name() { return 'XPBD'; }
 	get description() { return 'Extended position based dynamics (Macklin et al. 2016): the springs as constraints with their real stiffness (compliance 1/k) and Lagrange multipliers; small steps of few iterations (Macklin et al. 2019).'; }
 	buildConstraints() {
-		const k = { ...this.stiffness }, triangle = this.bending !== 'bending springs';
+		const k = this.sceneSprings(this.stiffness), triangle = this.bending !== 'bending springs';
 		if (triangle) k.ksBend = 0;
 		this.springs = core.makeSprings(this.cloth, k);		// also for the tests' spring energy
 		this.solver.init(this.springs);
-		if (triangle && this.cloth.bendingRest.length) this.solver.addTriangleBending(this.cloth, this.kTriangleBend, this.betaTriangleBend);
+		if (triangle && this.cloth.bendingRest.length) this.solver.addTriangleBending(this.cloth, this.sceneBending(this.kTriangleBend), this.betaTriangleBend);
 	}
-	initSolver() {
-		this.buildConstraints();
-		const spacing = this.spacing();
-		this.self.init(this.cloth, null);
-		this.self.thickness = this.thickness;
-		this.self.passes = this.passes;
-		this.self.maxCorrection = 0.5 * spacing;
-	}
-	step(dt) {
+	initSolver() { this.buildConstraints(); }
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, sv = this.solver;
 		sv.iterations = this.iterations;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces());
+			if (this.usesPass()) {
+				// predictive contacts, the ground the collision pass's (with its friction)
+				const start = { x: p.x, y: p.y, z: p.z };
+				sv.afterIteration = this.predictContacts(start, (s + 1) * h, sv.predicted);
+				sv.project(p, mouse, null, h);
+				sv.afterIteration = null;
+				this.collideStep(start, (s + 1) * h, h, sv.predicted);
+				sv.finish(p, h);
+				continue;
+			}
 			sv.project(p, mouse, 0, h);
 			// contacts on the predicted positions, with Coulomb friction on how far
 			// a particle slid (the scene's contact friction): the velocities come
@@ -1076,7 +1417,6 @@ export class Xpbd extends ClothMethod {
 				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
 					velocity: [0, 0, 0] }, start, h, q);
 			}
-			if (this.selfCollision) this.stats = this.self.resolve({ x: p.x, y: p.y, z: p.z }, q, p.invMass);
 			sv.finish(p, h);
 		}
 		this.stretch = sv.maxStretch(p);
@@ -1098,8 +1438,6 @@ export class Xpbd extends ClothMethod {
 		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
-		folder.add(this, 'selfCollision').name('self-collision');
-		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
 		const note = document.createElement('div');
 		note.className = 'note';
 		folder.$children.appendChild(note);
@@ -1125,13 +1463,28 @@ export class Sbd extends ClothMethod {
 	}
 	get name() { return 'SBD'; }
 	get description() { return 'Strain based dynamics (Mueller et al. 2014): PBD on the entries of each element\'s strain tensor, stretch along the warp and the weft, shear and area (or volume), each with its own stiffness.'; }
-	initSolver() { this.solver.init(this.cloth, this.k); }
-	step(dt) {
+	positionBased() { return true; }
+	// the stiffness, the shear and the bending softened in a contact scene
+	stiffness() { return { ...this.k, shearUV: this.sceneShear(this.k.shearUV), bend: this.sceneBending(this.k.bend) }; }
+	initSolver() {
+		this.sceneSubsteps(this, 'substeps');		// ten in the contact scenes
+		this.solver.init(this.cloth, this.stiffness());
+	}
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, sv = this.solver;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, kPrime: core.iterationStiffness(this.kMouse, sv.iterations) };
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces());
+			if (this.usesPass()) {
+				const start = { x: p.x, y: p.y, z: p.z };
+				sv.afterIteration = this.predictContacts(start, (s + 1) * h, sv.predicted);
+				sv.project(p, mouse, -1e30);		// the ground is the collision pass's, with its friction
+				sv.afterIteration = null;
+				this.collideStep(start, (s + 1) * h, h, sv.predicted);
+				sv.finish(p, h);
+				continue;
+			}
 			sv.project(p, mouse, 0);
 			const q = sv.predicted;
 			if (ClothMethod.scene.ellipsoid)
@@ -1141,7 +1494,7 @@ export class Sbd extends ClothMethod {
 		}
 	}
 	drawUI(folder) {
-		const sv = this.solver, update = () => sv.setStiffness(this.k), body = this.softBody(), k = this.k;
+		const sv = this.solver, update = () => sv.setStiffness(this.stiffness()), body = this.softBody(), k = this.k;
 		folder.add(sv, 'iterations', 1, 100, 1).onChange(update);
 		folder.add(this, 'substeps', 1, 20, 1);
 		folder.add(k, 'stretchU', 0, 1, 0.001).name(body ? 'stretch x' : 'stretch u (warp)').onChange(update);
@@ -1190,13 +1543,11 @@ export class Vbd extends ClothMethod {
 		this.body = { young: 3e4, poisson: 0.33, beta: 0.002 };
 		this.ksBend = 600;
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
-		this.self = new collision.SelfCollision();
-		this.selfCollision = false;
-		this.thickness = 0.01;
 		this.showColours = false;
 		this.stretch = 0;
 	}
 	get name() { return this.augmented ? 'AVBD' : 'VBD'; }
+	positionBased() { return true; }
 	get description() {
 		if (this.augmented) return 'Augmented vertex block descent (Giles et al. 2025): VBD with an augmented Lagrangian, so that springs can be hard (an inextensible cloth), stiff springs converge, and contacts are hard with Coulomb friction.';
 		return 'Vertex block descent (Chen et al. 2024): implicit Euler\'s step as the minimum of the incremental potential, one particle at a time by a Newton step on its 3 x 3 block, the particles coloured to be independent.';
@@ -1205,16 +1556,13 @@ export class Vbd extends ClothMethod {
 		const p = this.particles;
 		this.rest = { ...this.cloth, particles: { ...p, x: p.x.slice(), y: p.y.slice(), z: p.z.slice() } };	// the cloth as it was made
 		this.build();
-		this.self.init(this.cloth, null);
-		this.self.thickness = this.thickness;
-		this.self.maxCorrection = 0.5 * this.spacing();
 	}
 	// the energies, from the rest shape; keeps the positions
 	build() {
 		const sv = this.solver, rest = this.rest;
 		sv.clear();
 		if (this.material === 'mass-spring (the springs)') {
-			this.springs = core.makeSprings(rest, this.stiffness);
+			this.springs = core.makeSprings(rest, this.sceneSprings(this.stiffness));
 			sv.addSprings(this.springs);
 			// AVBD: the edges' springs hard (an inextensible cloth), the bending ones ramped
 			if (this.augmented && this.inextensible) for (let e = 0; e < rest.edgeRest.length; e++) sv.springs[e].hard = true;
@@ -1224,7 +1572,7 @@ export class Vbd extends ClothMethod {
 		} else {
 			const m = this.clothMaterial;
 			sv.addTriangles(rest, core.lameFromYoung(m.young, m.poisson, true), m.beta);
-			const all = core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: this.ksBend, kdBend: -m.beta * this.ksBend });
+			const kb = this.sceneBending(this.ksBend), all = core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: kb, kdBend: -m.beta * kb });
 			sv.addSprings(all);
 			sv.springs = sv.springs.filter((s) => s.ks > 0);
 			this.springs = null;
@@ -1243,7 +1591,7 @@ export class Vbd extends ClothMethod {
 		this.collideShape(copy, hit, start);
 		return out;
 	}
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, sv = this.solver;
 		sv.iterations = this.iterations;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
@@ -1251,13 +1599,22 @@ export class Vbd extends ClothMethod {
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces());
 			const start = { x: p.x, y: p.y, z: p.z };
+			if (this.usesPass()) {
+				// the obstacles' contacts at the inertia y, as penalty energies with
+				// their friction; then the collision pass without the obstacles'
+				// friction (the solve has its own)
+				sv.contacts = this.sceneContacts(sv.y, start).map((c) => ({ i: c.i[0], n: c.n, target: c.target, friction: c.friction, stop: !!c.stop, velocity: c.velocity }));
+				sv.solve(p, mouse, h);
+				this.collideStep(start, (s + 1) * h, h, sv.positions, false);
+				sv.finish(p, h);
+				continue;
+			}
 			sv.contacts = this.contactsAt(sv.y, start);
 			sv.solve(p, mouse, h);
 			// what is still inside goes onto the surface, found where it is now
 			const q = sv.positions;
 			this.collideScene(q, () => {});
 			this.collideShape(q, () => {}, start);
-			if (this.selfCollision) this.stats = this.self.resolve(start, q, p.invMass);
 			sv.finish(p, h);
 		}
 		const c = this.cloth;
@@ -1339,8 +1696,6 @@ export class Vbd extends ClothMethod {
 		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
-		folder.add(this, 'selfCollision').name('self-collision');
-		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
 		const note = document.createElement('div');
 		note.className = 'note';
 		folder.$children.appendChild(note);
@@ -1378,37 +1733,32 @@ export class Pd extends ClothMethod {
 		this.body = { young: 3e4, poisson: 0.33 };
 		this.ksBend = 600;
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
-		this.self = new collision.SelfCollision();
-		this.selfCollision = false;
-		this.thickness = 0.01;
 		this.stretch = 0;
 	}
 	get name() { return 'PD'; }
+	positionBased() { return true; }
 	get description() { return 'Projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): implicit Euler\'s step by local projections (each spring to its rest length, each element to a rotation) and a global solve with one matrix, factored once.'; }
 	initSolver() {
 		const p = this.particles;
 		this.rest = { ...this.cloth, particles: { ...p, x: p.x.slice(), y: p.y.slice(), z: p.z.slice() } };
 		this.build();
-		this.self.init(this.cloth, null);
-		this.self.thickness = this.thickness;
-		this.self.maxCorrection = 0.5 * this.spacing();
 	}
 	build() {
 		const sv = this.solver, rest = this.rest;
 		sv.clear();
 		this.springs = null;
 		if (this.material === 'mass-spring (the springs)') {
-			this.springs = core.makeSprings(rest, this.stiffness);
+			this.springs = core.makeSprings(rest, this.sceneSprings(this.stiffness));
 			sv.addSprings(this.springs);
 		} else if (this.softBody()) {
 			sv.addTets(rest, core.lameFromYoung(this.body.young, this.body.poisson).mu);
 		} else {
 			const m = this.clothMaterial;
 			sv.addTriangles(rest, core.lameFromYoung(m.young, m.poisson, true).mu);
-			sv.addSprings(core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: this.ksBend, kdBend: 0 }));
+			sv.addSprings(core.makeSprings(rest, { ksStruct: 0, kdStruct: 0, ksShear: 0, kdShear: 0, ksBend: this.sceneBending(this.ksBend), kdBend: 0 }));
 		}
 	}
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, sv = this.solver;
 		sv.iterations = this.iterations;
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
@@ -1416,6 +1766,11 @@ export class Pd extends ClothMethod {
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces(), mouse.index !== -1 ? mouse : null);
 			sv.solve(p);
+			if (this.usesPass()) {
+				this.collideStep({ x: p.x, y: p.y, z: p.z }, (s + 1) * h, h, sv.positions);
+				sv.finish(p, h);
+				continue;
+			}
 			// contacts on the solved positions, with Coulomb friction on the slide (as XPBD's)
 			const q = sv.positions, start = { x: p.x, y: p.y, z: p.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
 			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
@@ -1428,7 +1783,6 @@ export class Pd extends ClothMethod {
 				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
 					velocity: [0, 0, 0] }, start, h, q);
 			}
-			if (this.selfCollision) this.stats = this.self.resolve(start, q, p.invMass);
 			sv.finish(p, h);
 		}
 		const c = this.cloth;
@@ -1465,8 +1819,6 @@ export class Pd extends ClothMethod {
 		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
-		folder.add(this, 'selfCollision').name('self-collision');
-		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
 		const note = document.createElement('div');
 		note.className = 'note';
 		folder.$children.appendChild(note);
@@ -1495,36 +1847,33 @@ export class Esic extends ClothMethod {
 		this.integrator = 'implicit Euler';
 		this.stiffness = { ksStruct: 0, kdStruct: 0, ksShear: 500, kdShear: -1, ksBend: 600, kdBend: -1 };
 		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
-		this.self = new collision.SelfCollision();
-		this.selfCollision = false;
-		this.thickness = 0.01;
 		this.strain = 0; this.perStep = 0; this.halvings = 0;
 		this.showForces = false;
 	}
 	get name() { return 'ESIC'; }
+	positionBased() { return true; }
 	get description() { return 'Efficient simulation of inextensible cloth (Goldenthal et al. 2007): the warp and weft edges are constraints, kept within the permissible strain by fast projection, a few Newton steps of one sparse solve each.'; }
 	canSimulateSoftBody() { return false; }
 	get springs() { return this.solver.springs; }		// the soft springs (the tests' energy)
 	initSolver() {
 		this.build();
-		this.self.init(this.cloth, null);
-		this.self.thickness = this.thickness;
-		this.self.maxCorrection = 0.5 * this.spacing();
 	}
 	build() {
 		this.solver.clear();
-		this.solver.addCloth(this.cloth, this.stiffness);
+		this.solver.addCloth(this.cloth, this.sceneSprings(this.stiffness));
 		this.required = Math.max(1, Math.ceil((1 / 60) / (0.95 * core.semiImplicitStableStep(core.maxSpringRates(this.particles, this.solver.springs)))));
 	}
-	step(dt) {
+	stepSolver(dt) {
 		const p = this.particles, h = dt / this.substeps, sv = this.solver;
 		sv.tolerance = this.tolerance;
 		sv.implicit = this.integrator === 'implicit Euler';
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
-		let strain = 0, iterations = 0, steps = 0, halvings = 0;
+		let strain = 0, iterations = 0, steps = 0, halvings = 0, until = 0;		// until: the end of each part the solver takes (it halves steps)
 		const contacts = (p0, q, hh) => {
 			strain = Math.max(strain, sv.maxStrain(q));
+			until += hh;
+			if (this.usesPass()) { this.collideStep({ x: p0.x, y: p0.y, z: p0.z }, until, hh, q); return; }
 			const start = { x: p0.x, y: p0.y, z: p0.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
 			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
 			core.collideGround(q, p0.n, 0);
@@ -1536,7 +1885,6 @@ export class Esic extends ClothMethod {
 				collision.applyContactPositionFriction({ count: 1, i: [i], n: [nx, ny, nz], friction: ClothMethod.scene.friction, distance: -pushed,
 					velocity: [0, 0, 0] }, start, hh, q);
 			}
-			if (this.selfCollision) this.stats = this.self.resolve(start, q, p0.invMass);
 		};
 		for (let s = 0; s < this.substeps; s++) {
 			steps += sv.step(p, h, this.windForces(), mouse, contacts);
@@ -1575,8 +1923,6 @@ export class Esic extends ClothMethod {
 		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
-		folder.add(this, 'selfCollision').name('self-collision');
-		folder.add(this, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)').onChange((v) => { this.self.thickness = v; });
 		folder.add(this, 'showForces').name('colour the warp and weft by force');
 		const note = document.createElement('div');
 		note.className = 'note';
@@ -1605,6 +1951,8 @@ export class Esic extends ClothMethod {
 export class GpuVerletReference extends ClothMethod {
 	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }		// textures of a grid
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
 	constructor() {
 		super();
 		this.solver = new core.JacobiVerlet();
@@ -1662,6 +2010,8 @@ export class GpuVerletReference extends ClothMethod {
 // of a fine grid: "auto substeps" raises the substeps to core.verletStableStep
 // of the springs' largest rates, with a 5 % margin.
 export class GpuSpringReference extends MassSpringMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
 	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }
 	constructor() {
@@ -1708,6 +2058,8 @@ export class GpuSpringReference extends MassSpringMethod {
 // the grid, matrix-free, with the paper's conjugate gradients
 // (core.GridImplicitEuler). The springs and defaults of implicit Euler.
 export class GpuImplicitReference extends MassSpringMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
 	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }
 	constructor() {
@@ -1755,5 +2107,5 @@ export class GpuImplicitReference extends MassSpringMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new PbdSelfCollision(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic()];
 }
