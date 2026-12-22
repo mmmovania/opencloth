@@ -152,7 +152,7 @@ void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x, bool reuse)
 	}
 	// the cloth's own: the pairs whose boxes, grown by dhat, overlap
 	if (!reuse) {
-		ParticleBoxes(at, nullptr, n, dhat, boxes_);
+		ParticleBoxes(at, nullptr, n, dhat + thickness, boxes_);
 		broad_->Find(mesh_, boxes_, candidates_);
 	}
 	Contact c;
@@ -161,21 +161,21 @@ void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x, bool reuse)
 		q.count = k.count;
 		for (int m = 0; m < k.count; m++) { q.i[m] = k.i[m]; q.w[m] = k.w[m]; }
 		q.n = k.n;
-		q.d = k.distance;
-		if (q.d > 0) pairs_.push_back(q);
+		q.d = k.distance - thickness;		// (C-IPC's offset: the barrier beyond the cloth's thickness)
+		if (q.d > 0 && q.d < dhat) pairs_.push_back(q);
 	};
 	const std::vector<int>& vt = candidates_.vt;
 	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
 		const std::size_t t = std::size_t(vt[k + 1]);
 		if (VertexTriangleProximity(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]), at,
-		                            dhat, c))
+		                            dhat + thickness, c))
 			take(c);
 	}
 	const std::vector<int>& ee = candidates_.ee;
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
 		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
 		if (EdgeEdgeProximity(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]), at,
-		                      dhat, c))
+		                      dhat + thickness, c))
 			take(c);
 	}
 }
@@ -422,7 +422,7 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 	trial_ = x;
 	for (std::size_t i = 0; i < n; i++) Add(trial_, i, Get(dir, i));
 	const Points at = At(x), end = At(trial_);
-	ParticleBoxes(at, &end, n, dhat, boxes_);
+	ParticleBoxes(at, &end, n, dhat + thickness, boxes_);
 	broad_->Find(mesh_, boxes_, candidates_);
 	Contact c;		// (the proximity tests' reach is the motion: a pair further apart cannot close)
 	const std::vector<int>& vt = candidates_.vt;
@@ -436,7 +436,8 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 		const Vec3 dp = Get(dir, std::size_t(vt[k]));
 		const Real move = std::max(Length(dp - Get(dir, std::size_t(a))), std::max(Length(dp - Get(dir, std::size_t(b))), Length(dp - Get(dir, std::size_t(cc)))));
 		if (move <= 0) continue;
-		if (VertexTriangleProximity(vt[k], a, b, cc, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
+		if (VertexTriangleProximity(vt[k], a, b, cc, at, move + thickness, c) && c.distance - thickness < move)
+			alpha = std::min(alpha, Real(0.9) * std::max(Real(0), c.distance - thickness) / move);
 	}
 	const std::vector<int>& ee = candidates_.ee;
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
@@ -445,7 +446,8 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 		const Vec3 da = Get(dir, std::size_t(a)), db = Get(dir, std::size_t(b)), d1 = Get(dir, std::size_t(q1)), d2 = Get(dir, std::size_t(q2));
 		const Real move = std::max(std::max(Length(da - d1), Length(da - d2)), std::max(Length(db - d1), Length(db - d2)));
 		if (move <= 0) continue;
-		if (EdgeEdgeProximity(a, b, q1, q2, at, move, c) && c.distance < move) alpha = std::min(alpha, Real(0.9) * c.distance / move);
+		if (EdgeEdgeProximity(a, b, q1, q2, at, move + thickness, c) && c.distance - thickness < move)
+			alpha = std::min(alpha, Real(0.9) * std::max(Real(0), c.distance - thickness) / move);
 	}
 	return std::max(alpha, Real(0));
 }

@@ -119,6 +119,10 @@ protected:
 		rebuild |= ImGui::SliderFloat("dhat (m)", &dhat_, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The barrier acts on contacts closer than this: the cloth rests about half of it apart.");
+		SliderReal("thickness (m)", &solver_.thickness, 0.0f, 0.02f, "%.4f");
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("C-IPC's offset: two pieces of the cloth stay at least this far apart (the barrier beyond it). At most "
+			                  "about 0.7 of the cloth's spacing less dhat.");
 		rebuild |= ImGui::SliderFloat("kappa (0: auto)", &kappa_, 0.0f, 100.0f, "%.3f");
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The barrier's stiffness; 0 sets it from the masses (ten times a particle's weight at dhat / 2).");

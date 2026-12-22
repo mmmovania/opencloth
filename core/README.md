@@ -336,7 +336,7 @@ conjugate gradients with the diagonal as preconditioner; the line search keeps e
 its distance apart (its distance can fall by at most its two sides' largest vertex motions, so the
 step is at most 0.9 d over that), then backtracks until the energy falls: the cloth never passes
 through itself. `kappa` 0 sets it from the masses (ten times a particle's weight at dhat / 2).
-Pinned and held particles stay where the caller puts them. No friction yet.
+Pinned and held particles stay where the caller puts them. Lagged friction (`self_friction`, `ground_friction`, each obstacle's), still meshes (`SetMesh`) and ellipsoids as obstacles, and `thickness`, C-IPC's offset: the cloth's pieces kept at least that far apart, the barrier acting beyond it.
 
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL

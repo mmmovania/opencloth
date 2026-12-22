@@ -82,7 +82,15 @@ struct IpcStats {
 class IpcSolver {
 public:
 	Vec3 gravity = Vec3(0, -Real(9.81), 0);
-	Real dhat = Real(0.01);			// the barrier acts closer than this (m)
+	Real dhat = Real(0.01);			// the barrier acts closer than this (m), beyond the thickness
+	// the cloth's thickness (C-IPC's offset, m): two pieces of the cloth are
+	// kept at least this far apart, the barrier acting on their distance less
+	// it, and rest about thickness + dhat / 2 apart; 0: they may come as
+	// close as the barrier lets them. At most the gap between the cloth's
+	// non-neighbouring triangles at rest less dhat (a vertex is about 0.7
+	// of the spacing from the nearest triangle not its own). The obstacles
+	// have their own offsets (a sphere's radius).
+	Real thickness = 0;
 	Real kappa = 0;					// the barrier's stiffness; 0: from the masses (ten times a particle's weight at dhat / 2)
 	Real tolerance = Real(1e-3);	// Newton stops when no particle moves faster than this (m/s) more
 	int max_newton = 30;
