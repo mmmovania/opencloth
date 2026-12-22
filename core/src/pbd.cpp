@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
 // order of the PositionBasedDynamics demo's GLM code.
 #include "opencloth/pbd.h"
@@ -64,12 +64,17 @@ void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
 	if (r_.size() != n)
 		r_.resize(n);
 
-	// velocity damping, gravity (on particles that can move), centre of mass
+	// velocity damping, gravity (on particles that can move), centre of mass;
+	// the damping over dt as much as over damping_step, compounded (the
+	// same numbers when dt is the step)
+	const Real steps = dt / damping_step;
+	const Real scale = steps == Real(1) ? velocity_damping : std::pow(velocity_damping, steps);
+	const Real pull = steps == Real(1) ? k_damp : Real(1) - std::pow(Real(1) - k_damp, steps);
 	Vec3 xcm(0, 0, 0), vcm(0, 0, 0);
 	Real sum_m = 0;
 	for (std::size_t i = 0; i < n; i++) {
 		Vec3 v = Vel(p, i);
-		v *= velocity_damping;
+		v *= scale;
 		const Vec3 f = (p.inv_mass[i] > 0) ? gravity : Vec3(0, 0, 0);
 		v = v + f * dt;
 		if (external && p.inv_mass[i] > 0)
@@ -99,7 +104,7 @@ void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
 	// damping: pull every velocity towards the rigid motion of the cloth
 	for (std::size_t i = 0; i < n; i++) {
 		const Vec3 del_v = vcm + Cross(w, Get(r_, i)) - Vel(p, i);
-		SetVel(p, i, Vel(p, i) + k_damp * del_v);
+		SetVel(p, i, Vel(p, i) + pull * del_v);
 	}
 
 	// predicted positions

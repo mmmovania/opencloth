@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 22 December 2026
 // opencloth/pbd.h: position based dynamics (Mueller et al. 2007) as in the
 // PositionBasedDynamics demo: distance constraints along the cloth's edges,
 // triangle bending constraints (Kelager et al. 2010) on the bending triples,
@@ -55,8 +55,13 @@ Real IterationStiffness(Real k, int iterations);
 class PbdSolver {
 public:
 	Vec3 gravity = Vec3(Real(0.0), -Real(9.81), Real(0.0));
-	Real velocity_damping = Real(0.98);	// every velocity is scaled by this each step
-	Real k_damp = Real(0.00125);		// centre-of-mass damping (0..1): pull towards the rigid motion
+	// the damping is per damping_step (the demo's step, 1/60 s), so that
+	// substeps damp as much over a frame as one step (per step, ten substeps
+	// damped ten times as much: a cloth on a spinning sphere stopped going
+	// round with it)
+	Real velocity_damping = Real(0.98);	// every velocity is scaled by this each damping_step
+	Real k_damp = Real(0.00125);		// centre-of-mass damping (0..1) each damping_step: pull towards the rigid motion
+	Real damping_step = Real(1.0) / Real(60.0);
 	int iterations = 10;
 	Real epsilon = Real(0.0000001);
 

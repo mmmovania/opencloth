@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), or one of the contact benchmark
@@ -241,6 +241,13 @@ protected:
 	opencloth::SpringStiffness SceneSprings(opencloth::SpringStiffness k) const {
 		if (InContactScene()) contact_scene_.Soften(k);
 		return k;
+	}
+	// PBD's and SBD's substeps: their demos' one step a frame, ten in a
+	// contact scene (one step stretched them 20-55 % and let them sink 2 cm
+	// into the sphere); a number the user chose stays until the scene changes
+	void SceneSubsteps(int& substeps, bool& in_scene) const {
+		if (InContactScene() != in_scene) substeps = InContactScene() ? 10 : 1;
+		in_scene = InContactScene();
 	}
 	template <typename T> T SceneBending(T k) const { return InContactScene() ? T(k * contact_scene_.bend_scale) : k; }
 	template <typename T> T SceneShear(T k) const { return InContactScene() ? T(k * contact_scene_.shear_scale) : k; }

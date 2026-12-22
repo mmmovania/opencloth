@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/sbd_method.cpp: strain based dynamics (opencloth/sbd.h, #61),
 // after Mueller, Chentanez, Kim and Macklin (SCA 2014) and the author's Game
 // Engine Gems 3 chapter: PBD whose constraints are the entries of each
@@ -46,6 +46,7 @@ public:
 protected:
 	bool PositionBased() const override { return true; }
 	void InitSolver() override {
+		SceneSubsteps(substeps_, scene_substeps_);
 		solver_.iterations = iterations_;
 		solver_.Init(cloth_, Stiffness());
 	}
@@ -93,6 +94,7 @@ protected:
 
 private:
 	int iterations_ = 10, substeps_ = 1;
+	bool scene_substeps_ = false;
 	// stretch u, v, w; shear uv, uw, vw; area or volume; bending
 	float k_[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f };
 	float k_mouse_ = 0.5f;

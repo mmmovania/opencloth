@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -48,6 +48,7 @@ protected:
 	bool PositionBased() const override { return true; }
 
 	void InitSolver() override {
+		SceneSubsteps(substeps_, scene_substeps_);
 		solver_.iterations = iterations_;
 		solver_.Init(cloth_, k_stretch_, SceneBending(k_bend_));
 	}
@@ -80,6 +81,7 @@ protected:
 	// the defaults of OpenCloth_PositionBasedDynamics
 	int iterations_ = 10;
 	int substeps_ = 1;
+	bool scene_substeps_ = false;
 	float k_stretch_ = 1.0f;
 	float k_bend_ = 0.5f;
 	float k_mouse_ = 0.5f;		// fraction of the distance to the mouse closed per step

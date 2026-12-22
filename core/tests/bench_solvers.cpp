@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // bench_solvers: the solver comparison (#60). Not a test: run it by hand in a
 // Release build,
 //
@@ -391,25 +391,33 @@ struct CorotatedFemSim : Sim {
 	}
 };
 
+// PBD and SBD: one step a frame, as their demos; ten substeps in the contact
+// scenes (E), as the apps (one step a frame stretched them 20-55 % and let
+// them sink 2 cm into the sphere)
 struct PbdSim : Sim {
 	PbdSolver solver;
-	explicit PbdSim(const Setup& s) : Sim(s) {
+	int substeps;
+	explicit PbdSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : has_scene ? 10 : 1) {
 		holds = true;
 		if (s.iterations) solver.iterations = s.iterations;
 		solver.Init(cloth, Real(1.0), Bend(Real(0.5)));
 	}
 	void Frame() override {
-		solver.Predict(p(), kFrame);
-		solver.Project(p(), PbdMouse(), SolverGround());
-		CollidePositions(solver.predicted, kFrame, false);
-		SelfCollide(solver.predicted, time + kFrame, kFrame);
-		solver.Finish(p(), kFrame);
+		const Real h = kFrame / Real(substeps);
+		for (int k = 0; k < substeps; k++) {
+			solver.Predict(p(), h);
+			solver.Project(p(), PbdMouse(), SolverGround());
+			CollidePositions(solver.predicted, h, false);
+			SelfCollide(solver.predicted, time + Real(k + 1) * h, h);
+			solver.Finish(p(), h);
+		}
 	}
 };
 
 struct SbdSim : Sim {
 	SbdSolver solver;
-	explicit SbdSim(const Setup& s) : Sim(s) {
+	int substeps;
+	explicit SbdSim(const Setup& s) : Sim(s), substeps(s.substeps ? s.substeps : has_scene ? 10 : 1) {
 		holds = true;
 		if (s.iterations) solver.iterations = s.iterations;
 		SbdStiffness k;
@@ -418,11 +426,14 @@ struct SbdSim : Sim {
 		solver.Init(cloth, k);
 	}
 	void Frame() override {
-		solver.Predict(p(), kFrame);
-		solver.Project(p(), PbdMouse(), SolverGround());
-		CollidePositions(solver.predicted(), kFrame, false);
-		SelfCollide(solver.predicted(), time + kFrame, kFrame);
-		solver.Finish(p(), kFrame);
+		const Real h = kFrame / Real(substeps);
+		for (int k = 0; k < substeps; k++) {
+			solver.Predict(p(), h);
+			solver.Project(p(), PbdMouse(), SolverGround());
+			CollidePositions(solver.predicted(), h, false);
+			SelfCollide(solver.predicted(), time + Real(k + 1) * h, h);
+			solver.Finish(p(), h);
+		}
 	}
 };
 
