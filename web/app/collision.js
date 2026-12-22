@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -10,9 +10,16 @@
 //                 hash, giving the vertex-triangle and edge-edge pairs to test
 //   CCD           over a step in which every particle moves on a straight
 //                 line, when a vertex meets a triangle or an edge an edge
-//   SelfCollision Resolve(): pushes the pairs apart and puts back what still
-//                 crosses; Gather() / applyGathered() / applyGatheredFriction()
+//   SelfCollision resolve(): pushes the pairs apart, moves what still
+//                 crosses as rigid impact zones (#36) and puts back what is
+//                 left; gather() / applyGathered() / applyGatheredFriction()
 //                 for keeping pairs apart inside a solver's iterations
+//   untangling    findIntersections(), untangle() (#37): a cloth already
+//                 through itself moved back (opencloth::Untangle)
+//   CollisionPass the obstacles, self-collision and CCD in one pass for any
+//                 integrator, with predictive contacts (#34) and the
+//                 velocity-level self-collision of the force-based methods
+//                 (opencloth/collision_pass.h)
 //   still shapes  (opencloth/mesh_collider.h, #30) triangle meshes (OBJ,
 //                 boxes, tori), MeshCollider (a BVH over them: contacts, and
 //                 paths through a triangle) and SdfCollider (signed distances
@@ -31,6 +38,16 @@ const length = (a) => Math.sqrt(dot(a, a));
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const at = (X, i) => [X.x[i], X.y[i], X.z[i]];
+// A x = b for a 3 x 3 matrix (row-major), by its adjugate
+function solve3(A, b) {
+	const c0 = A[4] * A[8] - A[5] * A[7], c1 = A[5] * A[6] - A[3] * A[8], c2 = A[3] * A[7] - A[4] * A[6];
+	const det = A[0] * c0 + A[1] * c1 + A[2] * c2;
+	if (Math.abs(det) < 1e-300) return [0, 0, 0];
+	const inv = [c0, A[2] * A[7] - A[1] * A[8], A[1] * A[5] - A[2] * A[4],
+		c1, A[0] * A[8] - A[2] * A[6], A[2] * A[3] - A[0] * A[5],
+		c2, A[1] * A[6] - A[0] * A[7], A[0] * A[4] - A[1] * A[3]];
+	return [0, 1, 2].map((r) => (inv[3 * r] * b[0] + inv[3 * r + 1] * b[1] + inv[3 * r + 2] * b[2]) / det);
+}
 
 // ---------------------------------------------------------------- contacts
 // separation = n . sum_k w[k] x[i[k]]; count 1: a particle and an obstacle
@@ -758,6 +775,9 @@ export class SelfCollision {
 		this.contacts = [];
 		this.gathered = [];
 		this.backwards = false;
+		this.impactZones = true;		// rigid impact zones (#36) before the last fail-safe
+		this.zoneIterations = 20;		// times the zones are merged and moved before it
+		this.zoneIds = null;			// the last resolve()'s zones: per particle its zone (0, 1, ...), or -1
 	}
 	init(cloth, broad = null) {
 		this.mesh = makeCollisionMesh(cloth);
@@ -802,8 +822,11 @@ export class SelfCollision {
 		return out;
 	}
 
+	// x0: the start of the step, free of intersections; X: the end, moved in
+	// place. this.frozen afterwards: 1 for the particles the fail-safe put
+	// back (an impact zone's are not: their motion is the zone's)
 	resolve(X0, X, invMass) {
-		const stats = { contacts: 0, passes: 0, frozen: 0 };
+		const stats = { contacts: 0, passes: 0, frozen: 0, zones: 0, zoneParticles: 0, zoneIterations: 0 };
 		for (let pass = 0; pass < this.passes; pass++) {
 			const contacts = this.detect(X0, X, true, pass === 0, this.thickness);
 			if (pass === 0) stats.contacts = contacts.length;
@@ -815,9 +838,44 @@ export class SelfCollision {
 				for (let k = 0; k < n; k++)
 					applyContactPosition(contacts[sweep % 2 ? n - 1 - k : k], X, invMass, this.thickness, this.maxCorrection);
 		}
-		// the fail-safe: what still passes through the cloth goes back to its start
-		// (free of intersections), again until none is left
-		const back = new Uint8Array(this.mesh.numParticles);
+		// rigid impact zones (Provot 1997; Bridson, Fedkiw and Anderson 2002):
+		// the particles of each crossing pair join one zone, every zone moves
+		// rigidly from its start; until nothing crosses
+		const np = this.mesh.numParticles;
+		if (this.impactZones) {
+			const zone = (this.zone = this.zone && this.zone.length === np ? this.zone : new Int32Array(np));
+			for (let i = 0; i < np; i++) zone[i] = i;
+			for (let it = 0; it < this.zoneIterations; it++) {
+				// (the zones' rigid motion can leave the first broad phase's boxes)
+				const contacts = this.detect(X0, X, false, it > 0 || this.passes <= 0, this.thickness);
+				if (!contacts.length) break;
+				for (const c of contacts)
+					for (let k = 1; k < c.count; k++) {
+						const a = this.root(c.i[0]), b = this.root(c.i[k]);
+						if (a !== b) zone[b] = a;
+					}
+				const moved = this.moveZones(X0, X, invMass);
+				stats.zones = moved.zones;
+				stats.zoneParticles = moved.particles;
+				stats.zoneIterations = it + 1;
+			}
+		}
+		// the zones of two or more particles, numbered, for drawing them
+		const ids = (this.zoneIds = new Int32Array(np).fill(-1));
+		if (stats.zoneIterations > 0) {
+			const count = new Int32Array(np), id = new Int32Array(np).fill(-1);
+			for (let i = 0; i < np; i++) count[this.root(i)]++;
+			let next = 0;
+			for (let i = 0; i < np; i++) {
+				const r = this.root(i);
+				if (count[r] < 2) continue;
+				if (id[r] < 0) id[r] = next++;
+				ids[i] = id[r];
+			}
+		}
+		// the last fail-safe: what still passes through the cloth goes back to
+		// its start (free of intersections), again until none is left
+		const back = new Uint8Array(np);
 		for (let first = true; ; first = false) {
 			const contacts = this.detect(X0, X, false, first, this.thickness);
 			let changed = false;
@@ -834,6 +892,69 @@ export class SelfCollision {
 		}
 		this.frozen = back;
 		return stats;
+	}
+
+	// the impact zones' union-find
+	root(i) {
+		const z = this.zone;
+		while (z[i] !== i) { z[i] = z[z[i]]; i = z[i]; }
+		return i;
+	}
+	// moves every zone of two or more particles rigidly from X0: its
+	// particles' mean motion and the rotation of their angular momentum; a
+	// zone holding a fixed particle (pinned, held) stays where it started
+	moveZones(X0, X, invMass) {
+		const np = this.zone.length, members = new Map();
+		for (let i = 0; i < np; i++) {
+			const r = this.root(i);
+			const m = members.get(r);
+			if (m) m.push(i); else members.set(r, [i]);
+		}
+		let zones = 0, particles = 0;
+		for (const m of members.values()) {
+			if (m.length < 2) continue;		// (a zone of one is no zone)
+			zones++;
+			particles += m.length;
+			let fixed = false, mass = 0, cx = 0, cy = 0, cz = 0, dx = 0, dy = 0, dz = 0;
+			for (const i of m) {
+				if (invMass[i] <= 0) { fixed = true; continue; }
+				const w = 1 / invMass[i];
+				mass += w;
+				cx += w * X0.x[i]; cy += w * X0.y[i]; cz += w * X0.z[i];
+				dx += w * (X.x[i] - X0.x[i]); dy += w * (X.y[i] - X0.y[i]); dz += w * (X.z[i] - X0.z[i]);
+			}
+			if (fixed || mass <= 0) {
+				for (const i of m) if (invMass[i] > 0) { X.x[i] = X0.x[i]; X.y[i] = X0.y[i]; X.z[i] = X0.z[i]; }
+				continue;
+			}
+			cx /= mass; cy /= mass; cz /= mass; dx /= mass; dy /= mass; dz /= mass;
+			// the angular momentum of the motion about the centre, the inertia
+			const l = [0, 0, 0], I = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+			let trace = 0;
+			for (const i of m) {
+				const w = 1 / invMass[i];
+				const r = [X0.x[i] - cx, X0.y[i] - cy, X0.z[i] - cz];
+				const u = [X.x[i] - X0.x[i] - dx, X.y[i] - X0.y[i] - dy, X.z[i] - X0.z[i] - dz];
+				const c = cross(r, u);
+				l[0] += w * c[0]; l[1] += w * c[1]; l[2] += w * c[2];
+				const rr = dot(r, r);
+				trace += w * rr;
+				for (let a = 0; a < 3; a++)
+					for (let b = 0; b < 3; b++) I[3 * a + b] += w * ((a === b ? rr : 0) - r[a] * r[b]);
+			}
+			// (regularised: a zone on a line has no inertia about it)
+			const reg = 1e-6 * trace + 1e-12;
+			I[0] += reg; I[4] += reg; I[8] += reg;
+			const omega = solve3(I, l), angle = length(omega);		// the rotation over the step: axis times angle
+			const k = angle > 1e-12 ? scale(omega, 1 / angle) : [0, 0, 0], co = Math.cos(angle), si = Math.sin(angle);
+			for (const i of m) {
+				const r = [X0.x[i] - cx, X0.y[i] - cy, X0.z[i] - cz], kr = cross(k, r), kd = dot(k, r) * (1 - co);
+				X.x[i] = cx + dx + r[0] * co + kr[0] * si + k[0] * kd;
+				X.y[i] = cy + dy + r[1] * co + kr[1] * si + k[1] * kd;
+				X.z[i] = cz + dz + r[2] * co + kr[2] * si + k[2] * kd;
+			}
+		}
+		return { zones, particles };
 	}
 
 	// For solvers that iterate (PBD): the pairs closer than thickness + margin at
@@ -891,6 +1012,363 @@ export class SelfCollision {
 					X.x[i] += s * sx; X.y[i] += s * sy; X.z[i] += s * sz;
 				}
 			}
+	}
+}
+
+// ---------------------------------------------------------------- intersections and untangling (#37)
+// The edge-triangle pairs of the cloth (sharing no particle) where an edge
+// properly crosses a triangle at X, as opencloth::FindIntersections: { edge,
+// triangle, s (where along the edge), d0, d1 (its ends' signed distances
+// along the triangle's normal), n (the unit normal) }
+export function findIntersections(mesh, X) {
+	const T = mesh.triangles, E = mesh.edges, nt = mesh.numTriangles, out = [];
+	const boxes = new Float64Array(6 * nt);
+	for (let t = 0; t < nt; t++) {
+		emptyBox(boxes, 6 * t);
+		for (let k = 0; k < 3; k++) { const i = T[3 * t + k]; addPoint(boxes, 6 * t, X.x[i], X.y[i], X.z[i]); }
+	}
+	const tree = new Bvh();
+	tree.build(boxes, nt);
+	const eb = new Float64Array(6);
+	for (let e = 0; e < mesh.numEdges; e++) {
+		const ia = E[2 * e], ib = E[2 * e + 1], A = at(X, ia), B = at(X, ib);
+		emptyBox(eb, 0);
+		addPoint(eb, 0, A[0], A[1], A[2]);
+		addPoint(eb, 0, B[0], B[1], B[2]);
+		tree.query(eb, 0, (t) => {
+			const i0 = T[3 * t], i1 = T[3 * t + 1], i2 = T[3 * t + 2];
+			if (ia === i0 || ia === i1 || ia === i2 || ib === i0 || ib === i1 || ib === i2) return;
+			// a proper crossing: the ends on opposite sides of the triangle's
+			// plane, the crossing point inside the triangle
+			const P0 = at(X, i0), P1 = at(X, i1), P2 = at(X, i2), nrm = cross(sub(P1, P0), sub(P2, P0));
+			const da = dot(nrm, sub(A, P0)), db = dot(nrm, sub(B, P0));
+			if (da * db >= 0) return;
+			const P = lerp(A, B, da / (da - db));
+			const w0 = dot(cross(sub(P1, P), sub(P2, P)), nrm), w1 = dot(cross(sub(P2, P), sub(P0, P)), nrm), w2 = dot(cross(sub(P0, P), sub(P1, P)), nrm);
+			if (!((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))) return;
+			const len = length(nrm);
+			out.push({ edge: e, triangle: t, s: da / (da - db), d0: da / len, d1: db / len, n: scale(nrm, 1 / len) });
+		});
+	}
+	return out;
+}
+
+// Untangling a cloth that already passes through itself (#37), after the
+// global intersection analysis of Baraff, Witkin and Kass ("Untangling
+// cloth", SIGGRAPH 2003), as opencloth::Untangle. The intersection curves
+// cut the cloth along the edges that cross a triangle; the particles are
+// flood-filled into regions that do not cross a cut edge, and in each piece
+// every region but the largest has gone through. Each crossing edge with one
+// end in such a region has that end moved back through the triangle to its
+// other end's side, the thickness beyond it; where a curve runs off the
+// border (no region enclosed) the shallower end goes back. One round; the
+// next step's takes what still crosses. debug (optional) gets the cut edges,
+// the particles that went through and those moved.
+export function untangle(mesh, X, invMass, thickness, debug = null) {
+	const stats = { intersections: 0, regions: 0, moved: 0 };
+	if (debug) { debug.cutEdges = []; debug.through = []; debug.moved = []; }
+	const found = findIntersections(mesh, X);
+	stats.intersections = found.length;
+	if (!found.length) return stats;
+	const n = mesh.numParticles, E = mesh.edges, ne = mesh.numEdges;
+	const cut = new Uint8Array(ne);
+	for (const f of found) cut[f.edge] = 1;
+	if (debug) for (let e = 0; e < ne; e++) if (cut[e]) debug.cutEdges.push(e);
+	const next = Array.from({ length: n }, () => []);
+	for (let e = 0; e < ne; e++) {
+		if (cut[e]) continue;
+		next[E[2 * e]].push(E[2 * e + 1]);
+		next[E[2 * e + 1]].push(E[2 * e]);
+	}
+	// the regions (flood fill)
+	const region = new Int32Array(n).fill(-1), size = [];
+	for (let i = 0; i < n; i++) {
+		if (region[i] >= 0) continue;
+		const r = size.length, stack = [i];
+		size.push(0);
+		region[i] = r;
+		while (stack.length) {
+			const k = stack.pop();
+			size[r]++;
+			for (const m of next[k]) if (region[m] < 0) { region[m] = r; stack.push(m); }
+		}
+	}
+	// the pieces: regions joined by cut edges; the largest region of each
+	const piece = size.map((_, r) => r);
+	const find = (r) => { while (piece[r] !== r) r = piece[r] = piece[piece[r]]; return r; };
+	for (let e = 0; e < ne; e++)
+		if (cut[e]) {
+			const a = find(region[E[2 * e]]), b = find(region[E[2 * e + 1]]);
+			if (a !== b) piece[b] = a;
+		}
+	const largest = new Int32Array(size.length).fill(-1);
+	for (let r = 0; r < size.length; r++) {
+		const p = find(r);
+		if (largest[p] < 0 || size[r] > size[largest[p]]) largest[p] = r;
+	}
+	const through = new Uint8Array(size.length);
+	for (let r = 0; r < size.length; r++) if (largest[find(r)] !== r) { through[r] = 1; stats.regions++; }
+	if (debug) for (let i = 0; i < n; i++) if (through[region[i]]) debug.through.push(i);
+	// each crossing edge: the end that went through goes back, the thickness
+	// beyond the triangle's plane on its other end's side; one move per particle, the deepest
+	const move = new Float64Array(n), dir = new Float64Array(3 * n);
+	for (const f of found) {
+		const a = E[2 * f.edge], b = E[2 * f.edge + 1], ta = through[region[a]] !== 0, tb = through[region[b]] !== 0;
+		let i, d;
+		if (ta !== tb) { i = ta ? a : b; d = ta ? f.d0 : f.d1; }
+		else { const aShallow = Math.abs(f.d0) <= Math.abs(f.d1); i = aShallow ? a : b; d = aShallow ? f.d0 : f.d1; }
+		if (invMass[i] <= 0) {		// fixed: the other end instead
+			i = i === a ? b : a;
+			d = i === a ? f.d0 : f.d1;
+			if (invMass[i] <= 0) continue;
+		}
+		const need = Math.abs(d) + thickness, sign = d > 0 ? -1 : 1;
+		if (need > move[i]) { move[i] = need; dir[3 * i] = sign * f.n[0]; dir[3 * i + 1] = sign * f.n[1]; dir[3 * i + 2] = sign * f.n[2]; }
+	}
+	for (let i = 0; i < n; i++)
+		if (move[i] > 0) {
+			X.x[i] += move[i] * dir[3 * i]; X.y[i] += move[i] * dir[3 * i + 1]; X.z[i] += move[i] * dir[3 * i + 2];
+			stats.moved++;
+			if (debug) debug.moved.push(i);
+		}
+	return stats;
+}
+
+// ---------------------------------------------------------------- one collision pass for any integrator
+// opencloth/collision_pass.h. Given where the particles were at a step's
+// start (X0) and where the integrator put them (X), apply() moves X so that
+// the cloth
+//   1. is off the obstacles (the caller's contacts: the ground, a sphere, a
+//      mesh), with Coulomb friction on how far a particle slid along them;
+//   2. self-collision: keeps its own layers apart: the pairs closer than the
+//      thickness pushed apart a few times, the obstacles' contacts applied
+//      again after each time, then Coulomb friction between the layers;
+//   3. CCD: never passes through itself: the motion from X0 to X checked
+//      continuously (SelfCollision.resolve(), with rigid impact zones and the
+//      fail-safe), and the obstacles' contacts found along the paths.
+// A step that starts tangled is untangled instead (untangle(), #37).
+// Position-based solvers run it on their end positions in each substep;
+// PBD, XPBD and SBD also predict the contacts (predict(), constrain()).
+// Force-based ones keep their layers apart on the velocities (Bridson,
+// Fedkiw and Anderson 2002): gatherAhead() finds the pairs that may come
+// within the thickness, applyVelocities() after each substep stops their
+// approach, and apply() with selfCollision off runs the CCD once a step as
+// the fail-safe. obstacles(X, start, out): the obstacles' contacts of the
+// particles at X, also along their paths from 'start' when it is given.
+export class CollisionPass {
+	constructor() {
+		this.selfCollision = true;
+		this.ccd = true;
+		this.obstacleFriction = true;	// off for a solver that has its own
+		this.thickness = 0.01;			// kept between layers of cloth (m)
+		this.iterations = 4;			// times the close pairs are pushed apart
+		this.selfFriction = 0.3;		// Coulomb friction between layers
+		this.passes = 2;				// CCD resolve passes before the zones
+		this.impactZones = true;
+		this.untangle = true;
+		this.maxThickness = 0.2;		// the thickness is at most this times the cloth's spacing
+		this.separationTime = 0.02;		// applyVelocities(): a pair found inside comes out over this (s)
+		this.velocitySweeps = 4;		// applyVelocities(): Jacobi sweeps
+		this.gatherMargin = 0;			// gatherAhead(): this times the spacing more
+		this.self = new SelfCollision();
+		this.untangleDebug = { cutEdges: [], through: [], moved: [] };
+	}
+	// spacing: the cloth's rest spacing; a contact moves a particle at most
+	// half of it in one CCD pass
+	init(cloth, spacing, broad = null) {
+		this.self.init(cloth, broad);
+		this.self.maxCorrection = 0.5 * spacing;
+		this.spacing = spacing;
+		this.n = cloth.particles.n;
+		this.frozen = new Uint8Array(this.n);
+		this.predicted = [];
+		this.predictedReady = false;
+		this.clean = false;		// looked at on the first step (untangle)
+	}
+	effectiveThickness() { return Math.min(this.thickness, this.maxThickness * this.spacing); }
+	reproject(X0, X, invMass, obstacles) {
+		if (!obstacles) return 0;
+		const more = [];
+		obstacles(X, this.ccd ? X0 : null, more);
+		for (const c of more) applyContactPosition(c, X, invMass);
+		return more.length;
+	}
+
+	// predictive contacts (#34): after a solver predicts X1 from X0, the
+	// obstacles' contacts and the cloth's pairs within twice the thickness at
+	// X1; constrain(), after each of its iterations, keeps them
+	predict(X0, X1, obstacles) {
+		this.predicted = [];
+		if (obstacles) obstacles(X1, X0, this.predicted);
+		let pairs = 0;
+		if (this.selfCollision) {
+			this.self.thickness = this.effectiveThickness();
+			pairs = this.self.gather(X0, X1, this.self.thickness);
+		}
+		this.predictedReady = true;
+		return this.predicted.length + pairs;
+	}
+	constrain(X, invMass) {
+		// an obstacle's contact as an inequality: kept on the outside of the
+		// plane through its target (putting it at the target would pin it)
+		for (const c of this.predicted) {
+			if (c.count !== 1) { applyContactPosition(c, X, invMass); continue; }
+			const i = c.i[0];
+			if (invMass[i] <= 0) continue;
+			const d = c.n[0] * (X.x[i] - c.target[0]) + c.n[1] * (X.y[i] - c.target[1]) + c.n[2] * (X.z[i] - c.target[2]);
+			if (d >= 0) continue;
+			X.x[i] -= d * c.n[0]; X.y[i] -= d * c.n[1]; X.z[i] -= d * c.n[2];
+		}
+		if (this.selfCollision) this.self.applyGathered(X, invMass);
+	}
+
+	// velocity-level self-collision: the pairs that may come within the
+	// thickness between X0 and X1 (where the velocities take the particles)
+	gatherAhead(X0, X1) {
+		this.self.thickness = this.effectiveThickness();
+		return this.self.gather(X0, X1, this.self.thickness + this.gatherMargin * this.spacing);
+	}
+	// after a substep of h that took the particles to X with velocities V
+	// ({ x, y, z } arrays): each gathered pair, found again where it is, that
+	// ends inside the thickness has its relative normal velocity raised so
+	// that it ends at it (inelastic; one that started inside comes out over
+	// separationTime), its sliding slowed by Coulomb friction, X moved with
+	// it; Jacobi sweeps. from: the substep's start (else X - h V)
+	applyVelocities(X, V, invMass, h, from = null) {
+		const t = this.effectiveThickness(), pairs = this.self.gathered, n = this.n;
+		if (!pairs.length) return;
+		if (!from) {
+			const s = (this.start = this.start && this.start.x.length === n ? this.start : { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) });
+			for (let i = 0; i < n; i++) { s.x[i] = X.x[i] - h * V.x[i]; s.y[i] = X.y[i] - h * V.y[i]; s.z[i] = X.z[i] - h * V.z[i]; }
+			from = s;
+		}
+		const X0 = from, far = 1e30;
+		const dv = (this.dv = this.dv && this.dv.length === 3 * n ? this.dv : new Float64Array(3 * n));
+		const dx = (this.dx = this.dx && this.dx.length === 3 * n ? this.dx : new Float64Array(3 * n));
+		const hits = (this.hits = this.hits && this.hits.length === n ? this.hits : new Int32Array(n));
+		// Jacobi sweeps: each pair's change from the same velocities, a particle
+		// in several pairs taking their average (one pair after another, two
+		// touching sheets pushed each other's particles on and parted faster than they met)
+		for (let sweep = 0; sweep < this.velocitySweeps; sweep++) {
+			dv.fill(0); dx.fill(0); hits.fill(0);
+			let any = false;
+			for (const g of pairs) {
+				// the pair where it is now: its closest points and normal
+				const c = g.w[0] === 1 ? vertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0)
+					: edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0);
+				if (!c) continue;
+				const end = c.distance;
+				if (end >= t) continue;
+				let r0 = 0, ux = 0, uy = 0, uz = 0, denom = 0;
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m], w = c.w[m];
+					r0 += w * (c.n[0] * X0.x[i] + c.n[1] * X0.y[i] + c.n[2] * X0.z[i]);
+					ux += w * V.x[i]; uy += w * V.y[i]; uz += w * V.z[i];
+					denom += w * w * invMass[i];
+				}
+				if (denom <= 1e-12) continue;
+				const start = r0, un = c.n[0] * ux + c.n[1] * uy + c.n[2] * uz;
+				// it ends at the thickness, no closer; one that started inside
+				// approaches no further and comes out over separationTime
+				const goal = start >= t ? t : start + (t - start) * Math.min(1, h / this.separationTime);
+				if (end >= goal) continue;
+				const dun = Math.max(0, (goal - start) / h - un);
+				let ix = dun * c.n[0], iy = dun * c.n[1], iz = dun * c.n[2];
+				// Coulomb friction: the sliding slowed by up to friction x the change
+				const sx = ux - un * c.n[0], sy = uy - un * c.n[1], sz = uz - un * c.n[2];
+				const sl = Math.sqrt(sx * sx + sy * sy + sz * sz), most = this.selfFriction * dun;
+				if (sl > 0 && most > 0) { const f = sl <= most ? 1 : most / sl; ix -= f * sx; iy -= f * sy; iz -= f * sz; }
+				const push = (goal - end) / denom;
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m], k = c.w[m] * invMass[i];
+					if (k === 0) continue;
+					dv[3 * i] += (k * ix) / denom; dv[3 * i + 1] += (k * iy) / denom; dv[3 * i + 2] += (k * iz) / denom;
+					dx[3 * i] += k * push * c.n[0]; dx[3 * i + 1] += k * push * c.n[1]; dx[3 * i + 2] += k * push * c.n[2];
+					hits[i]++;
+				}
+				any = true;
+			}
+			if (!any) break;
+			for (let i = 0; i < n; i++) {
+				if (!hits[i]) continue;
+				const a = 1 / hits[i];
+				V.x[i] += a * dv[3 * i]; V.y[i] += a * dv[3 * i + 1]; V.z[i] += a * dv[3 * i + 2];
+				X.x[i] += a * dx[3 * i]; X.y[i] += a * dx[3 * i + 1]; X.z[i] += a * dx[3 * i + 2];
+			}
+		}
+	}
+
+	// X0: the step's start (free of crossings); X: its end, moved in place; h: the step
+	apply(X0, X, invMass, h, obstacles) {
+		const stats = { obstacles: 0, gathered: 0, ccd: { contacts: 0, passes: 0, frozen: 0, zones: 0, zoneParticles: 0, zoneIterations: 0 },
+			untangle: { intersections: 0, regions: 0, moved: 0 } };
+		const thickness = this.effectiveThickness();
+		// 1. the obstacles, with friction on the sliding since X0
+		const contacts = [];
+		if (obstacles) obstacles(X, this.ccd ? X0 : null, contacts);
+		stats.obstacles = contacts.length;
+		// with predictive contacts the iterations kept the particles out: their
+		// friction goes with how far inside the prediction was
+		const predicted = this.predictedReady && this.predicted.length > 0;
+		let touched = null;
+		if (predicted) {
+			touched = new Uint8Array(this.n);
+			for (const c of this.predicted) if (c.count === 1) touched[c.i[0]] = 1;
+		}
+		for (const c of contacts) {
+			applyContactPosition(c, X, invMass);
+			if (this.obstacleFriction && !(predicted && c.count === 1 && touched[c.i[0]])) applyContactPositionFriction(c, X0, h, X);
+		}
+		if (predicted && this.obstacleFriction) for (const c of this.predicted) applyContactPositionFriction(c, X0, h, X);
+		// a tangled start (#37): untangled instead of the self-collision and the CCD
+		if (this.untangle && (this.selfCollision || this.ccd)) {
+			const tangled = !this.clean || !this.ccd ? findIntersections(this.self.mesh, X0).length > 0 : false;
+			if (tangled) {
+				stats.untangle = untangle(this.self.mesh, X, invMass, thickness, this.untangleDebug);
+				this.reproject(X0, X, invMass, obstacles);
+				this.clean = findIntersections(this.self.mesh, X).length === 0;
+				this.predictedReady = false;
+				this.frozen.fill(0);
+				return stats;
+			}
+		}
+		this.untangleDebug = { cutEdges: [], through: [], moved: [] };
+		this.clean = this.ccd;		// CCD from a clean start ends clean
+		// 2. the cloth's own layers apart, the obstacles kept after each push,
+		// then friction between the layers
+		if (this.selfCollision) {
+			this.self.thickness = thickness;
+			const kept = this.predictedReady;		// predict() gathered them
+			stats.gathered = kept ? this.self.gathered.length : this.self.gather(X0, X, thickness);
+			if (stats.gathered) {
+				for (let k = 0; k < (kept ? 1 : this.iterations); k++) {
+					this.self.applyGathered(X, invMass);
+					for (const c of contacts) applyContactPosition(c, X, invMass);
+				}
+				this.self.applyGatheredFriction(X0, this.selfFriction, X, invMass);
+				// the pushes can move particles into an obstacle that were clear of it
+				this.reproject(X0, X, invMass, obstacles);
+			}
+		}
+		this.predictedReady = false;
+		// 3. the motion checked: nothing passes through
+		if (this.ccd) {
+			this.self.thickness = thickness;
+			this.self.passes = this.passes;
+			this.self.impactZones = this.impactZones;
+			stats.ccd = this.self.resolve(X0, X, invMass);
+			this.frozen = this.self.frozen;
+			if (stats.ccd.contacts > 0 && this.reproject(X0, X, invMass, obstacles) > 0) {
+				const again = this.self.resolve(X0, X, invMass);
+				stats.ccd.frozen += again.frozen;
+				stats.ccd.zones += again.zones;
+				stats.ccd.zoneParticles += again.zoneParticles;
+				const f = new Uint8Array(this.n);
+				for (let i = 0; i < this.n; i++) f[i] = this.frozen[i] | this.self.frozen[i];
+				this.frozen = f;
+			}
+		}
+		return stats;
 	}
 }
 

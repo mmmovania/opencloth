@@ -1,5 +1,5 @@
 #!/bin/sh
-# Last modified: 16 December 2026
+# Last modified: 22 December 2026
 # tools/check.sh: the checks that keep new work from breaking what exists.
 # Builds opencloth_core (no OpenGL, so it is quick) and runs its tests with
 # ctest: the cloth data, the colliders and picking, the solvers against the
@@ -67,6 +67,7 @@ say "running the core's tests"
 case $web in
 yes)	say "running the web app's collision and stability tests"
 	node web/app/test_collision.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's collision test"; exit 1; }
+	node web/app/test_collision_pass.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's collision pass test"; exit 1; }
 	node web/app/test_stability.mjs >"$log" 2>&1 || { cat "$log"; say "FAILED: the web app's stability test"; exit 1; } ;;
 no)	say "Node.js not found: the web app's test was skipped" ;;
 esac

@@ -1,0 +1,246 @@
+// Last modified: 22 December 2026
+// test_collision_pass.mjs: the web app's collision pass (collision.js,
+// CollisionPass, with SelfCollision's rigid impact zones and untangle()),
+// checked as core/tests/test_collision_pass.cpp and test_ccd.cpp check the
+// C++ core: an upper sheet falling through a lower one in a step stays above
+// it with CCD; self-collision's friction; a stack pressed onto the ground;
+// the ground's friction; the velocity-level self-collision of the
+// force-based methods; predictive contacts; rigid impact zones; untangling.
+// Run with Node.js 18 or later:
+//
+//   node web/app/test_collision_pass.mjs
+//
+// Exit code 1 if a check failed.
+import * as core from './core.js';
+import * as col from './collision.js';
+
+let checks = 0, failed = 0;
+function check(ok, what) {
+	checks++;
+	if (!ok) { failed++; console.log(`FAILED: ${what}`); }
+	else console.log(`ok: ${what}`);
+}
+const half = 81;		// particles per sheet
+const h = 1 / 60;
+
+// two level 1 m sheets of 8 x 8 quads, the lower at y0, the upper 'gap' above
+// it (shifted by dx, dz)
+function twoSheets(y0, gap, dx = 0, dz = 0) {
+	const sheet = (y, ox, oz) => core.makeGrid({ nx: 8, ny: 8, sizeU: 1, sizeV: 1, origin: [-0.5 + ox, y, -0.5 + oz] });
+	return core.appendCloth(sheet(y0, 0, 0), sheet(y0 + gap, dx, dz));
+}
+const copy = (p) => ({ x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) });
+const crossings = (pass, X) => col.findIntersections(pass.self.mesh, X).length;
+const groundContact = (i, X, friction) => {
+	const c = col.makeContact();
+	c.count = 1; c.i[0] = i; c.w[0] = 1; c.n = [0, 1, 0];
+	c.target = [X.x[i], 0, X.z[i]]; c.distance = X.y[i]; c.friction = friction;
+	return c;
+};
+
+// the upper sheet falls 10 cm through the lower one in one step
+for (let mode = 0; mode < 4; mode++) {		// 0 no pass; 1 CCD only; 2 self-collision only; 3 both
+	const c = twoSheets(1, 0.05), p = c.particles, X0 = copy(p), X = copy(p);
+	for (let i = half; i < p.n; i++) X.y[i] -= 0.1;
+	const pass = new col.CollisionPass();
+	pass.init(c, 0.125);
+	pass.ccd = (mode & 1) !== 0;
+	pass.selfCollision = (mode & 2) !== 0;
+	if (mode) pass.apply(X0, X, p.invMass, h, null);
+	let gap = 1;
+	for (let i = 0; i < half; i++) gap = Math.min(gap, X.y[half + i] - X.y[i]);
+	const n = crossings(pass, X);
+	if (mode === 0 || mode === 2) check(gap < 0, `mode ${mode}: the upper sheet ends under the lower (gap ${gap.toFixed(4)} m)`);
+	else check(n === 0 && gap > 0.009, `mode ${mode}: CCD keeps it above, ${n} crossings, gap ${gap.toFixed(4)} m`);
+}
+
+// self-collision friction: the upper sheet slides 5 cm sideways while pressed
+// into the lower: with friction it slides less
+{
+	const slid = [0, 0];
+	for (let f = 0; f < 2; f++) {
+		const c = twoSheets(1, 0.009), p = c.particles, X0 = copy(p), X = copy(p);
+		for (let i = half; i < p.n; i++) { X.x[i] += 0.05; X.y[i] -= 0.004; }
+		const pass = new col.CollisionPass();
+		pass.init(c, 0.125);
+		pass.ccd = false;
+		pass.selfFriction = f ? 0.5 : 0;
+		pass.apply(X0, X, p.invMass, h, null);
+		let sum = 0;
+		for (let i = half; i < p.n; i++) sum += X.x[i] - X0.x[i];
+		slid[f] = sum / half;
+	}
+	check(slid[0] > 0.045 && slid[1] < slid[0] - 0.002, `self friction: slid ${slid[0].toFixed(4)} m without, ${slid[1].toFixed(4)} m with`);
+}
+
+// a stack pressed onto the ground: the layers come apart without the lower going into it
+{
+	const c = twoSheets(0.001, 0.02), p = c.particles, X0 = copy(p), X = copy(p);
+	for (let i = half; i < p.n; i++) X.y[i] = 0.004;
+	const pass = new col.CollisionPass();
+	pass.init(c, 0.125);
+	const obstacles = (A, start, out) => { for (let i = 0; i < p.n; i++) if (A.y[i] < 0.002) out.push(groundContact(i, A, 0.5)); };
+	pass.apply(X0, X, p.invMass, h, obstacles);
+	let lowest = 1, gap = 1;
+	for (let i = 0; i < p.n; i++) lowest = Math.min(lowest, X.y[i]);
+	for (let i = 0; i < half; i++) gap = Math.min(gap, X.y[half + i] - X.y[i]);
+	check(lowest > -1e-3 && gap > 0.005 && crossings(pass, X) === 0, `stack on the ground: lowest ${lowest.toFixed(4)} m, gap ${gap.toFixed(4)} m`);
+}
+
+// the obstacles' friction: a particle sliding 10 cm along the ground while
+// pressed 1 cm into it slides less with friction 0.5 than with none
+{
+	const moved = [0, 0];
+	for (let f = 0; f < 2; f++) {
+		const c = twoSheets(0, 0.5), p = c.particles, X0 = copy(p), X = copy(p);
+		X.x[0] += 0.1; X.y[0] -= 0.01;
+		const pass = new col.CollisionPass();
+		pass.init(c, 0.125);
+		pass.selfCollision = pass.ccd = false;
+		pass.apply(X0, X, p.invMass, h, (A, start, out) => { if (A.y[0] < 0) out.push(groundContact(0, A, f ? 0.5 : 0)); });
+		moved[f] = X.x[0] - X0.x[0];
+		check(Math.abs(X.y[0]) < 1e-6, `ground friction ${f ? 0.5 : 0}: on the ground`);
+	}
+	check(Math.abs(moved[0] - 0.1) < 1e-6 && moved[1] < 0.096, `ground friction: slid ${moved[0].toFixed(4)} m without, ${moved[1].toFixed(4)} m with`);
+}
+
+// velocity-level self-collision: the upper sheet coming down at 1 m/s onto
+// the lower, 5 cm below; ten frames of ten substeps, the pairs gathered
+// ahead at each frame's start
+{
+	const c = twoSheets(1, 0.05), p = c.particles, X = copy(p), V = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+	for (let i = half; i < p.n; i++) V.y[i] = -1;
+	const pass = new col.CollisionPass();
+	pass.init(c, 0.125);
+	const frame = 1 / 60, sub = frame / 10;
+	let momentum0 = 0;
+	for (let i = 0; i < p.n; i++) momentum0 += p.mass[i] * V.y[i];
+	for (let f = 0; f < 10; f++) {
+		const A = copy(X);
+		for (let i = 0; i < p.n; i++) { A.x[i] += frame * V.x[i]; A.y[i] += frame * V.y[i]; A.z[i] += frame * V.z[i]; }
+		pass.gatherAhead(X, A);
+		for (let k = 0; k < 10; k++) {
+			for (let i = 0; i < p.n; i++) { X.x[i] += sub * V.x[i]; X.y[i] += sub * V.y[i]; X.z[i] += sub * V.z[i]; }
+			pass.applyVelocities(X, V, p.invMass, sub);
+		}
+	}
+	let low = 1, high = -1, upper = 0, lower = 0, mu = 0, ml = 0, momentum = 0;
+	for (let i = 0; i < half; i++) {
+		low = Math.min(low, X.y[half + i]); high = Math.max(high, X.y[i]);
+		upper += p.mass[half + i] * V.y[half + i]; mu += p.mass[half + i];
+		lower += p.mass[i] * V.y[i]; ml += p.mass[i];
+	}
+	for (let i = 0; i < p.n; i++) momentum += p.mass[i] * V.y[i];
+	const gap = low - high, closing = lower / ml - upper / mu;
+	check(gap > 0.5 * pass.effectiveThickness() && gap < 0.02, `velocities: gap ${gap.toFixed(4)} m`);
+	check(Math.abs(closing) < 0.01 && upper / mu > -0.6, `velocities: stopped together (${(upper / mu).toFixed(4)}, ${(lower / ml).toFixed(4)} m/s)`);
+	check(Math.abs(momentum - momentum0) < 1e-4 * Math.abs(momentum0), `velocities: momentum kept (${momentum0.toFixed(6)} -> ${momentum.toFixed(6)})`);
+	check(crossings(pass, X) === 0, 'velocities: no crossings');
+}
+
+// predictive contacts (#34): a PBD-like step (predict, contacts kept in four
+// iterations, then apply() and the velocities from the positions): the upper
+// sheet comes to rest on the lower, the CCD has nothing to resolve
+{
+	const c = twoSheets(1, 0.05), p = c.particles, X = copy(p), V = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+	for (let i = half; i < p.n; i++) V.y[i] = -1;
+	const pass = new col.CollisionPass();
+	pass.init(c, 0.125);
+	let ccd = 0, predicted = 0;
+	for (let f = 0; f < 20; f++) {
+		const Q = copy(X);
+		for (let i = 0; i < p.n; i++) { Q.x[i] += h * V.x[i]; Q.y[i] += h * V.y[i]; Q.z[i] += h * V.z[i]; }
+		predicted += pass.predict(X, Q, null);
+		for (let it = 0; it < 4; it++) pass.constrain(Q, p.invMass);
+		ccd += pass.apply(X, Q, p.invMass, h, null).ccd.contacts;
+		for (let i = 0; i < p.n; i++) {
+			V.x[i] = (Q.x[i] - X.x[i]) / h; V.y[i] = (Q.y[i] - X.y[i]) / h; V.z[i] = (Q.z[i] - X.z[i]) / h;
+			X.x[i] = Q.x[i]; X.y[i] = Q.y[i]; X.z[i] = Q.z[i];
+		}
+	}
+	let low = 1, high = -1;
+	for (let i = 0; i < half; i++) { low = Math.min(low, X.y[half + i]); high = Math.max(high, X.y[i]); }
+	check(predicted > 0 && ccd === 0, `predictive: ${predicted} predicted, ${ccd} left for the CCD`);
+	check(low - high > 0.9 * pass.effectiveThickness() && low - high < 0.03 && crossings(pass, X) === 0, `predictive: gap ${(low - high).toFixed(4)} m, no crossings`);
+}
+
+// rigid impact zones (#36): no resolve passes, the upper sheet tilting
+// through the lower; free, the crossing pairs move as rigid bodies, nothing
+// crosses or is put back, the momentum of the motion is kept; the lower
+// sheet pinned, the zones stay where they started
+for (let pinned = 0; pinned < 2; pinned++) {
+	const make = () => {
+		const c = twoSheets(0, 0.05, 0.013, 0.017);
+		if (pinned) for (let i = 0; i < half; i++) core.pin(c, i);
+		return c;
+	};
+	const c = make(), p = c.particles, X0 = copy(p), X = copy(p);
+	for (let i = half; i < p.n; i++) { X.y[i] -= 0.1 * (X.x[i] + 0.5); X.x[i] += 0.02; }
+	let m0 = [0, 0, 0];
+	for (let i = 0; i < p.n; i++) if (p.invMass[i] > 0) { m0[0] += p.mass[i] * (X.x[i] - X0.x[i]); m0[1] += p.mass[i] * (X.y[i] - X0.y[i]); m0[2] += p.mass[i] * (X.z[i] - X0.z[i]); }
+	const self = new col.SelfCollision();
+	self.init(c);
+	self.passes = 0;
+	const before = col.findIntersections(self.mesh, X).length;
+	const st = self.resolve(X0, X, p.invMass);
+	let m = [0, 0, 0];
+	for (let i = 0; i < p.n; i++) if (p.invMass[i] > 0) { m[0] += p.mass[i] * (X.x[i] - X0.x[i]); m[1] += p.mass[i] * (X.y[i] - X0.y[i]); m[2] += p.mass[i] * (X.z[i] - X0.z[i]); }
+	const name = pinned ? 'pinned' : 'free';
+	check(before > 0 && st.zones > 0 && st.zoneIterations > 0 && st.frozen === 0, `impact zones (lower ${name}): ${before} crossings, ${st.zones} zones of ${st.zoneParticles} particles, ${st.frozen} put back`);
+	check(col.findIntersections(self.mesh, X).length === 0, `impact zones (lower ${name}): no crossings after`);
+	if (pinned) {
+		let still = true;
+		for (let j = 0; j < half; j++) still &&= X.y[j] === 0;
+		check(still, 'impact zones: the pinned sheet where it was');
+	} else {
+		const d = Math.hypot(m[0] - m0[0], m[1] - m0[1], m[2] - m0[2]);
+		check(d < 1e-4 * Math.hypot(...m0), `impact zones: the momentum kept (${d.toExponential(1)})`);
+	}
+	// without the zones the last fail-safe puts particles back
+	const c2 = make(), q = c2.particles, Y = copy(q);
+	for (let i = half; i < q.n; i++) { Y.y[i] -= 0.1 * (Y.x[i] + 0.5); Y.x[i] += 0.02; }
+	const plain = new col.SelfCollision();
+	plain.init(c2);
+	plain.passes = 0;
+	plain.impactZones = false;
+	const st2 = plain.resolve(X0, Y, q.invMass);
+	check(st2.frozen > 0 && st2.zones === 0 && col.findIntersections(plain.mesh, Y).length === 0, `without zones (lower ${name}): ${st2.frozen} put back, no crossings`);
+}
+
+// untangling (#37): the upper sheet has a patch pushed 3 cm through the
+// lower, or its border row (a curve that runs off the cloth); the pass, from
+// a start already tangled, moves them back round after round
+for (let open = 0; open < 2; open++) {
+	const c = twoSheets(1, 0.05, 0.013, 0.017), p = c.particles;
+	const pushed = [];
+	for (let r = 0; r < 9; r++)
+		for (let k = 0; k < 9; k++)
+			if (open ? r === 0 : r >= 3 && r <= 5 && k >= 3 && k <= 5) pushed.push(half + r * 9 + k);
+	const X = copy(p);
+	for (const i of pushed) X.y[i] = 1 - 0.03;
+	const pass = new col.CollisionPass();
+	pass.init(c, 0.125);
+	const before = crossings(pass, X);
+	let rounds = 0, regions = 0;
+	for (; rounds < 20; rounds++) {
+		const st = pass.apply(copy(X), X, p.invMass, h, null);
+		if (rounds === 0) regions = st.untangle.regions;
+		if (st.untangle.intersections === 0) break;
+	}
+	const after = crossings(pass, X);
+	const above = pushed.every((i) => X.y[i] > 1);
+	check(before > 0 && after === 0 && above && (open || regions >= 1),
+		`untangle (${open ? 'border row' : 'patch'}): ${before} crossings, ${regions} regions through, ${rounds} rounds, ${after} after`);
+}
+
+// the thickness: at most maxThickness x the spacing
+{
+	const c = twoSheets(1, 0.5), pass = new col.CollisionPass();
+	pass.init(c, 0.025);
+	const thin = pass.effectiveThickness();
+	pass.init(c, 0.125);
+	check(Math.abs(thin - 0.005) < 1e-9 && Math.abs(pass.effectiveThickness() - 0.01) < 1e-9, 'the thickness at most a fifth of the spacing');
+}
+
+console.log(`test_collision_pass: ${checks} checks, ${failed} failed`);
+process.exit(failed ? 1 : 0);
