@@ -13,6 +13,7 @@
 // Exit code 1 if a check failed.
 import * as core from './core.js';
 import * as col from './collision.js';
+import { makeContactScene } from './contact_scenes.js';
 
 let checks = 0, failed = 0;
 function check(ok, what) {
@@ -240,6 +241,38 @@ for (let open = 0; open < 2; open++) {
 	const thin = pass.effectiveThickness();
 	pass.init(c, 0.125);
 	check(Math.abs(thin - 0.005) < 1e-9 && Math.abs(pass.effectiveThickness() - 0.01) < 1e-9, 'the thickness at most a fifth of the spacing');
+}
+
+// the contact benchmark scenes (#64): the cloths, the twisted ribbon's ends
+// half a turn each after 8 s, the sphere's spin and contacts, the funnel's
+{
+	const sizes = [441, 441, 451, 441, 1323];
+	for (let k = 1; k <= 5; k++) {
+		const s = makeContactScene(k);
+		check(s.cloth.particles.n === sizes[k - 1], `scene ${k}: ${s.cloth.particles.n} particles`);
+	}
+	const twist = makeContactScene(3), p = twist.cloth.particles;
+	check(twist.held.length === 22 && twist.held.every((i) => p.invMass[i] === 0), 'twist: 22 held particles, pinned');
+	let ok = true;
+	twist.held.forEach((i, k) => {
+		const x = twist.heldPosition(k, 8), s0 = twist.heldStart[k];
+		// half a turn about the x axis through (0, 1.5, 0): z and y - 1.5 change sign
+		ok &&= Math.abs(x[0] - s0[0]) < 1e-9 && Math.abs(x[2] + s0[2]) < 1e-6 && Math.abs(x[1] - 1.5 + (s0[1] - 1.5)) < 1e-6;
+	});
+	check(ok, 'twist: each end half a turn after 8 s');
+	const v = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z), vx: new Float64Array(p.n), vy: new Float64Array(p.n), vz: new Float64Array(p.n) };
+	twist.moveHeld(1, v);
+	const k0 = 0, i0 = twist.held[k0], x1 = twist.heldPosition(k0, 1), x2 = twist.heldPosition(k0, 1 + 1e-6);
+	check(Math.abs(v.vy[i0] - (x2[1] - x1[1]) / 1e-6) < 1e-4 && Math.abs(v.vz[i0] - (x2[2] - x1[2]) / 1e-6) < 1e-4, 'twist: moveHeld() gives the rate the ends move at');
+	const spin = makeContactScene(2);
+	check(spin.sphereSpin(1) === 0 && Math.abs(spin.sphereSpin(3) - 3) < 1e-12 && Math.abs(spin.sphereAngle(8) - 3 * 6) < 1e-12, 'rotating sphere: spin and angle');
+	const X = { x: [0.3], y: [0.5], z: [0], }, out = spin.findContacts(X, null, 1, 3, []);
+	check(out.length === 1 && Math.abs(out[0].target[0] - 0.52) < 1e-9 && Math.abs(out[0].velocity[2] + 3 * 0.52) < 1e-9 && out[0].friction === 0.8,
+		'rotating sphere: a particle inside is put 2 cm off it, moving with its surface');
+	const below = spin.findContacts({ x: [2], y: [-0.01], z: [0] }, null, 1, 0, []);
+	check(below.length === 1 && below[0].target[1] === 0 && below[0].friction === 0.3, 'rotating sphere: the ground, friction 0.3');
+	const funnel = makeContactScene(4), wall = funnel.findContacts({ x: [0.6], y: [1.1], z: [0] }, { x: [0.4], y: [1.1], z: [0] }, 1, 0, []);
+	check(wall.length === 1 && wall[0].friction === 0.1, 'funnel: a path through its wall is caught');
 }
 
 console.log(`test_collision_pass: ${checks} checks, ${failed} failed`);

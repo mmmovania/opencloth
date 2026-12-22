@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -531,10 +531,16 @@ export function iterationStiffness(k, iterations) {
 export class PbdSolver {
 	constructor() {
 		this.gravity = [0, -9.81, 0];
-		this.velocityDamping = 0.98;	// every velocity is scaled by this each step
-		this.kDamp = 0.00125;			// pull towards the rigid motion of the cloth (0..1)
+		// the damping is per dampingStep (the demo's step, 1/60 s), so that
+		// substeps damp as much over a frame as one step
+		this.velocityDamping = 0.98;	// every velocity is scaled by this each dampingStep
+		this.kDamp = 0.00125;			// pull towards the rigid motion of the cloth (0..1) each dampingStep
+		this.dampingStep = 1 / 60;
 		this.iterations = 10;
 		this.epsilon = 1e-7;
+		// called after each iteration, with the predicted positions as they
+		// are: a collision pass's predictive contacts (CollisionPass.constrain, #34)
+		this.afterIteration = null;
 	}
 
 	init(cloth, kStretch, kBend) {
@@ -557,6 +563,32 @@ export class PbdSolver {
 		this.setStiffness(kStretch, kBend);
 	}
 
+	// Or the mass-spring methods' and XPBD's springs (makeSprings): a distance
+	// constraint on each, no bending constraints, its stiffness from the
+	// spring's ks for a step of h (setSpringStiffness), so that PBD's cloth is
+	// as stiff as XPBD's on the same springs: one projection closes
+	// w / (w + 1 / (ks h^2)) of the error (w: the two inverse masses), what a
+	// single XPBD iteration closes, spread over the iterations
+	// (opencloth::PbdSolver::InitSprings)
+	initSprings(cloth, springs, h) {
+		const p = cloth.particles;
+		this.predicted = { x: p.x.slice(), y: p.y.slice(), z: p.z.slice() };
+		this.distance = [];
+		this.bending = [];
+		for (let s = 0; s < springs.count; s++)
+			this.distance.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks: springs.ks[s], kPrime: 0 });
+		this.setSpringStiffness(p, h);
+	}
+	// the springs' constraints' stiffness for a step of h (after a change of
+	// the step or of the iterations)
+	setSpringStiffness(p, h) {
+		for (const c of this.distance) {
+			if (!(c.ks > 0)) continue;
+			const w = p.invMass[c.a] + p.invMass[c.b], k = w > 0 ? w / (w + 1 / (c.ks * h * h)) : 0;
+			c.kPrime = iterationStiffness(k, this.iterations);
+		}
+	}
+
 	// after a change of a stiffness or of the number of iterations
 	setStiffness(kStretch, kBend) {
 		const ks = iterationStiffness(kStretch, this.iterations), kb = iterationStiffness(kBend, this.iterations);
@@ -566,12 +598,17 @@ export class PbdSolver {
 
 	predict(p, dt, external = null) {
 		const n = p.n, g = this.gravity;
+		// the damping over dt as much as over dampingStep, compounded (the same
+		// numbers when dt is the step)
+		const steps = dt / this.dampingStep;
+		const scale = steps === 1 ? this.velocityDamping : Math.pow(this.velocityDamping, steps);
+		const pull = steps === 1 ? this.kDamp : 1 - Math.pow(1 - this.kDamp, steps);
 		let xcm = [0, 0, 0], vcm = [0, 0, 0], sumM = 0;
 		for (let i = 0; i < n; i++) {
 			const free = p.invMass[i] > 0, m = p.mass[i];
-			p.vx[i] = p.vx[i] * this.velocityDamping + (free ? g[0] * dt : 0);
-			p.vy[i] = p.vy[i] * this.velocityDamping + (free ? g[1] * dt : 0);
-			p.vz[i] = p.vz[i] * this.velocityDamping + (free ? g[2] * dt : 0);
+			p.vx[i] = p.vx[i] * scale + (free ? g[0] * dt : 0);
+			p.vy[i] = p.vy[i] * scale + (free ? g[1] * dt : 0);
+			p.vz[i] = p.vz[i] * scale + (free ? g[2] * dt : 0);
 			if (external && free) { const w = p.invMass[i] * dt; p.vx[i] += external.x[i] * w; p.vy[i] += external.y[i] * w; p.vz[i] += external.z[i] * w; }
 			xcm[0] += p.x[i] * m; xcm[1] += p.y[i] * m; xcm[2] += p.z[i] * m;
 			vcm[0] += p.vx[i] * m; vcm[1] += p.vy[i] * m; vcm[2] += p.vz[i] * m;
@@ -594,10 +631,10 @@ export class PbdSolver {
 		const w = solve3(I, L);		// angular velocity
 		for (let i = 0; i < n; i++) {
 			const rx = r[3 * i], ry = r[3 * i + 1], rz = r[3 * i + 2];
-			// v += kDamp (vcm + w x r - v)
-			p.vx[i] += this.kDamp * (vcm[0] + (w[1] * rz - w[2] * ry) - p.vx[i]);
-			p.vy[i] += this.kDamp * (vcm[1] + (w[2] * rx - w[0] * rz) - p.vy[i]);
-			p.vz[i] += this.kDamp * (vcm[2] + (w[0] * ry - w[1] * rx) - p.vz[i]);
+			// v += pull (vcm + w x r - v)
+			p.vx[i] += pull * (vcm[0] + (w[1] * rz - w[2] * ry) - p.vx[i]);
+			p.vy[i] += pull * (vcm[1] + (w[2] * rx - w[0] * rz) - p.vy[i]);
+			p.vz[i] += pull * (vcm[2] + (w[0] * ry - w[1] * rx) - p.vz[i]);
 		}
 		const q = this.predicted;
 		for (let i = 0; i < n; i++) {
@@ -644,6 +681,7 @@ export class PbdSolver {
 				}
 			}
 			collideGround(q, p.n, groundHeight);
+			if (this.afterIteration) this.afterIteration();
 		}
 	}
 
@@ -1176,23 +1214,40 @@ export class BandedCholesky {
 // the angular momentum the filter added removed as a rigid rotation about
 // the centre of mass; then x += h v.
 export class Imex {
-	constructor() { this.correctRotation = true; this.h = 0; this.lastCorrection = 0; }
+	constructor() {
+		this.correctRotation = true; this.h = 0; this.lastCorrection = 0;
+		// the springs' damping in the filter too, A = M + h^2 K + h D (Desbrun
+		// et al.'s has the stiffness only): explicit, a light particle's
+		// kd h / m far above 2 (the twisted ribbon's 0.1 g particles) blew up
+		// within a frame. False reproduces the 0.1 demo; init() after a change.
+		// Pinned particles are fixed in the filter either way: their springs
+		// hold the free ones in full and none of the filtered force goes to them.
+		this.filterDamping = true;
+	}
 	init(p, springs, h) {
 		this.springs = springs; this.h = h; this.n = p.n;
+		this.fixed = Uint8Array.from(p.invMass, (w) => (w === 0 ? 1 : 0));
 		let bw = 0;
 		for (let s = 0; s < springs.count; s++) bw = Math.max(bw, Math.abs(springs.a[s] - springs.b[s]));
 		const A = new BandedCholesky(p.n, bw);
 		for (let i = 0; i < p.n; i++) A.add(i, i, p.mass[i]);
 		for (let s = 0; s < springs.count; s++) {
-			const a = springs.a[s], b = springs.b[s], k = h * h * springs.ks[s];
-			A.add(a, a, k); A.add(b, b, k); A.add(a, b, -k);
+			const a = springs.a[s], b = springs.b[s], kd = springs.kd[s] < 0 ? -springs.kd[s] : 0;
+			const k = h * h * springs.ks[s] + (this.filterDamping ? h * kd : 0), fa = this.fixed[a], fb = this.fixed[b];
+			// a fixed particle does not move: its spring holds the free one in
+			// full (on its diagonal), and nothing reaches the fixed one
+			if (!fa) A.add(a, a, k);
+			if (!fb) A.add(b, b, k);
+			if (!fa && !fb) A.add(a, b, -k);
 		}
 		A.factor();
 		this.filter = A;
 		this.fx = new Float64Array(p.n); this.fy = new Float64Array(p.n); this.fz = new Float64Array(p.n);
 	}
 	step(p, f, h) {
-		if (h !== this.h || p.n !== this.n) this.init(p, this.springs, h);
+		let pins = !this.fixed || this.fixed.length !== p.n;
+		for (let i = 0; !pins && i < p.n; i++) pins = this.fixed[i] !== (p.invMass[i] === 0 ? 1 : 0);
+		if (h !== this.h || p.n !== this.n || pins) this.init(p, this.springs, h);
 		const n = p.n, fx = this.fx, fy = this.fy, fz = this.fz;
 		fx.set(f.x); fy.set(f.y); fz.set(f.z);
 		this.filter.solve(fx); this.filter.solve(fy); this.filter.solve(fz);
@@ -1935,6 +1990,7 @@ export class SbdSolver {
 		this.normalizedShear = true;
 		this.pbd = new PbdSolver();
 		this.elements = [];
+		this.afterIteration = null;		// after each iteration (not pbd's): predictive contacts (#34)
 	}
 	get predicted() { return this.pbd.predicted; }
 	// k: { stretchU, stretchV, stretchW, shearUV, shearUW, shearVW, area, bend } (0..1 a step); warp: the cloth's first material axis
@@ -1984,6 +2040,7 @@ export class SbdSolver {
 		for (let it = 0; it < this.iterations; it++) {
 			for (const e of this.elements) this.projectElement(p, e);
 			this.pbd.project(p, mouse, groundHeight);
+			if (this.afterIteration) this.afterIteration();
 		}
 	}
 	columns(e) {
@@ -2079,6 +2136,7 @@ export class XpbdSolver {
 		this.distance = [];
 		this.bending = [];
 		this.predicted = null;
+		this.afterIteration = null;		// after each iteration: predictive contacts (#34)
 	}
 	// springs: core.makeSprings()
 	init(springs) {
@@ -2158,6 +2216,7 @@ export class XpbdSolver {
 				}
 			}
 			if (groundHeight !== null) collideGround(q, p.n, groundHeight);
+			if (this.afterIteration) this.afterIteration();
 		}
 	}
 	finish(p, h) {
@@ -2776,8 +2835,9 @@ export class PdSolver {
 	finish(p, h) {
 		const q = this.positions;
 		for (let i = 0; i < p.n; i++) {
-			if (!(p.invMass[i] > 0)) continue;
-			p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h;
+			// a pinned particle keeps its velocity (zero, or the rate the caller
+			// moves it at) and goes where the caller put it in 'positions'
+			if (p.invMass[i] > 0) { p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h; }
 			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
 		}
 	}
@@ -2945,8 +3005,9 @@ export class FastProjectionSolver {
 	finish(p, h) {
 		const q = this.positions;
 		for (let i = 0; i < p.n; i++) {
-			if (!(p.invMass[i] > 0)) continue;
-			p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h;
+			// a pinned particle keeps its velocity (zero, or the rate the caller
+			// moves it at) and goes where the caller put it in 'positions'
+			if (p.invMass[i] > 0) { p.vx[i] = (q.x[i] - p.x[i]) / h; p.vy[i] = (q.y[i] - p.y[i]) / h; p.vz[i] = (q.z[i] - p.z[i]) / h; }
 			p.x[i] = q.x[i]; p.y[i] = q.y[i]; p.z[i] = q.z[i];
 		}
 	}

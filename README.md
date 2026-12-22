@@ -195,7 +195,7 @@ ctest --test-dir build-core -C Release --output-on-failure
 
 ### Testing the web app
 
-**Automated tests.** The web app's methods have the same stability test, and its collision code (`web/app/collision.js`) the same checks as the core's contact, broad phase and CCD tests, and its collision pass (impact zones, untangling, predictive contacts, the velocity-level self-collision) those of `test_collision_pass`. Run them with [Node.js](https://nodejs.org) 18 or later (about two minutes, nothing else to install); the first should end with `0 failed`, the second with `all checks passed`:
+**Automated tests.** The web app's methods have the same stability test, and its collision code (`web/app/collision.js`) the same checks as the core's contact, broad phase and CCD tests, and its collision pass (impact zones, untangling, predictive contacts, the velocity-level self-collision) and contact scenes those of `test_collision_pass` and `test_contact_scenes`, in `test_collision_pass.mjs`. Run them with [Node.js](https://nodejs.org) 18 or later (about two minutes, nothing else to install); the first two should end with `0 failed`, the last with `all checks passed`:
 
 ```sh
 node web/app/test_collision.mjs
