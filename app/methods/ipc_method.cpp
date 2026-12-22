@@ -6,8 +6,9 @@
 // search that never lets two pieces of cloth meet. The cloth is the springs'
 // (as the mass-spring methods' and XPBD's); its contacts with itself, the
 // ground and the contact scenes' spheres are the barrier's; the other
-// obstacles (the ellipsoid, the funnel) are pushed out after the step. No
-// friction yet. The cloth only.
+// obstacles (the ellipsoid, the funnel) are pushed out after the step.
+// Lagged friction with the obstacles (the scene's) and between the layers.
+// The cloth only.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -37,13 +38,23 @@ public:
 		// the obstacles the barrier keeps off: the ground and the contact scenes' spheres
 		solver_.dhat = opencloth::Real(dhat_);
 		solver_.ground = InContactScene() ? contact_scene_.ground.height : ground_.height;
+		solver_.ground_friction = InContactScene() ? contact_scene_.ground.friction : ground_.friction;
+		solver_.self_friction = opencloth::Real(self_friction_);
 		solver_.spheres.clear();
-		if (InContactScene() && contact_scene_.sphere)
-			solver_.spheres.push_back(opencloth::IpcSphere{ contact_scene_.centre, contact_scene_.radius + contact_scene_.offset });
+		if (InContactScene() && contact_scene_.sphere) {
+			opencloth::IpcSphere s;
+			s.centre = contact_scene_.centre;
+			s.radius = contact_scene_.radius + contact_scene_.offset;
+			s.friction = contact_scene_.friction;
+			solver_.spheres.push_back(s);
+		}
 		newton_ = cg_ = 0;
 		converged_ = true;
 		for (int s = 0; s < substeps_; s++) {
 			const opencloth::Real until = opencloth::Real(s + 1) * h;
+			// the sphere's spin over the substep
+			if (!solver_.spheres.empty())
+				solver_.spheres[0].omega = opencloth::Vec3(0, contact_scene_.SphereSpin(scene_time_ + until - h / 2), 0);
 			// the held particles where they are at the substep's end
 			if (InContactScene())
 				contact_scene_.HoldAt(scene_time_ + until, p.x.data(), p.y.data(), p.z.data());
@@ -93,6 +104,11 @@ protected:
 		rebuild |= ImGui::SliderFloat("kappa (0: auto)", &kappa_, 0.0f, 100.0f, "%.3f");
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The barrier's stiffness; 0 sets it from the masses (ten times a particle's weight at dhat / 2).");
+		ImGui::SliderFloat("friction between layers", &self_friction_, 0.0f, 1.0f, "%.2f");
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Lagged friction (IPC): each contact's normal force from the step's start; the obstacles' friction is "
+			                  "the scene's.");
+		SliderReal("friction stick speed (m/s)", &solver_.epsilon_v, 1e-5f, 1e-1f, "%.5f", ImGuiSliderFlags_Logarithmic);
 		SliderReal("tolerance (m/s)", &solver_.tolerance, 1e-5f, 1e-1f, "%.5f", ImGuiSliderFlags_Logarithmic);
 		ImGui::SliderInt("Newton iterations (max)", &solver_.max_newton, 1, 100);
 		ImGui::SliderInt("CG iterations (max)", &solver_.max_cg, 10, 1000);
@@ -109,13 +125,13 @@ protected:
 		ImGui::Text("contacts %zu, closest %.2f mm, smallest step %.3f", stats_.contacts, double(stats_.min_distance) * 1000.0,
 		            double(stats_.min_step));
 		ImGui::Text("solver: %.2f ms per frame", ms_);
-		ImGui::TextDisabled("No friction yet; the ellipsoid and the funnel are pushed out after the step.");
+		ImGui::TextDisabled("The ellipsoid and the funnel are pushed out after the step.");
 		ImGui::Separator();
 	}
 
 private:
 	int substeps_ = 2;
-	float dhat_ = 0.01f, kappa_ = 0.0f;
+	float dhat_ = 0.01f, kappa_ = 0.0f, self_friction_ = 0.3f;
 	opencloth::SpringStiffness stiffness_;		// ks 500/500/600 N/m (the contact scenes soften shear and bending)
 	opencloth::MouseSpring mouse_spring_;
 	opencloth::IpcSolver solver_;

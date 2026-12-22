@@ -69,14 +69,17 @@ void IpcSolver::FindPairs(const ParticleData& p, const Vec3Array& x) {
 		if (dg < dhat && dg > 0) {
 			c.n = Vec3(0, 1, 0);
 			c.d = dg;
+			c.obstacle = -1;
 			pairs_.push_back(c);
 		}
-		for (const IpcSphere& s : spheres) {
+		for (std::size_t k = 0; k < spheres.size(); k++) {
+			const IpcSphere& s = spheres[k];
 			const Vec3 r = xi - s.centre;
 			const Real len = Length(r), ds = len - s.radius;
 			if (ds < dhat && ds > 0 && len > Real(1e-12)) {
 				c.n = r / len;
 				c.d = ds;
+				c.obstacle = int(k);
 				pairs_.push_back(c);
 			}
 		}
@@ -121,7 +124,23 @@ Real IpcSolver::EnergyAt(const ParticleData& p, const Vec3Array& x) {
 		e += s.ks / 2 * l * l;
 	}
 	for (const Pair& c : pairs_) e += kappa_ * Barrier(c.d, dhat);
+	// friction: mu lambda f0(|u|)
+	for (const Friction& f : friction_) {
+		Real scale;
+		const Real y = Length(Slide(f, x, scale));
+		e += f.k * (y < eps_ ? -y * y * y / (3 * eps_ * eps_) + y * y / eps_ + eps_ / 3 : y);
+	}
 	return e;
+}
+
+Vec3 IpcSolver::Slide(const Friction& f, const Vec3Array& x, Real& scale) const {
+	Vec3 d(0, 0, 0);
+	for (int m = 0; m < f.count; m++) d += f.w[m] * (Get(x, std::size_t(f.i[m])) - Get(start_, std::size_t(f.i[m])));
+	d -= f.moved;
+	const Vec3 u = d - Dot(d, f.n) * f.n;
+	const Real y = Length(u);
+	scale = y < eps_ ? 2 / eps_ - y / (eps_ * eps_) : 1 / y;		// f1(y) / y
+	return u;
 }
 
 Real IpcSolver::Energy(const ParticleData& p, const Vec3Array& x, Real h) {
@@ -151,6 +170,11 @@ void IpcSolver::Gradient(const ParticleData& p, const Vec3Array& x, Vec3Array& g
 		const Real b1 = kappa_ * Barrier1(c.d, dhat);
 		for (int m = 0; m < c.count; m++) Add(g, std::size_t(c.i[m]), (b1 * c.w[m]) * c.n);
 	}
+	for (const Friction& f : friction_) {
+		Real scale;
+		const Vec3 u = Slide(f, x, scale);
+		for (int m = 0; m < f.count; m++) Add(g, std::size_t(f.i[m]), (f.k * scale * f.w[m]) * u);
+	}
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] <= 0) Set(g, i, Vec3(0, 0, 0));
 }
@@ -179,6 +203,15 @@ void IpcSolver::Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Ar
 		const Real k = kappa_ * Barrier2(c.d, dhat) * gv;
 		for (int m = 0; m < c.count; m++) Add(out, std::size_t(c.i[m]), (k * c.w[m]) * c.n);
 	}
+	// friction: mu lambda f1(y) / y P (sum w v), P the tangent plane's projector
+	for (const Friction& f : friction_) {
+		Real scale;
+		Slide(f, x, scale);
+		Vec3 sv(0, 0, 0);
+		for (int m = 0; m < f.count; m++) sv += f.w[m] * Get(v, std::size_t(f.i[m]));
+		const Vec3 t = (f.k * scale) * (sv - Dot(sv, f.n) * f.n);
+		for (int m = 0; m < f.count; m++) Add(out, std::size_t(f.i[m]), f.w[m] * t);
+	}
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] <= 0) Set(out, i, Vec3(0, 0, 0));
 }
@@ -204,6 +237,12 @@ void IpcSolver::Diagonal(const ParticleData& p, const Vec3Array& x, Vec3Array& d
 		const Real k = kappa_ * Barrier2(c.d, dhat);
 		for (int m = 0; m < c.count; m++)
 			Add(dg, std::size_t(c.i[m]), (k * c.w[m] * c.w[m]) * Vec3(c.n.x * c.n.x, c.n.y * c.n.y, c.n.z * c.n.z));
+	}
+	for (const Friction& f : friction_) {
+		Real scale;
+		Slide(f, x, scale);
+		const Vec3 pd(1 - f.n.x * f.n.x, 1 - f.n.y * f.n.y, 1 - f.n.z * f.n.z);
+		for (int m = 0; m < f.count; m++) Add(dg, std::size_t(f.i[m]), (f.k * scale * f.w[m] * f.w[m]) * pd);
 	}
 }
 
@@ -304,7 +343,25 @@ IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
 		Set(hat_, i, xi + h * Vec3(p.vx[i], p.vy[i], p.vz[i]) + h2_ * a);
 	}
 	// Newton from the start positions, which are free of intersections
+	start_ = x_;
+	eps_ = epsilon_v * h;
+	friction_.clear();
 	FindPairs(p, x_);
+	// the lagged friction: each contact now, its normal force and normal for the step
+	for (const Pair& c : pairs_) {
+		const Real mu = c.obstacle == -2 ? self_friction : c.obstacle == -1 ? ground_friction : spheres[std::size_t(c.obstacle)].friction;
+		if (mu <= 0) continue;
+		Friction f;
+		f.count = c.count;
+		for (int m = 0; m < c.count; m++) { f.i[m] = c.i[m]; f.w[m] = c.w[m]; }
+		f.n = c.n;
+		f.k = mu * kappa_ * std::fabs(Barrier1(c.d, dhat));
+		if (c.obstacle >= 0) {
+			const IpcSphere& s = spheres[std::size_t(c.obstacle)];
+			f.moved = h * Cross(s.omega, Get(x_, std::size_t(c.i[0])) - s.centre);
+		}
+		friction_.push_back(f);
+	}
 	Real energy = EnergyAt(p, x_);
 	for (int it = 0; it < max_newton; it++) {
 		stats.newton = it + 1;

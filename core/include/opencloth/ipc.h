@@ -26,10 +26,17 @@
 // vertices' largest motion), so every position the search tries is free of
 // intersections if the start was. Then backtracking until the energy falls.
 //
-// This first version has the springs as the elasticity (the mass-spring
-// methods' and XPBD's), self-contact and the ground and spheres as
-// obstacles, and no friction yet (C-IPC's lagged friction comes next). Held
-// and pinned particles (inv_mass 0) stay where they are put.
+// Friction is IPC's lagged friction: each contact found at the step's start
+// keeps its normal force lambda = kappa |b'(d)| and its normal for the step,
+// and adds mu lambda f0(|u|), u its tangential motion over the step relative
+// to the obstacle's surface (a spinning sphere's), f0 a smoothed |u| that
+// is quadratic below epsilon_v h (static friction as a stiff spring) and
+// |u| beyond (sliding, Coulomb's force mu lambda). Its Hessian, as the
+// others', is kept positive semi-definite. A step or two more of Newton.
+//
+// The springs are the elasticity (the mass-spring methods' and XPBD's);
+// self-contact and the ground and spheres as obstacles. Held and pinned
+// particles (inv_mass 0) stay where they are put.
 #pragma once
 
 #include "opencloth/broad_phase.h"
@@ -45,6 +52,8 @@ namespace opencloth {
 struct IpcSphere {
 	Vec3 centre;
 	Real radius = 1;
+	Vec3 omega;						// spinning about its centre (rad/s): its surface moves at omega x (x - centre)
+	Real friction = 0;
 };
 
 struct IpcStats {
@@ -65,6 +74,12 @@ public:
 	int max_newton = 30;
 	int max_cg = 200;
 	Real cg_tolerance = Real(1e-3);	// relative residual
+	// friction (lagged, see above): between the cloth's layers, and the
+	// ground's (the spheres have their own); epsilon_v: the speed below which
+	// a contact sticks (m/s)
+	Real self_friction = Real(0.3);
+	Real ground_friction = 0;
+	Real epsilon_v = Real(1e-3);
 	// obstacles: the ground (y = ground; far below: none) and spheres
 	Real ground = -Real(1e30);
 	std::vector<IpcSphere> spheres;
@@ -87,14 +102,27 @@ private:
 		Real w[4] = { 0, 0, 0, 0 };
 		Vec3 n;						// d = n . sum w x
 		Real d = 0;
+		int obstacle = -2;			// -2 the cloth itself, -1 the ground, k sphere k
 	};
+	struct Friction {				// a contact found at the step's start, for the step
+		int count = 0;
+		int i[4] = { -1, -1, -1, -1 };
+		Real w[4] = { 0, 0, 0, 0 };
+		Vec3 n;						// the tangent plane's normal
+		Vec3 moved;					// how far the obstacle's surface moves under it over the step
+		Real k = 0;					// mu lambda
+	};
+	std::vector<Friction> friction_;
+	Real eps_ = 1;					// epsilon_v h
+	// a friction contact's tangential motion u and f1(|u|) / |u|
+	Vec3 Slide(const Friction& f, const Vec3Array& x, Real& scale) const;
 	std::vector<Spring> springs_;
 	CollisionMesh mesh_;
 	std::unique_ptr<BroadPhase> broad_;
 	std::vector<Box> boxes_;
 	Candidates candidates_;
 	std::vector<Pair> pairs_;
-	Vec3Array hat_, x_, trial_, grad_, dir_, r_, z_, q_, s_, diag_;
+	Vec3Array start_, hat_, x_, trial_, grad_, dir_, r_, z_, q_, s_, diag_;
 	Real kappa_ = 0, h2_ = 1;
 
 	// the contacts closer than dhat at x
