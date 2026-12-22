@@ -205,7 +205,15 @@ from the demos).
 Graphics Interface 1999). `Init()` builds the filter A = M + h^2 L from the springs' stiffness (L
 their Laplacian, as if they had no rest length) and factors it once; `Step()` filters the forces,
 dv = h A^-1 f, removes the angular momentum the filter added as a rigid rotation about the centre of
-mass (`correct_rotation`, on by default) and moves the particles. The factorization is
+mass (`correct_rotation`, on by default; it assumes a free cloth, whose angular momentum is
+conserved) and moves the particles. `filter_damping` (on) puts the springs' damping in the filter,
+A = M + h^2 L + h D: explicit, it blew up with light particles (a twisted ribbon's 0.1 g, kd h / m
+far above 2); off reproduces the 0.1 demo. Pinned particles (inv_mass 0) are fixed in the filter:
+their springs hold the free particles in full, and none of the filtered force goes to them. IMEX
+is fast and stable but not accurate under large deformation: L is the rest shape's, the same in
+every direction, while a spring pulls only along itself, so a strongly twisted cloth crumples
+(implicit Euler, which builds its matrix from the current directions, and IPC do not). The
+factorization is
 `BandedCholesky` (`opencloth/banded_cholesky.h`): a grid cloth's springs join particles at most two
 rows apart, so A is banded, and a solve costs 2 n b against n^2 for the 0.1 demo's dense inverse
 (about 5 times fewer operations for a 20 x 20 cloth, 10 for 40 x 40).

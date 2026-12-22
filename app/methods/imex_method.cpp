@@ -52,6 +52,13 @@ public:
 
 protected:
 	void InitSolver() override {
+		// the contact scenes hold the cloth (the ribbon's ends) or let it lie
+		// on obstacles: its angular momentum is not conserved there, and the
+		// corrector, which assumes a free cloth, took out the rotation the
+		// held ends drive (the twisted ribbon ballooned at one end). Off in
+		// them, on in the 0.1 scene; a choice stays until the scene changes.
+		if (InContactScene() != scene_corrector_) correct_rotation_ = !InContactScene();
+		scene_corrector_ = InContactScene();
 		UpdateSprings();
 		f_.resize(cloth_.particles.size());
 	}
@@ -66,6 +73,8 @@ protected:
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The springs' damping in the implicit filter too (A = M + h^2 K + h D): stable with light particles "
 			                  "(the twisted ribbon's); off, Desbrun et al.'s filter of the stiffness only, as the 0.1 demo.");
+		ImGui::TextDisabled("Fast, not accurate under large deformation: the filter is the rest");
+		ImGui::TextDisabled("Laplacian, the same in every direction (a twisted ribbon: implicit Euler, IPC).");
 		ImGui::TextDisabled("filter: %d x %d, bandwidth %d,", int(imex_.FilterSize()), int(imex_.FilterSize()),
 		                    int(imex_.FilterBandwidth()));
 		ImGui::TextDisabled("factored once for h = 1/%.0f s", imex_.FilterStep() > 0 ? 1.0 / double(imex_.FilterStep()) : 0.0);
@@ -87,6 +96,7 @@ private:
 	// the defaults of OpenCloth_IMEX
 	int substeps_ = 8;
 	bool correct_rotation_ = true;
+	bool scene_corrector_ = false;		// InitSolver(): the corrector was last set for a contact scene
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -opencloth::Real(2.0);
