@@ -1,4 +1,4 @@
-# Last modified: 20 December 2026
+# Last modified: 22 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build
@@ -182,7 +182,7 @@ if(OPENCLOTH_APP)
 	add_executable(OpenCloth_App
 		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
 		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp ${app}/methods/corotated_fem_method.cpp ${app}/methods/meshless_fem_method.cpp
-		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp ${app}/methods/xpbd_method.cpp ${app}/methods/sbd_method.cpp ${app}/methods/vbd_method.cpp ${app}/methods/pd_method.cpp ${app}/methods/esic_method.cpp
+		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp ${app}/methods/xpbd_method.cpp ${app}/methods/sbd_method.cpp ${app}/methods/vbd_method.cpp ${app}/methods/pd_method.cpp ${app}/methods/esic_method.cpp ${app}/methods/ipc_method.cpp
 		${app}/methods/gpu_verlet_method.cpp ${CMAKE_SOURCE_DIR}/demos/common/gpu_cloth.h
 		${CMAKE_SOURCE_DIR}/demos/common/gpu_implicit.h)
 	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR})
