@@ -49,6 +49,7 @@ struct CollisionPassStats {
 	std::size_t obstacles = 0;		// obstacle contacts
 	std::size_t gathered = 0;		// close pairs of the cloth kept apart (self-collision)
 	SelfCollisionStats ccd;			// the continuous check (contacts, passes, frozen)
+	UntangleStats untangle;			// a step that started tangled (#37)
 };
 
 class CollisionPass {
@@ -61,6 +62,15 @@ public:
 	Real self_friction = Real(0.3);	// Coulomb friction between layers
 	int passes = 2;					// CCD resolve passes before the fail-safe
 	bool impact_zones = true;		// rigid impact zones (#36) before the last fail-safe (SelfCollision)
+	// Untangling (#37): a step that starts with the cloth through itself
+	// (dragged through, a method that tore it, self-collision turned on
+	// late) cannot be checked continuously, as its start is not free of
+	// intersections, and the self-collision's normals point the wrong way
+	// where it is: such a step skips both and moves the particles that went
+	// through back (Untangle(), ccd.h), round after round, until the cloth is
+	// free; then the checks resume. The start is looked at only when the
+	// last step's end was not checked (the first step, CCD off).
+	bool untangle = true;
 	// the thickness is at most this times the cloth's spacing: thicker,
 	// neighbouring particles of a flat cloth (a ribbon of 2.5 cm quads) are
 	// "within the thickness" of each other's triangles, and pushing them
@@ -123,7 +133,8 @@ private:
 	SelfCollision self_;
 	Real spacing_ = 1;
 	std::vector<Contact> contacts_, more_, predicted_;		// predicted_: Predict()'s obstacle contacts
-	bool predicted_ready_ = false;		// Predict() gathered the pairs Apply() is to finish
+	bool predicted_ready_ = false;
+	bool clean_ = false;		// the last step ended free of intersections (CCD ran on a clean start, or none were found)		// Predict() gathered the pairs Apply() is to finish
 	std::vector<char> touched_;			// Apply(): the particles with a predicted obstacle contact
 	Vec3Array start_;		// ApplyVelocities() without 'from'
 	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs

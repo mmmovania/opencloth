@@ -91,7 +91,8 @@ public:
 		int iterations = 4;				// times the close pairs are pushed apart
 		int passes = 2;					// CCD resolve passes before the fail-safe
 		bool impact_zones = true;		// rigid impact zones (#36) before the last fail-safe
-		bool predictive = true;			// predictive contacts (#34) inside PBD's, XPBD's and SBD's iterations
+		bool predictive = true;
+		bool untangle = true;			// untangling (#37) a step that starts through itself			// predictive contacts (#34) inside PBD's, XPBD's and SBD's iterations
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;

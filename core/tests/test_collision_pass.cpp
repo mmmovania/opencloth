@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 22 December 2026
 // test_collision_pass: the generic collision pass (opencloth/collision_pass.h):
 // an upper sheet falling through a lower one in one step ends under it
 // without CCD and stays above it with CCD; self-collision keeps two sheets the thickness
@@ -218,6 +218,40 @@ int main() {
 		CHECK(predicted > 0 && ccd == 0);
 		CHECK(low - high > Real(0.9) * pass.Thickness() && low - high < Real(0.03));
 		CHECK(CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z)) == 0);
+	}
+
+	// untangling (#37): the upper sheet, 5 cm above the lower, has a patch
+	// pushed 3 cm through it (a closed curve round it), or its border row
+	// pushed through (a curve that runs off the cloth); the pass, from a
+	// start that is already tangled, moves the particles that went through
+	// back, round after round, until nothing crosses
+	for (int open = 0; open < 2; open++) {
+		Cloth c = TwoSheets(1, Real(0.05));
+		ParticleData& p = c.particles;
+		for (std::size_t i = half; i < p.size(); i++) { p.x[i] += Real(0.013); p.z[i] += Real(0.017); }
+		std::vector<std::size_t> pushed;
+		for (std::size_t r = 0; r < 9; r++)
+			for (std::size_t k = 0; k < 9; k++)
+				if (open ? r == 0 : (r >= 3 && r <= 5 && k >= 3 && k <= 5)) pushed.push_back(half + r * 9 + k);
+		for (std::size_t i : pushed) p.y[i] = Real(1) - Real(0.03);
+		CollisionPass pass;
+		pass.Init(c, Real(0.125));
+		const std::size_t before = CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z));
+		int rounds = 0;
+		std::size_t regions = 0;
+		for (; rounds < 20; rounds++) {
+			std::vector<Real> x0 = p.x, y0 = p.y, z0 = p.z;
+			const CollisionPassStats st = pass.Apply(At(x0, y0, z0), p.x.data(), p.y.data(), p.z.data(), p.inv_mass.data(), h, nullptr);
+			if (rounds == 0) regions = st.untangle.regions;
+			if (st.untangle.intersections == 0) break;
+		}
+		const std::size_t after = CountIntersections(pass.self().mesh(), At(p.x, p.y, p.z));
+		bool above = true;
+		for (std::size_t i : pushed) above = above && p.y[i] > Real(1);
+		std::printf("untangle (%s): %zu crossings, %zu regions through; %d rounds; %zu crossings after, the pushed particles %s\n",
+		            open ? "border row" : "patch", before, regions, rounds, after, above ? "above" : "not all above");
+		CHECK(before > 0 && after == 0 && above);
+		if (!open) CHECK(regions >= 1);		// (the curve encloses a patch of each sheet)
 	}
 
 	// the thickness: at most max_thickness x the spacing

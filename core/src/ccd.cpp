@@ -266,14 +266,14 @@ bool EdgeEdgeCcd(int e1, int e2, int f1, int f2, const Points& x0, const Points&
 	return false;
 }
 
-std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x) {
+void FindIntersections(const CollisionMesh& mesh, const Points& x, std::vector<Intersection>& out) {
+	out.clear();
 	// a tree over the triangles' boxes, queried with each edge's box
 	std::vector<Box> tri(mesh.num_triangles());
 	for (std::size_t t = 0; t < tri.size(); t++)
 		for (int k = 0; k < 3; k++) tri[t].Add(x(int(mesh.triangles[3 * t + std::size_t(k)])));
 	Bvh tree;
 	tree.Build(tri);
-	std::size_t count = 0;
 	for (std::size_t e = 0; e < mesh.num_edges(); e++) {
 		const int ia = int(mesh.edges[2 * e]), ib = int(mesh.edges[2 * e + 1]);
 		const D3 A(x(ia)), B(x(ib));
@@ -295,11 +295,108 @@ std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x) {
 			const D3 X = A + (B - A) * (da / (da - db));
 			const double w0 = Dot(Cross(P1 - X, P2 - X), nrm), w1 = Dot(Cross(P2 - X, P0 - X), nrm),
 			             w2 = Dot(Cross(P0 - X, P1 - X), nrm);
-			if ((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))
-				count++;
+			if (!((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0)))
+				return;
+			const double len = std::sqrt(Dot(nrm, nrm));
+			Intersection in;
+			in.edge = int(e);
+			in.triangle = t;
+			in.s = Real(da / (da - db));
+			in.d0 = Real(da / len);
+			in.d1 = Real(db / len);
+			in.n = Vec3(Real(nrm.x / len), Real(nrm.y / len), Real(nrm.z / len));
+			out.push_back(in);
 		});
 	}
-	return count;
+}
+
+std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x) {
+	std::vector<Intersection> found;
+	FindIntersections(mesh, x, found);
+	return found.size();
+}
+
+UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness) {
+	UntangleStats stats;
+	std::vector<Intersection> found;
+	FindIntersections(mesh, Points{ x, y, z }, found);
+	stats.intersections = found.size();
+	if (found.empty())
+		return stats;
+	const std::size_t n = mesh.num_particles;
+	// the cut edges; the particles' neighbours over the others
+	std::vector<char> cut(mesh.num_edges(), 0);
+	for (const Intersection& in : found) cut[std::size_t(in.edge)] = 1;
+	std::vector<std::vector<int>> next(n);
+	for (std::size_t e = 0; e < mesh.num_edges(); e++) {
+		if (cut[e]) continue;
+		const int a = int(mesh.edges[2 * e]), b = int(mesh.edges[2 * e + 1]);
+		next[std::size_t(a)].push_back(b);
+		next[std::size_t(b)].push_back(a);
+	}
+	// the regions (flood fill), and the largest of each piece of cloth: a
+	// piece's particles are those its uncut and cut edges connect
+	std::vector<int> region(n, -1), size;
+	for (std::size_t i = 0; i < n; i++) {
+		if (region[i] >= 0) continue;
+		const int r = int(size.size());
+		size.push_back(0);
+		std::vector<int> stack(1, int(i));
+		region[i] = r;
+		while (!stack.empty()) {
+			const int k = stack.back();
+			stack.pop_back();
+			size[std::size_t(r)]++;
+			for (int m : next[std::size_t(k)])
+				if (region[std::size_t(m)] < 0) { region[std::size_t(m)] = r; stack.push_back(m); }
+		}
+	}
+	// pieces: the regions joined by cut edges (union-find over regions)
+	std::vector<int> piece(size.size());
+	for (std::size_t r = 0; r < piece.size(); r++) piece[r] = int(r);
+	auto find = [&](int r) { while (piece[std::size_t(r)] != r) r = piece[std::size_t(r)] = piece[std::size_t(piece[std::size_t(r)])]; return r; };
+	for (std::size_t e = 0; e < mesh.num_edges(); e++)
+		if (cut[e]) {
+			const int a = find(region[mesh.edges[2 * e]]), b = find(region[mesh.edges[2 * e + 1]]);
+			if (a != b) piece[std::size_t(b)] = a;
+		}
+	std::vector<int> largest(size.size(), -1);
+	for (std::size_t r = 0; r < size.size(); r++) {
+		const int p = find(int(r));
+		if (largest[std::size_t(p)] < 0 || size[r] > size[std::size_t(largest[std::size_t(p)])]) largest[std::size_t(p)] = int(r);
+	}
+	std::vector<char> through(size.size(), 0);
+	for (std::size_t r = 0; r < size.size(); r++)
+		if (largest[std::size_t(find(int(r)))] != int(r)) { through[r] = 1; stats.regions++; }
+	// each crossing edge: the end that went through goes back, the
+	// thickness beyond the triangle's plane on its other end's side (along
+	// the normal); one move per particle, the deepest
+	std::vector<Real> move(n, 0);
+	std::vector<Vec3> dir(n, Vec3(0, 0, 0));
+	for (const Intersection& in : found) {
+		const int a = int(mesh.edges[2 * std::size_t(in.edge)]), b = int(mesh.edges[2 * std::size_t(in.edge) + 1]);
+		const bool ta = through[std::size_t(region[std::size_t(a)])] != 0, tb = through[std::size_t(region[std::size_t(b)])] != 0;
+		int i;		// the end to move
+		Real d;		// its signed distance from the plane; the other end's sign is the side it goes to
+		if (ta != tb) { i = ta ? a : b; d = ta ? in.d0 : in.d1; }
+		else { const bool a_shallow = std::fabs(in.d0) <= std::fabs(in.d1); i = a_shallow ? a : b; d = a_shallow ? in.d0 : in.d1; }
+		if (inv_mass[i] <= 0) {		// fixed: the other end instead
+			i = i == a ? b : a;
+			d = i == a ? in.d0 : in.d1;
+			if (inv_mass[i] <= 0) continue;
+		}
+		const Real need = std::fabs(d) + thickness;		// to the plane, and the thickness beyond it
+		if (need > move[std::size_t(i)]) {
+			move[std::size_t(i)] = need;
+			dir[std::size_t(i)] = (d > 0 ? Real(-1) : Real(1)) * in.n;
+		}
+	}
+	for (std::size_t i = 0; i < n; i++)
+		if (move[i] > 0) {
+			x[i] += move[i] * dir[i].x; y[i] += move[i] * dir[i].y; z[i] += move[i] * dir[i].z;
+			stats.moved++;
+		}
+	return stats;
 }
 
 void SelfCollision::Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad) {

@@ -193,6 +193,7 @@ void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& 
 	pass_.iterations = collision.iterations;
 	pass_.passes = collision.passes;
 	pass_.impact_zones = collision.impact_zones;
+	pass_.untangle = collision.untangle;
 	pass_.obstacle_friction = obstacle_friction;
 	const auto t0 = std::chrono::steady_clock::now();
 	pass_stats_ = pass_.Apply(start, q.x.data(), q.y.data(), q.z.data(), cloth_.particles.inv_mass.data(), h,
@@ -505,6 +506,12 @@ void ClothMethod::DrawCollisionUI() {
 			                  "fail-safe put particles back where they started.");
 		ImGui::SameLine();
 		ImGui::Checkbox("predictive", &collision.predictive);
+		ImGui::SameLine();
+		ImGui::Checkbox("untangle", &collision.untangle);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Untangling (Baraff, Witkin and Kass 2003): a cloth already through itself (dragged through, CCD "
+			                  "turned on late) has the regions that went through moved back, step after step, until it is free; "
+			                  "the continuous checks wait until then.");
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Predictive contacts (PBD, XPBD, SBD): the obstacles' contacts and the close pairs found after the "
 			                  "solver predicts, and kept inside its iterations with its constraints, instead of pushed apart after them.");
@@ -515,6 +522,9 @@ void ClothMethod::DrawCollisionUI() {
 	const opencloth::CollisionPassStats& s = pass_stats_;
 	ImGui::Text("obstacles %zu, close pairs %zu; CCD contacts %zu, passes %d, in %zu zones %zu, put back %zu", s.obstacles,
 	            s.gathered, s.ccd.contacts, s.ccd.passes, s.ccd.zones, s.ccd.zone_particles, s.ccd.frozen);
+	if (s.untangle.intersections)
+		ImGui::Text("tangled: %zu crossings, %zu regions through, %zu particles moved back", s.untangle.intersections, s.untangle.regions,
+		            s.untangle.moved);
 	ImGui::Text("%.2f ms per step", pass_ms_);
 	if (const auto* bvh = pass_ready_ ? dynamic_cast<const opencloth::BvhBroadPhase*>(&pass_.self().broad_phase()) : nullptr) {
 		const int depth = bvh->triangle_tree().depth();

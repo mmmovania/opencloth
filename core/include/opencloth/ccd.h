@@ -58,6 +58,36 @@ bool EdgeEdgeCcd(int p1, int p2, int q1, int q2, const Points& x0, const Points&
 // the triangles keeps it fast enough to run after every frame (#48).
 std::size_t CountIntersections(const CollisionMesh& mesh, const Points& x);
 
+// The same pairs, each with where the edge crosses: at s along it (from its
+// first particle) and on the triangle's side d0 and d1 of its two ends
+// (signed distances along the triangle's unit normal n).
+struct Intersection {
+	int edge = 0, triangle = 0;
+	Real s = 0, d0 = 0, d1 = 0;
+	Vec3 n;
+};
+void FindIntersections(const CollisionMesh& mesh, const Points& x, std::vector<Intersection>& out);
+
+// Untangling a cloth that already passes through itself (#37), after the
+// global intersection analysis of Baraff, Witkin and Kass ("Untangling
+// cloth", SIGGRAPH 2003). The intersection curves cut the cloth along the
+// edges that cross a triangle; the particles are flood-filled into regions
+// that do not cross a cut edge. A closed curve encloses a region of the
+// cloth that has gone through the other layer: every region but the
+// largest. Each crossing edge with one end in such a region has that end
+// moved back through the triangle to the side its other end is on, the
+// thickness beyond it. Where a curve runs off the cloth's border it encloses
+// nothing (both ends in the largest region): the end that is less deep
+// goes back through instead, the shorter way. One round; the cloth's
+// constraints carry the rest of a region along, and the next step's round
+// takes what still crosses. Returns how many pairs crossed.
+struct UntangleStats {
+	std::size_t intersections = 0;	// crossing edge-triangle pairs found
+	std::size_t regions = 0;		// regions that went through (every one but the largest)
+	std::size_t moved = 0;			// particles moved back
+};
+UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, const Real* inv_mass, Real thickness);
+
 struct SelfCollisionStats {
 	std::size_t contacts = 0;		// found in the first pass
 	int passes = 0;					// resolve passes used

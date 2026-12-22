@@ -80,7 +80,9 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   into the ground, then Coulomb **friction between layers** (0.3). **CCD** checks the motion
   continuously, pushes the contacts apart (**resolve passes**, 2), moves what still crosses as rigid
   **impact zones** (#36: the particles of crossing pairs moved together with their momentum, zones
-  merged until nothing crosses) and only then puts back what still crosses (the last fail-safe), so
+  merged until nothing crosses) and only then puts back what still crosses (the last fail-safe), and
+  **untangle** (#37) moves back what a cloth that is already through itself has put through, step
+  after step, until it is free (the checks wait until then), so
   the cloth never passes through itself, and finds the obstacles' contacts along the
   paths (a mesh's triangle crossed in a step). The position-based methods (PBD, XPBD, SBD, VBD, AVBD,
   PD, ESIC) run it in every substep on the solver's end positions (PBD, XPBD and SBD with

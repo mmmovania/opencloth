@@ -14,6 +14,7 @@ void CollisionPass::Init(const Cloth& cloth, Real spacing, std::unique_ptr<Broad
 	self_.max_correction = Real(0.5) * spacing;
 	spacing_ = spacing;
 	frozen_.assign(cloth.particles.size(), 0);
+	clean_ = false;		// looked at on the first step (untangle)
 }
 
 std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, const Obstacles& obstacles) {
@@ -178,6 +179,21 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 	}
 	if (predicted && obstacle_friction)
 		for (const Contact& c : predicted_) ApplyContactPositionFriction(c, x0, h, x, y, z);
+	// a tangled start (#37): untangled instead of the self-collision and the CCD
+	bool tangled = false;
+	if (untangle && (self_collision || ccd)) {
+		if (!clean_ || !ccd)
+			tangled = CountIntersections(self_.mesh(), x0) > 0;
+		if (tangled) {
+			stats.untangle = Untangle(self_.mesh(), x, y, z, inv_mass, thickness);
+			Reproject(x0, x, y, z, inv_mass, obstacles);
+			clean_ = CountIntersections(self_.mesh(), end) == 0;
+			predicted_ready_ = false;
+			std::fill(frozen_.begin(), frozen_.end(), char(0));
+			return stats;
+		}
+	}
+	clean_ = ccd;		// CCD from a clean start ends clean
 	// 2. the cloth's own layers apart, the obstacles kept after each push,
 	// then friction between the layers
 	if (self_collision) {
