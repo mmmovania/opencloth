@@ -61,6 +61,11 @@ protected:
 		ImGui::Checkbox("angular momentum correction", &correct_rotation_);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The corrector: removes the rotation the filter adds. Off, the cloth's angular momentum drifts, most with few substeps.");
+		if (ImGui::Checkbox("damping in the filter", &imex_.filter_damping))
+			UpdateSprings();
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("The springs' damping in the implicit filter too (A = M + h^2 K + h D): stable with light particles "
+			                  "(the twisted ribbon's); off, Desbrun et al.'s filter of the stiffness only, as the 0.1 demo.");
 		ImGui::TextDisabled("filter: %d x %d, bandwidth %d,", int(imex_.FilterSize()), int(imex_.FilterSize()),
 		                    int(imex_.FilterBandwidth()));
 		ImGui::TextDisabled("factored once for h = 1/%.0f s", imex_.FilterStep() > 0 ? 1.0 / double(imex_.FilterStep()) : 0.0);

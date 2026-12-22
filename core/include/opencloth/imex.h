@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -44,6 +44,15 @@ namespace opencloth {
 class Imex {
 public:
 	bool correct_rotation = true;	// the corrector; off shows the rotation the filter adds
+	// The springs' damping in the filter too, A = M + h^2 K + h D (Desbrun et
+	// al.'s has the stiffness only): the damping force is explicit, and a
+	// light particle's kd h / m far above 2 (the twisted ribbon's 0.1 g
+	// particles, kd 2) blew up within a frame. False reproduces the 0.1 demo.
+	// Init() after changing it. Pinned particles (inv_mass 0) are fixed in
+	// the filter either way: their springs hold the free particles in full
+	// and none of the filtered force goes to them (it used to leak into them
+	// as if they could move).
+	bool filter_damping = true;
 
 	// the filter A = M + h^2 L for these particles' masses and springs, at step h
 	void Init(const ParticleData& p, const std::vector<Spring>& springs, Real h);
@@ -60,9 +69,10 @@ public:
 	Vec3 LastCorrection() const { return last_w_; }
 
 private:
-	struct Link { int a, b; Real ks; };
+	struct Link { int a, b; Real ks, kd; };
 	std::vector<Link> links_;
 	std::vector<Real> mass_;
+	std::vector<char> fixed_;		// pinned particles (inv_mass 0) when the filter was built
 	Real h_ = 0;
 	bool ready_ = false;
 	BandedCholesky filter_;

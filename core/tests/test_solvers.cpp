@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 22 December 2026
 // test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
 // implicit Euler, IMEX and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
@@ -211,6 +211,7 @@ static Cloth RunImex() {
 	Vec3Array f;
 	const Real h = kFrame / 8;
 	Imex imex;
+	imex.filter_damping = false;		// the 0.1 demo's filter: the stiffness only
 	imex.Init(p, springs, h);
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 8; s++) {
