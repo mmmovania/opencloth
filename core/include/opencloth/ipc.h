@@ -31,8 +31,10 @@
 // and adds mu lambda f0(|u|), u its tangential motion over the step relative
 // to the obstacle's surface (a spinning sphere's), f0 a smoothed |u| that
 // is quadratic below epsilon_v h (static friction as a stiff spring) and
-// |u| beyond (sliding, Coulomb's force mu lambda). Its Hessian, as the
-// others', is kept positive semi-definite. A step or two more of Newton.
+// |u| beyond (sliding, Coulomb's force mu lambda). Its Hessian is
+// mu lambda (f1'(y) along u and f1(y) / y across it, in the tangent plane):
+// positive semi-definite, and 0 along a sliding contact's motion (taking
+// f1(y) / y there too made Newton take twice the iterations). A step or two more of Newton.
 //
 // The springs are the elasticity (the mass-spring methods' and XPBD's);
 // self-contact; the ground, spheres, ellipsoids and a still triangle mesh
@@ -149,7 +151,14 @@ private:
 	Real kappa_ = 0, h2_ = 1;
 
 	// the contacts closer than dhat at x
-	void FindPairs(const ParticleData& p, const Vec3Array& x);
+	// reuse: the cloth's candidate pairs MaxStep() found over the motion (they
+	// cover every point of the line search)
+	void FindPairs(const ParticleData& p, const Vec3Array& x, bool reuse = false);
+	// the Hessian's parts at x, once a Newton iteration, for Multiply()
+	void Prepare(const Vec3Array& x);
+	std::vector<Vec3> spring_u_;
+	std::vector<Real> spring_across_, pair_k_, friction_k_, friction_along_;
+	std::vector<Vec3> friction_dir_;
 	Real EnergyAt(const ParticleData& p, const Vec3Array& x);		// with pairs_ found at x
 	void Gradient(const ParticleData& p, const Vec3Array& x, Vec3Array& g);
 	void Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Array& v, Vec3Array& out);
