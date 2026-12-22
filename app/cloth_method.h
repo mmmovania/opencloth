@@ -231,10 +231,9 @@ protected:
 	// SBD): after predicting q from 'start', the held particles where they
 	// are at 'until', then the obstacles' contacts and the close pairs found
 	// at q; 'hook' (the solver's after_iteration) keeps them in each of its
-	// iterations, the obstacles' Coulomb friction with them (#38). Off (hook empty) when the panel's "predictive contacts" is,
+	// iterations. Off (hook empty) when the panel's "predictive contacts" is,
 	// or there is no collision pass.
-	void PredictContacts(const opencloth::Points& start, opencloth::Real until, opencloth::Real h, opencloth::Vec3Array& q,
-	                     std::function<void()>& hook);
+	void PredictContacts(const opencloth::Points& start, opencloth::Real until, opencloth::Vec3Array& q, std::function<void()>& hook);
 	// the ground for a solver's own projection: none (far below), so that the
 	// collision pass's ground, with friction, is the one that acts
 	static const opencloth::Ground& NoGround() {

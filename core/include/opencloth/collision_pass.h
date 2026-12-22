@@ -95,10 +95,7 @@ public:
 	// iterations: the obstacles with friction, one more push of the gathered
 	// pairs (instead of gathering and pushing 'iterations' times), the
 	// friction between them, and the CCD. How many contacts and pairs.
-	// h: the step, for the obstacles' Coulomb friction inside the iterations
-	// (#38, with a budget of friction x the prediction's depth per contact;
-	// 0: only in Apply())
-	std::size_t Predict(const Points& x0, const Points& x1, const Obstacles& obstacles, Real h = 0);
+	std::size_t Predict(const Points& x0, const Points& x1, const Obstacles& obstacles);
 	void Constrain(Real* x, Real* y, Real* z, const Real* inv_mass);
 
 	// Velocity-level self-collision (force-based integrators): the pairs
@@ -128,10 +125,6 @@ private:
 	std::vector<Contact> contacts_, more_, predicted_;		// predicted_: Predict()'s obstacle contacts
 	bool predicted_ready_ = false;		// Predict() gathered the pairs Apply() is to finish
 	std::vector<char> touched_;			// Apply(): the particles with a predicted obstacle contact
-	Points predicted_x0_{ nullptr, nullptr, nullptr };
-	Real predicted_h_ = 0;
-	std::vector<Real> friction_used_;	// per predicted contact: the sliding its friction took back
-	void PredictedFriction(std::size_t k, Real* x, Real* y, Real* z);
 	Vec3Array start_;		// ApplyVelocities() without 'from'
 	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs
 	std::vector<int> hits_;
