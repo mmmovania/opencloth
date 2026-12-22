@@ -90,6 +90,46 @@ int main() {
 		CHECK(low > 0);
 	}
 
+	// 4. friction: a sheet resting on the ground sent sliding at 1 m/s stops
+	// after about v^2 / (2 mu g) (0.10 m at mu 0.5), and keeps going without
+	// friction; 5. a sphere spinning under a sheet draped on it turns it
+	for (int mu = 0; mu < 2; mu++) {
+		Cloth c = Sheet(Real(0.005));
+		IpcSolver ipc;
+		ipc.ground = 0;
+		ipc.ground_friction = mu ? Real(0.5) : Real(0);
+		ipc.Init(c, MakeSprings(c, k));
+		ParticleData& p = c.particles;
+		for (int f = 0; f < 30; f++) ipc.Step(p, h);		// settle
+		for (std::size_t i = 0; i < p.size(); i++) p.vx[i] = 1;
+		const Real x0 = p.x[0];
+		for (int f = 0; f < 60; f++) ipc.Step(p, h);
+		const Real slid = p.x[0] - x0;
+		std::printf("friction %.1f: slid %.3f m in 1 s, now at %.3f m/s\n", double(ipc.ground_friction), double(slid), double(p.vx[0]));
+		if (mu) CHECK(slid > Real(0.05) && slid < Real(0.2) && std::fabs(p.vx[0]) < Real(0.05));
+		else CHECK(slid > Real(0.8));
+	}
+	{
+		Cloth c = Sheet(Real(0.56));
+		IpcSolver ipc;
+		IpcSphere s;
+		s.centre = Vec3(0, Real(0.3), 0);
+		s.radius = Real(0.25);
+		s.friction = Real(0.8);
+		ipc.spheres.push_back(s);
+		ipc.Init(c, MakeSprings(c, k));
+		ParticleData& p = c.particles;
+		for (int f = 0; f < 60; f++) ipc.Step(p, h);		// drape
+		const Real a0 = std::atan2(p.z[0], p.x[0]);
+		ipc.spheres[0].omega = Vec3(0, 2, 0);
+		for (int f = 0; f < 60; f++) ipc.Step(p, h);
+		Real turned = std::atan2(p.z[0], p.x[0]) - a0;
+		while (turned > Real(3.14159265)) turned -= Real(6.2831853);
+		while (turned < -Real(3.14159265)) turned += Real(6.2831853);
+		std::printf("spinning sphere: the corner turned %.0f degrees of the sphere's 115\n", double(-turned) * 57.2958);
+		CHECK(std::fabs(turned) > Real(0.5));		// (counter-clockwise from above: -z)
+	}
+
 	std::printf("test_ipc: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
