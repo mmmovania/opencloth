@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -28,7 +28,21 @@
 // then changes exactly as the true forces say.
 //
 // Fixed particles (inverse mass 0) neither move nor count in the corrector's
-// inertia; the filter keeps them as ordinary particles, as the 0.1 demo did.
+// inertia, and are fixed in the filter: their springs hold the free particles
+// in full and none of the filtered force goes to them.
+//
+// The springs' damping (implicit_damping, on): the 0.1 demo takes it in f,
+// explicitly, which blows up once a light particle's kd h / m passes 2 (the
+// twisted ribbon's 0.1 g particles, kd 2). Imex then takes it out of f and,
+// after the filtered step, applies it to each spring exactly: the two ends'
+// relative velocity along the spring decays by exp(-kd h (1/m_a + 1/m_b)),
+// one spring after another. Each such change slows only the stretching of
+// its spring, keeps the momentum and the angular momentum (it acts along the
+// line between the two), and cannot add energy, so it is stable for any kd,
+// h and mass. (Putting kd in the filter instead, A = M + h^2 L + h D, was
+// stable too, but the filter is the same in every direction: it damped the
+// cloth's sliding and folding as well, and a light cloth no longer slid
+// through the funnel of the contact benchmarks.)
 // A step of the 0.1 demo (8 substeps): ComputeForces, Imex::Step,
 // CollideGround, CollideEllipsoid (v = 0), LimitStrain.
 #pragma once
@@ -44,15 +58,10 @@ namespace opencloth {
 class Imex {
 public:
 	bool correct_rotation = true;	// the corrector; off shows the rotation the filter adds
-	// The springs' damping in the filter too, A = M + h^2 K + h D (Desbrun et
-	// al.'s has the stiffness only): the damping force is explicit, and a
-	// light particle's kd h / m far above 2 (the twisted ribbon's 0.1 g
-	// particles, kd 2) blew up within a frame. False reproduces the 0.1 demo.
-	// Init() after changing it. Pinned particles (inv_mass 0) are fixed in
-	// the filter either way: their springs hold the free particles in full
-	// and none of the filtered force goes to them (it used to leak into them
-	// as if they could move).
-	bool filter_damping = true;
+	// The springs' damping applied exactly per spring after the filtered
+	// step, stable for any kd h / m (above); false: explicitly in f, as the
+	// 0.1 demo (and Desbrun et al.) did
+	bool implicit_damping = true;
 
 	// the filter A = M + h^2 L for these particles' masses and springs, at step h
 	void Init(const ParticleData& p, const std::vector<Spring>& springs, Real h);
@@ -77,6 +86,7 @@ private:
 	bool ready_ = false;
 	BandedCholesky filter_;
 	std::vector<Real> bx_, by_, bz_;	// the filtered forces per kg, then as forces
+	Vec3Array force_;				// f without the springs' damping (implicit_damping)
 	Vec3 last_w_;
 	void Build();
 };

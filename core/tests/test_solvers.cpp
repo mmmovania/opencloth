@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
 // implicit Euler, IMEX and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
@@ -211,7 +211,7 @@ static Cloth RunImex() {
 	Vec3Array f;
 	const Real h = kFrame / 8;
 	Imex imex;
-	imex.filter_damping = false;		// the 0.1 demo's filter: the stiffness only
+	imex.implicit_damping = false;		// the 0.1 demo: the springs' damping explicit
 	imex.Init(p, springs, h);
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 8; s++) {
@@ -397,6 +397,10 @@ static void TestImexCorrector() {
 		const Real h = Real(0.01);
 		Imex imex;
 		imex.correct_rotation = correct == 1;
+		// the springs' damping, applied after the filtered step, pulls on the
+		// pinned corners too: an outside impulse the forces' torque does not
+		// count, so the corrector is checked without it
+		imex.implicit_damping = false;
 		imex.Init(p, springs, h);
 		const Vec3 before = AngularMomentum(p, xg);
 		imex.Step(p, f, h);

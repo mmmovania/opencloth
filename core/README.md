@@ -206,13 +206,19 @@ Graphics Interface 1999). `Init()` builds the filter A = M + h^2 L from the spri
 their Laplacian, as if they had no rest length) and factors it once; `Step()` filters the forces,
 dv = h A^-1 f, removes the angular momentum the filter added as a rigid rotation about the centre of
 mass (`correct_rotation`, on by default; it assumes a free cloth, whose angular momentum is
-conserved) and moves the particles. `filter_damping` (on) puts the springs' damping in the filter,
-A = M + h^2 L + h D: explicit, it blew up with light particles (a twisted ribbon's 0.1 g, kd h / m
-far above 2); off reproduces the 0.1 demo. Pinned particles (inv_mass 0) are fixed in the filter:
+conserved) and moves the particles. `implicit_damping` (on) takes the springs' damping out of the
+forces and applies it to each spring exactly after the step (the ends' relative velocity along it
+decays by exp(-kd h (1/m_a + 1/m_b))): explicit, it blew up with light particles (a twisted
+ribbon's 0.1 g, kd h / m far above 2), and in the filter (A = M + h^2 L + h D) it damped the
+cloth's sliding and folding too, the filter being the same in every direction; off reproduces the
+0.1 demo. Pinned particles (inv_mass 0) are fixed in the filter:
 their springs hold the free particles in full, and none of the filtered force goes to them. IMEX
 is fast and stable but not accurate under large deformation: L is the rest shape's, the same in
-every direction, while a spring pulls only along itself, so a strongly twisted cloth crumples
-(implicit Euler, which builds its matrix from the current directions, and IPC do not). The
+every direction, while a spring pulls only along itself, so the filter treats folding like
+stretching. With light particles (h^2 ks / m well above 1) it smooths the folding away and the
+cloth turns stiff as a card (a 1 m cloth wedged in the contact benchmark's funnel at 8 substeps;
+the apps take 16 in the contact scenes). Implicit Euler, which builds its matrix from the current
+directions, and IPC do not have this limit. The
 factorization is
 `BandedCholesky` (`opencloth/banded_cholesky.h`): a grid cloth's springs join particles at most two
 rows apart, so A is banded, and a solve costs 2 n b against n^2 for the 0.1 demo's dense inverse
@@ -602,4 +608,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 22 December 2026_
+_Last modified: 23 December 2026_

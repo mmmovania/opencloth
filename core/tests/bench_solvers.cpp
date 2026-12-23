@@ -348,6 +348,11 @@ struct MassSpring : Sim {
 		// contacts are outside its solve; with 2 the twisted ribbon's folds were
 		// left to the CCD and the impact zones, which tore it)
 		if (!s.substeps && integrator == 5 && has_scene) substeps = 16;
+		// IMEX too, and without its corrector there (as the app: the scenes
+		// hold the cloth or let it lie on obstacles); its filter treats folding
+		// like stretching, and with eight substeps it held the light cloth stiff
+		if (!s.substeps && integrator == 6 && has_scene) substeps = 16;
+		if (integrator == 6 && has_scene) imex.correct_rotation = false;
 		if (!s.substeps && integrator <= 4) {		// auto substeps
 			const SpringRates r = MaxSpringRates(cloth.particles, springs);
 			substeps = std::max(substeps, Required(integrator <= 2 ? ExplicitStableStep(r) : SemiImplicitStableStep(r)));

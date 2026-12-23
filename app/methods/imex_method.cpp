@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/methods/imex_method.cpp: the mass-spring cloth with implicit-explicit
 // (IMEX) integration, after Desbrun, Schröder and Barr (Graphics Interface
 // 1999), as in the OpenCloth_IMEX demo (opencloth/imex.h).
@@ -59,6 +59,11 @@ protected:
 		// them, on in the 0.1 scene; a choice stays until the scene changes.
 		if (InContactScene() != scene_corrector_) correct_rotation_ = !InContactScene();
 		scene_corrector_ = InContactScene();
+		// sixteen substeps in the contact scenes (eight in the 0.1 scene): the
+		// filter M + h^2 L treats folding like stretching, and with their light
+		// particles (h^2 ks / m about 10 at eight) it held the cloth stiff as a
+		// card: the funnel's cloth stayed wedged in the cone
+		SceneSubsteps(substeps_, scene_substeps_, 16, 8);
 		UpdateSprings();
 		f_.resize(cloth_.particles.size());
 	}
@@ -68,11 +73,10 @@ protected:
 		ImGui::Checkbox("angular momentum correction", &correct_rotation_);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("The corrector: removes the rotation the filter adds. Off, the cloth's angular momentum drifts, most with few substeps.");
-		if (ImGui::Checkbox("damping in the filter", &imex_.filter_damping))
-			UpdateSprings();
+		ImGui::Checkbox("implicit damping", &imex_.implicit_damping);
 		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("The springs' damping in the implicit filter too (A = M + h^2 K + h D): stable with light particles "
-			                  "(the twisted ribbon's); off, Desbrun et al.'s filter of the stiffness only, as the 0.1 demo.");
+			ImGui::SetTooltip("The springs' damping applied exactly to each spring after the filtered step: stable with light particles "
+			                  "(the twisted ribbon's) and only along the springs; off, explicit in the forces, as the 0.1 demo.");
 		ImGui::TextDisabled("Fast, not accurate under large deformation: the filter is the rest");
 		ImGui::TextDisabled("Laplacian, the same in every direction (a twisted ribbon: implicit Euler, IPC).");
 		ImGui::TextDisabled("filter: %d x %d, bandwidth %d,", int(imex_.FilterSize()), int(imex_.FilterSize()),
@@ -97,6 +101,7 @@ private:
 	int substeps_ = 8;
 	bool correct_rotation_ = true;
 	bool scene_corrector_ = false;		// InitSolver(): the corrector was last set for a contact scene
+	bool scene_substeps_ = false;		// InitSolver(): the substeps were last set for a contact scene
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -opencloth::Real(2.0);
