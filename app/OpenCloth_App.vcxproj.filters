@@ -222,7 +222,16 @@
     <None Include="..\shaders\pbd\friction.frag">
       <Filter>Shaders</Filter>
     </None>
-    <None Include="..\shaders\pbd\self_collision.frag">
+    <None Include="..\shaders\collision\proximity.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_contacts.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_push.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_friction.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">

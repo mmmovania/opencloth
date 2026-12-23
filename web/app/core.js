@@ -5,7 +5,7 @@
 // corotated FEM, meshless FEM, XPBD, strain based dynamics, vertex block
 // descent, projective dynamics, inextensible cloth by fast projection,
 // wind, Provot's strain limiting,
-// position based dynamics, the GPU methods' self-collision, the ground and ellipsoid colliders, picking along
+// position based dynamics, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
 // Particles are a structure of arrays, as in the C++ core: p.x, p.y, p.z,
@@ -861,119 +861,6 @@ export class JacobiVerlet {
 //      neighbours longer than maxStretch times their rest length; x_prev moves
 //      with x), then the colliders push it out and the velocity loses its part
 //      into the surface and 'friction' of the rest (contactVelocity).
-// The self-collision of the GPU methods (#76) as a fragment shader computes
-// it (shaders/pbd/self_collision.frag), on the CPU, to check the GPU against;
-// opencloth::GridSelfCollision in the C++ core (see its header). The grids of
-// 'columns' x 'rows' particles one after another, each quad split along
-// alternating diagonals. A contact: particle r over triangle t (not its own),
-// closer than 'thickness' on its side (at the substep's start if it lay over
-// the triangle then, else now), or through it by at most 'maxDepth'; it asks
-// for the push P and the velocity change V (none towards the triangle,
-// Coulomb's friction along it), shared as PBD shares a correction: r by
-// w_r / D, corner i by -b_i w_i / D, D = w_r + sum b_i^2 w_i. In one pass
-// each free particle takes the mean of what its contacts ask of it (as r and
-// as a corner), moving by at most 'thickness'.
-export class GridSelfCollision {
-	constructor() {
-		this.columns = 0; this.rows = 0;
-		this.thickness = 0.01;
-		this.maxDepth = 0.05;
-		this.friction = 0.3;				// Coulomb's, between the layers
-	}
-	// the two triangles of the quad whose first corner is particle k, or null
-	quadTriangles(k) {
-		const c = this.columns, i = k % c, local = Math.floor(k / c) % this.rows;
-		if (i + 1 >= c || local + 1 >= this.rows) return null;
-		const i0 = k, i1 = k + 1, i2 = k + c, i3 = i2 + 1;
-		return (i + local) % 2 !== 0 ? [[i0, i2, i1], [i1, i2, i3]] : [[i0, i2, i3], [i0, i3, i1]];
-	}
-	// the hash's cells at least this: the quad's diagonal stretched by 20 %, the depth, twice 'motion'
-	reach(spacing, motion) { return 1.2 * Math.SQRT2 * spacing + Math.max(this.thickness, this.maxDepth) + 2 * motion; }
-	// one pass: arrays of [x, y, z] (the positions at the substep's start and
-	// now); pinned[k] true: particle k stays; returns { x, prev }
-	pass(prev, x, pinned) {
-		const n = x.length, out = x.map((v) => v.slice()), outPrev = prev.map((v) => v.slice());
-		const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-		const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-		const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-		const weight = (k) => (pinned[k] ? 0 : 1);
-		const has = (t, k) => t[0] === k || t[1] === k || t[2] === k;
-		// q over triangle a b c: { b1, b2, n } (barycentric of b and c, unit normal), or null
-		const over = (q, a, b, c) => {
-			const e1 = sub(b, a), e2 = sub(c, a), r = sub(q, a), m = cross(e1, e2), area2 = Math.sqrt(dot(m, m));
-			if (area2 === 0) return null;
-			const d00 = dot(e1, e1), d01 = dot(e1, e2), d11 = dot(e2, e2), d20 = dot(r, e1), d21 = dot(r, e2), den = d00 * d11 - d01 * d01;
-			const b1 = (d11 * d20 - d01 * d21) / den, b2 = (d00 * d21 - d01 * d20) / den;
-			return b1 >= 0 && b2 >= 0 && b1 + b2 <= 1 ? { b1, b2, n: [m[0] / area2, m[1] / area2, m[2] / area2] } : null;
-		};
-		// the contact of r with triangle t: { P, V, b }, or null
-		const contact = (r, t) => {
-			const [i0, i1, i2] = t, q = x[r], q1 = prev[r], now = over(q, x[i0], x[i1], x[i2]);
-			if (!now) return null;
-			const nrm = now.n, s = dot(sub(q, x[i0]), nrm), before = over(q1, prev[i0], prev[i1], prev[i2]);
-			let side = s >= 0 ? 1 : -1;
-			if (before) side = dot(sub(q1, prev[i0]), before.n) >= 0 ? 1 : -1;
-			const depth = side * s;
-			if (depth >= this.thickness || depth < -this.maxDepth) return null;
-			const b = [1 - now.b1 - now.b2, now.b1, now.b2], P = nrm.map((c) => (side * this.thickness - s) * c);
-			const m0 = sub(x[i0], prev[i0]), m1 = sub(x[i1], prev[i1]), m2 = sub(x[i2], prev[i2]);
-			const u = [0, 1, 2].map((d) => b[0] * m0[d] + b[1] * m1[d] + b[2] * m2[d]);
-			const rel = sub(sub(q, q1), u), rn = dot(rel, nrm), along = [0, 1, 2].map((d) => rel[d] - rn * nrm[d]);
-			const away = side * rn, pressed = Math.abs(side * this.thickness - s) + Math.max(-away, 0), V = [0, 0, 0];
-			if (away < 0) for (let d = 0; d < 3; d++) V[d] -= away * side * nrm[d];
-			const l = Math.sqrt(dot(along, along)), most = this.friction * pressed;
-			if (l > 0) for (let d = 0; d < 3; d++) V[d] -= Math.min(1, most / l) * along[d];
-			return { P, V, b };
-		};
-		for (let p = 0; p < n; p++) {
-			if (pinned[p]) continue;
-			const sum = [0, 0, 0], dv = [0, 0, 0];
-			let count = 0;
-			for (let k = 0; k < n; k++) {
-				const tris = this.quadTriangles(k);
-				if (!tris) continue;
-				for (const t of tris) {
-					const wt = t.map(weight);
-					if (has(t, p)) {
-						// 2. p as a corner: every other particle against this triangle of
-						// p's (none further from p than its longest side and the depth)
-						const far = Math.max(...t.map((k) => Math.sqrt(dot(sub(x[k], x[p]), sub(x[k], x[p]))))) + this.maxDepth + this.thickness;
-						for (let r = 0; r < n; r++) {
-							if (has(t, r)) continue;
-							const dr = sub(x[r], x[p]);
-							if (dot(dr, dr) > far * far) continue;
-							const c = contact(r, t);
-							if (!c) continue;
-							const D = weight(r) + c.b[0] ** 2 * wt[0] + c.b[1] ** 2 * wt[1] + c.b[2] ** 2 * wt[2];
-							if (D <= 0) continue;
-							const share = (t[0] === p ? c.b[0] : t[1] === p ? c.b[1] : c.b[2]) / D;
-							for (let d = 0; d < 3; d++) { sum[d] -= share * c.P[d]; dv[d] -= share * c.V[d]; }
-							count++;
-						}
-					} else {
-						// 1. p against the triangle
-						const c = contact(p, t);
-						if (!c) continue;
-						const D = 1 + c.b[0] ** 2 * wt[0] + c.b[1] ** 2 * wt[1] + c.b[2] ** 2 * wt[2];
-						for (let d = 0; d < 3; d++) { sum[d] += c.P[d] / D; dv[d] += c.V[d] / D; }
-						count++;
-					}
-				}
-			}
-			if (count) {
-				let move = sum.map((v) => v / count);
-				const l = Math.sqrt(dot(move, move));
-				if (l > this.thickness) move = move.map((v) => (v * this.thickness) / l);		// at most the thickness a pass
-				for (let d = 0; d < 3; d++) {
-					out[p][d] = x[p][d] + move[d];
-					outPrev[p][d] = out[p][d] - ((x[p][d] - prev[p][d]) + dv[d] / count);
-				}
-			}
-		}
-		return { x: out, prev: outPrev };
-	}
-}
-
 export class GridSpringVerlet {
 	constructor() {
 		this.ks = [500, 500, 600];			// structural, shear, bending (N/m)

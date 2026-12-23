@@ -328,17 +328,16 @@ protected:
 			j.stiffness[2] = SceneBending(j.stiffness[2]);
 			j.damping = 1;
 		}
-		// the self-collision (#76): the frame's start and its hash, a pass
-		// after every fifth constraint pass and the last; on where the CPU
-		// methods' is (the contact scenes), the thickness and the friction
-		// between the layers theirs
-		if (collision.self && self_.program) {
-			self_.params.thickness = opencloth::Real(collision.thickness);
-			self_.params.max_depth = 3 * self_.params.thickness;
-			self_.params.friction = opencloth::Real(collision.self_friction);
-			self_.Resize(self_spacing_);
+		// the self-collision (#76) as the CPU methods' collision pass keeps the
+		// layers apart, after the solver in each substep, with their settings
+		// (on in the contact scenes): the hash once a frame, then the pushes
+		// apart and the friction between the layers
+		if (collision.self && self_.push) {
+			self_.thickness = collision.thickness;
+			self_.iterations = collision.iterations;
+			self_.friction = collision.self_friction;
 			self_.BeginFrame(gpu_);
-			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, [this, &j](int k) { self_.AfterConstraints(gpu_, k, j.iterations); });
+			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, [this, &o] { self_.Substep(gpu_, o); });
 		} else {
 			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o);
 		}
@@ -347,8 +346,7 @@ protected:
 		GpuMethod::CreateGpu();
 		self_.Release();
 		const opencloth::ParticleData& p = cloth_.particles;
-		self_spacing_ = opencloth::Real(p.distance(0, 1));		// along a row
-		self_.Create(gpu_, gpu_.width, gpu_.rows, self_spacing_);
+		self_.Create(gpu_, gpu_.width, gpu_.rows, float(p.distance(0, 1)));		// the spacing along a row
 	}
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
@@ -380,11 +378,11 @@ protected:
 		ImGui::Checkbox("self-collision (#76)", &collision.self);
 		if (collision.self) {
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
-			ImGui::TextDisabled("Each particle pushed out of the triangles it is");
+			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
-			ImGui::TextDisabled("closer than the thickness to, or passed through,");
-			ImGui::TextDisabled("after every fifth constraint pass; the hash of the");
-			ImGui::TextDisabled("frame's start (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
+			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
+			ImGui::TextDisabled("solver in each substep (no CCD yet); the hash");
+			ImGui::TextDisabled("once a frame (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
 		}
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
@@ -394,7 +392,6 @@ private:
 	int substeps_ = 4;
 	bool scene_substeps_ = false;
 	gpu_cloth::GpuSelfCollision self_;
-	opencloth::Real self_spacing_ = opencloth::Real(0.1);
 };
 
 // The springs need small steps on the light particles of a fine grid (see

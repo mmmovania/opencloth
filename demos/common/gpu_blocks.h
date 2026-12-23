@@ -229,10 +229,12 @@ struct SpatialHash {
 	}
 
 	// the uniforms of collision/hash.glsl in 'program' (in use), the two
-	// textures on texture units 'unit' and 'unit' + 1
-	void Use(GLuint program, int unit) {
+	// textures on texture units 'unit' and 'unit' + 1; and if given the
+	// positions it was built from (hash_x, for a particle's own cell) on 'unit' + 2
+	void Use(GLuint program, int unit, GLuint x = 0) {
 		Bind(program, "hash_pairs", unit, pairs.texture);
 		Bind(program, "hash_starts", unit + 1, starts.texture);
+		if (x) Bind(program, "hash_x", unit + 2, x);
 		Uniforms(program);
 	}
 

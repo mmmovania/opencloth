@@ -37,7 +37,6 @@ set(opencloth_core_sources
 	include/opencloth/ipc.h
 	include/opencloth/interaction.h
 	include/opencloth/grid_implicit_euler.h
-	include/opencloth/grid_self_collision.h
 	include/opencloth/grid_spring_verlet.h
 	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
@@ -61,7 +60,6 @@ set(opencloth_core_sources
 	src/ipc.cpp
 	src/interaction.cpp
 	src/grid_implicit_euler.cpp
-	src/grid_self_collision.cpp
 	src/grid_spring_verlet.cpp
 	src/imex.cpp
 	src/jacobi_verlet.cpp

@@ -11,6 +11,7 @@
 uniform float hash_cell;
 uniform int hash_size;
 uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
 
 ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
 int hash_slot(ivec3 c) {

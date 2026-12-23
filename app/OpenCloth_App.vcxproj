@@ -162,7 +162,10 @@
     <None Include="..\shaders\mass_spring\verlet.frag" />
     <None Include="..\shaders\pbd\constraints.frag" />
     <None Include="..\shaders\pbd\friction.frag" />
-    <None Include="..\shaders\pbd\self_collision.frag" />
+    <None Include="..\shaders\collision\proximity.glsl" />
+    <None Include="..\shaders\collision\self_contacts.glsl" />
+    <None Include="..\shaders\collision\self_push.frag" />
+    <None Include="..\shaders\collision\self_friction.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

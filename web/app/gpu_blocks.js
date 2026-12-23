@@ -233,9 +233,11 @@ export class SpatialHash {
 		return passes + 2;
 	}
 	// collision/hash.glsl's uniforms in 'prog' (in use), its textures on units 'unit' and 'unit' + 1
-	use(prog, unit) {
+	// (and if given the positions it was built from, hash_x, on unit + 2: a query's own cell)
+	use(prog, unit, x = null) {
 		bind(this.gl, prog, 'hash_pairs', unit, this.pairs.texture);
 		bind(this.gl, prog, 'hash_starts', unit + 1, this.starts.texture);
+		if (x) bind(this.gl, prog, 'hash_x', unit + 2, x);
 		this.uniforms(prog);
 	}
 	uniforms(prog) {

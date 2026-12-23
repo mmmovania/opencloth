@@ -114,6 +114,13 @@ public:
 	Real max_correction = Real(0.1);	// the furthest a contact moves a particle in one pass (m)
 	bool impact_zones = true;		// rigid impact zones before the last fail-safe
 	int zone_iterations = 20;		// times the zones are merged and moved before it
+	// ApplyGathered() and ApplyGatheredFriction() in Jacobi form, as the GPU
+	// computes them (shaders/collision/self_push.frag, self_friction.frag;
+	// #76): every pair from the positions before the call, each particle
+	// moved by the mean of what its pairs ask; the friction in one sweep, a
+	// pair pressed by how far the pushes moved it apart since Gather(); the
+	// edges of a pair in the order of their particles
+	bool jacobi = false;
 
 	// the cloth's triangles and edges; the broad phase is a refitted BVH
 	// unless another is given
@@ -159,6 +166,9 @@ private:
 	std::vector<Real> pressed_;			// per gathered pair: ApplyGathered()'s pushes on it since Gather()
 	std::vector<Real> pushed_, used_;		// per gathered pair: how far inside the thickness it was, and
 											// how much of its sliding friction took back
+	Vec3Array sum_;							// jacobi: per particle the sum of what its pairs ask
+	std::vector<int> hits_;					// jacobi: and how many asked
+	void ApplyMean(Real* x, Real* y, Real* z);	// jacobi: each particle moved by the mean
 	bool backwards_ = false;
 	std::vector<int> zone_;		// impact zones: union-find parents
 	std::vector<int> zone_ids_;	// zones()

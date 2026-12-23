@@ -1,86 +1,114 @@
 // Last modified: 23 December 2026
-// demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), for
-// GPU PBD: once a frame the positions are copied and put into the spatial
-// hash (gpu_blocks.h); in each substep, after every fifth constraint pass
-// and the last, one pass of shaders/pbd/self_collision.frag keeps each
-// particle off the triangles near it, the particle and the triangle's
-// corners sharing each push, and takes out the velocity towards them (it
-// writes the previous positions too). opencloth::GridSelfCollision is the
-// same on the CPU; demos/gpu_checks checks the two against each other. The web app has the
-// same in web/app/gpu_method.js.
+// demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
+// the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
+// step 2; core/src/ccd.cpp), in fragment shaders:
+//   - once a frame: the positions copied and put into the spatial hash
+//     (gpu_blocks.h; shaders/collision/hash.glsl), in which each particle
+//     finds the others near it
+//   - in each substep, after the solver: the positions where the pairs are
+//     gathered copied (gather), then 'iterations' pushes apart
+//     (shaders/collision/self_push.frag: SelfCollision::ApplyGathered, the
+//     obstacles kept after each), then the friction between the layers
+//     (self_friction.frag: ApplyGatheredFriction)
+// A contact is a vertex closer than the thickness to a triangle not its own,
+// or an edge to an edge (shaders/collision/proximity.glsl, proximity.cpp's
+// tests), the side from the substep's start (the previous positions). A
+// fragment writes only its own particle, so these are the Jacobi form of
+// the CPU's: opencloth::SelfCollision with 'jacobi' on computes the same,
+// and demos/gpu_checks checks the two against each other. The web app has
+// the same in web/app/gpu_method.js.
 //
-// The hash is built once a frame, so its cells are as wide as
-// GridSelfCollision::Reach: the quad's diagonal, the depth, and how far the
-// particles may move in a frame ('motion', 0.3 of the spacing: 3 cm in the
-// contact scenes, 1.8 m/s).
+// The hash is built once a frame, so its cells are as wide as a contact can
+// reach: two quads' diagonals (an edge against an edge, stretched up to
+// 20 %), the thickness, and how far two particles may each move in a frame
+// ('motion', 0.3 of the spacing: 3 cm in the contact scenes, 1.8 m/s).
 #pragma once
 
 #include "gpu_blocks.h"
-#include "opencloth/grid_self_collision.h"
+
+#include <cmath>
 
 namespace gpu_cloth {
 
 struct GpuSelfCollision {
-	opencloth::GridSelfCollision params;
+	// the CPU's settings (ClothMethod::collision; CollisionPass)
+	float thickness = 0.01f;		// kept between the layers (m); at most 0.2 of the spacing, as the CPU's
+	int iterations = 4;				// times the pairs are pushed apart
+	float friction = 0.3f;			// Coulomb's, between the layers
+	float max_correction = 0.1f;	// the furthest one pair moves a particle in one push (m)
+
+	int columns = 0, rows = 0;
+	float spacing = 0.1f;
 	gpu_blocks::Blocks blocks;
 	gpu_blocks::SpatialHash hash;
-	Target start;
-	GLuint program = 0, copy = 0;
+	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
+	GLuint push = 0, rub = 0, copy = 0;
 	float cell = 1;
-	int every = 5;			// a pass after every this many constraint passes, and after the last
-	int passes = 0;			// the last frame's: the copy, the hash, and the passes
+	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
 
 	// for 'gpu' (created), its grids 'columns' x 'rows', particles 'spacing' apart
-	void Create(const GpuCloth& gpu, int columns, int rows, opencloth::Real spacing) {
-		params.columns = columns;
-		params.rows = rows;
+	void Create(const GpuCloth& gpu, int columns_, int rows_, float spacing_) {
+		columns = columns_;
+		rows = rows_;
+		spacing = spacing_;
 		blocks.Create();
 		hash.Create(gpu.width * gpu.height);
-		start.Create(gpu.width, gpu.height, nullptr);
-		program = Program(kPassVertex, gpu_shaders::kPbdSelfCollision);
+		hash_x.Create(gpu.width, gpu.height, nullptr);
+		gather.Create(gpu.width, gpu.height, nullptr);
+		push = Program(kPassVertex, gpu_shaders::kCollisionSelfPush);
+		rub = Program(kPassVertex, gpu_shaders::kCollisionSelfFriction);
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
-		Resize(spacing);
 	}
-	// the cells for 'spacing', after the thickness or the depth changed
-	void Resize(opencloth::Real spacing) { cell = float(params.Reach(spacing, opencloth::Real(0.3) * spacing)); }
 	void Release() {
-		if (!program) return;
+		if (!push) return;
 		blocks.Release();
 		hash.Release();
-		glDeleteTextures(1, &start.texture);
-		glDeleteFramebuffers(1, &start.framebuffer);
-		glDeleteProgram(program);
-		glDeleteProgram(copy);
+		for (Target* t : { &hash_x, &gather }) {
+			glDeleteTextures(1, &t->texture);
+			glDeleteFramebuffers(1, &t->framebuffer);
+		}
+		for (GLuint p : { push, rub, copy }) glDeleteProgram(p);
 		*this = GpuSelfCollision();
 	}
+	// the thickness used: at most 0.2 of the spacing (CollisionPass::Thickness)
+	float Thickness() const { return std::fmin(thickness, 0.2f * spacing); }
 
 	// at the frame's start: the positions now, and their hash
 	void BeginFrame(GpuCloth& gpu) {
 		gpu.Forget();
-		gpu.Pass(copy, start, { { "src", gpu.cur.texture } });
-		passes = 1 + hash.Build(blocks, start.texture, cell);
+		gpu.Pass(copy, hash_x, { { "src", gpu.cur.texture } });
+		cell = float(2.4 * std::sqrt(2.0)) * spacing + Thickness() + 2 * 0.3f * spacing;
+		passes = 1 + hash.Build(blocks, hash_x.texture, cell);
 		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 	}
-	// after constraint pass k of 'iterations': a pass every 'every' of them
-	// and after the last, so that the constraints and the contacts settle
-	// together
-	void AfterConstraints(GpuCloth& gpu, int k, int iterations) {
-		if ((k + 1) % every == 0 || k + 1 == iterations) Pass(gpu);
-	}
-	// one pass on gpu.cur
-	void Pass(GpuCloth& gpu) {
-		gpu.Use(program);
-		hash.Use(program, 4);		// units 4 and 5; Pass2 binds 0 to 3
-		glUniform1f(gpu.Uniform(program, "thickness"), float(params.thickness));
-		glUniform1f(gpu.Uniform(program, "max_depth"), float(params.max_depth));
-		glUniform1f(gpu.Uniform(program, "friction"), float(params.friction));
-		glUniform2i(gpu.Uniform(program, "grid"), params.columns, params.rows);
-		gpu.Pass2(program, gpu.spare, gpu.spare2, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture },
-		                                           { "start_tex", start.texture }, { "pin_tex", gpu.pins.texture } });
-		std::swap(gpu.cur, gpu.spare);		// the positions, and the previous ones with the
-		std::swap(gpu.prev, gpu.spare2);	// velocity towards the triangles taken out
+
+	// after a substep's solver, on gpu.cur (gpu.prev: the substep's start):
+	// the pushes apart, the obstacles 'o' kept after each, then the friction
+	void Substep(GpuCloth& gpu, const gpu_obstacles::Obstacles& o) {
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		gpu.Pass(copy, gather, { { "src", gpu.cur.texture } });
+		for (GLuint p : { push, rub }) {
+			gpu.Use(p);
+			hash.Use(p, 4, hash_x.texture);		// units 4 to 6; the passes bind 0 to 3, the field 7
+			glUniform2i(loc(p, "grid"), columns, rows);
+			glUniform1f(loc(p, "thickness"), Thickness());
+		}
+		glUniform1f(loc(rub, "friction"), friction);
+		gpu.Use(push);
+		glUniform1f(loc(push, "max_correction"), max_correction);
+		o.Set(push, loc);
 		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
-		passes++;
+		for (int k = 0; k < iterations; k++) {
+			gpu.Pass(push, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture },
+			                            { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
+			std::swap(gpu.cur, gpu.spare);
+		}
+		if (friction > 0) {
+			gpu.Pass(rub, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture },
+			                           { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
+			std::swap(gpu.cur, gpu.spare);
+		}
+		passes += 1 + iterations + (friction > 0 ? 1 : 0);
 	}
 };
 

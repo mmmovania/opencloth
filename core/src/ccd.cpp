@@ -473,7 +473,10 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 	}
 	const std::vector<int>& ee = candidates_.ee;
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
-		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		// jacobi: the edges in the order of their particles, as the GPU takes them
+		if (jacobi && std::make_pair(mesh_.edges[2 * f], mesh_.edges[2 * f + 1]) < std::make_pair(mesh_.edges[2 * e], mesh_.edges[2 * e + 1]))
+			std::swap(e, f);
 		if (EdgeEdgeProximity(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
 		                      x1, reach, c, &x0))
 			gathered_.push_back(c);
@@ -487,8 +490,45 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 	return gathered_.size();
 }
 
+void SelfCollision::ApplyMean(Real* x, Real* y, Real* z) {
+	for (std::size_t i = 0; i < hits_.size(); i++) {
+		if (!hits_[i]) continue;
+		const Real a = Real(1) / Real(hits_[i]);
+		x[i] += a * sum_.x[i]; y[i] += a * sum_.y[i]; z[i] += a * sum_.z[i];
+	}
+}
+
 void SelfCollision::ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mass) {
 	const std::size_t n = gathered_.size();
+	if (jacobi) {
+		// every pair from the positions before: what ApplyContactPosition()
+		// would move each of its particles by, added up; then the means
+		sum_.resize(mesh_.num_particles);
+		hits_.assign(mesh_.num_particles, 0);
+		for (const Contact& c : gathered_) {
+			Real separation = 0, denom = 0;
+			for (int m = 0; m < c.count; m++) {
+				const int i = c.i[m];
+				separation += c.w[m] * Dot(c.n, Vec3(x[i], y[i], z[i]));
+				denom += c.w[m] * c.w[m] * inv_mass[i];
+			}
+			const Real delta = Real(1.01) * thickness - separation;
+			if (delta <= 0 || denom <= Real(1e-12))
+				continue;
+			const Real s = delta / denom;
+			for (int m = 0; m < c.count; m++) {
+				const std::size_t i = std::size_t(c.i[m]);
+				if (inv_mass[i] <= 0) continue;
+				Real f = s * c.w[m] * inv_mass[i];
+				if (f > max_correction) f = max_correction;
+				else if (f < -max_correction) f = -max_correction;
+				sum_.x[i] += f * c.n.x; sum_.y[i] += f * c.n.y; sum_.z[i] += f * c.n.z;
+				hits_[i]++;
+			}
+		}
+		ApplyMean(x, y, z);
+		return;
+	}
 	for (std::size_t j = 0; j < n; j++) {
 		const std::size_t k = backwards_ ? n - 1 - j : j;
 		const Contact& c = gathered_[k];
@@ -509,6 +549,43 @@ void SelfCollision::ApplyGatheredFriction(const Points& x0, Real friction, Real*
                                           const Real* inv_mass) {
 	if (friction <= 0)
 		return;
+	if (jacobi) {
+		// one sweep from the positions after the pushes; a pair pressed by how
+		// far they moved it apart since Gather()
+		sum_.resize(mesh_.num_particles);
+		hits_.assign(mesh_.num_particles, 0);
+		for (std::size_t k = 0; k < gathered_.size(); k++) {
+			const Contact& c = gathered_[k];
+			Real separation = 0, denom = 0;
+			Vec3 slide(0, 0, 0);
+			for (int m = 0; m < c.count; m++) {
+				const int i = c.i[m];
+				const Vec3 xi(x[i], y[i], z[i]);
+				separation += c.w[m] * Dot(c.n, xi);
+				slide += c.w[m] * (xi - x0(i));
+				denom += c.w[m] * c.w[m] * inv_mass[i];
+			}
+			const Real moved = separation - c.distance;
+			const Real pressed = moved < 0 ? Real(0) : (moved < thickness ? moved : thickness);
+			const Real most = friction * (pressed > pushed_[k] ? pressed : pushed_[k]);
+			if (most <= 0 || denom <= Real(1e-12))
+				continue;
+			slide -= Dot(slide, c.n) * c.n;		// the relative motion along the contact
+			const Real length = Length(slide), take = length < most ? length : most;
+			if (take <= 0)
+				continue;
+			const Vec3 d = (-take / (length * denom)) * slide;
+			for (int m = 0; m < c.count; m++) {
+				const std::size_t i = std::size_t(c.i[m]);
+				if (inv_mass[i] <= 0) continue;
+				const Real s = c.w[m] * inv_mass[i];
+				sum_.x[i] += s * d.x; sum_.y[i] += s * d.y; sum_.z[i] += s * d.z;
+				hits_[i]++;
+			}
+		}
+		ApplyMean(x, y, z);
+		return;
+	}
 	// a few sweeps (the pairs share particles); each pair takes back no more
 	// than friction x its push over all of them
 	used_.assign(gathered_.size(), 0);

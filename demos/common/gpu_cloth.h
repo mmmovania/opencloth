@@ -360,11 +360,11 @@ struct GpuCloth {
 
 	// one step with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos':
 	// Obstacles::Ellipsoid(e)); in a contact scene (o.coulomb) a friction pass
-	// (pbd/friction.frag) after the constraint passes of each substep; 'self'
-	// if given called after each constraint pass k (the self-collision,
-	// gpu_self_collision.h)
+	// (pbd/friction.frag) after the constraint passes of each substep; before
+	// it 'self' if given (the self-collision, gpu_self_collision.h), as the
+	// CPU's position-based methods run their collision pass after the solver
 	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const std::function<void(int k)>& self = nullptr) {
+	          const std::function<void()>& self = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -408,9 +408,9 @@ struct GpuCloth {
 			for (int k = 0; k < j.iterations; k++) {
 				Pass(constraints, spare, { { "x_tex", cur.texture }, { "pin_tex", pins.texture } });
 				std::swap(cur, spare);
-				if (self)
-					self(k);
 			}
+			if (self)
+				self();
 			if (rub) {
 				Pass(friction, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
 				std::swap(cur, spare);

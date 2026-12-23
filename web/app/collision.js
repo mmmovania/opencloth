@@ -837,6 +837,14 @@ export class SelfCollision {
 		this.impactZones = true;		// rigid impact zones (#36) before the last fail-safe
 		this.zoneIterations = 20;		// times the zones are merged and moved before it
 		this.zoneIds = null;			// the last resolve()'s zones: per particle its zone (0, 1, ...), or -1
+		// applyGathered() and applyGatheredFriction() in Jacobi form, as the
+		// GPU computes them (shaders/collision/self_push.frag,
+		// self_friction.frag; #76): every pair from the positions before the
+		// call, each particle moved by the mean of what its pairs ask; the
+		// friction in one sweep, a pair pressed by how far the pushes moved it
+		// apart since gather(); the edges of a pair in the order of their
+		// particles (opencloth::SelfCollision::jacobi)
+		this.jacobi = false;
 	}
 	init(cloth, broad = null) {
 		this.mesh = makeCollisionMesh(cloth);
@@ -1029,7 +1037,10 @@ export class SelfCollision {
 			if (c) out.push(c);
 		}
 		for (let k = 0; k + 1 < ee.length; k += 2) {
-			const e = ee[k], f = ee[k + 1], c = edgeEdgeProximity(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
+			let e = ee[k], f = ee[k + 1];
+			// jacobi: the edges in the order of their particles, as the GPU takes them
+			if (this.jacobi && (E[2 * f] < E[2 * e] || (E[2 * f] === E[2 * e] && E[2 * f + 1] < E[2 * e + 1]))) [e, f] = [f, e];
+			const c = edgeEdgeProximity(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
 			if (c) out.push(c);
 		}
 		// how far each pair is inside the thickness: the "normal force" of its friction
@@ -1039,8 +1050,45 @@ export class SelfCollision {
 		return out.length;
 	}
 	// each call runs through the pairs the other way round from the last
+	// jacobi: each particle moved by the mean of the moves in 'sum' (x, y, z, hits per particle)
+	applyMean(X, sum) {
+		for (let i = 0; i < sum.hits.length; i++) {
+			if (!sum.hits[i]) continue;
+			const a = 1 / sum.hits[i];
+			X.x[i] += a * sum.x[i]; X.y[i] += a * sum.y[i]; X.z[i] += a * sum.z[i];
+		}
+	}
+	means() {
+		const n = this.mesh.numParticles;
+		return { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n), hits: new Int32Array(n) };
+	}
 	applyGathered(X, invMass) {
 		const g = this.gathered, n = g.length;
+		if (this.jacobi) {
+			// every pair from the positions before: what applyContactPosition()
+			// would move each of its particles by, added up; then the means
+			const sum = this.means();
+			for (const c of g) {
+				let separation = 0, denom = 0;
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m];
+					separation += c.w[m] * (c.n[0] * X.x[i] + c.n[1] * X.y[i] + c.n[2] * X.z[i]);
+					denom += c.w[m] * c.w[m] * invMass[i];
+				}
+				const delta = 1.01 * this.thickness - separation;
+				if (delta <= 0 || denom <= 1e-12) continue;
+				const s = delta / denom;
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m];
+					if (invMass[i] <= 0) continue;
+					const f = Math.min(Math.max(s * c.w[m] * invMass[i], -this.maxCorrection), this.maxCorrection);
+					sum.x[i] += f * c.n[0]; sum.y[i] += f * c.n[1]; sum.z[i] += f * c.n[2];
+					sum.hits[i]++;
+				}
+			}
+			this.applyMean(X, sum);
+			return;
+		}
 		const sep = (c) => {
 			let s = 0;
 			for (let m = 0; m < c.count; m++) {
@@ -1065,6 +1113,38 @@ export class SelfCollision {
 	// counted up to a thickness (more is the pair crushed, not pressed)
 	applyGatheredFriction(X0, friction, X, invMass) {
 		if (friction <= 0) return;
+		if (this.jacobi) {
+			// one sweep from the positions after the pushes; a pair pressed by
+			// how far they moved it apart since gather()
+			const g = this.gathered, sum = this.means();
+			for (let k = 0; k < g.length; k++) {
+				const c = g[k];
+				let separation = 0, denom = 0, sx = 0, sy = 0, sz = 0;
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m], w = c.w[m];
+					separation += w * (c.n[0] * X.x[i] + c.n[1] * X.y[i] + c.n[2] * X.z[i]);
+					sx += w * (X.x[i] - X0.x[i]); sy += w * (X.y[i] - X0.y[i]); sz += w * (X.z[i] - X0.z[i]);
+					denom += w * w * invMass[i];
+				}
+				const moved = separation - c.distance, pressed = moved < 0 ? 0 : Math.min(moved, this.thickness);
+				const most = friction * Math.max(pressed, this.pushed[k]);
+				if (most <= 0 || denom <= 1e-12) continue;
+				const sn = sx * c.n[0] + sy * c.n[1] + sz * c.n[2];
+				sx -= sn * c.n[0]; sy -= sn * c.n[1]; sz -= sn * c.n[2];
+				const len = Math.sqrt(sx * sx + sy * sy + sz * sz), take = len < most ? len : most;
+				if (take <= 0) continue;
+				const f = -take / (len * denom);
+				for (let m = 0; m < c.count; m++) {
+					const i = c.i[m];
+					if (invMass[i] <= 0) continue;
+					const s = c.w[m] * invMass[i] * f;
+					sum.x[i] += s * sx; sum.y[i] += s * sy; sum.z[i] += s * sz;
+					sum.hits[i]++;
+				}
+			}
+			this.applyMean(X, sum);
+			return;
+		}
 		const g = this.gathered, used = new Float64Array(g.length);
 		for (let sweep = 0; sweep < Math.max(1, this.sweeps); sweep++)
 			for (let k = 0; k < g.length; k++) {
