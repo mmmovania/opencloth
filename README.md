@@ -34,8 +34,9 @@
 | **Optimisation** | vertex block descent (Chen et al. 2024): implicit Euler's step as an energy minimum, one particle at a time, on springs or StVK elements, and augmented (AVBD, Giles et al. 2025): hard constraints, an inextensible cloth, hard contacts with Coulomb friction; projective dynamics (Liu et al. 2013, Bouaziz et al. 2014): local projections and one prefactored global matrix |
 | **Finite elements** | corotated linear FEM for tetrahedra and cloth membranes, meshless FEM (Müller et al.) |
 | **On the GPU** | position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients, in GLSL and WebGL |
-| **Collision** | a refitted BVH or a spatial hash, continuous collision detection with a fail-safe, triangle meshes and signed distance fields, Coulomb friction: stacks of cloth that never pass through themselves |
-| **Scenes** | cloth or a soft body (a beam of tetrahedra), an ellipsoid, a table or a torus, wind with gusts, the mouse |
+| **Collision** | one collision pass for every CPU method: a refitted BVH or a spatial hash, continuous collision detection with rigid impact zones, predictive contacts, untangling of a cloth already through itself, velocity-level self-collision for the force-based methods, triangle meshes and signed distance fields, Coulomb friction: stacks of cloth that never pass through themselves |
+| **Contact** | incremental potential contact (IPC, Li et al. 2020; C-IPC, Li et al. 2021): a barrier on every contact and a line search that never lets the cloth pass through itself, with lagged friction and the cloth's thickness |
+| **Scenes** | cloth or a soft body (a beam of tetrahedra), an ellipsoid, a table or a torus, wind with gusts, the mouse; five contact benchmark scenes (a drape, a rotating sphere, a twisted ribbon, a funnel, three layers) for every CPU method |
 | **Run it** | [in the browser](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html), from the prebuilt Windows executables in `bin/`, or built with CMake or Visual Studio on Windows, Linux and macOS |
 | **Trust it** | every solver checked against the original 0.1 demos, every method run without a window and checked for NaNs, bounded energy and settling, in double and float; the same for the web app |
 
@@ -65,10 +66,10 @@ I started OpenCloth in 2011, during my PhD at Nanyang Technological University. 
 
 ## Features
 
-- **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD, XPBD, strain based dynamics, vertex block descent (also augmented), projective dynamics and fast projection (inextensible cloth) solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
+- **A core library without OpenGL.** `opencloth_core` holds the cloth and soft-body data, the explicit Euler, semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, PBD, XPBD, strain based dynamics, vertex block descent (also augmented), projective dynamics and fast projection (inextensible cloth) and incremental potential contact solvers, a shared layer of energies and constraints, collision, wind, picking and fixed time stepping. It needs only a C++14 compiler and is covered by tests that check the solvers against the original 0.1 demos to the last bit.
 - **The OpenCloth app.** One window with every method on the same scene: switch between them, change their parameters while they run, drag the cloth, add wind, and compare their timings and how far they stretch the cloth side by side. Debug views show each finite element's strain, stress, volume change and rotation, and each integrator's region of stability. It also runs in the browser: [try it live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothApp.html).
 - **Small demos on the core.** `demos/` has one short program per method, a window and the solver step and nothing else, to read and learn from.
-- **Collision.** One contact type for every solver, a refitted BVH and a spatial hash, continuous collision detection and a fail-safe, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision) page.
+- **Collision.** One contact type and one collision pass for every solver: a refitted BVH and a spatial hash, continuous collision detection with rigid impact zones, predictive contacts for the position-based solvers, impulses on the velocities for the force-based ones, and untangling for a cloth that is already through itself, so the cloth never passes through itself, even in stacks, with Coulomb friction. Obstacles can be triangle meshes (OBJ) and signed distance fields. Incremental potential contact (IPC) makes contact part of the step instead. Five contact benchmark scenes compare every method's contact handling. See the [Collision](https://github.com/mmmovania/opencloth/wiki/Collision), [Incremental Potential Contact](https://github.com/mmmovania/opencloth/wiki/Incremental-Potential-Contact) and [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) pages.
 - **Real units.** Gravity in m/s², fabric weight in g/m², stiffness in N/m, Young's modulus in Pa, wind in m/s and fixed 1/60 s steps, so parameters compare between methods and with the literature.
 - **GPU versions.** Position-based cloth, mass-spring Verlet and implicit Euler with conjugate gradients in GLSL fragment shaders, also in WebGL, each checked against its CPU version.
 - **Builds everywhere.** A Visual Studio solution, and CMake for Windows, Linux and macOS that downloads any missing library.
@@ -123,11 +124,11 @@ Every method is in the core library, in both apps (C++ and WebGL) and, unless no
 | Verlet | `opencloth/mass_spring.h`; `demos/verlet` | `OpenCloth_Verlet` |
 | Implicit Euler (Baraff and Witkin 1998) | `opencloth/mass_spring.h`; `demos/implicit_euler`; its df/dx and df/dv as heatmaps | `OpenCloth_ImplicitEuler` |
 | Strain limiting (Provot 1995): a spring stretched past 10 % has its ends moved back together, their velocities with them | `opencloth/mass_spring.h` (`LimitStrain`, and `LimitStrainPositions` for Verlet); in explicit, semi-implicit and implicit Euler, Verlet and the GPU mass-spring methods, with the maximum stretch on a slider | every 0.1 mass-spring demo |
-| Implicit-explicit, IMEX (Desbrun et al. 1999) | `opencloth/imex.h`; `demos/imex`; the angular momentum correction as a switch | `OpenCloth_IMEX` |
+| Implicit-explicit, IMEX (Desbrun et al. 1999) | `opencloth/imex.h`; `demos/imex`; the angular momentum correction as a switch; pinned particles fixed in the filter and the springs' damping applied exactly per spring, so light cloth stays stable | `OpenCloth_IMEX` |
 | Corotated linear FEM | `opencloth/corotated_fem.h`, for the soft body's tetrahedra (with plasticity) and the cloth's triangles (Etzmuss et al. 2003); `demos/corotated_fem`; the elements' debug view | `OpenCloth_CoRotated_Linear_FEM` |
 | Meshless FEM (Müller et al. 2004) | `opencloth/meshless_fem.h`; within 4 µm of the 0.1 demo with its neighbour lists; `demos/meshless_fem`; for the soft body | `OpenCloth_MeshlessFEM` |
-| Position based dynamics (Müller et al. 2007) | `opencloth/pbd.h`; `demos/pbd` | `OpenCloth_PositionBasedDynamics` |
-| Self-collision and CCD for every CPU method: one collision pass (layers kept apart with friction between them; continuous collision detection with a fail-safe), a refitted BVH or a spatial hash | `opencloth/collision_pass.h`, `ccd.h`, `broad_phase.h`; the Collision panel of both apps; `demos/self_collision` with ten scenes, also in WebGL ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) | `OpenCloth_PBD_SelfCollision`, `_CCD` |
+| Position based dynamics (Müller et al. 2007) | `opencloth/pbd.h`; `demos/pbd`; or on XPBD's springs, as soft as XPBD's cloth (the contact scenes' default) | `OpenCloth_PositionBasedDynamics` |
+| Self-collision and CCD for every CPU method: one collision pass (layers kept apart with friction between them; continuous collision detection with rigid impact zones (Bridson et al. 2002) and a fail-safe; predictive contacts kept inside PBD's, XPBD's and SBD's iterations; impulses on the velocities for the force-based methods; untangling of a cloth already through itself (Baraff et al. 2003)), a refitted BVH or a spatial hash | `opencloth/collision_pass.h`, `ccd.h`, `broad_phase.h`; the Collision panel of both apps; `demos/self_collision` with ten scenes, also in WebGL ([live](https://raw.githack.com/mmmovania/opencloth/master/web/WebGLOpenClothSelfCollision.html)) | `OpenCloth_PBD_SelfCollision`, `_CCD` |
 | XPBD and small steps (Macklin et al. 2016, 2019): the springs as constraints with their real stiffness | `opencloth/xpbd.h`; `demos/xpbd`; with the collision pass and predictive contacts | |
 | Strain based dynamics (Müller et al. 2014): PBD on the strain tensor, each stretch, shear and the area or volume with its own stiffness | `opencloth/sbd.h`; `demos/sbd`; for the cloth's triangles and the soft body's tetrahedra | the author's Game Engine Gems 3 chapter (2016) |
 | Vertex block descent (Chen et al. 2024): implicit Euler's step as the minimum of the incremental potential, a Newton step per particle on its 3 x 3 block, the particles coloured to be independent; Chebyshev acceleration | `opencloth/vbd.h`; `demos/vbd`; on the springs or on StVK triangles and tetrahedra, contacts as penalty energies with friction; the colours under Display | |
@@ -342,7 +343,15 @@ tools/                  the checks and git hooks
   - cost against resolution.
   `tools/plot_solver_comparison.py` draws the first two plots. In both apps the Timing window has a Stretch tab next to the time per frame. Results and what they mean: the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
 
-Next on the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap): 0.5, robust contact. Its benchmark scenes are in (#64): drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth through a funnel and three layers on a rotating sphere, the same for every method, in the core, the C++ app's scene menu and the browser, with the "before" numbers on the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
+### On master since 0.45
+
+Towards 0.5, robust contact (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)):
+
+- **Contact benchmark scenes** (#64): drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth through a funnel and three layers on a rotating sphere, the same for every CPU method, in the core, both apps' scene menu and `bench_solvers --part E`.
+- **One collision pass for every CPU method**, in both apps' Collision panel: self-collision and CCD with rigid impact zones (#36), predictive contacts for PBD, XPBD and SBD (#34), untangling of a cloth already through itself (#37), and for the force-based methods impulses on the velocities in every substep with the close pairs gathered again every few substeps. Debug drawing of the close pairs, the zones, the untangling and the BVH.
+- **Incremental potential contact** (#66; Li et al. 2020, C-IPC 2021): method 14 of both apps, with lagged friction, spinning spheres, ellipsoids and meshes as obstacles, and the cloth's thickness.
+- **Fixes found by the scenes:** IMEX's pinned particles and damping (it blew up on the twisted ribbon and stuck in the funnel), PBD's damping per 1/60 s and no velocity damping in the contact scenes (its cloth slid off the spinning sphere), PBD on XPBD's springs.
+- **Results:** no method's cloth passes through itself in any scene, and none blows up; see the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
 
 <details>
 <summary><b>What was new in 0.4</b></summary>
@@ -403,4 +412,4 @@ git config --unset core.hooksPath
 
 OpenCloth is released under the [BSD 2-Clause License](LICENSE). The libraries in `dep/` keep their own licences: GLEW (modified BSD), GLM (MIT), GLFW (zlib/libpng), Dear ImGui (MIT) and ImPlot (MIT).
 
-_Last modified: 22 December 2026_
+_Last modified: 23 December 2026_
