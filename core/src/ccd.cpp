@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
 // OpenCloth_PBD_SelfCollision_CCD, in double.
 #include "opencloth/ccd.h"
@@ -483,6 +483,7 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 	pushed_.resize(gathered_.size());
 	for (std::size_t k = 0; k < gathered_.size(); k++)
 		pushed_[k] = gathered_[k].distance < thickness ? thickness - gathered_[k].distance : 0;
+	pressed_.assign(gathered_.size(), Real(0));
 	return gathered_.size();
 }
 
@@ -490,7 +491,16 @@ void SelfCollision::ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mas
 	const std::size_t n = gathered_.size();
 	for (std::size_t j = 0; j < n; j++) {
 		const std::size_t k = backwards_ ? n - 1 - j : j;
-		ApplyContactPosition(gathered_[k], x, y, z, inv_mass, thickness, max_correction);
+		const Contact& c = gathered_[k];
+		// how far apart it is pushed: counted for its friction
+		Real separation = 0;
+		for (int m = 0; m < c.count; m++)
+			separation += c.w[m] * Dot(c.n, Vec3(x[c.i[m]], y[c.i[m]], z[c.i[m]]));
+		ApplyContactPosition(c, x, y, z, inv_mass, thickness, max_correction);
+		Real after = 0;
+		for (int m = 0; m < c.count; m++)
+			after += c.w[m] * Dot(c.n, Vec3(x[c.i[m]], y[c.i[m]], z[c.i[m]]));
+		if (after > separation) pressed_[k] += after - separation;
 	}
 	backwards_ = !backwards_;
 }
@@ -505,7 +515,11 @@ void SelfCollision::ApplyGatheredFriction(const Points& x0, Real friction, Real*
 	for (int sweep = 0; sweep < (sweeps > 1 ? sweeps : 1); sweep++)
 		for (std::size_t k = 0; k < gathered_.size(); k++) {
 			const Contact& c = gathered_[k];
-			const Real most = friction * pushed_[k] - used_[k];
+			// the pushes counted up to a thickness: more is the pair crushed
+			// (a fold squeezed in a funnel's neck), not pressed by a weight,
+			// and held it there
+			const Real pressed = pressed_[k] < thickness ? pressed_[k] : thickness;
+			const Real most = friction * (pressed > pushed_[k] ? pressed : pushed_[k]) - used_[k];
 			if (most <= 0)
 				continue;		// not touching, or used up
 			Real denom = 0;

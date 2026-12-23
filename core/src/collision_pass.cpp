@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // opencloth/collision_pass.cpp: see collision_pass.h
 #include "opencloth/collision_pass.h"
 
@@ -17,11 +17,19 @@ void CollisionPass::Init(const Cloth& cloth, Real spacing, std::unique_ptr<Broad
 	clean_ = false;		// looked at on the first step (untangle)
 }
 
-std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, const Obstacles& obstacles) {
+void CollisionPass::KeepOut(const Contact& c, Real* x, Real* y, Real* z, const Real* inv_mass, Real* push) {
+	if (!push || c.count != 1) { ApplyContactPosition(c, x, y, z, inv_mass); return; }
+	const int i = c.i[0];
+	const Vec3 before(x[i], y[i], z[i]);
+	ApplyContactPosition(c, x, y, z, inv_mass);
+	push[i] += Dot(Vec3(x[i], y[i], z[i]) - before, c.n);
+}
+
+std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, const Obstacles& obstacles, Real* push) {
 	if (!obstacles) return 0;
 	more_.clear();
 	obstacles(Points{ x, y, z }, ccd ? &x0 : nullptr, more_);
-	for (const Contact& c : more_) ApplyContactPosition(c, x, y, z, inv_mass);
+	for (const Contact& c : more_) KeepOut(c, x, y, z, inv_mass, push);
 	return more_.size();
 }
 
@@ -35,6 +43,7 @@ std::size_t CollisionPass::Predict(const Points& x0, const Points& x1, const Obs
 		self_.thickness = Thickness();
 		pairs = self_.Gather(x0, x1, self_.thickness);
 	}
+	pressed_.assign(frozen_.size(), Real(0));
 	predicted_ready_ = true;
 	return predicted_.size() + pairs;
 }
@@ -50,6 +59,7 @@ void CollisionPass::Constrain(Real* x, Real* y, Real* z, const Real* inv_mass) {
 		const Real d = Dot(c.n, Vec3(x[i], y[i], z[i]) - c.target);
 		if (d >= 0) continue;
 		x[i] -= d * c.n.x; y[i] -= d * c.n.y; z[i] -= d * c.n.z;
+		pressed_[std::size_t(i)] -= d;
 	}
 	if (self_collision) self_.ApplyGathered(x, y, z, inv_mass);
 }
@@ -177,8 +187,17 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 		if (obstacle_friction && !(predicted && c.count == 1 && touched_[std::size_t(c.i[0])]))
 			ApplyContactPositionFriction(c, x0, h, x, y, z);
 	}
+	// the normal force: the deeper of the prediction's depth and all the
+	// iterations' pushes out of the obstacle (with the cloth or the layers
+	// above pressing a particle on, more than the prediction's alone)
 	if (predicted && obstacle_friction)
-		for (const Contact& c : predicted_) ApplyContactPositionFriction(c, x0, h, x, y, z);
+		for (const Contact& c : predicted_) {
+			if (c.count != 1) { ApplyContactPositionFriction(c, x0, h, x, y, z); continue; }
+			Contact pressed = c;
+			const Real depth = c.distance < 0 ? -c.distance : 0, pushes = pressed_[std::size_t(c.i[0])];
+			pressed.distance = -(pushes > depth ? pushes : depth);
+			ApplyContactPositionFriction(pressed, x0, h, x, y, z);
+		}
 	// a tangled start (#37): untangled instead of the self-collision and the CCD
 	bool tangled = false;
 	if (untangle && (self_collision || ccd)) {
@@ -205,14 +224,34 @@ CollisionPassStats CollisionPass::Apply(const Points& x0, Real* x, Real* y, Real
 		const bool kept = predicted_ready_;		// (Predict() gathered them: self_collision was on)
 		stats.gathered = kept ? self_.gathered().size() : self_.Gather(x0, end, thickness);
 		if (stats.gathered) {
+			// how far the obstacles pushed each particle back out while the
+			// layers were pushed apart: the weight of the layers above pressing
+			// the lowest onto the obstacle, which its friction goes with
+			push_.assign(frozen_.size(), Real(0));
+			Real* push = obstacle_friction ? push_.data() : nullptr;
 			for (int k = 0; k < (kept ? 1 : iterations); k++) {
 				self_.ApplyGathered(x, y, z, inv_mass);
-				for (const Contact& c : contacts_) ApplyContactPosition(c, x, y, z, inv_mass);
+				for (const Contact& c : contacts_) KeepOut(c, x, y, z, inv_mass, push);
 			}
 			self_.ApplyGatheredFriction(x0, self_friction, x, y, z, inv_mass);
 			// the pushes and the friction along a fold standing on an obstacle
 			// can move particles into it that were clear of it: found again
-			Reproject(x0, x, y, z, inv_mass, obstacles);
+			Reproject(x0, x, y, z, inv_mass, obstacles, push);
+			// the obstacles' friction on those pushes too (the step's own
+			// contacts had it on their depth alone: a stack's lowest layer slid
+			// off the spinning sphere under the two above it)
+			if (push) {
+				rubbed_.assign(frozen_.size(), 0);
+				auto rub = [&](const Contact& c) {
+					if (c.count != 1 || rubbed_[c.i[0]] || push_[c.i[0]] <= 0) return;
+					rubbed_[c.i[0]] = 1;
+					Contact pressed = c;
+					pressed.distance = -push_[c.i[0]];
+					ApplyContactPositionFriction(pressed, x0, h, x, y, z);
+				};
+				for (const Contact& c : more_) rub(c);
+				for (const Contact& c : contacts_) rub(c);
+			}
 		}
 	}
 	predicted_ready_ = false;

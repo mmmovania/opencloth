@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // opencloth/ccd.h: continuous collision detection for self-collision (#28),
 // moved from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD.
 //
@@ -137,7 +137,10 @@ public:
 	void ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mass);
 	// Coulomb friction between the gathered pairs (once, after the
 	// iterations): their sliding since x0 shrinks by up to 'friction' times
-	// how far inside the thickness they were at x1; all of it while shorter
+	// the deeper of how far inside the thickness they were at x1 and all
+	// ApplyGathered()'s pushes on them since Gather() (the weight of the
+	// layers above pressing on them; counted up to a thickness, as more is
+	// the pair crushed, not pressed); all of it while shorter
 	void ApplyGatheredFriction(const Points& x0, Real friction, Real* x, Real* y, Real* z, const Real* inv_mass);
 	const std::vector<Contact>& gathered() const { return gathered_; }
 
@@ -153,6 +156,7 @@ private:
 	std::vector<Box> boxes_, tight_, tight_triangles_, tight_edges_;
 	Candidates candidates_;
 	std::vector<Contact> contacts_, gathered_;
+	std::vector<Real> pressed_;			// per gathered pair: ApplyGathered()'s pushes on it since Gather()
 	std::vector<Real> pushed_, used_;		// per gathered pair: how far inside the thickness it was, and
 											// how much of its sliding friction took back
 	bool backwards_ = false;

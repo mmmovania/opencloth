@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // opencloth/collision_pass.h: one collision pass for any integrator. Given
 // where the particles were at the start of a step (x0) and where the
 // integrator put them (x), it moves x so that the cloth
@@ -138,14 +138,20 @@ private:
 	bool predicted_ready_ = false;
 	bool clean_ = false;
 	UntangleDebug untangle_debug_;		// the last step ended free of intersections (CCD ran on a clean start, or none were found)		// Predict() gathered the pairs Apply() is to finish
+	std::vector<Real> pressed_;			// Constrain(): each particle's pushes out of the obstacles over the iterations
 	std::vector<char> touched_;			// Apply(): the particles with a predicted obstacle contact
 	Vec3Array start_;		// ApplyVelocities() without 'from'
 	Vec3Array dv_, dx_;		// ApplyVelocities()' changes, summed over a particle's pairs
 	std::vector<int> hits_;
 	std::vector<char> frozen_, again_;
 	// the obstacles' contacts found again where the particles are now, and
-	// applied (positions only); how many
-	std::size_t Reproject(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, const Obstacles& obstacles);
+	// applied (positions only); how many. push (or null): each particle's
+	// push out of an obstacle along its normal added to it
+	std::size_t Reproject(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, const Obstacles& obstacles, Real* push = nullptr);
+	// an obstacle contact applied, its push along the normal added to push
+	static void KeepOut(const Contact& c, Real* x, Real* y, Real* z, const Real* inv_mass, Real* push);
+	std::vector<Real> push_;			// Apply(): the obstacles' pushes during the self-collision
+	std::vector<char> rubbed_;
 };
 
 }	// namespace opencloth

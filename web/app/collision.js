@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -81,6 +81,14 @@ export function applyContactPosition(c, X, invMass, thickness = 0, maxCorrection
 		else if (f < -maxCorrection) f = -maxCorrection;
 		X.x[i] += f * c.n[0]; X.y[i] += f * c.n[1]; X.z[i] += f * c.n[2];
 	}
+}
+
+// an obstacle's contact applied, its push along the normal added to push (or null)
+function keepOut(c, X, invMass, push) {
+	if (!push || c.count !== 1) { applyContactPosition(c, X, invMass); return; }
+	const i = c.i[0], x = X.x[i], y = X.y[i], z = X.z[i];
+	applyContactPosition(c, X, invMass);
+	push[i] += (X.x[i] - x) * c.n[0] + (X.y[i] - y) * c.n[1] + (X.z[i] - z) * c.n[2];
 }
 
 // Coulomb friction for position-based solvers, after applyContactPosition on
@@ -1026,24 +1034,41 @@ export class SelfCollision {
 		}
 		// how far each pair is inside the thickness: the "normal force" of its friction
 		this.pushed = out.map((c) => (c.distance < this.thickness ? this.thickness - c.distance : 0));
+		this.pressed = new Float64Array(out.length);		// applyGathered()'s pushes on each since
 		this.gathered = out;
 		return out.length;
 	}
 	// each call runs through the pairs the other way round from the last
 	applyGathered(X, invMass) {
 		const g = this.gathered, n = g.length;
-		for (let j = 0; j < n; j++) applyContactPosition(g[this.backwards ? n - 1 - j : j], X, invMass, this.thickness, this.maxCorrection);
+		const sep = (c) => {
+			let s = 0;
+			for (let m = 0; m < c.count; m++) {
+				const i = c.i[m];
+				s += c.w[m] * (c.n[0] * X.x[i] + c.n[1] * X.y[i] + c.n[2] * X.z[i]);
+			}
+			return s;
+		};
+		for (let j = 0; j < n; j++) {
+			const k = this.backwards ? n - 1 - j : j, c = g[k], before = sep(c);
+			applyContactPosition(c, X, invMass, this.thickness, this.maxCorrection);
+			// how far apart it was pushed: counted for its friction
+			const after = sep(c);
+			if (after > before) this.pressed[k] += after - before;
+		}
 		this.backwards = !this.backwards;
 	}
 	// Coulomb friction between the gathered pairs, once after the iterations:
-	// their sliding since X0 shrinks by up to friction x how far inside the
-	// thickness they were
+	// their sliding since X0 shrinks by up to friction x the deeper of how far
+	// inside the thickness they were and all applyGathered()'s pushes on them
+	// since gather() (the weight of the layers above pressing on them), those
+	// counted up to a thickness (more is the pair crushed, not pressed)
 	applyGatheredFriction(X0, friction, X, invMass) {
 		if (friction <= 0) return;
 		const g = this.gathered, used = new Float64Array(g.length);
 		for (let sweep = 0; sweep < Math.max(1, this.sweeps); sweep++)
 			for (let k = 0; k < g.length; k++) {
-				const c = g[k], most = friction * this.pushed[k] - used[k];
+				const c = g[k], most = friction * Math.max(this.pushed[k], Math.min(this.pressed[k], this.thickness)) - used[k];
 				if (most <= 0) continue;
 				let denom = 0, sx = 0, sy = 0, sz = 0;
 				for (let m = 0; m < c.count; m++) {
@@ -1237,11 +1262,12 @@ export class CollisionPass {
 		this.clean = false;		// looked at on the first step (untangle)
 	}
 	effectiveThickness() { return Math.min(this.thickness, this.maxThickness * this.spacing); }
-	reproject(X0, X, invMass, obstacles) {
+	// push (or null): each particle's push out of an obstacle along its
+	// normal added to it; more (or null): the contacts found
+	reproject(X0, X, invMass, obstacles, push = null, more = []) {
 		if (!obstacles) return 0;
-		const more = [];
 		obstacles(X, this.ccd ? X0 : null, more);
-		for (const c of more) applyContactPosition(c, X, invMass);
+		for (const c of more) keepOut(c, X, invMass, push);
 		return more.length;
 	}
 
@@ -1256,6 +1282,7 @@ export class CollisionPass {
 			this.self.thickness = this.effectiveThickness();
 			pairs = this.self.gather(X0, X1, this.self.thickness);
 		}
+		this.pressed = new Float64Array(this.n);		// constrain()'s pushes out of the obstacles
 		this.predictedReady = true;
 		return this.predicted.length + pairs;
 	}
@@ -1269,6 +1296,7 @@ export class CollisionPass {
 			const d = c.n[0] * (X.x[i] - c.target[0]) + c.n[1] * (X.y[i] - c.target[1]) + c.n[2] * (X.z[i] - c.target[2]);
 			if (d >= 0) continue;
 			X.x[i] -= d * c.n[0]; X.y[i] -= d * c.n[1]; X.z[i] -= d * c.n[2];
+			this.pressed[i] -= d;
 		}
 		if (this.selfCollision) this.self.applyGathered(X, invMass);
 	}
@@ -1370,7 +1398,15 @@ export class CollisionPass {
 			applyContactPosition(c, X, invMass);
 			if (this.obstacleFriction && !(predicted && c.count === 1 && touched[c.i[0]])) applyContactPositionFriction(c, X0, h, X);
 		}
-		if (predicted && this.obstacleFriction) for (const c of this.predicted) applyContactPositionFriction(c, X0, h, X);
+		// the normal force: the deeper of the prediction's depth and all the
+		// iterations' pushes out of the obstacle (with the cloth or the layers
+		// above pressing a particle on, more than the prediction's alone)
+		if (predicted && this.obstacleFriction)
+			for (const c of this.predicted) {
+				if (c.count !== 1) { applyContactPositionFriction(c, X0, h, X); continue; }
+				const depth = c.distance < 0 ? -c.distance : 0;
+				applyContactPositionFriction({ ...c, distance: -Math.max(depth, this.pressed[c.i[0]]) }, X0, h, X);
+			}
 		// a tangled start (#37): untangled instead of the self-collision and the CCD
 		if (this.untangle && (this.selfCollision || this.ccd)) {
 			const tangled = !this.clean || !this.ccd ? findIntersections(this.self.mesh, X0).length > 0 : false;
@@ -1392,13 +1428,29 @@ export class CollisionPass {
 			const kept = this.predictedReady;		// predict() gathered them
 			stats.gathered = kept ? this.self.gathered.length : this.self.gather(X0, X, thickness);
 			if (stats.gathered) {
+				// how far the obstacles pushed each particle back out while the
+				// layers were pushed apart: the weight of the layers above pressing
+				// the lowest onto the obstacle, which its friction goes with
+				const push = this.obstacleFriction ? new Float64Array(this.n) : null;
 				for (let k = 0; k < (kept ? 1 : this.iterations); k++) {
 					this.self.applyGathered(X, invMass);
-					for (const c of contacts) applyContactPosition(c, X, invMass);
+					for (const c of contacts) keepOut(c, X, invMass, push);
 				}
 				this.self.applyGatheredFriction(X0, this.selfFriction, X, invMass);
 				// the pushes can move particles into an obstacle that were clear of it
-				this.reproject(X0, X, invMass, obstacles);
+				const more = [];
+				this.reproject(X0, X, invMass, obstacles, push, more);
+				// the obstacles' friction on those pushes too (the step's own
+				// contacts had it on their depth alone: a stack's lowest layer slid
+				// off the spinning sphere under the two above it)
+				if (push) {
+					const rubbed = new Uint8Array(this.n);
+					for (const c of more.concat(contacts)) {
+						if (c.count !== 1 || rubbed[c.i[0]] || push[c.i[0]] <= 0) continue;
+						rubbed[c.i[0]] = 1;
+						applyContactPositionFriction({ ...c, distance: -push[c.i[0]] }, X0, h, X);
+					}
+				}
 			}
 		}
 		this.predictedReady = false;
