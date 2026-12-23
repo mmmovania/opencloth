@@ -417,14 +417,14 @@ R"glsl(// Last modified: 23 December 2026
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 )glsl";
 
 // shaders/common/normals.frag
@@ -441,20 +441,20 @@ uniform sampler2D x_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 layout(location = 0) out vec4 frag;
-vec3 X(ivec2 c, ivec2 n) { return texelFetch(x_tex, on_layer(c, n), 0).xyz; }
+vec3 X(ivec2 rows, ivec2 n) { return texelFetch(x_tex, on_layer(rows, n), 0).xyz; }
 void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 du = X(c, c + ivec2(1, 0)) - X(c, c - ivec2(1, 0));
-	vec3 dv = X(c, c + ivec2(0, 1)) - X(c, c - ivec2(0, 1));
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c);
+	vec3 du = X(rows, c + ivec2(1, 0)) - X(rows, c - ivec2(1, 0));
+	vec3 dv = X(rows, c + ivec2(0, 1)) - X(rows, c - ivec2(0, 1));
 	frag = vec4(normalize(cross(dv, du)), 0.0);
 }
 )glsl";
@@ -665,14 +665,14 @@ uniform sampler2D x_tex, v_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest, ks, kd, gravity, mouse;
 uniform float damping, h;
 uniform ivec2 drag_texel;
@@ -680,6 +680,7 @@ uniform vec3 drag_target;
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
 	if (pin.r > 0.5) { frag = vec4(0.0); return; }
 	vec3 x = texelFetch(x_tex, c, 0).xyz, v = texelFetch(v_tex, c, 0).xyz;
@@ -688,7 +689,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_grid(c, n))
+		if (off_layer(rows, n))
 			continue;
 		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);
@@ -960,14 +961,14 @@ uniform sampler2D x_tex, w_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest, ks, kd, mouse;
 uniform float h;
 uniform ivec2 drag_texel;
@@ -975,6 +976,7 @@ uniform vec3 drag_target;
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
 	if (pin.r > 0.5) { frag = vec4(0.0); return; }
 	vec3 x = texelFetch(x_tex, c, 0).xyz, w = texelFetch(w_tex, c, 0).xyz;
@@ -982,7 +984,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_grid(c, n))
+		if (off_layer(rows, n))
 			continue;
 		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
 	}
@@ -1039,14 +1041,14 @@ uniform sampler2D x_tex, v_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest;
 uniform float max_stretch, h;
 layout(location = 0) out vec4 x_out;
@@ -1056,13 +1058,14 @@ const ivec3 kNeighbours[8] = ivec3[8](
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec3 x = texelFetch(x_tex, c, 0).xyz, v = texelFetch(v_tex, c, 0).xyz;
 	if (texelFetch(pin_tex, c, 0).r < 0.5) {
 		vec3 correction = vec3(0.0);
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (off_grid(c, n))
+			if (off_layer(rows, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
@@ -1256,14 +1259,14 @@ uniform sampler2D x_tex, prev_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest;
 uniform float max_stretch;		// 0: no strain limiting
 uniform float h;
@@ -1392,6 +1395,7 @@ const ivec3 kNeighbours[8] = ivec3[8](
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec3 x = texelFetch(x_tex, c, 0).xyz;
 	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
 	if (max_stretch > 0.0 && texelFetch(pin_tex, c, 0).r < 0.5) {
@@ -1399,10 +1403,11 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (off_grid(c, n))
+			if (off_layer(rows, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
-			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
+)glsl"
+R"glsl(			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
 			if (l > limit) {
 				float share = texelFetch(pin_tex, n, 0).r > 0.5 ? 1.0 : 0.5;
 				correction += (share * (l - limit) / l) * d;
@@ -1411,8 +1416,7 @@ void main() {
 		}
 		if (stretched > 0.0) {
 			x += correction / stretched;
-)glsl"
-R"glsl(			x_prev += correction / stretched;
+			x_prev += correction / stretched;
 		}
 	}
 	// the obstacles (gpu_obstacles.h)
@@ -1456,14 +1460,14 @@ uniform sampler2D x_tex, prev_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest, ks, kd;		// structural, shear, bending; kd negative = damping
 uniform vec3 gravity;
 uniform float damping, h;		// air drag per kg (1/s, negative = drag), the step
@@ -1504,6 +1508,7 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec3 x = texelFetch(x_tex, c, 0).xyz;
 	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
@@ -1515,7 +1520,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (off_grid(c, n))
+			if (off_layer(rows, n))
 				continue;
 			vec3 xj = texelFetch(x_tex, n, 0).xyz;
 			vec3 vj = (xj - texelFetch(prev_tex, n, 0).xyz) / h;
@@ -1560,14 +1565,14 @@ uniform sampler2D x_tex, pin_tex;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 uniform vec3 rest;				// rest lengths: structural, shear, bending
 uniform vec3 stiffness;
 uniform vec3 enabled;			// 1: on
@@ -1700,6 +1705,7 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec4 here = texelFetch(x_tex, c, 0);
 	vec3 x = here.xyz;
 	if (texelFetch(pin_tex, c, 0).r < 0.5) {
@@ -1708,10 +1714,11 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (enabled[kind] < 0.5 || off_grid(c, n))
+			if (enabled[kind] < 0.5 || off_layer(rows, n))
 				continue;
 			// the distance constraint: half the error each, all of it if the
-			// neighbour is pinned
+)glsl"
+R"glsl(			// neighbour is pinned
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d);
 			count += 1.0;
@@ -1721,8 +1728,7 @@ void main() {
 			sum += (stiffness[kind] * (l - rest[kind]) / l * share) * d;
 		}
 		if (c == drag_texel) {
-)glsl"
-R"glsl(			sum += mouse_stiffness * (drag_target - x);
+			sum += mouse_stiffness * (drag_target - x);
 			count += 1.0;
 		}
 		if (count > 0.0)
@@ -1965,14 +1971,14 @@ uniform float thickness, max_depth, friction;
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 // Last modified: 23 December 2026
 // shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
 // the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of

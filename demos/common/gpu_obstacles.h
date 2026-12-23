@@ -87,7 +87,13 @@ struct Obstacles {
 
 	// the uniforms of 'program' (used: glUseProgram'd)
 	void Set(GLuint program) const {
-		auto loc = [&](const char* n) { return glGetUniformLocation(program, n); };
+		Set(program, [](GLuint p, const char* n) { return glGetUniformLocation(p, n); });
+	}
+	// the same with the uniforms' locations from 'lookup(program, name)' (a
+	// GpuCloth's cache; the names are string literals)
+	template <class Lookup>
+	void Set(GLuint program, Lookup lookup) const {
+		auto loc = [&](const char* n) { return lookup(program, n); };
 		float m[16], inv[16];
 		for (int k = 0; k < 16; k++) { m[k] = float(ellipsoid.transform.m[k]); inv[k] = float(ellipsoid.inverse.m[k]); }
 		glUniform1i(loc("ground_on"), ground ? 1 : 0);

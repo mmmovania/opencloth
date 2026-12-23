@@ -57,8 +57,10 @@ struct GpuSelfCollision {
 
 	// at the frame's start: the positions now, and their hash
 	void BeginFrame(GpuCloth& gpu) {
+		gpu.Forget();
 		gpu.Pass(copy, start, { { "src", gpu.cur.texture } });
 		passes = 1 + hash.Build(blocks, start.texture, cell);
+		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 	}
 	// after constraint pass k of 'iterations': a pass every 'every' of them
 	// and after the last, so that the constraints and the contacts settle
@@ -68,16 +70,17 @@ struct GpuSelfCollision {
 	}
 	// one pass on gpu.cur
 	void Pass(GpuCloth& gpu) {
-		glUseProgram(program);
+		gpu.Use(program);
 		hash.Use(program, 4);		// units 4 and 5; Pass2 binds 0 to 3
-		glUniform1f(glGetUniformLocation(program, "thickness"), float(params.thickness));
-		glUniform1f(glGetUniformLocation(program, "max_depth"), float(params.max_depth));
-		glUniform1f(glGetUniformLocation(program, "friction"), float(params.friction));
-		glUniform2i(glGetUniformLocation(program, "grid"), params.columns, params.rows);
+		glUniform1f(gpu.Uniform(program, "thickness"), float(params.thickness));
+		glUniform1f(gpu.Uniform(program, "max_depth"), float(params.max_depth));
+		glUniform1f(gpu.Uniform(program, "friction"), float(params.friction));
+		glUniform2i(gpu.Uniform(program, "grid"), params.columns, params.rows);
 		gpu.Pass2(program, gpu.spare, gpu.spare2, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture },
 		                                           { "start_tex", start.texture }, { "pin_tex", gpu.pins.texture } });
 		std::swap(gpu.cur, gpu.spare);		// the positions, and the previous ones with the
 		std::swap(gpu.prev, gpu.spare2);	// velocity towards the triangles taken out
+		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
 		passes++;
 	}
 };

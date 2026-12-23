@@ -19,6 +19,7 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec4 here = texelFetch(x_tex, c, 0);
 	vec3 x = here.xyz;
 	if (texelFetch(pin_tex, c, 0).r < 0.5) {
@@ -27,7 +28,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (enabled[kind] < 0.5 || off_grid(c, n))
+			if (enabled[kind] < 0.5 || off_layer(rows, n))
 				continue;
 			// the distance constraint: half the error each, all of it if the
 			// neighbour is pinned

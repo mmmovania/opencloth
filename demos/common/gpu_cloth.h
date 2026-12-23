@@ -143,7 +143,23 @@ struct GpuCloth {
 	GLuint spring_verlet = 0, strain_limit = 0, two_targets = 0;	// the mass-spring solver
 	GLuint draw = 0, elements[2] = { 0, 0 };	// drawing: the program, the triangles and the edges
 	GLsizei num_triangle_indices = 0, num_edge_indices = 0;
-	std::map<std::pair<GLuint, std::string>, GLint> uniforms_;		// Uniform()
+
+	// ---- the OpenGL state the passes set, so that a pass sets only what
+	// changed (as three.js does for the web app): a uniform's location looked
+	// up once per program and name (the name a string literal: its address
+	// is the key), a sampler's texture unit set once, and the program, the
+	// framebuffer, the viewport and each unit's texture remembered. Forget()
+	// whenever other code may have used OpenGL: each step starts with it.
+	struct UniformEntry { GLint location = -1; GLint unit = -1; };
+	struct UniformKey {
+		bool operator()(const std::pair<GLuint, const void*>& a, const std::pair<GLuint, const void*>& b) const {
+			return a.first != b.first ? a.first < b.first : std::less<const void*>()(a.second, b.second);
+		}
+	};
+	std::map<std::pair<GLuint, const void*>, UniformEntry, UniformKey> uniforms_;
+	static const GLuint kUnknown = ~GLuint(0);
+	GLuint bound_program_ = kUnknown, bound_framebuffer_ = kUnknown, bound_vao_ = kUnknown, bound_textures_[8] = {};
+	int viewport_[2] = { -1, -1 };
 
 	// the cloth's grids of 'columns' x 'rows_per_layer' particles (one after
 	// another); 'held' (a contact scene's held particles) start at 'held_start'
@@ -207,6 +223,19 @@ struct GpuCloth {
 		*this = GpuCloth();
 	}
 
+	// what the passes remember of the OpenGL state, forgotten (other code used OpenGL)
+	void Forget() {
+		bound_program_ = bound_framebuffer_ = bound_vao_ = kUnknown;
+		for (GLuint& t : bound_textures_) t = kUnknown;
+		viewport_[0] = viewport_[1] = -1;
+	}
+	void Use(GLuint program) {
+		if (bound_program_ != program) { glUseProgram(program); bound_program_ = program; }
+	}
+	void BindFramebuffer(GLuint framebuffer) {
+		if (bound_framebuffer_ != framebuffer) { glBindFramebuffer(GL_FRAMEBUFFER, framebuffer); bound_framebuffer_ = framebuffer; }
+	}
+
 	// draws the cloth from the textures: the lit surface, the edges over it and
 	// the particles, with mvp = projection * view (column major)
 	void Draw(const float* mvp, bool surface, bool edges, bool points) const {
@@ -256,7 +285,7 @@ struct GpuCloth {
 
 	// draws the full-screen triangle with 'program' into 'target', reading the textures given
 	void Pass(GLuint program, const Target& target, std::initializer_list<std::pair<const char*, GLuint>> textures) {
-		glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+		BindFramebuffer(target.framebuffer);
 		FullScreen(program, textures);
 	}
 	// the same into two textures at once (outputs 0 and 1)
@@ -266,7 +295,7 @@ struct GpuCloth {
 	// into up to four textures at once (outputs 0, 1, ...), of tw x th texels (0: the cloth's width x height)
 	void PassN(GLuint program, std::initializer_list<const Target*> targets,
 	           std::initializer_list<std::pair<const char*, GLuint>> textures, int tw = 0, int th = 0) {
-		glBindFramebuffer(GL_FRAMEBUFFER, two_targets);
+		BindFramebuffer(two_targets);
 		GLenum buffers[4];
 		int k = 0;
 		for (const Target* t : targets) {
@@ -284,31 +313,39 @@ struct GpuCloth {
 	void PassTo(GLuint framebuffer, int outputs, GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures,
 	            int tw = 0, int th = 0) {
 		static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
-		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		BindFramebuffer(framebuffer);
 		glDrawBuffers(outputs, buffers);
 		FullScreen(program, textures, tw, th);
 	}
-	// a uniform's location, looked up once per program and name: a pass costs
-	// little more than its overhead, and the lookup was part of it
-	GLint Uniform(GLuint program, const char* name) {
-		const auto key = std::make_pair(program, std::string(name));
-		const auto at = uniforms_.find(key);
-		if (at != uniforms_.end())
-			return at->second;
-		const GLint l = glGetUniformLocation(program, name);
-		uniforms_[key] = l;
-		return l;
+	// a uniform's location, looked up once per program and name ('name' a
+	// string literal)
+	GLint Uniform(GLuint program, const char* name) { return Entry(program, name).location; }
+	UniformEntry& Entry(GLuint program, const char* name) {
+		UniformEntry& e = uniforms_[std::make_pair(program, static_cast<const void*>(name))];
+		if (e.location == -1 && e.unit == -1) {
+			e.location = glGetUniformLocation(program, name);
+			e.unit = -2;		// looked up; no unit set yet
+		}
+		return e;
 	}
+	// the full-screen triangle with 'program', texture k of 'textures' on unit
+	// k; only what changed since the last pass is set
 	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures, int tw = 0, int th = 0) {
-		glViewport(0, 0, tw ? tw : width, th ? th : height);
-		glUseProgram(program);
+		const int w = tw ? tw : width, h = th ? th : height;
+		if (viewport_[0] != w || viewport_[1] != h) { glViewport(0, 0, w, h); viewport_[0] = w; viewport_[1] = h; }
+		Use(program);
 		int unit = 0;
 		for (const auto& t : textures) {
-			glActiveTexture(GL_TEXTURE0 + unit);
-			glBindTexture(GL_TEXTURE_2D, t.second);
-			glUniform1i(Uniform(program, t.first), unit++);
+			if (bound_textures_[unit] != t.second) {
+				glActiveTexture(GLenum(GL_TEXTURE0 + unit));
+				glBindTexture(GL_TEXTURE_2D, t.second);
+				bound_textures_[unit] = t.second;
+			}
+			UniformEntry& e = Entry(program, t.first);
+			if (e.unit != unit) { glUniform1i(e.location, unit); e.unit = unit; }
+			unit++;
 		}
-		glBindVertexArray(vao);
+		if (bound_vao_ != vao) { glBindVertexArray(vao); bound_vao_ = vao; }
 		glDrawArrays(GL_TRIANGLES, 0, 3);
 	}
 
@@ -320,18 +357,19 @@ struct GpuCloth {
 	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
 	          const std::function<void(int k)>& self = nullptr) {
 		glDisable(GL_DEPTH_TEST);
+		Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
-		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
-		glUseProgram(integrate);
+		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
+		Use(integrate);
 		glUniform3f(loc(integrate, "gravity"), float(j.gravity.x), float(j.gravity.y), float(j.gravity.z));
 		glUniform1f(loc(integrate, "damping"), float(j.damping));
 		glUniform1f(loc(integrate, "h"), h);
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
-		o.Set(integrate);
+		o.Set(integrate, loc);
 		const GLint held_time = loc(integrate, "held_time");
-		glUseProgram(constraints);
+		Use(constraints);
 		glUniform2i(loc(constraints, "grid"), width, rows);
 		glUniform3f(loc(constraints, "rest"), float(j.rest()[0]), float(j.rest()[1]), float(j.rest()[2]));
 		glUniform3f(loc(constraints, "stiffness"), float(j.stiffness[0]), float(j.stiffness[1]), float(j.stiffness[2]));
@@ -340,11 +378,11 @@ struct GpuCloth {
 		glUniform1f(loc(constraints, "mouse_stiffness"), float(j.mouse_stiffness));
 		glUniform2i(loc(constraints, "drag_texel"), ti, tj);
 		glUniform3f(loc(constraints, "drag_target"), float(target.x), float(target.y), float(target.z));
-		o.Set(constraints);
+		o.Set(constraints, loc);
 		const bool rub = o.coulomb && o.friction > 0;
 		if (rub) {
-			glUseProgram(friction);
-			o.Set(friction);
+			Use(friction);
+			o.Set(friction, loc);
 			glUniform1f(loc(friction, "h"), h);
 			glUniform1f(loc(friction, "slack"), 1e-4f + 0.05f * o.offset);
 		}
@@ -352,7 +390,7 @@ struct GpuCloth {
 		for (int s = 0; s < substeps; s++) {
 			// 1. integrate into the spare texture; the current one becomes the
 			// previous; the held particles where they are at the substep's end
-			glUseProgram(integrate);
+			Use(integrate);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
 			Pass(integrate, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(prev, cur);		// prev = the positions before this substep
@@ -376,11 +414,12 @@ struct GpuCloth {
 	// parameters), with the obstacles 'o' and their friction
 	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
+		Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
-		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
+		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
 		const GLuint v = spring_verlet, l = strain_limit;
-		glUseProgram(v);
+		Use(v);
 		glUniform2i(loc(v, "grid"), width, rows);
 		glUniform3f(loc(v, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform3f(loc(v, "ks"), float(g.ks(0)), float(g.ks(1)), float(g.ks(2)));
@@ -391,20 +430,20 @@ struct GpuCloth {
 		glUniform3f(loc(v, "mouse"), float(g.mouse.ks), float(g.mouse.kd), float(g.mouse.max_force));
 		glUniform2i(loc(v, "drag_texel"), ti, tj);
 		glUniform3f(loc(v, "drag_target"), float(target.x), float(target.y), float(target.z));
-		o.Set(v);
+		o.Set(v, loc);
 		const GLint held_time = loc(v, "held_time");
-		glUseProgram(l);
+		Use(l);
 		glUniform2i(loc(l, "grid"), width, rows);
 		glUniform3f(loc(l, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform1f(loc(l, "max_stretch"), g.strain_limit ? float(g.max_stretch) : 0.0f);
 		glUniform1f(loc(l, "h"), h);
-		o.Set(l);
+		o.Set(l, loc);
 
 		for (int s = 0; s < substeps; s++) {
 			// 1. forces and Verlet into the spare textures: the new positions, and
 			// the current ones as the previous; the held particles where they are
 			// at the substep's end
-			glUseProgram(v);
+			Use(v);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
 			Pass2(v, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(cur, spare);
@@ -419,11 +458,11 @@ struct GpuCloth {
 
 	// 3. the normals for drawing
 	void Normals() {
-		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
-		glUseProgram(normal);
+		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
+		Use(normal);
 		glUniform2i(loc(normal, "grid"), width, rows);
 		Pass(normal, normals, { { "x_tex", cur.texture } });
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		BindFramebuffer(0);
 	}
 
 	// the positions, back on the CPU (to pick a particle, and for --check)

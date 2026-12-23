@@ -111,12 +111,13 @@ struct GpuImplicit {
 	void Step(GpuCloth& gpu, const opencloth::GridImplicitEuler& g, int substeps, opencloth::Real dt, int drag,
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
+		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
-		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		// the springs' uniforms of the two passes that use them
 		for (GLuint p : { b_pass, multiply }) {
-			glUseProgram(p);
+			gpu.Use(p);
 			glUniform2i(loc(p, "grid"), width, rows);
 			glUniform3f(loc(p, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 			glUniform3f(loc(p, "ks"), float(g.ks(0)), float(g.ks(1)), float(g.ks(2)));
@@ -126,18 +127,18 @@ struct GpuImplicit {
 			glUniform2i(loc(p, "drag_texel"), ti, tj);
 			glUniform3f(loc(p, "drag_target"), float(target.x), float(target.y), float(target.z));
 		}
-		glUseProgram(b_pass);
+		gpu.Use(b_pass);
 		glUniform3f(loc(b_pass, "gravity"), float(g.forces.gravity.x), float(g.forces.gravity.y), float(g.forces.gravity.z));
 		glUniform1f(loc(b_pass, "damping"), float(g.forces.damping));
-		glUseProgram(update);
+		gpu.Use(update);
 		glUniform1f(loc(update, "tol2"), float(g.tolerance * g.tolerance));
-		glUseProgram(integrate);
+		gpu.Use(integrate);
 		glUniform1f(loc(integrate, "h"), h);
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
-		o.Set(integrate);
+		o.Set(integrate, loc);
 		const GLint held_time = loc(integrate, "held_time");
-		glUseProgram(strain);
+		gpu.Use(strain);
 		glUniform2i(loc(strain, "grid"), width, rows);
 		glUniform3f(loc(strain, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform1f(loc(strain, "max_stretch"), float(g.max_stretch));
@@ -165,7 +166,7 @@ struct GpuImplicit {
 			}
 			// 5. positions and the obstacles, into the spare position texture and
 			// vel_spare; the held particles where they are at the substep's end
-			glUseProgram(integrate);
+			gpu.Use(integrate);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
 			gpu.PassN(integrate, { &gpu.spare, &vel_spare },
 			          { { "x_tex", x }, { "v_tex", cg[k][0].texture }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
@@ -191,23 +192,23 @@ struct GpuImplicit {
 		const std::size_t n = levels.size();
 		// a cloth of the apps' sizes: two passes, the rows, then their sums
 		if (std::size_t(width) * std::size_t(height) <= kTwoPasses) {
-			glUseProgram(reduce_rows);
+			gpu.Use(reduce_rows);
 			glUniform2i(loc(reduce_rows, "size"), width, height);
 			glUniform1i(loc(reduce_rows, "mode"), mode);
 			gpu.PassTo(row_sums.framebuffer, 1, reduce_rows, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, 1, height);
-			glUseProgram(sum_rows);
+			gpu.Use(sum_rows);
 			glUniform1i(loc(sum_rows, "rows"), height);
 			Target* out = last ? last : &levels.back();
 			gpu.PassTo(out->framebuffer, 1, sum_rows, { { "src", row_sums.texture } }, 1, 1);
 			return;
 		}
-		glUseProgram(reduce_first);
+		gpu.Use(reduce_first);
 		glUniform2i(loc(reduce_first, "size"), width, height);
 		glUniform1i(loc(reduce_first, "mode"), mode);
 		Target* out = (n == 1 && last) ? last : &levels[0];
 		gpu.PassN(reduce_first, { out }, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, widths[0], heights[0]);
 		for (std::size_t k = 1; k < n; k++) {
-			glUseProgram(reduce);
+			gpu.Use(reduce);
 			glUniform2i(loc(reduce, "size"), widths[k - 1], heights[k - 1]);
 			out = (k == n - 1 && last) ? last : &levels[k];
 			gpu.PassN(reduce, { out }, { { "src", levels[k - 1].texture } }, widths[k], heights[k]);

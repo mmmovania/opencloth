@@ -5,11 +5,11 @@
 // several grids (the three layers of contact scene 5) has them one above the
 // other, so that texel rows from layer * grid.y on are that layer's.
 uniform ivec2 grid;
-// whether texel n is not a neighbour on the grid of texel c: off its sides,
-// or in another layer
-bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
-// texel n moved onto c's layer (for one-sided differences at the border)
-ivec2 on_layer(ivec2 c, ivec2 n) {
-	int first = (c.y / grid.y) * grid.y;
-	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
-}
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }

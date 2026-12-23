@@ -19,6 +19,7 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec3 x = texelFetch(x_tex, c, 0).xyz;
 	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
@@ -30,7 +31,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (off_grid(c, n))
+			if (off_layer(rows, n))
 				continue;
 			vec3 xj = texelFetch(x_tex, n, 0).xyz;
 			vec3 vj = (xj - texelFetch(prev_tex, n, 0).xyz) / h;

@@ -11,6 +11,7 @@ uniform vec3 drag_target;
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
 	if (pin.r > 0.5) { frag = vec4(0.0); return; }
 	vec3 x = texelFetch(x_tex, c, 0).xyz, v = texelFetch(v_tex, c, 0).xyz;
@@ -19,7 +20,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_grid(c, n))
+		if (off_layer(rows, n))
 			continue;
 		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);

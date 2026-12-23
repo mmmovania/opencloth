@@ -18,6 +18,7 @@ const ivec3 kNeighbours[8] = ivec3[8](
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 rows = layer_rows(c);		// c's layer
 	vec3 x = texelFetch(x_tex, c, 0).xyz;
 	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
 	if (max_stretch > 0.0 && texelFetch(pin_tex, c, 0).r < 0.5) {
@@ -25,7 +26,7 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (off_grid(c, n))
+			if (off_layer(rows, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
