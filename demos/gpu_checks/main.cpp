@@ -5,12 +5,16 @@
 //      blending, and by the gather fallback (sort and sum each run)
 //   2. the bitonic sort of random (key, value) pairs, against std::sort, and
 //      LowerBound against std::lower_bound
-//   3. the funnel of contact scene 4 as a distance field (the unsigned distance
+//   3. the spatial hash (#76): random particles in a box about the origin
+//      (negative cells too), in a 21 x 63 texture as contact scene 5's; each
+//      particle's neighbours closer than a radius found through the hash,
+//      against all pairs on the CPU
+//   4. the funnel of contact scene 4 as a distance field (the unsigned distance
 //      to its open surface) in a 3D texture, against SdfCollider on the CPU
 //      and against the exact distance to the mesh
 // Prints each check and the passes it took, and exits with 1 if any fails.
 // Command line: --size N particles for 1 and 2 (default 1323, the layers
-// scene's), --cell C metres for 3 (default 0.02).
+// scene's), --cell C metres for 4 (default 0.02).
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -39,12 +43,7 @@ void Check(bool ok, const char* what) {
 	if (!ok) failures++;
 }
 
-// the smallest square power-of-two texture side holding n texels
-int SideFor(int n) {
-	int side = 1;
-	while (side * side < n) side <<= 1;
-	return side;
-}
+using gpu_blocks::SideFor;
 
 double Ms(std::chrono::steady_clock::time_point since) {
 	glFinish();
@@ -154,7 +153,68 @@ void CheckSort(gpu_blocks::Blocks& b, int count, int keys) {
 	table.Release();
 }
 
-// 3. the funnel as a distance field in a 3D texture
+// 3. the spatial hash: w x h particles in a box about the origin, about four
+// neighbours each closer than 'radius', the cells as wide as the radius
+void CheckHash(gpu_blocks::Blocks& b, int w, int h, float radius) {
+	const int n = w * h;
+	std::mt19937 rng(5);
+	const float side = std::cbrt(float(n) * 4.18879f * radius * radius * radius / 4.0f);	// 4 neighbours on average
+	std::uniform_real_distribution<float> u(-side / 2, side / 2);
+	std::vector<float> x(4 * std::size_t(n), 0.0f);
+	for (int k = 0; k < n; k++)
+		for (int c = 0; c < 3; c++) x[4 * std::size_t(k) + std::size_t(c)] = u(rng);
+	Texture positions, out;
+	positions.Create(w, h, 4, x.data());
+	out.Create(w, h, 4, nullptr);
+	gpu_blocks::SpatialHash hash;
+	hash.Create(n);
+	auto t0 = std::chrono::steady_clock::now();
+	const int passes = hash.Build(b, positions.texture, radius);
+	const double build_ms = Ms(t0);
+	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugCheckHash);
+	glUseProgram(program);
+	gpu_blocks::Bind(program, "x_tex", 0, positions.texture);
+	hash.Use(program, 1);
+	glUniform1f(glGetUniformLocation(program, "radius"), radius);
+	t0 = std::chrono::steady_clock::now();
+	gpu_blocks::Pass(program, b.vao, out);
+	const double query_ms = Ms(t0);
+	const std::vector<float> got = out.Read(4);
+
+	// all pairs on the CPU, in float as the shader; a pair within 1e-6 m of
+	// the radius may fall either side of it
+	int wrong = 0, nearest_wrong = 0, run = 0;
+	long total = 0;
+	for (int i = 0; i < n; i++) {
+		int found = 0, borderline = 0;
+		float best = 1e30f;
+		for (int j = 0; j < n; j++) {
+			if (j == i) continue;
+			const float dx = x[4 * std::size_t(i)] - x[4 * std::size_t(j)], dy = x[4 * std::size_t(i) + 1] - x[4 * std::size_t(j) + 1],
+			            dz = x[4 * std::size_t(i) + 2] - x[4 * std::size_t(j) + 2];
+			const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+			if (std::fabs(d - radius) < 1e-6f) borderline++;
+			else if (d < radius) { found++; best = std::min(best, d); }
+		}
+		const int g = int(got[4 * std::size_t(i)]);
+		if (g < found || g > found + borderline) wrong++;
+		if (found && std::fabs(got[4 * std::size_t(i) + 2] - best) > 1e-6f) nearest_wrong++;
+		total += found;
+		run = std::max(run, int(got[4 * std::size_t(i) + 3]));
+	}
+	char line[240];
+	std::snprintf(line, sizeof(line), "spatial hash of %d particles (%dx%d, %d slots): built in %d passes (%.2f ms), %.1f neighbours each as all pairs (%.2f ms)",
+	              n, w, h, hash.slots, passes, build_ms, double(total) / n, query_ms);
+	Check(wrong == 0, line);
+	std::snprintf(line, sizeof(line), "spatial hash: each particle's nearest as all pairs (%d differ); longest slot %d", nearest_wrong, run);
+	Check(nearest_wrong == 0, line);
+	glDeleteProgram(program);
+	hash.Release();
+	positions.Release();
+	out.Release();
+}
+
+// 4. the funnel as a distance field in a 3D texture
 void CheckField(gpu_blocks::Blocks& b, Real cell) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Funnel));
 	const TriangleMesh& mesh = scene.funnel;
@@ -258,6 +318,7 @@ int main(int argc, char** argv) {
 	b.Create();
 	CheckScatter(b, 4 * size, size);		// four contributions a particle
 	CheckSort(b, size, 4 * size);
+	CheckHash(b, 21, 3 * 21, 0.05f);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

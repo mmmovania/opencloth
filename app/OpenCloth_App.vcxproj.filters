@@ -144,6 +144,12 @@
     <None Include="..\shaders\collision\field3d.glsl">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\collision\hash.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\hash_keys.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\collision\obstacles.glsl">
       <Filter>Shaders</Filter>
     </None>
@@ -157,6 +163,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\debug\check_field.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\debug\check_hash.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\debug\texture_view.frag">

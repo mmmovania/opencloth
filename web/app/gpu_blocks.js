@@ -7,6 +7,9 @@
 //     gather: sorted by their texel, each texel summing its run
 //   - sort: a bitonic sort of (key, value) pairs (Batcher 1968), and
 //     lowerBound: for each texel k of a table, the first pair with key >= k
+//   - SpatialHash (#76): the particles in cubic cells, hashed to slots, sorted
+//     by slot with each slot's first: for each particle the others near it, in
+//     the 27 cells around it (shaders/collision/hash.glsl)
 //   - Field3D: a grid of samples (SdfCollider's) in a 3D texture, interpolated
 //     by hand from texelFetch (shaders/collision/field3d.glsl): WebGL2 does not filter
 //     float textures without OES_texture_float_linear
@@ -76,7 +79,10 @@ export class Texture {
 	release() { this.gl.deleteTexture(this.texture); this.gl.deleteFramebuffer(this.framebuffer); }
 }
 
-function bind(gl, prog, name, unit, texture, kind = gl.TEXTURE_2D) {
+// the smallest square power-of-two texture side holding n texels
+export function sideFor(n) { let s = 1; while (s * s < n) s <<= 1; return s; }
+
+export function bind(gl, prog, name, unit, texture, kind = gl.TEXTURE_2D) {
 	gl.activeTexture(gl.TEXTURE0 + unit);
 	gl.bindTexture(kind, texture);
 	gl.uniform1i(gl.getUniformLocation(prog, name), unit);
@@ -196,5 +202,49 @@ export class Blocks {
 		for (const p of [this.scatter, this.gatherProgram, this.bitonic, this.lowerBoundProgram]) gl.deleteProgram(p);
 		gl.deleteVertexArray(this.vao);
 		if (this.spare) this.spare.release();
+	}
+}
+
+// the particles of a positions texture (xyz, particle j * width + i at texel
+// (i, j)) in cubic cells of side 'cell', each cell hashed to one of 'slots'
+// slots (the pairs texture's texels): the (slot, particle) pairs sorted by
+// slot, and each slot's first (starts); as demos/common/gpu_blocks.h
+export class SpatialHash {
+	constructor(gl, particles) {
+		const side = sideFor(particles), table = sideFor(side * side + 1);	// slot s's run ends at slot s + 1's start
+		Object.assign(this, { gl, count: particles, slots: side * side, cell: 1 });
+		this.pairs = new Texture(gl, side, side, 2);
+		this.starts = new Texture(gl, table, table, 1);
+		this.keys = program(gl, PASS_VERTEX, HEADER + S.COLLISION_HASH_KEYS);
+	}
+	// the pairs and starts of the positions in texture 'x'; returns the passes
+	build(blocks, x, cell) {
+		const gl = this.gl, p = this.keys;
+		this.cell = cell;
+		gl.useProgram(p);
+		bind(gl, p, 'x_tex', 0, x);
+		gl.uniform1i(gl.getUniformLocation(p, 'count'), this.count);
+		gl.uniform1i(gl.getUniformLocation(p, 'pairs_w'), this.pairs.w);
+		this.uniforms(p);
+		blocks.pass(p, this.pairs);
+		const { sorted, passes } = blocks.sort(this.pairs);
+		this.pairs = sorted;
+		blocks.lowerBound(this.starts, this.pairs, this.slots);
+		return passes + 2;
+	}
+	// collision/hash.glsl's uniforms in 'prog' (in use), its textures on units 'unit' and 'unit' + 1
+	use(prog, unit) {
+		bind(this.gl, prog, 'hash_pairs', unit, this.pairs.texture);
+		bind(this.gl, prog, 'hash_starts', unit + 1, this.starts.texture);
+		this.uniforms(prog);
+	}
+	uniforms(prog) {
+		this.gl.uniform1f(this.gl.getUniformLocation(prog, 'hash_cell'), this.cell);
+		this.gl.uniform1i(this.gl.getUniformLocation(prog, 'hash_size'), this.slots);
+	}
+	release() {
+		this.pairs.release();
+		this.starts.release();
+		this.gl.deleteProgram(this.keys);
 	}
 }

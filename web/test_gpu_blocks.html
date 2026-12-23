@@ -3,7 +3,7 @@
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
-     and its lower bounds, and the funnel of contact scene 4 as a distance
+     and its lower bounds, the spatial hash (#76), and the funnel of contact scene 4 as a distance
      field in a 3D texture. Open it from a web server (modules do not load from
      file://); tools/check_gpu_web.sh runs it in a headless browser. The page's
      title ends in PASS or FAIL. -->
@@ -16,8 +16,8 @@
 <body>
 <pre id="out"></pre>
 <script type="module">
-import { Blocks, Texture, Field3D, GLSL_HEADER, GLSL_PASS_VERTEX, program } from './app/gpu_blocks.js';
-import { DEBUG_CHECK_FIELD } from './app/gpu_shaders.js';
+import { Blocks, Texture, Field3D, SpatialHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, closestPointOnTriangle } from './app/collision.js';
 
@@ -100,6 +100,45 @@ function checkSort(gl, b, count, keys) {
 	table.release();
 }
 
+// the spatial hash: w x h particles in a box about the origin (negative cells
+// too), about four neighbours each closer than 'radius', the cells as wide;
+// each particle's neighbours through the hash against all pairs
+function checkHash(gl, b, w, h, radius) {
+	const n = w * h, r = random(5), side = Math.cbrt(n * 4.18879 * radius ** 3 / 4);
+	const x = new Float32Array(4 * n);
+	for (let k = 0; k < n; k++) for (let c = 0; c < 3; c++) x[4 * k + c] = (r() - 0.5) * side;
+	const positions = new Texture(gl, w, h, 4, x), output = new Texture(gl, w, h, 4), hash = new SpatialHash(gl, n);
+	let t0 = performance.now();
+	const passes = hash.build(b, positions.texture, radius);
+	const buildMs = ms(gl, t0);
+	const p = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + DEBUG_CHECK_HASH);
+	gl.useProgram(p);
+	bind(gl, p, 'x_tex', 0, positions.texture);
+	hash.use(p, 1);
+	gl.uniform1f(gl.getUniformLocation(p, 'radius'), radius);
+	t0 = performance.now();
+	b.pass(p, output);
+	const queryMs = ms(gl, t0), got = output.read(), rad = Math.fround(radius);
+	// all pairs, in float as the shader; within 1e-6 m of the radius either side
+	let wrong = 0, nearestWrong = 0, total = 0, run = 0;
+	for (let i = 0; i < n; i++) {
+		let found = 0, borderline = 0, best = Infinity;
+		for (let j = 0; j < n; j++) {
+			if (j === i) continue;
+			const d = Math.fround(Math.hypot(x[4 * i] - x[4 * j], x[4 * i + 1] - x[4 * j + 1], x[4 * i + 2] - x[4 * j + 2]));
+			if (Math.abs(d - rad) < 1e-6) borderline++;
+			else if (d < rad) { found++; best = Math.min(best, d); }
+		}
+		if (got[4 * i] < found || got[4 * i] > found + borderline) wrong++;
+		if (found && Math.abs(got[4 * i + 2] - best) > 1e-6) nearestWrong++;
+		total += found;
+		run = Math.max(run, got[4 * i + 3]);
+	}
+	log(`spatial hash of ${n} particles (${w}x${h}, ${hash.slots} slots): built in ${passes} passes (${buildMs} ms), ${(total / n).toFixed(1)} neighbours each as all pairs (${queryMs} ms)`, wrong === 0);
+	log(`spatial hash: each particle's nearest as all pairs (${nearestWrong} differ); longest slot ${run}`, nearestWrong === 0);
+	gl.deleteProgram(p);
+	for (const t of [positions, output, hash]) t.release();
+}
 
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
@@ -161,6 +200,7 @@ try {
 	out.textContent += `EXT_float_blend: ${b.canBlend ? 'yes' : 'no'}\n`;
 	checkScatter(gl, b, 4 * size, size);
 	checkSort(gl, b, size, 4 * size);
+	checkHash(gl, b, 21, 63, 0.05);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {

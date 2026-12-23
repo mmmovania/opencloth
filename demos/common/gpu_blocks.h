@@ -12,6 +12,10 @@
 //     log2(n) (log2(n) + 1) / 2 passes (Batcher 1968); the base of the spatial
 //     hash. LowerBound: for each texel k of a table, the first sorted pair with
 //     key >= k (a cell's first particle), by binary search.
+//   - SpatialHash (#76): the particles in cubic cells, hashed to slots, sorted
+//     by slot (BitonicSort) with each slot's first (LowerBound): for each
+//     particle the others near it, in the 27 cells around it
+//     (shaders/collision/hash.glsl); built once a frame for the self-collision.
 //   - Field3D: a grid of samples (opencloth::SdfCollider's) in a 3D texture,
 //     interpolated by hand from texelFetch (shaders/collision/field3d.glsl), since float
 //     textures are not filtered everywhere; the gradient by central differences.
@@ -65,6 +69,13 @@ struct Texture {
 		return out;
 	}
 };
+
+// the smallest square power-of-two texture side holding n texels
+inline int SideFor(int n) {
+	int side = 1;
+	while (side * side < n) side <<= 1;
+	return side;
+}
 
 // draws the full-screen triangle with 'program' into 'target'
 inline void Pass(GLuint program, GLuint vao, const Texture& target) {
@@ -170,6 +181,65 @@ struct Blocks {
 		glUniform1i(glGetUniformLocation(gather, "count"), count);
 		glUniform1i(glGetUniformLocation(gather, "max_run"), max_run);
 		Pass(gather, vao, target);
+	}
+};
+
+// ---------------------------------------------------------------- the spatial hash
+// the particles of a positions texture (xyz, particle j * width + i at texel
+// (i, j)) in cubic cells of side 'cell', each cell hashed to one of
+// 'slots' slots (the pairs texture's texels, a power of two at least the
+// particles): the pairs (slot, particle) sorted by slot, and each slot's first
+// pair (starts). A shader that includes collision/hash.glsl reads them
+// through Use(); the cells must be at least as wide as the distance it looks.
+struct SpatialHash {
+	Texture pairs, starts;
+	GLuint keys = 0;
+	int count = 0, slots = 0;
+	float cell = 1;
+
+	void Create(int particles) {
+		const int side = SideFor(particles);
+		count = particles;
+		slots = side * side;
+		pairs.Create(side, side, 2, nullptr);
+		const int table = SideFor(slots + 1);		// slot s's run ends at slot s + 1's start
+		starts.Create(table, table, 1, nullptr);
+		keys = Program(kPassVertex, gpu_shaders::kCollisionHashKeys);
+	}
+	void Release() {
+		pairs.Release();
+		starts.Release();
+		glDeleteProgram(keys);
+		*this = SpatialHash();
+	}
+
+	// the pairs and starts of the positions in 'x' (a texture with a texel a
+	// particle); returns the passes it took
+	int Build(Blocks& b, GLuint x, float cell_) {
+		cell = cell_;
+		glUseProgram(keys);
+		Bind(keys, "x_tex", 0, x);
+		glUniform1i(glGetUniformLocation(keys, "count"), count);
+		glUniform1i(glGetUniformLocation(keys, "pairs_w"), pairs.w);
+		Uniforms(keys);
+		Pass(keys, b.vao, pairs);
+		const int passes = b.Sort(pairs);
+		b.LowerBound(starts, pairs, slots);
+		return passes + 2;
+	}
+
+	// the uniforms of collision/hash.glsl in 'program' (in use), the two
+	// textures on texture units 'unit' and 'unit' + 1
+	void Use(GLuint program, int unit) {
+		Bind(program, "hash_pairs", unit, pairs.texture);
+		Bind(program, "hash_starts", unit + 1, starts.texture);
+		Uniforms(program);
+	}
+
+private:
+	void Uniforms(GLuint program) const {
+		glUniform1f(glGetUniformLocation(program, "hash_cell"), cell);
+		glUniform1i(glGetUniformLocation(program, "hash_size"), slots);
 	}
 };
 

@@ -151,6 +151,88 @@ vec3 field_gradient(vec3 p) {
 }
 )glsl";
 
+// shaders/collision/hash.glsl
+const char* const kCollisionHash =
+R"glsl(// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+)glsl";
+
+// shaders/collision/hash_keys.frag
+const char* const kCollisionHashKeys =
+R"glsl(#version 330 core
+// Last modified: 23 December 2026
+// shaders/collision/hash_keys.frag: the spatial hash's pairs (#76): texel i of
+// the pairs texture (a power of two texels, 'pairs_w' wide) holds particle i's
+// (slot, i); the texels past the 'count' particles a slot above every real one,
+// so that the sort puts them last
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+uniform sampler2D x_tex;			// the positions, particle j * width + i at texel (i, j)
+uniform int count, pairs_w;
+layout(location = 0) out vec4 frag;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	int i = c.y * pairs_w + c.x;
+	if (i >= count) {
+		frag = vec4(1e30, float(i), 0.0, 0.0);
+		return;
+	}
+	int w = textureSize(x_tex, 0).x;
+	vec3 p = texelFetch(x_tex, ivec2(i % w, i / w), 0).xyz;
+	frag = vec4(float(hash_slot(hash_cell_of(p))), float(i), 0.0, 0.0);
+}
+)glsl";
+
 // shaders/collision/held.glsl
 const char* const kCollisionHeld =
 R"glsl(// Last modified: 23 December 2026
@@ -422,6 +504,74 @@ layout(location = 0) out vec4 frag;
 void main() {
 	vec3 p = texelFetch(points, ivec2(gl_FragCoord.xy), 0).xyz;
 	frag = vec4(field_gradient(p), field(p));
+}
+)glsl";
+
+// shaders/debug/check_hash.frag
+const char* const kDebugCheckHash =
+R"glsl(#version 330 core
+// Last modified: 23 December 2026
+// shaders/debug/check_hash.frag: the GPU checks of the spatial hash (#76,
+// demos/gpu_checks, web/test_gpu_blocks.html): for each particle, the others
+// closer than 'radius' (at most hash_cell) found through the hash in the 27
+// cells around it: r their number, g the nearest one, b its distance, a the
+// longest run of a slot looked in
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+uniform sampler2D x_tex;
+uniform float radius;
+layout(location = 0) out vec4 frag;
+void main() {
+	ivec2 t = ivec2(gl_FragCoord.xy);
+	int w = textureSize(x_tex, 0).x, i = t.y * w + t.x;
+	vec3 p = texelFetch(x_tex, t, 0).xyz;
+	ivec3 c = hash_cell_of(p);
+	int found = 0, nearest = -1, run = 0;
+	float best = 1e30;
+	for (int dz = -1; dz <= 1; dz++)
+		for (int dy = -1; dy <= 1; dy++)
+			for (int dx = -1; dx <= 1; dx++) {
+				ivec3 q = c + ivec3(dx, dy, dz);
+				int s = hash_slot(q), first = hash_start(s), last = hash_start(s + 1);
+				run = max(run, last - first);
+				for (int k = first; k < last; k++) {
+					int j = hash_particle(k);
+					if (j == i) continue;
+					vec3 pj = texelFetch(x_tex, ivec2(j % w, j / w), 0).xyz;
+					if (hash_cell_of(pj) != q) continue;		// another cell in the same slot
+					float d = distance(p, pj);
+					if (d < radius) {
+						found++;
+						if (d < best) { best = d; nearest = j; }
+					}
+				}
+			}
+	frag = vec4(float(found), float(nearest), best, float(run));
 }
 )glsl";
 

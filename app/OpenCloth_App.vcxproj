@@ -136,11 +136,14 @@
     <None Include="..\shaders\blocks\scatter.frag" />
     <None Include="..\shaders\blocks\scatter.vert" />
     <None Include="..\shaders\collision\field3d.glsl" />
+    <None Include="..\shaders\collision\hash.glsl" />
+    <None Include="..\shaders\collision\hash_keys.frag" />
     <None Include="..\shaders\collision\obstacles.glsl" />
     <None Include="..\shaders\common\copy.frag" />
     <None Include="..\shaders\common\copy2.frag" />
     <None Include="..\shaders\common\normals.frag" />
     <None Include="..\shaders\debug\check_field.frag" />
+    <None Include="..\shaders\debug\check_hash.frag" />
     <None Include="..\shaders\debug\texture_view.frag" />
     <None Include="..\shaders\implicit_euler\b.frag" />
     <None Include="..\shaders\implicit_euler\init.frag" />
