@@ -40,6 +40,40 @@ bool Over(const Vec3& q, const Vec3& a, const Vec3& b, const Vec3& c, Real& b1, 
 	b2 = (d00 * d21 - d01 * d20) / den;
 	return b1 >= 0 && b2 >= 0 && b1 + b2 <= 1;
 }
+
+// the contact of particle r with triangle t, if any: the push P and the
+// velocity change V that r alone would take, b its projection's barycentric
+// coordinates
+struct Contacts {
+	const GridSelfCollision& s;
+	const std::vector<Vec3>& prev;
+	const std::vector<Vec3>& x;
+	bool operator()(int r, const int* t, Vec3& P, Vec3& V, Real b[3]) const {
+		const std::size_t i0 = std::size_t(t[0]), i1 = std::size_t(t[1]), i2 = std::size_t(t[2]);
+		const Vec3 q = x[std::size_t(r)], q1 = prev[std::size_t(r)];
+		Real b1, b2, c1, c2;
+		Vec3 n, then;
+		if (!Over(q, x[i0], x[i1], x[i2], b1, b2, n)) return false;
+		const Real d = Dot(q - x[i0], n);
+		Real side = d >= 0 ? Real(1) : Real(-1);
+		if (Over(q1, prev[i0], prev[i1], prev[i2], c1, c2, then))
+			side = Dot(q1 - prev[i0], then) >= 0 ? Real(1) : Real(-1);
+		const Real depth = side * d;
+		if (depth >= s.thickness || depth < -s.max_depth) return false;
+		b[0] = Real(1) - b1 - b2; b[1] = b1; b[2] = b2;
+		P = (side * s.thickness - d) * n;
+		// the velocity towards the triangle, relative to its point under r; and
+		// Coulomb's friction along it
+		const Vec3 u = b[0] * (x[i0] - prev[i0]) + b[1] * (x[i1] - prev[i1]) + b[2] * (x[i2] - prev[i2]);
+		const Vec3 rel = (q - q1) - u, along = rel - Dot(rel, n) * n;
+		const Real away = side * Dot(rel, n), pressed = std::fabs(side * s.thickness - d) + std::max(-away, Real(0));
+		V = Vec3(0, 0, 0);
+		if (away < 0) V = V - (away * side) * n;
+		const Real l = Length(along), most = s.friction * pressed;
+		if (l > 0) V = V - std::min(Real(1), most / l) * along;
+		return true;
+	}
+};
 }	// namespace
 
 void GridSelfCollision::Pass(const std::vector<Vec3>& prev, const std::vector<Vec3>& x,
@@ -47,43 +81,44 @@ void GridSelfCollision::Pass(const std::vector<Vec3>& prev, const std::vector<Ve
 	const int n = int(x.size());
 	out = x;
 	out_prev = prev;
+	const Contacts contact{ *this, prev, x };
+	auto weight = [&](int k) { return pinned[std::size_t(k)] ? Real(0) : Real(1); };
+	auto has = [](const int* t, int k) { return t[0] == k || t[1] == k || t[2] == k; };
 	for (int p = 0; p < n; p++) {
 		if (pinned[std::size_t(p)]) continue;
-		const Vec3 q = x[std::size_t(p)], q1 = prev[std::size_t(p)], vel = q - q1;
-		Vec3 sum(0, 0, 0), dv(0, 0, 0);
+		Vec3 sum(0, 0, 0), dv(0, 0, 0), P, V;
+		Real b[3];
 		int count = 0;
 		for (int k = 0; k < n; k++) {
 			int tri[2][3];
 			if (!QuadTriangles(k, tri)) continue;
 			for (const int* t : tri) {
-				if (t[0] == p || t[1] == p || t[2] == p) continue;
-				const std::size_t i0 = std::size_t(t[0]), i1 = std::size_t(t[1]), i2 = std::size_t(t[2]);
-				Real b1, b2, c1, c2;
-				Vec3 nrm, then;
-				if (!Over(q, x[i0], x[i1], x[i2], b1, b2, nrm)) continue;
-				const Real s = Dot(q - x[i0], nrm);
-				// the side it was on at the substep's start if it lay over the
-				// triangle then; else (it came from beside) the side it is on now
-				Real side = s >= 0 ? Real(1) : Real(-1);
-				if (Over(q1, prev[i0], prev[i1], prev[i2], c1, c2, then))
-					side = Dot(q1 - prev[i0], then) >= 0 ? Real(1) : Real(-1);
-				const Real depth = side * s;
-				if (depth >= thickness || depth < -max_depth) continue;
-				sum = sum + (side * thickness - s) * nrm;
-				// the velocity towards the triangle, relative to its point under q
-				const Vec3 u = (Real(1) - b1 - b2) * (x[i0] - prev[i0]) + b1 * (x[i1] - prev[i1]) + b2 * (x[i2] - prev[i2]);
-				const Vec3 rel = vel - u, along = rel - Dot(rel, nrm) * nrm;
-				const Real away = side * Dot(rel, nrm), pressed = std::fabs(side * thickness - s) + std::max(-away, Real(0));
-				if (away < 0) dv = dv - (away * side) * nrm;
-				// Coulomb's friction along the triangle
-				const Real l = Length(along), most = friction * pressed;
-				if (l > 0) dv = dv - std::min(Real(1), most / l) * along;
-				count++;
+				if (has(t, p)) {
+					// 2. p as a corner: every other particle against this triangle of p's
+					for (int r = 0; r < n; r++) {
+						if (has(t, r) || !contact(r, t, P, V, b)) continue;
+						const Real D = weight(r) + b[0] * b[0] * weight(t[0]) + b[1] * b[1] * weight(t[1]) + b[2] * b[2] * weight(t[2]);
+						if (D <= 0) continue;
+						const Real share = t[0] == p ? b[0] : t[1] == p ? b[1] : b[2];
+						sum = sum - (share / D) * P;
+						dv = dv - (share / D) * V;
+						count++;
+					}
+				} else if (contact(p, t, P, V, b)) {
+					// 1. p against the triangle
+					const Real D = Real(1) + b[0] * b[0] * weight(t[0]) + b[1] * b[1] * weight(t[1]) + b[2] * b[2] * weight(t[2]);
+					sum = sum + P / D;
+					dv = dv + V / D;
+					count++;
+				}
 			}
 		}
 		if (count) {
-			out[std::size_t(p)] = q + sum / Real(count);
-			out_prev[std::size_t(p)] = out[std::size_t(p)] - (vel + dv / Real(count));
+			Vec3 move = sum / Real(count);
+			const Real l = Length(move);
+			if (l > thickness) move = (thickness / l) * move;		// at most the thickness a pass
+			out[std::size_t(p)] = x[std::size_t(p)] + move;
+			out_prev[std::size_t(p)] = out[std::size_t(p)] - ((x[std::size_t(p)] - prev[std::size_t(p)]) + dv / Real(count));
 		}
 	}
 }

@@ -1,13 +1,12 @@
 // Last modified: 23 December 2026
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), for
-// GPU PBD: once a frame the positions are copied (the sides each particle is
-// on are taken there) and put into the spatial hash (gpu_blocks.h); in each
-// substep, after every fifth constraint pass and the last, one pass of
-// shaders/pbd/self_collision.frag pushes each particle out of the triangles
-// it is closer than the thickness to, or has passed through since the
-// frame's start, and takes out the velocity towards them (it writes the
-// previous positions too). opencloth::GridSelfCollision is the same on the CPU;
-// demos/gpu_checks checks the two against each other. The web app has the
+// GPU PBD: once a frame the positions are copied and put into the spatial
+// hash (gpu_blocks.h); in each substep, after every fifth constraint pass
+// and the last, one pass of shaders/pbd/self_collision.frag keeps each
+// particle off the triangles near it, the particle and the triangle's
+// corners sharing each push, and takes out the velocity towards them (it
+// writes the previous positions too). opencloth::GridSelfCollision is the
+// same on the CPU; demos/gpu_checks checks the two against each other. The web app has the
 // same in web/app/gpu_method.js.
 //
 // The hash is built once a frame, so its cells are as wide as

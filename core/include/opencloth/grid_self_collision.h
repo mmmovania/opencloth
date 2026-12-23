@@ -7,23 +7,26 @@
 // another (contact scene 5's three layers), each quad (i, j) split in two
 // triangles along alternating diagonals as MakeGrid's (the quad's first
 // corner i + j even: along i0-i3; odd: along i1-i2, i and j counted in its
-// own grid). In one Jacobi pass, each free particle p is pushed out of every
-// triangle that is not its own and over which it lies, when it is closer
-// than 'thickness' to the triangle's plane on its side, or has passed through
-// the triangle by at most 'max_depth' (deeper: it was not this triangle it
-// passed through). Its side is the one it was on at the substep's start
-// ('prev') if it lay over the triangle then; one that came from beside the
-// triangle is on the side it is on now (it went round the edge, not
-// through). The push is along the
-// triangle's normal, to 'thickness' on that side; a particle pushed by
-// several triangles moves by the mean of the pushes. Only the particle
-// moves, not the triangle's corners: a fragment writes only its own texel,
-// and each corner is pushed in its turn as a particle. Its velocity relative to the triangle (Verlet's x - x_prev, less the
-// triangle's at the point under it) loses what moves it towards the triangle,
-// the mean over the triangles too: the previous positions change with the
-// positions, so that the push does not become a velocity; and Coulomb's
-// friction ('friction' times what the push and that took) slows it along the
-// triangle.
+// own grid).
+//
+// A contact: particle r lies over triangle t (not its own; its projection
+// inside), closer than 'thickness' to the plane on its side, or through it
+// by at most 'max_depth' (deeper: it was not this triangle it passed
+// through). Its side is the one it was on at the substep's start ('prev') if
+// it lay over the triangle then; one that came from beside the triangle is
+// on the side it is on now (round the edge, not through). The contact asks
+// for r at 'thickness' on that side (the push P along the normal), and for
+// no velocity towards the triangle relative to its point under r, with
+// Coulomb's friction ('friction' times what the push and that took) along it
+// (the velocity change V). As PBD shares a constraint's correction (Mueller
+// et al. 2007), with w each particle's inverse mass (1 free, 0 pinned) and b
+// the barycentric coordinates of r's projection: r moves by P w_r / D and
+// corner i by -P b_i w_i / D, D = w_r + sum b_i^2 w_i; the velocities the same.
+//
+// In one Jacobi pass (a fragment writes only its own particle) each free
+// particle takes the mean of what its contacts ask of it, as r and as a
+// corner, moving by at most 'thickness'; the previous positions change with
+// the positions, so that a push does not become a velocity.
 //
 // Pass() looks at every triangle (it is the check); the GPU finds them
 // through the spatial hash of the positions at the frame's start, with cells
