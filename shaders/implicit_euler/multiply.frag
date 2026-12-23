@@ -3,7 +3,7 @@
 // u = A w: M w minus the springs' blocks times the differences
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, w_tex, pin_tex;
-uniform int side;
+#include "common/grid.glsl"
 uniform vec3 rest, ks, kd, mouse;
 uniform float h;
 uniform ivec2 drag_texel;
@@ -18,7 +18,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (Outside(n, side))
+		if (off_grid(c, n))
 			continue;
 		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
 	}

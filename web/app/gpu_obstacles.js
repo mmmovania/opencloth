@@ -5,7 +5,8 @@
 // ground, the ellipsoid of the 0.1 scene, the spinning sphere of the contact
 // scenes (its surface's velocity for the friction) and a distance field in a
 // 3D texture (the funnel: the unsigned distance to its open surface, both
-// sides solid). A pass that includes them adds obstacleUniforms() to its own;
+// sides solid), and the held particles' motion (collision/held.glsl). A pass
+// that includes them adds obstacleUniforms() to its own;
 // setObstacles(U, o) fills them; funnelField(scene) builds the funnel's field.
 import * as THREE from 'three';
 import { SdfCollider, closestPointOnTriangle } from './collision.js';
@@ -35,12 +36,15 @@ export function obstacleUniforms() {
 		ellipsoid: u(new THREE.Matrix4()), ellipsoid_inverse: u(new THREE.Matrix4()), radius: u(1),
 		sphere_centre: u(new THREE.Vector3()), sphere_radius: u(0), sphere_spin: u(0),
 		field_tex: u(null), field_origin: u(new THREE.Vector3()), field_cell: u(1), field_dims: u([1, 1, 1]),
+		held_axis_point: u(new THREE.Vector3()), held_axis: u(new THREE.Vector3(1, 0, 0)), held_twist: u(0), held_squeeze: u(0), held_time: u(0),
 	};
 }
 
 // o: { ground, groundY, offset, ellipsoid: { transform, inverse } or null,
 // radius, sphere: { centre, radius, spin } or null, field: { texture, sdf } or
-// null, coulomb, friction, groundFriction (-1: friction) }
+// null, coulomb, friction, groundFriction (-1: friction), held: { axisPoint,
+// axis, twist, squeeze } or null (collision/held.glsl), time: the scene's
+// time at the step's start }
 export function setObstacles(U, o) {
 	U.ground_on.value = o.ground ? 1 : 0;
 	U.ground_y.value = o.groundY || 0;
@@ -65,6 +69,13 @@ export function setObstacles(U, o) {
 		U.field_cell.value = s.cell;
 		U.field_dims.value = [s.nx, s.ny, s.nz];
 	} else U.field_tex.value = emptyField();
+	if (o.held) {
+		U.held_axis_point.value.fromArray(o.held.axisPoint);
+		U.held_axis.value.fromArray(o.held.axis);
+		U.held_twist.value = o.held.twist;
+		U.held_squeeze.value = o.held.squeeze;
+	}
+	U.held_time.value = o.time || 0;
 	U.coulomb.value = o.coulomb ? 1 : 0;
 	U.friction.value = o.friction || 0;
 	U.ground_friction.value = o.groundFriction >= 0 ? o.groundFriction : o.friction || 0;

@@ -469,7 +469,7 @@ int main(int argc, char** argv) {
 			break;
 	}
 	if (benched)
-		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current());
+		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current(), benched->SceneTime());
 
 	renderer.Shutdown();
 	ImGui_ImplOpenGL3_Shutdown();

@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 23 December 2026
 // test_contact_scenes: the contact benchmark scenes (opencloth/contact_scenes.h,
 // #64): how they are built, the sphere's spin, the held edges' twist, their
 // contacts, and a short run of each with PBD and the collision pass. Run by
@@ -30,6 +30,7 @@ static void TestBuild() {
 		const ParticleData& p = s.cloth.particles;
 		CHECK(s.kind == k && p.size() == (k == 3 ? 41u * 11u : k == 5 ? 3u * 21u * 21u : 21u * 21u));		// the ribbon: 40 x 10 quads; three layers
 		CHECK(s.layers == (k == 5 ? 3 : 1));
+		CHECK(std::size_t(s.columns) * std::size_t(s.rows) * std::size_t(s.layers) == p.size() && s.columns == (k == 3 ? 41 : 21));		// the grids
 		CHECK(s.duration > 0 && s.friction > 0);
 		// the spinning sphere grips, the ground under it lets the cloth slide
 		CHECK(s.ground.friction == (k == 2 || k == 5 ? Real(0.3) : s.friction) && (k == 2 || k == 5 ? s.friction == Real(0.8) : true));

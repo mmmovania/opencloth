@@ -69,14 +69,14 @@ void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) *
 
 
 
-// 4. drawing: vertex gl_VertexID is particle j * side + i, at texel (i, j)
+// 4. drawing: vertex gl_VertexID is particle j * columns + i, at texel (i, j)
 const char* kClothVertex = R"(#version 330 core
 uniform sampler2D x_tex, normal_tex;
-uniform int side;
+uniform int columns;
 uniform mat4 mvp;
 out vec3 normal;
 void main() {
-	ivec2 c = ivec2(gl_VertexID % side, gl_VertexID / side);
+	ivec2 c = ivec2(gl_VertexID % columns, gl_VertexID / columns);
 	normal = texelFetch(normal_tex, c, 0).xyz;
 	gl_Position = mvp * vec4(texelFetch(x_tex, c, 0).xyz, 1.0);
 })";
@@ -112,13 +112,13 @@ GLuint Program(const char* vertex, const char* fragment) {
 	return p;
 }
 
-// a side x side texture of float RGBA texels, with a framebuffer to draw into it
+// a w x h texture of float RGBA texels, with a framebuffer to draw into it
 struct Target {
 	GLuint texture = 0, framebuffer = 0;
-	void Create(int side, const float* data) {
+	void Create(int w, int h, const float* data) {
 		glGenTextures(1, &texture);
 		glBindTexture(GL_TEXTURE_2D, texture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, side, side, 0, GL_RGBA, GL_FLOAT, data);	// side x side
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, w, h, 0, GL_RGBA, GL_FLOAT, data);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glGenFramebuffers(1, &framebuffer);
@@ -131,28 +131,42 @@ struct Target {
 // ---------------------------------------------------------------- the GPU solver
 // the parameters are JacobiVerlet's, so the CPU and the GPU run the same
 struct GpuCloth {
-	int side = 0;
-	Target prev, cur, spare, spare2, normals, pins;
+	// the textures: 'width' particles a row (the grid's columns), 'height'
+	// rows; each layer of the cloth 'rows' of them (contact scene 5's three
+	// cloths one above the other; one layer otherwise, height = rows)
+	int width = 0, height = 0, rows = 0;
+	Target prev, cur, spare, spare2, normals, pins, held;
 	GLuint integrate = 0, constraints = 0, friction = 0, normal = 0, vao = 0;
 	GLuint spring_verlet = 0, strain_limit = 0, two_targets = 0;	// the mass-spring solver
 	GLuint draw = 0, elements[2] = { 0, 0 };	// drawing: the program, the triangles and the edges
 	GLsizei num_triangle_indices = 0, num_edge_indices = 0;
 
-	void Create(const Cloth& cloth, int side_) {
-		side = side_;
+	// the cloth's grids of 'columns' x 'rows_per_layer' particles (one after
+	// another); 'held' (a contact scene's held particles) start at 'held_start'
+	// and move as collision/held.glsl says
+	void Create(const Cloth& cloth, int columns, int rows_per_layer, const std::vector<std::uint32_t>& held_ids = {},
+	            const std::vector<Vec3>& held_start = {}) {
 		const ParticleData& p = cloth.particles;
-		std::vector<float> x(4 * p.size(), 0.0f), pinned(4 * p.size(), 0.0f);
+		width = columns;
+		rows = rows_per_layer;
+		height = int(p.size()) / columns;
+		std::vector<float> x(4 * p.size(), 0.0f), pinned(4 * p.size(), 0.0f), starts(4 * p.size(), 0.0f);
 		for (std::size_t i = 0; i < p.size(); i++) {
 			x[4 * i] = float(p.x[i]); x[4 * i + 1] = float(p.y[i]); x[4 * i + 2] = float(p.z[i]);
 			pinned[4 * i] = p.inv_mass[i] == 0 ? 1.0f : 0.0f;
 			pinned[4 * i + 1] = float(p.mass[i]);
 		}
-		prev.Create(side, x.data());
-		cur.Create(side, x.data());
-		spare.Create(side, x.data());
-		spare2.Create(side, x.data());
-		normals.Create(side, nullptr);
-		pins.Create(side, pinned.data());
+		for (std::size_t k = 0; k < held_ids.size(); k++) {
+			float* t = &starts[4 * std::size_t(held_ids[k])];
+			t[0] = float(held_start[k].x); t[1] = float(held_start[k].y); t[2] = float(held_start[k].z); t[3] = 1;
+		}
+		prev.Create(width, height, x.data());
+		cur.Create(width, height, x.data());
+		spare.Create(width, height, x.data());
+		spare2.Create(width, height, x.data());
+		normals.Create(width, height, nullptr);
+		pins.Create(width, height, pinned.data());
+		held.Create(width, height, starts.data());
 		integrate = Program(kPassVertex, gpu_shaders::kPbdIntegrate);
 		constraints = Program(kPassVertex, gpu_shaders::kPbdConstraints);
 		friction = Program(kPassVertex, gpu_shaders::kPbdFriction);
@@ -161,7 +175,7 @@ struct GpuCloth {
 		strain_limit = Program(kPassVertex, gpu_shaders::kMassSpringStrainLimit);
 		glGenFramebuffers(1, &two_targets);
 		glGenVertexArrays(1, &vao);
-		// drawing: the vertex shader reads vertex i from texel (i % side, i / side)
+		// drawing: the vertex shader reads vertex i from texel (i % width, i / width)
 		draw = Program(kClothVertex, kClothFragment);
 		glGenBuffers(2, elements);
 		glBindVertexArray(vao);
@@ -176,7 +190,7 @@ struct GpuCloth {
 
 	// deletes the textures, framebuffers, programs and buffers
 	void Release() {
-		for (Target* t : { &prev, &cur, &spare, &spare2, &normals, &pins }) {
+		for (Target* t : { &prev, &cur, &spare, &spare2, &normals, &pins, &held }) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 			*t = Target();
@@ -194,7 +208,7 @@ struct GpuCloth {
 	void Draw(const float* mvp, bool surface, bool edges, bool points) const {
 		glUseProgram(draw);
 		glUniformMatrix4fv(glGetUniformLocation(draw, "mvp"), 1, GL_FALSE, mvp);
-		glUniform1i(glGetUniformLocation(draw, "side"), side);
+		glUniform1i(glGetUniformLocation(draw, "columns"), width);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, cur.texture);
 		glUniform1i(glGetUniformLocation(draw, "x_tex"), 0);
@@ -221,7 +235,7 @@ struct GpuCloth {
 		if (points) {
 			glPointSize(4.0f);
 			glUniform3f(color, 1, 1, 1);
-			glDrawArrays(GL_POINTS, 0, side * side);
+			glDrawArrays(GL_POINTS, 0, width * height);
 		}
 		glBindVertexArray(0);
 		glActiveTexture(GL_TEXTURE0);
@@ -231,7 +245,7 @@ struct GpuCloth {
 	Vec3 Position(int i) const {
 		float x[4];
 		glBindFramebuffer(GL_FRAMEBUFFER, cur.framebuffer);
-		glReadPixels(i % side, i / side, 1, 1, GL_RGBA, GL_FLOAT, x);
+		glReadPixels(i % width, i / width, 1, 1, GL_RGBA, GL_FLOAT, x);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		return Vec3(x[0], x[1], x[2]);
 	}
@@ -245,9 +259,9 @@ struct GpuCloth {
 	void Pass2(GLuint program, const Target& a, const Target& b, std::initializer_list<std::pair<const char*, GLuint>> textures) {
 		PassN(program, { &a, &b }, textures);
 	}
-	// into up to four textures at once (outputs 0, 1, ...), of w x h texels (0: side x side)
+	// into up to four textures at once (outputs 0, 1, ...), of tw x th texels (0: the cloth's width x height)
 	void PassN(GLuint program, std::initializer_list<const Target*> targets,
-	           std::initializer_list<std::pair<const char*, GLuint>> textures, int w = 0, int h = 0) {
+	           std::initializer_list<std::pair<const char*, GLuint>> textures, int tw = 0, int th = 0) {
 		glBindFramebuffer(GL_FRAMEBUFFER, two_targets);
 		GLenum buffers[4];
 		int k = 0;
@@ -259,10 +273,10 @@ struct GpuCloth {
 		for (int unused = k; unused < 4; unused++)		// what an earlier pass attached
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + unused), GL_TEXTURE_2D, 0, 0);
 		glDrawBuffers(k, buffers);
-		FullScreen(program, textures, w, h);
+		FullScreen(program, textures, tw, th);
 	}
-	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures, int w = 0, int h = 0) {
-		glViewport(0, 0, w ? w : side, h ? h : side);
+	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures, int tw = 0, int th = 0) {
+		glViewport(0, 0, tw ? tw : width, th ? th : height);
 		glUseProgram(program);
 		int unit = 0;
 		for (const auto& t : textures) {
@@ -280,7 +294,7 @@ struct GpuCloth {
 	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
-		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
+		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		glUseProgram(integrate);
 		glUniform3f(loc(integrate, "gravity"), float(j.gravity.x), float(j.gravity.y), float(j.gravity.z));
@@ -288,8 +302,10 @@ struct GpuCloth {
 		glUniform1f(loc(integrate, "h"), h);
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
+		o.Set(integrate);
+		const GLint held_time = loc(integrate, "held_time");
 		glUseProgram(constraints);
-		glUniform1i(loc(constraints, "side"), side);
+		glUniform2i(loc(constraints, "grid"), width, rows);
 		glUniform3f(loc(constraints, "rest"), float(j.rest()[0]), float(j.rest()[1]), float(j.rest()[2]));
 		glUniform3f(loc(constraints, "stiffness"), float(j.stiffness[0]), float(j.stiffness[1]), float(j.stiffness[2]));
 		glUniform3f(loc(constraints, "enabled"), j.enabled[0] ? 1.0f : 0.0f, j.enabled[1] ? 1.0f : 0.0f, j.enabled[2] ? 1.0f : 0.0f);
@@ -307,8 +323,11 @@ struct GpuCloth {
 		}
 
 		for (int s = 0; s < substeps; s++) {
-			// 1. integrate into the spare texture; the current one becomes the previous
-			Pass(integrate, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
+			// 1. integrate into the spare texture; the current one becomes the
+			// previous; the held particles where they are at the substep's end
+			glUseProgram(integrate);
+			glUniform1f(held_time, o.time + float(s + 1) * h);
+			Pass(integrate, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(prev, cur);		// prev = the positions before this substep
 			std::swap(cur, spare);		// cur = the integrated ones
 			// 2. the constraint passes, ping-pong between the current and the spare texture
@@ -329,11 +348,11 @@ struct GpuCloth {
 	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
-		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
+		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		const GLuint v = spring_verlet, l = strain_limit;
 		glUseProgram(v);
-		glUniform1i(loc(v, "side"), side);
+		glUniform2i(loc(v, "grid"), width, rows);
 		glUniform3f(loc(v, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform3f(loc(v, "ks"), float(g.ks(0)), float(g.ks(1)), float(g.ks(2)));
 		glUniform3f(loc(v, "kd"), float(g.kd(0)), float(g.kd(1)), float(g.kd(2)));
@@ -343,8 +362,10 @@ struct GpuCloth {
 		glUniform3f(loc(v, "mouse"), float(g.mouse.ks), float(g.mouse.kd), float(g.mouse.max_force));
 		glUniform2i(loc(v, "drag_texel"), ti, tj);
 		glUniform3f(loc(v, "drag_target"), float(target.x), float(target.y), float(target.z));
+		o.Set(v);
+		const GLint held_time = loc(v, "held_time");
 		glUseProgram(l);
-		glUniform1i(loc(l, "side"), side);
+		glUniform2i(loc(l, "grid"), width, rows);
 		glUniform3f(loc(l, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform1f(loc(l, "max_stretch"), g.strain_limit ? float(g.max_stretch) : 0.0f);
 		glUniform1f(loc(l, "h"), h);
@@ -352,8 +373,11 @@ struct GpuCloth {
 
 		for (int s = 0; s < substeps; s++) {
 			// 1. forces and Verlet into the spare textures: the new positions, and
-			// the current ones as the previous
-			Pass2(v, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
+			// the current ones as the previous; the held particles where they are
+			// at the substep's end
+			glUseProgram(v);
+			glUniform1f(held_time, o.time + float(s + 1) * h);
+			Pass2(v, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(cur, spare);
 			std::swap(prev, spare2);
 			// 2. strain limiting and contact: both the positions and the previous ones
@@ -368,7 +392,7 @@ struct GpuCloth {
 	void Normals() {
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		glUseProgram(normal);
-		glUniform1i(loc(normal, "side"), side);
+		glUniform2i(loc(normal, "grid"), width, rows);
 		Pass(normal, normals, { { "x_tex", cur.texture } });
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
@@ -377,7 +401,7 @@ struct GpuCloth {
 	void Read(ParticleData& p) const {
 		std::vector<float> x(4 * p.size());
 		glBindFramebuffer(GL_FRAMEBUFFER, cur.framebuffer);
-		glReadPixels(0, 0, side, side, GL_RGBA, GL_FLOAT, x.data());
+		glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, x.data());
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		for (std::size_t i = 0; i < p.size(); i++) { p.x[i] = x[4 * i]; p.y[i] = x[4 * i + 1]; p.z[i] = x[4 * i + 2]; }
 	}

@@ -2,7 +2,7 @@
 // shaders/implicit_euler/strain_limit.frag: GPU Implicit Euler, a pass of strain limiting
 // 6. one pass of strain limiting; the velocity changes by the correction / h
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform int side;
+#include "common/grid.glsl"
 uniform vec3 rest;
 uniform float max_stretch, h;
 layout(location = 0) out vec4 x_out;
@@ -18,7 +18,7 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (off_grid(c, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];

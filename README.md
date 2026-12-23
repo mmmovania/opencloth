@@ -337,6 +337,7 @@ Towards 0.6, every method on the GPU in GLSL (see the [roadmap](https://github.c
 - **The GPU textures window** in both apps: every float texture of a GPU method, coloured, with each texel's values.
 - **One GLSL source for both apps**: `shaders/`, a folder per technique (`tools/embed_shaders.py`).
 - **The GPU methods in the contact scenes** (#75): the drape, the spinning sphere and the funnel, with Coulomb's friction, in both apps; `OpenCloth_App --gpu-bench` measures them as `bench_solvers --part E` does the CPU methods.
+- **All five contact scenes on the GPU** (#76, first step): the GPU textures hold any rectangle and several grids (the ribbon, the three layers), and the ribbon's held ends move on the GPU; the GPU self-collision comes next.
 
 ## What is new in 0.5
 

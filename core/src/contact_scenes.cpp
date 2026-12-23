@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 23 December 2026
 // opencloth/contact_scenes.cpp: see contact_scenes.h
 #include "opencloth/contact_scenes.h"
 
@@ -69,6 +69,7 @@ TriangleMesh FunnelMesh(Real r_top, Real y_top, Real r_neck, Real y_neck, int ar
 ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 	ContactScene s;
 	s.kind = std::min(std::max(kind, 1), kNumContactScenes);
+	s.columns = s.rows = quads + 1;
 	switch (ContactSceneKind(s.kind)) {
 	case ContactSceneKind::Drape:
 		s.cloth = LevelCloth(quads, Real(2.0), Real(1.7), gsm);
@@ -101,6 +102,8 @@ ContactScene MakeContactScene(int kind, int quads, Real gsm) {
 		// a ribbon 1 m long and a quarter of that wide, twice as many quads
 		// along it as 'quads' and half as many across
 		const int along = 2 * quads, across = std::max(2, quads / 2);
+		s.columns = along + 1;
+		s.rows = across + 1;
 		GridDesc g;
 		g.nx = along;
 		g.ny = across;

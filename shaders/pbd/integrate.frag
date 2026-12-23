@@ -7,6 +7,7 @@ uniform vec3 gravity;
 uniform float damping, h;
 uniform ivec2 drag_texel;		// the dragged particle, or (-1, -1)
 uniform vec3 drag_target;
+#include "collision/held.glsl"
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -16,5 +17,7 @@ void main() {
 		x += damping * (x - x_prev) + gravity * (h * h);
 	else if (c == drag_texel)
 		x = drag_target;		// a pinned particle follows the mouse
+	else
+		held_at(c, x);			// a held one moves as the scene says
 	frag = vec4(x, 0.0);
 }

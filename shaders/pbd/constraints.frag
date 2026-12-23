@@ -3,7 +3,7 @@
 // obstacles (collision/obstacles.glsl)
 // 2. one constraint pass (Jacobi), then the colliders
 uniform sampler2D x_tex, pin_tex;
-uniform int side;				// particles per side
+#include "common/grid.glsl"
 uniform vec3 rest;				// rest lengths: structural, shear, bending
 uniform vec3 stiffness;
 uniform vec3 enabled;			// 1: on
@@ -27,7 +27,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (enabled[kind] < 0.5 || any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (enabled[kind] < 0.5 || off_grid(c, n))
 				continue;
 			// the distance constraint: half the error each, all of it if the
 			// neighbour is pinned

@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 23 December 2026
 // opencloth/contact_scenes.h: the standard contact benchmark scenes (#64),
 // the same for every method, so that their contact handling can be compared:
 //
@@ -55,6 +55,10 @@ struct ContactScene {
 	int kind = 1;
 	Cloth cloth;					// the held particles are pinned
 	int layers = 1;					// scene 5: the cloth is this many grids, one after another
+	// each grid's particles along a row and its rows (particle j * columns + i,
+	// each layer after the one before): quads + 1 each, the ribbon 2 quads + 1
+	// along and quads / 2 + 1 across (the GPU methods' textures)
+	int columns = 0, rows = 0;
 	Real duration = 5;				// how long the benchmark runs it (s)
 	Real friction = Real(0.3);		// with the obstacles (and the ground, unless ground_friction is given)
 	Real ground_friction = -1;		// the ground's, if not 'friction' (scenes 2 and 5: 0.3, the sphere 0.8)

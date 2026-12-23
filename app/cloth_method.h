@@ -27,6 +27,8 @@ public:
 	// the cloth as it is now (--gpu-bench): a GPU method reads its particles back first
 	virtual const opencloth::Cloth& Current() { return cloth_; }
 	bool RunsContactScene() const { return InContactScene(); }
+	// how far the contact scene has run (s): the end of the last step
+	double SceneTime() const { return double(next_time_); }
 	// the scene, shared by all methods so they can be compared
 	struct Scene {
 		// 0: the 0.1 demos' scene, below; 1 to 5: a contact benchmark scene

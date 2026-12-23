@@ -841,8 +841,7 @@ void ClothMethod::DrawUI() {
 			                    double(contact_scene_.bend_scale), double(contact_scene_.shear_scale));
 		} else {
 			if (scene.setup > 0 && CanSimulateCloth())
-				ImGui::TextDisabled(GpuStepMs() >= 0 ? "The GPU methods run scenes 1, 2 and 4 (3 and 5 need self-collision)."
-				                                      : "This method runs the 0.1 scene only.");
+				ImGui::TextDisabled("This method runs the 0.1 scene only.");
 			changed |= DrawDemoSceneUI();
 		}
 		if (changed)

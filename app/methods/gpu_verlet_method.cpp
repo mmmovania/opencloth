@@ -42,10 +42,10 @@ class GpuMethod : public ClothMethod {
 protected:
 	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
 	bool HasWind() const override { return false; }		// not in the shaders yet
-	// the contact scenes with one square grid and no self-collision yet (#75):
-	// the drape, the spinning sphere and the funnel; the twisted ribbon and the
-	// layers come with the GPU self-collision (#76)
-	bool CanRunContactScenes() const override { return scene.setup == 1 || scene.setup == 2 || scene.setup == 4; }
+	// every contact scene (#76: the ribbon's rectangle, its held ends, the
+	// layers' three grids); without self-collision yet the cloth can pass
+	// through itself
+	bool CanRunContactScenes() const override { return true; }
 	bool CanCollide() const override { return false; }			// no collision pass on the GPU
 public:
 	void Step(opencloth::Real dt) override {
@@ -102,6 +102,11 @@ protected:
 		o.sphere_spin = float(s.SphereSpin(scene_time_ + dt / 2));
 		if (!s.funnel.triangles.empty())
 			o.field = &FunnelField(s);
+		o.held_axis_point = s.axis_point;
+		o.held_axis = s.axis;
+		o.held_twist = float(s.twist);
+		o.held_squeeze = float(s.squeeze);
+		o.time = float(scene_time_);
 		return o;
 	}
 	// the funnel as a distance field (the unsigned distance to its open
@@ -127,11 +132,15 @@ protected:
 		return field;
 	}
 
-	// a new GPU cloth of the scene's grid
+	// a new GPU cloth of the scene's grids (a contact scene's: the ribbon's
+	// rectangle, the layers' three grids; its held particles)
 	virtual void CreateGpu() {
-		if (gpu_.side)
+		if (gpu_.width)
 			gpu_.Release();
-		gpu_.Create(cloth_, scene.quads + 1);
+		if (InContactScene())
+			gpu_.Create(cloth_, contact_scene_.columns, contact_scene_.rows, contact_scene_.held, contact_scene_.held_start);
+		else
+			gpu_.Create(cloth_, scene.quads + 1, scene.quads + 1);
 		if (!query_)
 			glGenQueries(1, &query_);
 	}
@@ -170,11 +179,12 @@ protected:
 	// the textures the debug window shows: the positions, the previous
 	// positions, the normals and the pins; a solver adds its own
 	virtual void DebugTextures(std::vector<gpu_debug::Shown>& out) const {
-		const int s = gpu_.side;
-		out.push_back({ "positions", gpu_.cur.texture, s, s, 0, 3, "xyz (m) of particle j * side + i at texel (i, j)" });
-		out.push_back({ "previous positions", gpu_.prev.texture, s, s, 0, 3, "xyz (m) a substep ago (Verlet's velocity)" });
-		out.push_back({ "normals", gpu_.normals.texture, s, s, 0, 3, "unit, for drawing" });
-		out.push_back({ "pins and masses", gpu_.pins.texture, s, s, 0, 2, "r: 1 pinned; g: mass (kg)" });
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "positions", gpu_.cur.texture, w, h, 0, 3, "xyz (m) of particle j * columns + i at texel (i, j); w: the pushes out of the obstacles (GPU PBD)" });
+		out.push_back({ "previous positions", gpu_.prev.texture, w, h, 0, 3, "xyz (m) a substep ago (Verlet's velocity)" });
+		out.push_back({ "normals", gpu_.normals.texture, w, h, 0, 3, "unit, for drawing" });
+		out.push_back({ "pins and masses", gpu_.pins.texture, w, h, 0, 2, "r: 1 pinned; g: mass (kg)" });
+		out.push_back({ "held", gpu_.held.texture, w, h, 0, 4, "a held particle's start (w 1): the twisted ribbon's ends" });
 	}
 
 	void DrawDisplayUI() override {
@@ -186,7 +196,7 @@ protected:
 	}
 
 	void DrawWindows() override {
-		if (!display.gpu_textures || !gpu_.side)
+		if (!display.gpu_textures || !gpu_.width)
 			return;
 		if (!view_.program)
 			view_.Create();
@@ -401,17 +411,17 @@ protected:
 	}
 	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
 		GpuMethod::DebugTextures(out);
-		const int s = gpu_.side;
-		out.push_back({ "velocities", implicit_.vel.texture, s, s, 0, 3, "v (m/s) at the end of the last substep" });
-		out.push_back({ "b", implicit_.b.texture, s, s, 0, 3, "the right-hand side M v + h f - h df/dv v" });
-		out.push_back({ "A p", implicit_.u.texture, s, s, 0, 3, "the last product of the matrix" });
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "velocities", implicit_.vel.texture, w, h, 0, 3, "v (m/s) at the end of the last substep" });
+		out.push_back({ "b", implicit_.b.texture, w, h, 0, 3, "the right-hand side M v + h f - h df/dv v" });
+		out.push_back({ "A p", implicit_.u.texture, w, h, 0, 3, "the last product of the matrix" });
 		const char* names[3] = { "CG x", "CG r", "CG p" };
 		const char* notes[3] = { "the new velocities being solved for", "the residual b - A x", "the search direction" };
 		for (int k = 0; k < 3; k++)
-			out.push_back({ names[k], implicit_.cg[solver_.iterations % 2][k].texture, s, s, 0, 3, notes[k] });	// the last iteration's
+			out.push_back({ names[k], implicit_.cg[solver_.iterations % 2][k].texture, w, h, 0, 3, notes[k] });	// the last iteration's
 	}
 	void CreateGpu() override {
-		if (implicit_.side)
+		if (implicit_.width)
 			implicit_.Release();
 		GpuMethod::CreateGpu();
 		implicit_.Create(gpu_);

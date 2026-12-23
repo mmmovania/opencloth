@@ -6,7 +6,7 @@
 // relative to the surface (the contact scenes) or the 0.1 demo's model (kept
 // at 1 - friction). Writes the positions and the previous positions.
 uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform int side;
+#include "common/grid.glsl"
 uniform vec3 rest;
 uniform float max_stretch;		// 0: no strain limiting
 uniform float h;
@@ -25,7 +25,7 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (off_grid(c, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];

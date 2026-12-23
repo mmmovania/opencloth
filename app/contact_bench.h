@@ -70,7 +70,8 @@ public:
 
 	// the row, as bench_solvers --part E prints it (no impact zones or
 	// fail-safe on the GPU: those columns are empty)
-	void Print(const char* method, double ms_per_frame, const opencloth::Cloth& cloth) const {
+	// 'time': the scene's time reached (s)
+	void Print(const char* method, double ms_per_frame, const opencloth::Cloth& cloth, double time) const {
 		using namespace opencloth;
 		const ParticleData& q = cloth.particles;
 		bool finite = true;
@@ -96,6 +97,13 @@ public:
 		if (probe_.spin > 0) std::printf(" %.0f |", turned_);
 		if (kind_ == 4) std::printf(" %.0f %% |", 100.0 * double(below) / double(q.size()));
 		std::printf("\n");
+		// the held particles (the ribbon's ends) where the scene puts them
+		double held = 0;
+		for (std::size_t k = 0; k < probe_.held.size(); k++) {
+			const std::uint32_t i = probe_.held[k];
+			held = std::max(held, double(Length(Vec3(q.x[i], q.y[i], q.z[i]) - probe_.HeldPosition(k, Real(time)))));
+		}
+		if (!probe_.held.empty()) std::printf("At %.3f s the held particles are at most %.2f mm from where the scene puts them.\n", time, held * 1000);
 	}
 
 private:

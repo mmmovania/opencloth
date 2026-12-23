@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // contact_scenes.js: the contact benchmark scenes (#64) for the web app, as
 // opencloth/contact_scenes.h makes them for the C++ app and bench_solvers:
 //   1 drape on a sphere: a 2 m cloth dropped flat onto a sphere of 0.5 m
@@ -135,6 +135,8 @@ export class ContactScene {
 export function makeContactScene(kind, quads = 20, gsm = 200) {
 	const s = new ContactScene();
 	s.kind = Math.min(Math.max(kind, 1), CONTACT_SCENES.length);
+	// each grid's particles along a row and its rows (the GPU methods' textures)
+	s.columns = s.rows = quads + 1;
 	if (s.kind === 1) {
 		s.cloth = levelCloth(quads, 2, 1.7, gsm);
 		Object.assign(s, { sphere: true, centre: [0, 1, 0], radius: 0.5, friction: 0.3, duration: 5, lookAt: [0, 0.8, 0], viewDistance: 4.2, viewPitch: 25 });
@@ -150,6 +152,8 @@ export function makeContactScene(kind, quads = 20, gsm = 200) {
 	} else if (s.kind === 3) {
 		// a ribbon 1 m long and a quarter of that wide, its ends turned where they are
 		const along = 2 * quads, across = Math.max(2, Math.floor(quads / 2));
+		s.columns = along + 1;
+		s.rows = across + 1;
 		s.cloth = core.makeGrid({ nx: along, ny: across, sizeU: 1, sizeV: 0.25, origin: [-0.5, 1.5, -0.125], gsm });
 		Object.assign(s, { axisPoint: [0, 1.5, 0], axis: [1, 0, 0], duration: 8, twist: Math.PI / 8, squeeze: 0 });
 		const p = s.cloth.particles;

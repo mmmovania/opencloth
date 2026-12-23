@@ -151,6 +151,36 @@ vec3 field_gradient(vec3 p) {
 }
 )glsl";
 
+// shaders/collision/held.glsl
+const char* const kCollisionHeld =
+R"glsl(// Last modified: 23 December 2026
+// shaders/collision/held.glsl: the held particles of a contact scene (the
+// twisted ribbon's ends, #76), moved on the GPU as
+// opencloth::ContactScene::HeldPosition moves them: about the axis through
+// held_axis_point along held_axis, the particles on its negative side one way
+// and the others the other way, at held_twist rad/s, coming closer along it
+// at held_squeeze m/s. held_tex: where each held particle started (w 1;
+// w 0: not held); held_time: the scene's time.
+uniform sampler2D held_tex;
+uniform vec3 held_axis_point, held_axis;
+uniform float held_twist, held_squeeze, held_time;
+vec3 turn(vec3 v, vec3 a, float angle) {
+	float c = cos(angle), s = sin(angle);
+	return c * v + s * cross(a, v) + (1.0 - c) * dot(a, v) * a;
+}
+// if particle c is held: true, and x where it is at held_time; otherwise
+// false, and x as it was
+bool held_at(ivec2 c, inout vec3 x) {
+	vec4 start = texelFetch(held_tex, c, 0);
+	if (start.w < 0.5)
+		return false;
+	vec3 r = start.xyz - held_axis_point;
+	float d = dot(r, held_axis), side = d < 0.0 ? -1.0 : 1.0;
+	x = held_axis_point + (d - side * held_squeeze * held_time) * held_axis + turn(r - d * held_axis, held_axis, side * held_twist * held_time);
+	return true;
+}
+)glsl";
+
 // shaders/collision/obstacles.glsl
 const char* const kCollisionObstacles =
 R"glsl(// Last modified: 23 December 2026
@@ -296,6 +326,25 @@ layout(location = 1) out vec4 frag_prev;
 void main() { frag = frag_prev = texelFetch(src, ivec2(gl_FragCoord.xy), 0); }
 )glsl";
 
+// shaders/common/grid.glsl
+const char* const kCommonGrid =
+R"glsl(// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
+)glsl";
+
 // shaders/common/normals.frag
 const char* const kCommonNormals =
 R"glsl(#version 330 core
@@ -303,13 +352,27 @@ R"glsl(#version 330 core
 // shaders/common/normals.frag: the GPU cloth's normals for drawing (every GPU method)
 // 3. normals from the neighbours (one-sided at the border)
 uniform sampler2D x_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 layout(location = 0) out vec4 frag;
-vec3 X(ivec2 c) { return texelFetch(x_tex, clamp(c, ivec2(0), ivec2(side - 1)), 0).xyz; }
+vec3 X(ivec2 c, ivec2 n) { return texelFetch(x_tex, on_layer(c, n), 0).xyz; }
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 du = X(c + ivec2(1, 0)) - X(c - ivec2(1, 0));
-	vec3 dv = X(c + ivec2(0, 1)) - X(c - ivec2(0, 1));
+	vec3 du = X(c, c + ivec2(1, 0)) - X(c, c - ivec2(1, 0));
+	vec3 dv = X(c, c + ivec2(0, 1)) - X(c, c - ivec2(0, 1));
 	frag = vec4(normalize(cross(dv, du)), 0.0);
 }
 )glsl";
@@ -422,7 +485,6 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-bool Outside(ivec2 n, int side) { return any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))); }
 // (h df/dv + h^2 df/dx) w of a spring along d: df/dx = -ks (n n^T + t (I - n n^T)),
 // t = max(0, 1 - rest / l), df/dv = kd n n^T
 vec3 BlockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {
@@ -446,7 +508,21 @@ vec3 MouseBlockTimes(vec3 mouse, vec3 x, vec3 target, float h, vec3 w) {
 	return h * mouse.y * along + h * h * kx;
 }
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest, ks, kd, gravity, mouse;
 uniform float damping, h;
 uniform ivec2 drag_texel;
@@ -462,7 +538,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (Outside(n, side))
+		if (off_grid(c, n))
 			continue;
 		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);
@@ -510,6 +586,32 @@ uniform sampler2D x_tex, v_tex, pin_tex;
 uniform float h;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+// Last modified: 23 December 2026
+// shaders/collision/held.glsl: the held particles of a contact scene (the
+// twisted ribbon's ends, #76), moved on the GPU as
+// opencloth::ContactScene::HeldPosition moves them: about the axis through
+// held_axis_point along held_axis, the particles on its negative side one way
+// and the others the other way, at held_twist rad/s, coming closer along it
+// at held_squeeze m/s. held_tex: where each held particle started (w 1;
+// w 0: not held); held_time: the scene's time.
+uniform sampler2D held_tex;
+uniform vec3 held_axis_point, held_axis;
+uniform float held_twist, held_squeeze, held_time;
+vec3 turn(vec3 v, vec3 a, float angle) {
+	float c = cos(angle), s = sin(angle);
+	return c * v + s * cross(a, v) + (1.0 - c) * dot(a, v) * a;
+}
+// if particle c is held: true, and x where it is at held_time; otherwise
+// false, and x as it was
+bool held_at(ivec2 c, inout vec3 x) {
+	vec4 start = texelFetch(held_tex, c, 0);
+	if (start.w < 0.5)
+		return false;
+	vec3 r = start.xyz - held_axis_point;
+	float d = dot(r, held_axis), side = d < 0.0 ? -1.0 : 1.0;
+	x = held_axis_point + (d - side * held_squeeze * held_time) * held_axis + turn(r - d * held_axis, held_axis, side * held_twist * held_time);
+	return true;
+}
 // Last modified: 23 December 2026
 // shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
 // included by their passes:
@@ -637,6 +739,8 @@ void main() {
 		v = vec3(0.0);
 		if (c == drag_texel)
 			x = drag_target;		// a pinned particle follows the mouse
+		else
+			held_at(c, x);			// a held one moves as the scene says
 	} else {
 		x += h * v;
 	}
@@ -649,7 +753,8 @@ void main() {
 			vec3 rel = v - surface;
 			float vn = dot(rel, n);
 			vec3 along = rel - vn * n;
-			float l = length(along), most = mu * (max(-vn, 0.0) + length(push) / h);
+)glsl"
+R"glsl(			float l = length(along), most = mu * (max(-vn, 0.0) + length(push) / h);
 			along *= l <= most ? 0.0 : 1.0 - most / l;
 			v = surface + along + max(vn, 0.0) * n;
 		} else {
@@ -675,7 +780,6 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-bool Outside(ivec2 n, int side) { return any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))); }
 // (h df/dv + h^2 df/dx) w of a spring along d: df/dx = -ks (n n^T + t (I - n n^T)),
 // t = max(0, 1 - rest / l), df/dv = kd n n^T
 vec3 BlockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {
@@ -699,7 +803,21 @@ vec3 MouseBlockTimes(vec3 mouse, vec3 x, vec3 target, float h, vec3 w) {
 	return h * mouse.y * along + h * h * kx;
 }
 uniform sampler2D x_tex, w_tex, pin_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest, ks, kd, mouse;
 uniform float h;
 uniform ivec2 drag_texel;
@@ -714,7 +832,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (Outside(n, side))
+		if (off_grid(c, n))
 			continue;
 		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
 	}
@@ -733,7 +851,6 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-bool Outside(ivec2 n, int side) { return any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))); }
 // (h df/dv + h^2 df/dx) w of a spring along d: df/dx = -ks (n n^T + t (I - n n^T)),
 // t = max(0, 1 - rest / l), df/dv = kd n n^T
 vec3 BlockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {
@@ -765,7 +882,21 @@ R"glsl(#version 330 core
 // shaders/implicit_euler/strain_limit.frag: GPU Implicit Euler, a pass of strain limiting
 // 6. one pass of strain limiting; the velocity changes by the correction / h
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest;
 uniform float max_stretch, h;
 layout(location = 0) out vec4 x_out;
@@ -781,7 +912,7 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (off_grid(c, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
@@ -860,7 +991,7 @@ R"glsl(#version 330 core
 // shaders/linear_algebra/reduce.frag: the dot products: one level of the reduction, 2 x 2 texels
 // summed into one
 uniform sampler2D src;
-uniform int size;
+uniform ivec2 size;			// the input's
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = 2 * ivec2(gl_FragCoord.xy);
@@ -868,7 +999,7 @@ void main() {
 	for (int j = 0; j < 2; j++)
 		for (int i = 0; i < 2; i++) {
 			ivec2 t = c + ivec2(i, j);
-			if (t.x < size && t.y < size)
+			if (t.x < size.x && t.y < size.y)
 				sum += texelFetch(src, t, 0);
 		}
 	frag = sum;
@@ -884,7 +1015,8 @@ R"glsl(#version 330 core
 // 3./4. the first reduction: products, and the sum of 2 x 2 texels.
 // mode 0: (r.r, p.u, r.u, u.u); mode 1: (r.r, p.p, 0, 0), with b bound as p
 uniform sampler2D r_tex, p_tex, u_tex;
-uniform int size, mode;		// the input's side
+uniform ivec2 size;			// the input's
+uniform int mode;
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = 2 * ivec2(gl_FragCoord.xy);
@@ -892,7 +1024,7 @@ void main() {
 	for (int j = 0; j < 2; j++)
 		for (int i = 0; i < 2; i++) {
 			ivec2 t = c + ivec2(i, j);
-			if (t.x >= size || t.y >= size)
+			if (t.x >= size.x || t.y >= size.y)
 				continue;
 			vec3 r = texelFetch(r_tex, t, 0).xyz, p = texelFetch(p_tex, t, 0).xyz;
 			if (mode == 1) {
@@ -917,7 +1049,21 @@ R"glsl(#version 330 core
 // relative to the surface (the contact scenes) or the 0.1 demo's model (kept
 // at 1 - friction). Writes the positions and the previous positions.
 uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest;
 uniform float max_stretch;		// 0: no strain limiting
 uniform float h;
@@ -1053,7 +1199,7 @@ void main() {
 		float stretched = 0.0;
 		for (int k = 0; k < 8; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (off_grid(c, n))
 				continue;
 			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
 			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
@@ -1065,7 +1211,8 @@ void main() {
 		}
 		if (stretched > 0.0) {
 			x += correction / stretched;
-			x_prev += correction / stretched;
+)glsl"
+R"glsl(			x_prev += correction / stretched;
 		}
 	}
 	// the obstacles (gpu_obstacles.h)
@@ -1086,8 +1233,7 @@ void main() {
 		} else {
 			float vn = dot(v, n);
 			vec3 kept = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
-)glsl"
-R"glsl(			x_prev = pushed - kept;
+			x_prev = pushed - kept;
 		}
 	}
 	frag = vec4(pushed, 1.0);
@@ -1103,13 +1249,53 @@ R"glsl(#version 330 core
 // mass-spring 1. forces and Verlet (pin_tex: r pinned, g mass), into two
 // textures: the new positions and the old ones (the next previous positions)
 uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform int side;
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest, ks, kd;		// structural, shear, bending; kd negative = damping
 uniform vec3 gravity;
 uniform float damping, h;		// air drag per kg (1/s, negative = drag), the step
 uniform vec3 mouse;				// the mouse spring: ks, kd, max force
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+// Last modified: 23 December 2026
+// shaders/collision/held.glsl: the held particles of a contact scene (the
+// twisted ribbon's ends, #76), moved on the GPU as
+// opencloth::ContactScene::HeldPosition moves them: about the axis through
+// held_axis_point along held_axis, the particles on its negative side one way
+// and the others the other way, at held_twist rad/s, coming closer along it
+// at held_squeeze m/s. held_tex: where each held particle started (w 1;
+// w 0: not held); held_time: the scene's time.
+uniform sampler2D held_tex;
+uniform vec3 held_axis_point, held_axis;
+uniform float held_twist, held_squeeze, held_time;
+vec3 turn(vec3 v, vec3 a, float angle) {
+	float c = cos(angle), s = sin(angle);
+	return c * v + s * cross(a, v) + (1.0 - c) * dot(a, v) * a;
+}
+// if particle c is held: true, and x where it is at held_time; otherwise
+// false, and x as it was
+bool held_at(ivec2 c, inout vec3 x) {
+	vec4 start = texelFetch(held_tex, c, 0);
+	if (start.w < 0.5)
+		return false;
+	vec3 r = start.xyz - held_axis_point;
+	float d = dot(r, held_axis), side = d < 0.0 ? -1.0 : 1.0;
+	x = held_axis_point + (d - side * held_squeeze * held_time) * held_axis + turn(r - d * held_axis, held_axis, side * held_twist * held_time);
+	return true;
+}
 layout(location = 0) out vec4 frag;
 layout(location = 1) out vec4 frag_prev;		// the positions before: the next substep's previous ones
 const ivec3 kNeighbours[12] = ivec3[12](
@@ -1129,7 +1315,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (off_grid(c, n))
 				continue;
 			vec3 xj = texelFetch(x_tex, n, 0).xyz;
 			vec3 vj = (xj - texelFetch(prev_tex, n, 0).xyz) / h;
@@ -1151,6 +1337,8 @@ void main() {
 		next = x + (x - x_prev) + f * (h * h / m);
 	} else if (c == drag_texel) {
 		next = drag_target;		// a pinned particle follows the mouse
+	} else {
+		held_at(c, next);		// a held one moves as the scene says
 	}
 	frag = vec4(next, 1.0);
 	frag_prev = vec4(x, 1.0);
@@ -1165,7 +1353,21 @@ R"glsl(#version 330 core
 // obstacles (collision/obstacles.glsl)
 // 2. one constraint pass (Jacobi), then the colliders
 uniform sampler2D x_tex, pin_tex;
-uniform int side;				// particles per side
+// Last modified: 23 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// whether texel n is not a neighbour on the grid of texel c: off its sides,
+// or in another layer
+bool off_grid(ivec2 c, ivec2 n) { return n.x < 0 || n.y < 0 || n.x >= grid.x || n.y / grid.y != c.y / grid.y; }
+// texel n moved onto c's layer (for one-sided differences at the border)
+ivec2 on_layer(ivec2 c, ivec2 n) {
+	int first = (c.y / grid.y) * grid.y;
+	return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, first, first + grid.y - 1));
+}
 uniform vec3 rest;				// rest lengths: structural, shear, bending
 uniform vec3 stiffness;
 uniform vec3 enabled;			// 1: on
@@ -1306,7 +1508,7 @@ void main() {
 		for (int k = 0; k < 12; k++) {
 			ivec2 n = c + kNeighbours[k].xy;
 			int kind = kNeighbours[k].z;
-			if (enabled[kind] < 0.5 || any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
+			if (enabled[kind] < 0.5 || off_grid(c, n))
 				continue;
 			// the distance constraint: half the error each, all of it if the
 			// neighbour is pinned
@@ -1319,7 +1521,8 @@ void main() {
 			sum += (stiffness[kind] * (l - rest[kind]) / l * share) * d;
 		}
 		if (c == drag_texel) {
-			sum += mouse_stiffness * (drag_target - x);
+)glsl"
+R"glsl(			sum += mouse_stiffness * (drag_target - x);
 			count += 1.0;
 		}
 		if (count > 0.0)
@@ -1490,6 +1693,32 @@ uniform vec3 gravity;
 uniform float damping, h;
 uniform ivec2 drag_texel;		// the dragged particle, or (-1, -1)
 uniform vec3 drag_target;
+// Last modified: 23 December 2026
+// shaders/collision/held.glsl: the held particles of a contact scene (the
+// twisted ribbon's ends, #76), moved on the GPU as
+// opencloth::ContactScene::HeldPosition moves them: about the axis through
+// held_axis_point along held_axis, the particles on its negative side one way
+// and the others the other way, at held_twist rad/s, coming closer along it
+// at held_squeeze m/s. held_tex: where each held particle started (w 1;
+// w 0: not held); held_time: the scene's time.
+uniform sampler2D held_tex;
+uniform vec3 held_axis_point, held_axis;
+uniform float held_twist, held_squeeze, held_time;
+vec3 turn(vec3 v, vec3 a, float angle) {
+	float c = cos(angle), s = sin(angle);
+	return c * v + s * cross(a, v) + (1.0 - c) * dot(a, v) * a;
+}
+// if particle c is held: true, and x where it is at held_time; otherwise
+// false, and x as it was
+bool held_at(ivec2 c, inout vec3 x) {
+	vec4 start = texelFetch(held_tex, c, 0);
+	if (start.w < 0.5)
+		return false;
+	vec3 r = start.xyz - held_axis_point;
+	float d = dot(r, held_axis), side = d < 0.0 ? -1.0 : 1.0;
+	x = held_axis_point + (d - side * held_squeeze * held_time) * held_axis + turn(r - d * held_axis, held_axis, side * held_twist * held_time);
+	return true;
+}
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -1499,6 +1728,8 @@ void main() {
 		x += damping * (x - x_prev) + gravity * (h * h);
 	else if (c == drag_texel)
 		x = drag_target;		// a pinned particle follows the mouse
+	else
+		held_at(c, x);			// a held one moves as the scene says
 	frag = vec4(x, 0.0);
 }
 )glsl";

@@ -79,8 +79,7 @@ export class ClothMethod {
 	}
 
 	// ------------------------------------------------ the contact scenes and the collision pass
-	// false for a method that runs the 0.1 scene only (meshless FEM; the GPU
-	// methods run scenes 1, 2 and 4)
+	// false for a method that runs the 0.1 scene only (meshless FEM)
 	canRunContactScenes() { return true; }
 	inContactScene() { return ClothMethod.scene.setup > 0 && this.canRunContactScenes() && this.canSimulateCloth(); }
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
@@ -505,7 +504,7 @@ export class ClothMethod {
 // so its triangles do not cut into it between the particles.
 // setup: 0 the 0.1 demos' scene; 1 to 5 a contact benchmark scene (#64)
 // with its own obstacles and the quads and fabric here. Meshless FEM runs
-// the 0.1 scene only, the GPU methods scenes 1, 2 and 4 (#75).
+// the 0.1 scene only.
 ClothMethod.scene = { setup: 0, quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none',
 	body: 'cloth', density: 15 };
 ClothMethod.setups = ["the 0.1 demos' scene", ...CONTACT_SCENES.map((name, k) => `${k + 1} ${name}`)];
@@ -2070,7 +2069,7 @@ export class Ipc extends ClothMethod {
 export class GpuVerletReference extends ClothMethod {
 	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }		// textures of a grid
-	canRunContactScenes() { return false; }		// the 0.1 scene only (the GPU methods run three contact scenes)
+	canRunContactScenes() { return false; }		// the 0.1 scene only (the GPU method on it runs them all)
 	canCollide() { return false; }
 	constructor() {
 		super();

@@ -3,7 +3,8 @@
 // C++ side of shaders/collision/obstacles.glsl (which every pass that pushes
 // the cloth out includes): Obstacles, the ground, the ellipsoid of the 0.1
 // scene, the spinning sphere and a distance field (Field3D: a mesh, here the
-// contact scenes' funnel) with their friction, and Obstacles::Set, which gives
+// contact scenes' funnel) with their friction, the held particles' motion
+// (collision/held.glsl), and Obstacles::Set, which gives
 // a pass's program their uniforms. The web app has the same in
 // web/app/gpu_obstacles.js.
 #pragma once
@@ -66,6 +67,11 @@ struct Obstacles {
 	// the friction: 'coulomb' (the contact scenes) Coulomb's law on what the
 	// pushes give, 'friction' its coefficient; otherwise the 0.1 demos' model,
 	// the velocity along the surface kept at (1 - friction)
+	// the held particles' motion (collision/held.glsl; their start positions
+	// are GpuCloth's held texture): the twisted ribbon's ends, 'time' the
+	// scene's at the step's start
+	opencloth::Vec3 held_axis_point, held_axis = opencloth::Vec3(1, 0, 0);
+	float held_twist = 0, held_squeeze = 0, time = 0;
 	bool coulomb = false;
 	float friction = 0, ground_friction = -1;		// the ground's: -1, as the others'
 
@@ -98,6 +104,11 @@ struct Obstacles {
 		glUniform1i(loc("field_on"), field ? 1 : 0);
 		if (field) field->Use(program, kFieldUnit);
 		else glUniform1i(loc("field_tex"), kFieldUnit);		// a 3D sampler on a unit of its own, even when unused
+		glUniform3f(loc("held_axis_point"), float(held_axis_point.x), float(held_axis_point.y), float(held_axis_point.z));
+		glUniform3f(loc("held_axis"), float(held_axis.x), float(held_axis.y), float(held_axis.z));
+		glUniform1f(loc("held_twist"), held_twist);
+		glUniform1f(loc("held_squeeze"), held_squeeze);
+		glUniform1f(loc("held_time"), time);
 		glUniform1i(loc("coulomb"), coulomb ? 1 : 0);
 		glUniform1f(loc("friction"), friction);
 		glUniform1f(loc("ground_friction"), ground_friction < 0 ? friction : ground_friction);

@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
 	params.Init(p, 20, Real(4.0) / 20);
 	const int substeps = 4;
 	gpu_cloth::GpuCloth gpu;
-	gpu.Create(cloth, params.side());
+	gpu.Create(cloth, params.side(), params.side());
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::JacobiVerlet), then compared

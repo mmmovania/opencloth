@@ -39,26 +39,31 @@ namespace gpu_cloth {
 struct GpuImplicit {
 	Target vel, vel_spare, b, u, cg[2][3], norms;	// cg: x, r, p, twice (ping-pong)
 	std::vector<Target> levels;						// the reduction, down to 1 x 1
-	std::vector<int> sizes;							// their sides
+	std::vector<int> widths, heights;				// their sizes
 	GLuint b_pass = 0, multiply = 0, start = 0, reduce_first = 0, reduce = 0, update = 0, integrate = 0, strain = 0;
-	int side = 0;
+	int width = 0, height = 0, rows = 0;			// as the GpuCloth's
 
 	// the velocities start at 0
 	void Create(const GpuCloth& gpu) {
-		side = gpu.side;
-		const std::vector<float> zero(4 * std::size_t(side) * std::size_t(side), 0.0f);
+		width = gpu.width;
+		height = gpu.height;
+		rows = gpu.rows;
+		const std::vector<float> zero(4 * std::size_t(width) * std::size_t(height), 0.0f);
 		for (Target* t : { &vel, &vel_spare, &b, &u })
-			t->Create(side, zero.data());
+			t->Create(width, height, zero.data());
 		for (auto& set : cg)
 			for (Target& t : set)
-				t.Create(side, zero.data());
-		for (int s = side; s > 1;) {
-			s = (s + 1) / 2;
-			sizes.push_back(s);
+				t.Create(width, height, zero.data());
+		// the reduction: each level half the last's width and height, down to 1 x 1
+		for (int w = width, h = height; w > 1 || h > 1;) {
+			w = (w + 1) / 2;
+			h = (h + 1) / 2;
+			widths.push_back(w);
+			heights.push_back(h);
 			levels.emplace_back();
-			levels.back().Create(s, nullptr);
+			levels.back().Create(w, h, nullptr);
 		}
-		norms.Create(1, nullptr);
+		norms.Create(1, 1, nullptr);
 		b_pass = Program(kPassVertex, gpu_shaders::kImplicitEulerB);
 		multiply = Program(kPassVertex, gpu_shaders::kImplicitEulerMultiply);
 		start = Program(kPassVertex, gpu_shaders::kLinearAlgebraCgStart);
@@ -91,12 +96,12 @@ struct GpuImplicit {
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
-		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
+		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		// the springs' uniforms of the two passes that use them
 		for (GLuint p : { b_pass, multiply }) {
 			glUseProgram(p);
-			glUniform1i(loc(p, "side"), side);
+			glUniform2i(loc(p, "grid"), width, rows);
 			glUniform3f(loc(p, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 			glUniform3f(loc(p, "ks"), float(g.ks(0)), float(g.ks(1)), float(g.ks(2)));
 			glUniform3f(loc(p, "kd"), float(g.kd(0)), float(g.kd(1)), float(g.kd(2)));
@@ -115,8 +120,9 @@ struct GpuImplicit {
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
 		o.Set(integrate);
+		const GLint held_time = loc(integrate, "held_time");
 		glUseProgram(strain);
-		glUniform1i(loc(strain, "side"), side);
+		glUniform2i(loc(strain, "grid"), width, rows);
 		glUniform3f(loc(strain, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform1f(loc(strain, "max_stretch"), float(g.max_stretch));
 		glUniform1f(loc(strain, "h"), h);
@@ -141,9 +147,12 @@ struct GpuImplicit {
 				            { "u_tex", u.texture }, { "sums", levels.back().texture }, { "norms", norms.texture } });
 				k = 1 - k;
 			}
-			// 5. positions and the colliders, into the spare position texture and vel_spare
+			// 5. positions and the obstacles, into the spare position texture and
+			// vel_spare; the held particles where they are at the substep's end
+			glUseProgram(integrate);
+			glUniform1f(held_time, o.time + float(s + 1) * h);
 			gpu.PassN(integrate, { &gpu.spare, &vel_spare },
-			          { { "x_tex", x }, { "v_tex", cg[k][0].texture }, { "pin_tex", pins } });
+			          { { "x_tex", x }, { "v_tex", cg[k][0].texture }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(vel, vel_spare);
 			// 6. strain limiting
@@ -163,15 +172,15 @@ struct GpuImplicit {
 		auto loc = [](GLuint prog, const char* name) { return glGetUniformLocation(prog, name); };
 		const std::size_t n = levels.size();
 		glUseProgram(reduce_first);
-		glUniform1i(loc(reduce_first, "size"), side);
+		glUniform2i(loc(reduce_first, "size"), width, height);
 		glUniform1i(loc(reduce_first, "mode"), mode);
 		Target* out = (n == 1 && last) ? last : &levels[0];
-		gpu.PassN(reduce_first, { out }, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, sizes[0], sizes[0]);
+		gpu.PassN(reduce_first, { out }, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, widths[0], heights[0]);
 		for (std::size_t k = 1; k < n; k++) {
 			glUseProgram(reduce);
-			glUniform1i(loc(reduce, "size"), sizes[k - 1]);
+			glUniform2i(loc(reduce, "size"), widths[k - 1], heights[k - 1]);
 			out = (k == n - 1 && last) ? last : &levels[k];
-			gpu.PassN(reduce, { out }, { { "src", levels[k - 1].texture } }, sizes[k], sizes[k]);
+			gpu.PassN(reduce, { out }, { { "src", levels[k - 1].texture } }, widths[k], heights[k]);
 		}
 	}
 };

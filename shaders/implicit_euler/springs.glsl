@@ -5,7 +5,6 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
 	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-bool Outside(ivec2 n, int side) { return any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))); }
 // (h df/dv + h^2 df/dx) w of a spring along d: df/dx = -ks (n n^T + t (I - n n^T)),
 // t = max(0, 1 - rest / l), df/dv = kd n n^T
 vec3 BlockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {

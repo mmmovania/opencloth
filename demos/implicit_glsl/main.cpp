@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
 	params.Init(p, 20, Real(4.0) / 20);
 	const int substeps = 2;
 	gpu_cloth::GpuCloth gpu;
-	gpu.Create(cloth, params.side());
+	gpu.Create(cloth, params.side(), params.side());
 	gpu_cloth::GpuImplicit implicit;
 	implicit.Create(gpu);
 

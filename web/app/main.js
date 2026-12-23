@@ -563,7 +563,7 @@ function showSceneControls() {
 		note.textContent = `${ABOUT[sc.setup]} ${s.duration} s; friction ${s.friction}, the ground's ${s.ground.friction}; obstacles kept ${s.offset * 100} cm off. ` +
 			`Entering these scenes turns on self-collision and CCD (Collision, below). The cloth is softer here: every method's bending ×${s.bendScale}, its shear ×${s.shearScale} (the sliders keep their values).`;
 	} else
-		note.textContent = (sc.setup > 0 ? 'This method runs the 0.1 scene only (the GPU methods: scenes 1, 2 and 4). ' : '') +
+		note.textContent = (sc.setup > 0 ? 'This method runs the 0.1 scene only. ' : '') +
 			'The body, quads, fabric, density, the ellipsoid and the shape restart the simulation. The soft body is a beam of 450 tetrahedra (the mass-spring methods and PBD use their edges); the GPU methods simulate the cloth only, meshless FEM the soft body only. The margin keeps the cloth a fraction of the radius off the ellipsoid (and that many metres off the shape); "stop" with margin 0 is the 0.1 demos\' contact. The GPU methods collide with the ellipsoid and the ground, not the shape.';
 }
 

@@ -3,7 +3,7 @@
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform int side;
+#include "common/grid.glsl"
 uniform vec3 rest, ks, kd, gravity, mouse;
 uniform float damping, h;
 uniform ivec2 drag_texel;
@@ -19,7 +19,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (Outside(n, side))
+		if (off_grid(c, n))
 			continue;
 		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);

@@ -8,6 +8,7 @@ uniform sampler2D x_tex, v_tex, pin_tex;
 uniform float h;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+#include "collision/held.glsl"
 #include "collision/obstacles.glsl"
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
@@ -18,6 +19,8 @@ void main() {
 		v = vec3(0.0);
 		if (c == drag_texel)
 			x = drag_target;		// a pinned particle follows the mouse
+		else
+			held_at(c, x);			// a held one moves as the scene says
 	} else {
 		x += h * v;
 	}
