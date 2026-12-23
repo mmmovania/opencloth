@@ -1,11 +1,12 @@
 #!/bin/sh
-# Last modified: 22 December 2026
+# Last modified: 23 December 2026
 # tools/check.sh: the checks that keep new work from breaking what exists.
 # Builds opencloth_core (no OpenGL, so it is quick) and runs its tests with
 # ctest: the cloth data, the colliders and picking, the solvers against the
 # 0.1 demos, and every method's stability (no NaNs, bounded energy). Runs the
 # web app's collision and stability tests too when Node.js is installed and
-# the web app changed.
+# the web app changed, and checks that the shaders embedded in both apps are
+# those of shaders/ (tools/embed_shaders.py) when Python is installed.
 #
 #   sh tools/check.sh            the core's tests, and the web app's tests if
 #                                Node.js is installed
@@ -32,12 +33,22 @@ command -v node >/dev/null 2>&1 && web=yes
 
 if [ "$mode" = "--staged" ]; then
 	changed=$(git diff --cached --name-only)
-	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|demos/|dep/|v0\.1_demos/|web/|CMakeLists\.txt)'; then
+	if ! printf '%s\n' "$changed" | grep -Eq '^(core/|app/|demos/|dep/|v0\.1_demos/|web/|shaders/|CMakeLists\.txt)'; then
 		say "no code changed, nothing to check"
 		exit 0
 	fi
 	# the web app's tests take about two minutes: only when the web app changed
 	printf '%s\n' "$changed" | grep -q '^web/app/' || web=skip
+fi
+
+# the GLSL is written once, in shaders/: the C++ and web copies must match it
+py=
+for p in python3 python; do command -v $p >/dev/null 2>&1 && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 6))' 2>/dev/null && { py=$p; break; }; done
+if [ -n "$py" ]; then
+	say "checking the embedded shaders"
+	"$py" tools/embed_shaders.py --check || { say "FAILED: run $py tools/embed_shaders.py after editing shaders/"; exit 1; }
+else
+	say "Python 3 not found: the embedded shaders were not checked"
 fi
 
 if ! command -v cmake >/dev/null 2>&1; then

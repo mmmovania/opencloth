@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 23 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -26,11 +26,16 @@
 //   4. Draw(): the vertex shader reads each vertex from the textures
 // The parameters are opencloth::JacobiVerlet's, which computes the same on
 // the CPU. The mass-spring solver replaces passes 1 and 2 with
-//   1. forces and Verlet (kSpringVerlet): each particle sums the forces of its
-//      12 springs from the positions and velocities (x - x_prev) / h of the
-//      last step and moves to 2 x - x_prev + f / m h^2
-//   2. strain limiting and contact (kStrainLimit), one pass writing both the
-//      positions and the previous positions (two render targets)
+//   1. forces and Verlet (mass_spring/verlet.frag): each particle sums the forces
+//      of its 12 springs from the positions and velocities (x - x_prev) / h of
+//      the last step and moves to 2 x - x_prev + f / m h^2, writing the new
+//      positions and the old ones (two render targets)
+//   2. strain limiting and contact (mass_spring/strain_limit.frag), one pass
+//      writing both the positions and the previous positions
+// The passes' fragment shaders are in shaders/ (pbd/, mass_spring/,
+// common/normals.frag), the same files as the web app's, through gpu_shaders.h
+// (tools/embed_shaders.py); here are only the full-screen triangle and the
+// cloth's drawing, which the web app does with three.js.
 #pragma once
 
 #include <GL/glew.h>
@@ -39,6 +44,8 @@
 #include "opencloth/colliders.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
+
+#include "gpu_shaders.h"
 
 #include <cstdio>
 #include <initializer_list>
@@ -49,208 +56,15 @@ namespace gpu_cloth {
 
 using namespace opencloth;
 
-// ---------------------------------------------------------------- the shaders
+// ---------------------------------------------------------------- the shaders (drawing)
 // a triangle that covers the framebuffer, from gl_VertexID alone
 const char* kPassVertex = R"(#version 330 core
 void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0); })";
 
-// 1. integrate
-const char* kIntegrate = R"(#version 330 core
-uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform vec3 gravity;
-uniform float damping, h;
-uniform ivec2 drag_texel;		// the dragged particle, or (-1, -1)
-uniform vec3 drag_target;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
-	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
-	if (texelFetch(pin_tex, c, 0).r < 0.5)
-		x += damping * (x - x_prev) + gravity * (h * h);
-	else if (c == drag_texel)
-		x = drag_target;		// a pinned particle follows the mouse
-	frag = vec4(x, 1.0);
-})";
 
-// 2. one constraint pass (Jacobi), then the colliders
-const char* kConstraints = R"(#version 330 core
-uniform sampler2D x_tex, pin_tex;
-uniform int side;				// particles per side
-uniform vec3 rest;				// rest lengths: structural, shear, bending
-uniform vec3 stiffness;
-uniform vec3 enabled;			// 1: on
-uniform float relaxation, mouse_stiffness;
-uniform ivec2 drag_texel;
-uniform vec3 drag_target;
-uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;			// of the ellipsoid in its sphere space
-out vec4 frag;
-// neighbours on the grid: (di, dj, kind); kind 0 structural, 1 shear, 2 bending
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
-	if (texelFetch(pin_tex, c, 0).r < 0.5) {
-		vec3 sum = vec3(0.0);
-		float count = 0.0;
-		for (int k = 0; k < 12; k++) {
-			ivec2 n = c + kNeighbours[k].xy;
-			int kind = kNeighbours[k].z;
-			if (enabled[kind] < 0.5 || any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
-				continue;
-			// the distance constraint: half the error each, all of it if the
-			// neighbour is pinned
-			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
-			float l = length(d);
-			count += 1.0;
-			if (l == 0.0)
-				continue;
-			float share = texelFetch(pin_tex, n, 0).r > 0.5 ? 1.0 : 0.5;
-			sum += (stiffness[kind] * (l - rest[kind]) / l * share) * d;
-		}
-		if (c == drag_texel) {
-			sum += mouse_stiffness * (drag_target - x);
-			count += 1.0;
-		}
-		if (count > 0.0)
-			x += (relaxation / count) * sum;
-	}
-	// the ground, then the ellipsoid: pushed out in its sphere space
-	x.y = max(x.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
-	frag = vec4(x, 1.0);
-})";
 
-// mass-spring 1. forces and Verlet (pin_tex: r pinned, g mass)
-const char* kSpringVerlet = R"(#version 330 core
-uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform int side;
-uniform vec3 rest, ks, kd;		// structural, shear, bending; kd negative = damping
-uniform vec3 gravity;
-uniform float damping, h;		// air drag per kg (1/s, negative = drag), the step
-uniform vec3 mouse;				// the mouse spring: ks, kd, max force
-uniform ivec2 drag_texel;
-uniform vec3 drag_target;
-out vec4 frag;
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
-	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
-	vec2 pin = texelFetch(pin_tex, c, 0).rg;
-	if (pin.r < 0.5) {
-		float m = pin.g;
-		vec3 v = (x - x_prev) / h;
-		vec3 f = m * (gravity + damping * v);
-		for (int k = 0; k < 12; k++) {
-			ivec2 n = c + kNeighbours[k].xy;
-			int kind = kNeighbours[k].z;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
-				continue;
-			vec3 xj = texelFetch(x_tex, n, 0).xyz;
-			vec3 vj = (xj - texelFetch(prev_tex, n, 0).xyz) / h;
-			vec3 d = x - xj;
-			float l = length(d);
-			if (l == 0.0)
-				continue;
-			float s = -ks[kind] * (l - rest[kind]) + kd[kind] * (dot(v - vj, d) / l);
-			f += (s / l) * d;
-		}
-		if (c == drag_texel) {		// the mouse spring, its force limited
-			vec3 d = x - drag_target;
-			float l = length(d);
-			if (l > 1e-6) {
-				vec3 dir = d / l;
-				f += (-mouse.x * min(l, mouse.z / mouse.x) + mouse.y * dot(v, dir)) * dir;
-			}
-		}
-		x += (x - x_prev) + f * (h * h / m);
-	} else if (c == drag_texel) {
-		x = drag_target;		// a pinned particle follows the mouse
-	}
-	frag = vec4(x, 1.0);
-})";
 
-// mass-spring 2. strain limiting (x_prev moves with x), then the colliders:
-// pushed out, the velocity loses its part into the surface and 'friction' of
-// the rest. Writes the positions and the previous positions.
-const char* kStrainLimit = R"(#version 330 core
-uniform sampler2D x_tex, prev_tex, pin_tex;
-uniform int side;
-uniform vec3 rest;
-uniform float max_stretch;		// 0: no strain limiting
-uniform float friction;
-uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;
-layout(location = 0) out vec4 frag;
-layout(location = 1) out vec4 frag_prev;
-const ivec3 kNeighbours[8] = ivec3[8](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
-	vec3 x_prev = texelFetch(prev_tex, c, 0).xyz;
-	if (max_stretch > 0.0 && texelFetch(pin_tex, c, 0).r < 0.5) {
-		vec3 correction = vec3(0.0);
-		float stretched = 0.0;
-		for (int k = 0; k < 8; k++) {
-			ivec2 n = c + kNeighbours[k].xy;
-			if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, ivec2(side))))
-				continue;
-			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
-			float l = length(d), limit = max_stretch * rest[kNeighbours[k].z];
-			if (l > limit) {
-				float share = texelFetch(pin_tex, n, 0).r > 0.5 ? 1.0 : 0.5;
-				correction += (share * (l - limit) / l) * d;
-				stretched += 1.0;
-			}
-		}
-		if (stretched > 0.0) {
-			x += correction / stretched;
-			x_prev += correction / stretched;
-		}
-	}
-	// the ground, then the ellipsoid
-	vec3 pushed = x;
-	pushed.y = max(pushed.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(pushed, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		pushed += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
-	vec3 push = pushed - x;
-	if (dot(push, push) > 0.0) {
-		vec3 n = normalize(push), v = x - x_prev;
-		float vn = dot(v, n);
-		vec3 kept = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
-		x_prev = pushed - kept;
-	}
-	frag = vec4(pushed, 1.0);
-	frag_prev = vec4(x_prev, 1.0);
-})";
 
-// 3. normals from the neighbours (one-sided at the border)
-const char* kNormals = R"(#version 330 core
-uniform sampler2D x_tex;
-uniform int side;
-out vec4 frag;
-vec3 X(ivec2 c) { return texelFetch(x_tex, clamp(c, ivec2(0), ivec2(side - 1)), 0).xyz; }
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 du = X(c + ivec2(1, 0)) - X(c - ivec2(1, 0));
-	vec3 dv = X(c + ivec2(0, 1)) - X(c - ivec2(0, 1));
-	frag = vec4(normalize(cross(dv, du)), 0.0);
-})";
 
 // 4. drawing: vertex gl_VertexID is particle j * side + i, at texel (i, j)
 const char* kClothVertex = R"(#version 330 core
@@ -336,11 +150,11 @@ struct GpuCloth {
 		spare2.Create(side, x.data());
 		normals.Create(side, nullptr);
 		pins.Create(side, pinned.data());
-		integrate = Program(kPassVertex, kIntegrate);
-		constraints = Program(kPassVertex, kConstraints);
-		normal = Program(kPassVertex, kNormals);
-		spring_verlet = Program(kPassVertex, kSpringVerlet);
-		strain_limit = Program(kPassVertex, kStrainLimit);
+		integrate = Program(kPassVertex, gpu_shaders::kPbdIntegrate);
+		constraints = Program(kPassVertex, gpu_shaders::kPbdConstraints);
+		normal = Program(kPassVertex, gpu_shaders::kCommonNormals);
+		spring_verlet = Program(kPassVertex, gpu_shaders::kMassSpringVerlet);
+		strain_limit = Program(kPassVertex, gpu_shaders::kMassSpringStrainLimit);
 		glGenFramebuffers(1, &two_targets);
 		glGenVertexArrays(1, &vao);
 		// drawing: the vertex shader reads vertex i from texel (i % side, i / side)
@@ -527,10 +341,11 @@ struct GpuCloth {
 		glUniform1f(loc(l, "radius"), float(e.radius));
 
 		for (int s = 0; s < substeps; s++) {
-			// 1. forces and Verlet into the spare texture; the current one becomes the previous
-			Pass(v, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
-			std::swap(prev, cur);
+			// 1. forces and Verlet into the spare textures: the new positions, and
+			// the current ones as the previous
+			Pass2(v, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
 			std::swap(cur, spare);
+			std::swap(prev, spare2);
 			// 2. strain limiting and contact: both the positions and the previous ones
 			Pass2(l, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
 			std::swap(cur, spare);

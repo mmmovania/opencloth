@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 20 December 2026 -->
+<!-- Last modified: 23 December 2026 -->
 <!-- The OpenCloth showcase app (app\). It links the core, GLFW and Dear ImGui with ImPlot,
      each built once by its own project in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -111,6 +111,7 @@
     <ClInclude Include="methods\real_slider.h" />
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
     <ClInclude Include="..\demos\common\gpu_debug.h" />
+    <ClInclude Include="..\demos\common\gpu_shaders.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->
@@ -124,6 +125,34 @@
     <ProjectReference Include="..\visual_studio_project\imgui.vcxproj">
       <Project>{9311A7BD-1407-58A6-AD84-056AED02A771}</Project>
     </ProjectReference>
+  </ItemGroup>
+  <!-- the GLSL of the GPU methods, embedded in gpu_shaders.h by tools\embed_shaders.py -->
+  <ItemGroup>
+    <None Include="..\shaders\blocks\bitonic.frag" />
+    <None Include="..\shaders\blocks\gather.frag" />
+    <None Include="..\shaders\blocks\lower_bound.frag" />
+    <None Include="..\shaders\blocks\scatter.frag" />
+    <None Include="..\shaders\blocks\scatter.vert" />
+    <None Include="..\shaders\collision\field3d.glsl" />
+    <None Include="..\shaders\common\copy.frag" />
+    <None Include="..\shaders\common\copy2.frag" />
+    <None Include="..\shaders\common\normals.frag" />
+    <None Include="..\shaders\debug\check_field.frag" />
+    <None Include="..\shaders\debug\texture_view.frag" />
+    <None Include="..\shaders\implicit_euler\b.frag" />
+    <None Include="..\shaders\implicit_euler\init.frag" />
+    <None Include="..\shaders\implicit_euler\integrate.frag" />
+    <None Include="..\shaders\implicit_euler\multiply.frag" />
+    <None Include="..\shaders\implicit_euler\springs.glsl" />
+    <None Include="..\shaders\implicit_euler\strain_limit.frag" />
+    <None Include="..\shaders\linear_algebra\cg_start.frag" />
+    <None Include="..\shaders\linear_algebra\cg_update.frag" />
+    <None Include="..\shaders\linear_algebra\reduce.frag" />
+    <None Include="..\shaders\linear_algebra\reduce_first.frag" />
+    <None Include="..\shaders\mass_spring\strain_limit.frag" />
+    <None Include="..\shaders\mass_spring\verlet.frag" />
+    <None Include="..\shaders\pbd\constraints.frag" />
+    <None Include="..\shaders\pbd\integrate.frag" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -1,0 +1,28 @@
+// Last modified: 23 December 2026
+// shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
+// u = A w: M w minus the springs' blocks times the differences
+#include "implicit_euler/springs.glsl"
+uniform sampler2D x_tex, w_tex, pin_tex;
+uniform int side;
+uniform vec3 rest, ks, kd, mouse;
+uniform float h;
+uniform ivec2 drag_texel;
+uniform vec3 drag_target;
+layout(location = 0) out vec4 frag;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec2 pin = texelFetch(pin_tex, c, 0).rg;
+	if (pin.r > 0.5) { frag = vec4(0.0); return; }
+	vec3 x = texelFetch(x_tex, c, 0).xyz, w = texelFetch(w_tex, c, 0).xyz;
+	vec3 sum = pin.g * w;
+	for (int k = 0; k < 12; k++) {
+		ivec2 n = c + kNeighbours[k].xy;
+		int kind = kNeighbours[k].z;
+		if (Outside(n, side))
+			continue;
+		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
+	}
+	if (c == drag_texel)
+		sum -= MouseBlockTimes(mouse, x, drag_target, h, w);
+	frag = vec4(sum, 0.0);
+}

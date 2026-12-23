@@ -13,13 +13,15 @@
 //     hash. LowerBound: for each texel k of a table, the first sorted pair with
 //     key >= k (a cell's first particle), by binary search.
 //   - Field3D: a grid of samples (opencloth::SdfCollider's) in a 3D texture,
-//     interpolated by hand from texelFetch (kField3DGlsl), since float textures
-//     are not filtered everywhere; the gradient by central differences.
+//     interpolated by hand from texelFetch (shaders/collision/field3d.glsl), since float
+//     textures are not filtered everywhere; the gradient by central differences.
+// The shaders are in shaders/ (blocks/, collision/field3d.glsl), the same files as the web app's, through gpu_shaders.h.
 // demos/gpu_checks checks each against the CPU; the web app has the same in
 // web/app/gpu_blocks.js.
 #pragma once
 
 #include "gpu_cloth.h"
+#include "gpu_shaders.h"
 #include "opencloth/mesh_collider.h"
 
 #include <cmath>
@@ -78,122 +80,8 @@ inline void Bind(GLuint program, const char* name, int unit, GLuint texture, GLe
 	glUniform1i(glGetUniformLocation(program, name), unit);
 }
 
-// ---------------------------------------------------------------- scatter-add
-// contribution k (texel k of 'values', row by row) drawn as a point on the
-// texel its target index names (texel k of 'targets', r; negative: none)
-const char* kScatterVertex = R"(#version 330 core
-uniform sampler2D values, targets;
-uniform int source_w;
-uniform ivec2 target_size;
-out vec4 value;
-void main() {
-	ivec2 s = ivec2(gl_VertexID % source_w, gl_VertexID / source_w);
-	float t = texelFetch(targets, s, 0).r;
-	value = texelFetch(values, s, 0);
-	int i = int(t);
-	vec2 texel = vec2(float(i % target_size.x), float(i / target_size.x)) + 0.5;
-	gl_Position = t < 0.0 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(texel / vec2(target_size) * 2.0 - 1.0, 0.0, 1.0);
-	gl_PointSize = 1.0;
-})";
-const char* kScatterFragment = R"(#version 330 core
-in vec4 value;
-out vec4 frag;
-void main() { frag = value; })";
-
-// the gather fallback: 'sorted' holds (target, contribution index) sorted by
-// target, 'starts' each target's first pair (LowerBound); a target sums its run
-const char* kGatherRuns = R"(#version 330 core
-uniform sampler2D values, sorted, starts;
-uniform int source_w, count, max_run;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	int w = textureSize(starts, 0).x;
-	int me = c.y * w + c.x;
-	int sw = textureSize(sorted, 0).x;
-	int k = int(texelFetch(starts, c, 0).r);
-	vec4 sum = vec4(0.0);
-	for (int n = 0; n < max_run && k < count; n++, k++) {
-		vec2 pair = texelFetch(sorted, ivec2(k % sw, k / sw), 0).rg;
-		if (int(pair.x) != me)
-			break;
-		int j = int(pair.y);
-		sum += texelFetch(values, ivec2(j % source_w, j / source_w), 0);
-	}
-	frag = sum;
-})";
-
-// ---------------------------------------------------------------- the bitonic sort
-// one compare-exchange stage: texel i and texel i ^ j, in ascending runs of k
-// (descending where i & k), keep the smaller or the larger (key, then value)
-const char* kBitonic = R"(#version 330 core
-uniform sampler2D pairs;
-uniform int k, j;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	int w = textureSize(pairs, 0).x;
-	int i = c.y * w + c.x, p = i ^ j;
-	vec2 a = texelFetch(pairs, c, 0).rg, b = texelFetch(pairs, ivec2(p % w, p / w), 0).rg;
-	bool b_less = b.x < a.x || (b.x == a.x && b.y < a.y);
-	bool ascending = (i & k) == 0, lower = i < p;
-	// the lower texel of an ascending pair keeps the smaller
-	bool keep_smaller = ascending == lower;
-	frag = vec4((keep_smaller == b_less) ? b : a, 0.0, 0.0);
-})";
-
-// for texel k of the table: the first sorted pair whose key is >= k
-const char* kLowerBound = R"(#version 330 core
-uniform sampler2D sorted;
-uniform int count, table_w;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	float key = float(c.y * table_w + c.x);
-	int w = textureSize(sorted, 0).x;
-	int lo = 0, hi = count;		// the answer is in [lo, hi]
-	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		if (texelFetch(sorted, ivec2(mid % w, mid / w), 0).r < key) lo = mid + 1;
-		else hi = mid;
-	}
-	frag = vec4(float(lo), 0.0, 0.0, 0.0);
-})";
-
 // ---------------------------------------------------------------- 3D fields
-// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
-// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
-const char* kField3DGlsl = R"(
-uniform sampler3D field_tex;
-uniform vec3 field_origin;
-uniform float field_cell;
-uniform ivec3 field_dims;
-float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
-// trilinear between the samples; outside the grid, the distance to the grid
-// plus its nearest sample (as opencloth::SdfCollider::Distance)
-float field(vec3 p) {
-	vec3 g = (p - field_origin) / field_cell;
-	vec3 hi = vec3(field_dims - 1);
-	vec3 c = clamp(g, vec3(0.0), hi);
-	float away = field_cell * length(g - c);
-	ivec3 i = min(ivec3(c), field_dims - 2);
-	vec3 f = c - vec3(i);
-	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
-	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
-	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
-	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
-	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
-}
-// unit, by central differences half a cell apart
-vec3 field_gradient(vec3 p) {
-	float h = 0.5 * field_cell;
-	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
-	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
-	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
-	float l = length(g);
-	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
-})";
-
+// a grid of samples (an SdfCollider's) in a 3D texture, read by collision/field3d.glsl
 struct Field3D {
 	GLuint texture = 0;
 	int nx = 0, ny = 0, nz = 0;
@@ -211,7 +99,7 @@ struct Field3D {
 		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glBindTexture(GL_TEXTURE_3D, 0);
 	}
-	// binds the texture to 'unit' and sets kField3DGlsl's uniforms of 'program'
+	// binds the texture to 'unit' and sets collision/field3d.glsl's uniforms of 'program'
 	void Use(GLuint program, int unit) const {
 		Bind(program, "field_tex", unit, texture, GL_TEXTURE_3D);
 		glUniform3f(glGetUniformLocation(program, "field_origin"), origin[0], origin[1], origin[2]);
@@ -228,10 +116,10 @@ struct Blocks {
 
 	void Create() {
 		glGenVertexArrays(1, &vao);
-		scatter = Program(kScatterVertex, kScatterFragment);
-		gather = Program(kPassVertex, kGatherRuns);
-		bitonic = Program(kPassVertex, kBitonic);
-		lower_bound = Program(kPassVertex, kLowerBound);
+		scatter = Program(gpu_shaders::kBlocksScatterVertex, gpu_shaders::kBlocksScatterFragment);
+		gather = Program(kPassVertex, gpu_shaders::kBlocksGather);
+		bitonic = Program(kPassVertex, gpu_shaders::kBlocksBitonic);
+		lower_bound = Program(kPassVertex, gpu_shaders::kBlocksLowerBound);
 	}
 	void Release() {
 		for (GLuint p : { scatter, gather, bitonic, lower_bound }) glDeleteProgram(p);

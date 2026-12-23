@@ -8,14 +8,18 @@
 //   - sort: a bitonic sort of (key, value) pairs (Batcher 1968), and
 //     lowerBound: for each texel k of a table, the first pair with key >= k
 //   - Field3D: a grid of samples (SdfCollider's) in a 3D texture, interpolated
-//     by hand from texelFetch (FIELD_3D_GLSL): WebGL2 does not filter float
-//     textures without OES_texture_float_linear
+//     by hand from texelFetch (shaders/collision/field3d.glsl): WebGL2 does not filter
+//     float textures without OES_texture_float_linear
+// The shaders are the files of shaders/ (blocks/, collision/field3d.glsl), the same as the C++ app's, through gpu_shaders.js.
 // Plain WebGL2, no three.js; web/test_gpu_blocks.html checks each against the
 // CPU (tools/check_gpu_web.sh runs it in a headless browser).
+
+import * as S from './gpu_shaders.js';
 
 const PASS_VERTEX = `#version 300 es
 void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0); }`;
 
+// the version and precision lines every shader of shaders/ gets here
 const HEADER = `#version 300 es
 precision highp float;
 precision highp int;
@@ -23,107 +27,8 @@ precision highp sampler2D;
 precision highp sampler3D;
 `;
 
-const SCATTER_VERTEX = HEADER + `
-uniform sampler2D values, targets;
-uniform int source_w;
-uniform ivec2 target_size;
-out vec4 value;
-void main() {
-	ivec2 s = ivec2(gl_VertexID % source_w, gl_VertexID / source_w);
-	float t = texelFetch(targets, s, 0).r;
-	value = texelFetch(values, s, 0);
-	int i = int(t);
-	vec2 texel = vec2(float(i % target_size.x), float(i / target_size.x)) + 0.5;
-	gl_Position = t < 0.0 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(texel / vec2(target_size) * 2.0 - 1.0, 0.0, 1.0);
-	gl_PointSize = 1.0;
-}`;
-const SCATTER_FRAGMENT = HEADER + `
-in vec4 value;
-out vec4 frag;
-void main() { frag = value; }`;
-
-const GATHER = HEADER + `
-uniform sampler2D values, sorted, starts;
-uniform int source_w, count, max_run;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	int w = textureSize(starts, 0).x;
-	int me = c.y * w + c.x;
-	int sw = textureSize(sorted, 0).x;
-	int k = int(texelFetch(starts, c, 0).r);
-	vec4 sum = vec4(0.0);
-	for (int n = 0; n < max_run && k < count; n++, k++) {
-		vec2 pair = texelFetch(sorted, ivec2(k % sw, k / sw), 0).rg;
-		if (int(pair.x) != me) break;
-		int j = int(pair.y);
-		sum += texelFetch(values, ivec2(j % source_w, j / source_w), 0);
-	}
-	frag = sum;
-}`;
-
-const BITONIC = HEADER + `
-uniform sampler2D pairs;
-uniform int k, j;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	int w = textureSize(pairs, 0).x;
-	int i = c.y * w + c.x, p = i ^ j;
-	vec2 a = texelFetch(pairs, c, 0).rg, b = texelFetch(pairs, ivec2(p % w, p / w), 0).rg;
-	bool b_less = b.x < a.x || (b.x == a.x && b.y < a.y);
-	bool ascending = (i & k) == 0, lower = i < p;
-	bool keep_smaller = ascending == lower;
-	frag = vec4((keep_smaller == b_less) ? b : a, 0.0, 0.0);
-}`;
-
-const LOWER_BOUND = HEADER + `
-uniform sampler2D sorted;
-uniform int count, table_w;
-out vec4 frag;
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	float key = float(c.y * table_w + c.x);
-	int w = textureSize(sorted, 0).x;
-	int lo = 0, hi = count;
-	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		if (texelFetch(sorted, ivec2(mid % w, mid / w), 0).r < key) lo = mid + 1;
-		else hi = mid;
-	}
-	frag = vec4(float(lo), 0.0, 0.0, 0.0);
-}`;
-
-// a grid of samples in a 3D texture: field(p), field_gradient(p), as
-// SdfCollider.distance and normal
-export const FIELD_3D_GLSL = `
-uniform sampler3D field_tex;
-uniform vec3 field_origin;
-uniform float field_cell;
-uniform ivec3 field_dims;
-float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
-float field(vec3 p) {
-	vec3 g = (p - field_origin) / field_cell;
-	vec3 hi = vec3(field_dims - 1);
-	vec3 c = clamp(g, vec3(0.0), hi);
-	float away = field_cell * length(g - c);
-	ivec3 i = min(ivec3(c), field_dims - 2);
-	vec3 f = c - vec3(i);
-	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
-	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
-	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
-	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
-	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
-}
-vec3 field_gradient(vec3 p) {
-	float h = 0.5 * field_cell;
-	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
-	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
-	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
-	float l = length(g);
-	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
-}`;
 export const GLSL_HEADER = HEADER;
+export const FIELD_3D_GLSL = S.COLLISION_FIELD3D;
 export const GLSL_PASS_VERTEX = PASS_VERTEX;
 
 export function program(gl, vertex, fragment) {
@@ -206,10 +111,10 @@ export class Blocks {
 		if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('WebGL2 cannot render into float textures (EXT_color_buffer_float)');
 		this.canBlend = !!gl.getExtension('EXT_float_blend');		// scatter-add by blending
 		this.vao = gl.createVertexArray();
-		this.scatter = program(gl, SCATTER_VERTEX, SCATTER_FRAGMENT);
-		this.gatherProgram = program(gl, PASS_VERTEX, GATHER);
-		this.bitonic = program(gl, PASS_VERTEX, BITONIC);
-		this.lowerBoundProgram = program(gl, PASS_VERTEX, LOWER_BOUND);
+		this.scatter = program(gl, HEADER + S.BLOCKS_SCATTER_VERTEX, HEADER + S.BLOCKS_SCATTER_FRAGMENT);
+		this.gatherProgram = program(gl, PASS_VERTEX, HEADER + S.BLOCKS_GATHER);
+		this.bitonic = program(gl, PASS_VERTEX, HEADER + S.BLOCKS_BITONIC);
+		this.lowerBoundProgram = program(gl, PASS_VERTEX, HEADER + S.BLOCKS_LOWER_BOUND);
 		this.spare = null;
 	}
 	pass(prog, target) {

@@ -11,10 +11,12 @@
 //     +-max(|lo|, |hi|), with the zero level drawn black (distance fields)
 // 'Range' finds lo and hi from the texture itself (read back: a debug tool,
 // not for every frame of a timing run). The web app has the same in
-// web/app/gpu_debug.js. OpenGL 3.3 core, GLEW.
+// web/app/gpu_debug.js. OpenGL 3.3 core, GLEW; the shader is
+// shaders/debug/texture_view.frag.
 #pragma once
 
 #include "gpu_cloth.h"
+#include "gpu_shaders.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,46 +41,6 @@ struct Shown {
 	std::string note;					// what the channels hold
 };
 
-const char* kViewSource = R"(#version 330 core
-uniform sampler2D tex2;
-uniform sampler3D tex3;
-uniform bool is3d;
-uniform int axis, slice;			// 3D: the slice of 'axis' (0 x, 1 y, 2 z) shown
-uniform int colouring, channel;
-uniform float lo, hi;
-uniform vec3 lo3, hi3;			// xyz as rgb: each channel's range
-uniform ivec2 size;				// of the image
-out vec4 frag;
-// viridis, a few stops (perceptually uniform, readable in grey)
-vec3 viridis(float t) {
-	const vec3 c[5] = vec3[5](vec3(0.267, 0.005, 0.329), vec3(0.230, 0.322, 0.546), vec3(0.128, 0.567, 0.551),
-	                          vec3(0.369, 0.789, 0.383), vec3(0.993, 0.906, 0.144));
-	t = clamp(t, 0.0, 1.0) * 4.0;
-	int i = min(int(t), 3);
-	return mix(c[i], c[i + 1], t - float(i));
-}
-vec4 texel(ivec2 c) {
-	if (!is3d) return texelFetch(tex2, c, 0);
-	ivec3 p = axis == 0 ? ivec3(slice, c.x, c.y) : axis == 1 ? ivec3(c.x, slice, c.y) : ivec3(c.x, c.y, slice);
-	return texelFetch(tex3, p, 0);
-}
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec4 v = texel(c);
-	float span = hi > lo ? hi - lo : 1.0;
-	vec3 rgb;
-	if (colouring == 0) rgb = clamp((v.xyz - lo3) / max(hi3 - lo3, vec3(1e-30)), 0.0, 1.0);
-	else if (colouring == 1) rgb = viridis((length(v.xyz) - lo) / span);
-	else if (colouring == 2) rgb = viridis((v[channel] - lo) / span);
-	else {
-		float m = max(max(abs(lo), abs(hi)), 1e-30), s = clamp(v[channel] / m, -1.0, 1.0);
-		rgb = s < 0.0 ? mix(vec3(1.0), vec3(0.15, 0.35, 0.85), -s) : mix(vec3(1.0), vec3(0.85, 0.2, 0.15), s);
-		// the zero level: where the sign changes towards a neighbour
-		float r = texel(min(c + ivec2(1, 0), size - 1))[channel], u = texel(min(c + ivec2(0, 1), size - 1))[channel];
-		if (v[channel] * r < 0.0 || v[channel] * u < 0.0 || v[channel] == 0.0) rgb = vec3(0.0);
-	}
-	frag = vec4(rgb, 1.0);
-})";
 
 struct View {
 	GLuint program = 0, vao = 0, out = 0, framebuffer = 0, read_fb = 0;
@@ -91,7 +53,7 @@ struct View {
 	float zoom = 6;
 
 	void Create() {
-		program = gpu_cloth::Program(gpu_cloth::kPassVertex, kViewSource);
+		program = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugTextureView);
 		glGenVertexArrays(1, &vao);
 		glGenFramebuffers(1, &framebuffer);
 		glGenFramebuffers(1, &read_fb);

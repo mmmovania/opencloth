@@ -217,6 +217,8 @@ Then open <http://localhost:8000/WebGLOpenClothApp.html> (the other WebGL demos 
 
 **The GPU methods against their CPU versions.** In the browser's console (F12) on that page, `openclothApp.checkGpu(300)` for GPU PBD and `openclothApp.checkGpu(120, 'springs')` for GPU Mass Spring Verlet and `openclothApp.checkGpu(120, 'implicit')` for GPU Implicit Euler (on the GPU pages: `openclothGpu.check(300)`) run the steps on the GPU and on the CPU from the same start and return the largest distance between them. GPU PBD: about a millimetre after the cloth has settled (the GPU computes in float, the CPU in double; a few centimetres while it slides over the ellipsoid). GPU Mass Spring Verlet runs without the ellipsoid, whose slide is chaotic for it: a fraction of a millimetre after 30 steps, a centimetre or two after 120 as the cloth lands, as far apart as the CPU in float and in double. GPU Implicit Euler: under a micrometre after a step, 2 mm after 120. They restart the simulation. The C++ demos do the same with `OpenCloth_PBD_GLSL_GPGPU --check 300` `OpenCloth_MassSpring_Verlet_GLSL_GPGPU --check 120` and `OpenCloth_ImplicitEuler_GLSL_GPGPU --check 120`.
 
+**The GPU methods' shaders** are written once, in `shaders/` (a folder per technique), and used by both apps: `python3 tools/embed_shaders.py` turns them into `demos/common/gpu_shaders.h` and `web/app/gpu_shaders.js` after a shader is edited, and `tools/check.sh` fails when those are out of date. See [shaders/README.md](shaders/README.md).
+
 **The GPU building blocks (0.6, #74).** The pieces the GPU collision and solvers of 0.6 stand on (scatter-add, by blending into float textures or by sorting and gathering where a browser cannot blend them; a bitonic sort and its lower bounds; distance fields in 3D textures) are checked against the CPU by `OpenCloth_GpuChecks` (C++, OpenGL 3.3; `demos/gpu_checks`) and by `web/test_gpu_blocks.html` (WebGL2; serve `web/` as above and open it, or run `sh tools/check_gpu_web.sh`, which needs Chrome and opens it headless). Each prints its checks and ends with `all checks passed`.
 
 - After editing the JavaScript, reload with **Ctrl+F5** (Cmd+Shift+R on macOS), or the browser may keep the old files.
@@ -314,10 +316,11 @@ core/                   opencloth_core: cloth data, solvers, picking, colliders,
 app/                    the OpenCloth app (GLFW, Dear ImGui, ImPlot, OpenGL 3.3)
 demos/                  one short program per core method (GLFW, OpenGL 3.3)
 web/                    the WebGL demos and the OpenCloth app in the browser
+shaders/                the GPU methods' GLSL, one file per pass, for both apps (shaders/README.md)
 visual_studio_project/  the Visual Studio solutions and their shared settings
 bin/                    prebuilt 64-bit Windows executables
 dep/                    third-party libraries: GLEW, GLM, GLFW, Dear ImGui, ImPlot
-tools/                  the checks and git hooks
+tools/                  the checks, git hooks and embed_shaders.py
 ```
 
 ## Controls

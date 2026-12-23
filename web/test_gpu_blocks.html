@@ -16,7 +16,8 @@
 <body>
 <pre id="out"></pre>
 <script type="module">
-import { Blocks, Texture, Field3D, FIELD_3D_GLSL, GLSL_HEADER, GLSL_PASS_VERTEX, program } from './app/gpu_blocks.js';
+import { Blocks, Texture, Field3D, GLSL_HEADER, GLSL_PASS_VERTEX, program } from './app/gpu_blocks.js';
+import { DEBUG_CHECK_FIELD } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, closestPointOnTriangle } from './app/collision.js';
 
@@ -99,14 +100,6 @@ function checkSort(gl, b, count, keys) {
 	table.release();
 }
 
-const SAMPLE_FIELD = GLSL_HEADER + `
-uniform sampler2D points;
-out vec4 frag;
-${FIELD_3D_GLSL}
-void main() {
-	vec3 p = texelFetch(points, ivec2(gl_FragCoord.xy), 0).xyz;
-	frag = vec4(field_gradient(p), field(p));
-}`;
 
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
@@ -134,7 +127,7 @@ function checkField(gl, b, cell) {
 		points.set([Math.fround(p[0]), Math.fround(p[1]), Math.fround(p[2]), 0], 4 * k);
 	}
 	const input = new Texture(gl, side, side, 4, points), output = new Texture(gl, side, side, 4);
-	const prog = program(gl, GLSL_PASS_VERTEX, SAMPLE_FIELD);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + DEBUG_CHECK_FIELD);
 	gl.useProgram(prog);
 	gl.activeTexture(gl.TEXTURE0);
 	gl.bindTexture(gl.TEXTURE_2D, input.texture);

@@ -1,0 +1,41 @@
+# Shaders
+
+The GLSL of the GPU methods, written once for both apps: the C++ app and demos (OpenGL 3.3) and the web app (WebGL2). Each file is one fragment (or vertex) shader of a pass, or a piece that others include.
+
+| Folder | What | Used by |
+|---|---|---|
+| `common/` | the normals for drawing; copying textures | every GPU method |
+| `linear_algebra/` | conjugate gradients (start, update) and the dot products' reduction, 2 x 2 texels a pass | GPU Implicit Euler; later IMEX, projective dynamics and FEM |
+| `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints | GPU PBD |
+| `mass_spring/` | GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): forces and Verlet, strain limiting and contact | GPU Mass Spring Verlet |
+| `implicit_euler/` | GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the springs' 3 x 3 blocks, b, A w, the positions and contact, strain limiting | GPU Implicit Euler |
+| `collision/` | what the methods collide with: a distance field in a 3D texture | the obstacles of 0.6 (#75) |
+| `blocks/` | the building blocks of 0.6 (#74): scatter-add (by blending, or by sorting and gathering), the bitonic sort, its lower bounds | the self-collision of 0.6 (#76) |
+| `debug/` | the GPU textures window's colouring; the checks of `demos/gpu_checks` and `web/test_gpu_blocks.html` | |
+
+Each later GPU method gets a folder of its own as it comes (`xpbd/`, `sbd/`, `vbd/`, `pd/`, `fem/`, ...; see the [Roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
+
+## How the apps get them
+
+`tools/embed_shaders.py` turns the folder into two generated files, both committed, so that building needs no Python:
+
+- `demos/common/gpu_shaders.h`: C++ strings with `#version 330 core` first (`gpu_shaders::kPbdIntegrate` for `pbd/integrate.frag`);
+- `web/app/gpu_shaders.js`: JavaScript strings without the version line, which three.js (or `gpu_blocks.js`) puts first with the precisions (`PBD_INTEGRATE`).
+
+After editing a shader, run
+
+```sh
+python3 tools/embed_shaders.py
+```
+
+`sh tools/check.sh` (and the git hooks) fail when the generated files are out of date (`--check`).
+
+## Writing a shader here
+
+- No `#version` or `precision` lines: the apps add their own.
+- `#include "collision/field3d.glsl"` puts a file in, named from this folder; the script resolves it.
+- GLSL that both OpenGL 3.3 and GLSL ES 3.0 accept: explicit conversions (`float(i)`, not `i` where a float is meant), `layout(location = N) out vec4 ...` for every output, `texelFetch` on float textures (WebGL2 does not filter them everywhere).
+- Uniforms in snake_case, as the apps set them (`x_tex`, `drag_texel`).
+- What is particular to one app stays there: the full-screen pass's vertex shader (the C++ app draws one triangle from `gl_VertexID`, three.js a quad) and the cloth's drawing (the C++ renderer, three.js's materials).
+
+_Last modified: 23 December 2026_

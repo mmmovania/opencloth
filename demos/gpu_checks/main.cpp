@@ -155,15 +155,6 @@ void CheckSort(gpu_blocks::Blocks& b, int count, int keys) {
 }
 
 // 3. the funnel as a distance field in a 3D texture
-const char* kSampleField = R"(#version 330 core
-uniform sampler2D points;
-out vec4 frag;
-FIELD
-void main() {
-	vec3 p = texelFetch(points, ivec2(gl_FragCoord.xy), 0).xyz;
-	frag = vec4(field_gradient(p), field(p));
-})";
-
 void CheckField(gpu_blocks::Blocks& b, Real cell) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Funnel));
 	const TriangleMesh& mesh = scene.funnel;
@@ -209,9 +200,7 @@ void CheckField(gpu_blocks::Blocks& b, Real cell) {
 	Texture in, out;
 	in.Create(side, side, 4, points.data());
 	out.Create(side, side, 4, nullptr);
-	std::string source = kSampleField;
-	source.replace(source.find("FIELD"), 5, gpu_blocks::kField3DGlsl);
-	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, source.c_str());
+	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugCheckField);
 	glUseProgram(program);
 	gpu_blocks::Bind(program, "points", 0, in.texture);
 	field.Use(program, 1);
