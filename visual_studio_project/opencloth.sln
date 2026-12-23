@@ -43,6 +43,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MassSpring_Verlet
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler_GLSL(GPGPU)", "..\demos\implicit_glsl\OpenCloth_ImplicitEuler_GLSL(GPGPU).vcxproj", "{6976EFBC-9008-573F-BDF7-F04D1E5191AA}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_GpuChecks", "..\demos\gpu_checks\OpenCloth_GpuChecks.vcxproj", "{E235305E-E7FE-53D1-82D3-E5B615F73D5F}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "opencloth_core", "opencloth_core.vcxproj", "{4463B476-ED43-5956-9838-4491FAB61022}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glfw", "glfw.vcxproj", "{19CE7C81-C310-5AE5-8195-ECDD36123A77}"
@@ -125,6 +127,10 @@ Global
 		{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}.Debug|x64.Build.0 = Debug|x64
 		{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}.Release|x64.ActiveCfg = Release|x64
 		{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}.Release|x64.Build.0 = Release|x64
+		{E235305E-E7FE-53D1-82D3-E5B615F73D5F}.Debug|x64.ActiveCfg = Debug|x64
+		{E235305E-E7FE-53D1-82D3-E5B615F73D5F}.Debug|x64.Build.0 = Debug|x64
+		{E235305E-E7FE-53D1-82D3-E5B615F73D5F}.Release|x64.ActiveCfg = Release|x64
+		{E235305E-E7FE-53D1-82D3-E5B615F73D5F}.Release|x64.Build.0 = Release|x64
 		{7006B350-2524-55AC-AB00-55996EEF995D}.Debug|x64.ActiveCfg = Debug|x64
 		{7006B350-2524-55AC-AB00-55996EEF995D}.Debug|x64.Build.0 = Debug|x64
 		{7006B350-2524-55AC-AB00-55996EEF995D}.Release|x64.ActiveCfg = Release|x64

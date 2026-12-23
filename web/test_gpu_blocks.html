@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<!-- Last modified: 23 December 2026 -->
+<!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
+     app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
+     scatter-add (by blending, and by sorting and gathering), the bitonic sort
+     and its lower bounds, and the funnel of contact scene 4 as a distance
+     field in a 3D texture. Open it from a web server (modules do not load from
+     file://); tools/check_gpu_web.sh runs it in a headless browser. The page's
+     title ends in PASS or FAIL. -->
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>OpenCloth GPU building blocks</title>
+	<style>body { font: 14px monospace; margin: 1em; } .fail { color: #c00; }</style>
+</head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+import { Blocks, Texture, Field3D, FIELD_3D_GLSL, GLSL_HEADER, GLSL_PASS_VERTEX, program } from './app/gpu_blocks.js';
+import { makeContactScene } from './app/contact_scenes.js';
+import { MeshCollider, SdfCollider, closestPointOnTriangle } from './app/collision.js';
+
+const out = document.getElementById('out');
+let failures = 0;
+const log = (text, ok = true) => {
+	out.textContent += `${ok ? '  ok  ' : 'FAILED'} ${text}\n`;
+	if (!ok) failures++;
+};
+const sideFor = (n) => { let s = 1; while (s * s < n) s <<= 1; return s; };
+// a repeatable random number generator (mulberry32)
+const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const ms = (gl, since) => { gl.finish(); return (performance.now() - since).toFixed(2); };
+
+function checkScatter(gl, b, count, targets) {
+	const r = random(7), sw = sideFor(count), tw = sideFor(targets);
+	const values = new Float32Array(4 * sw * sw), index = new Float32Array(sw * sw).fill(-1), expect = new Float64Array(4 * tw * tw);
+	for (let k = 0; k < count; k++) {
+		const t = Math.floor(r() * (targets + 1)) - 1;
+		index[k] = t;
+		for (let c = 0; c < 4; c++) {
+			values[4 * k + c] = 2 * r() - 1;
+			if (t >= 0) expect[4 * t + c] += values[4 * k + c];
+		}
+	}
+	const v = new Texture(gl, sw, sw, 4, values), ix = new Texture(gl, sw, sw, 1, index);
+	const worst = (got) => { let e = 0; for (let t = 0; t < targets; t++) for (let c = 0; c < 4; c++) e = Math.max(e, Math.abs(got[4 * t + c] - expect[4 * t + c])); return e; };
+	if (b.canBlend) {
+		const o = new Texture(gl, tw, tw, 4);
+		const t0 = performance.now();
+		b.scatterAdd(o, v, ix, count, true);
+		const time = ms(gl, t0), e = worst(o.read());
+		log(`scatter-add by blending: ${count} contributions into ${targets} texels, largest error ${e.toExponential(1)} (${time} ms)`, e < 1e-4);
+		o.release();
+	} else {
+		out.textContent += '  --   scatter-add by blending: no EXT_float_blend here, the fallback below instead\n';
+	}
+	const pairs = new Float32Array(2 * sw * sw);
+	for (let k = 0; k < sw * sw; k++) {
+		const t = k < count ? index[k] : -1;
+		pairs[2 * k] = t < 0 ? 1e30 : t;
+		pairs[2 * k + 1] = k;
+	}
+	const unsorted = new Texture(gl, sw, sw, 2, pairs), starts = new Texture(gl, tw, tw, 1), gathered = new Texture(gl, tw, tw, 4);
+	const t0 = performance.now();
+	const { sorted, passes } = b.sort(unsorted);
+	b.lowerBound(starts, sorted, sw * sw);
+	b.gather(gathered, v, sorted, starts, sw * sw, 64);
+	const time = ms(gl, t0), e = worst(gathered.read());
+	log(`scatter-add by sorting and gathering: largest error ${e.toExponential(1)} (${passes} sort passes, ${time} ms)`, e < 1e-4);
+	for (const t of [v, ix, sorted, starts, gathered]) t.release();
+}
+
+function checkSort(gl, b, count, keys) {
+	const r = random(11), side = sideFor(count), n = side * side;
+	const pairs = new Float32Array(2 * n), expect = [];
+	for (let k = 0; k < n; k++) {
+		const key = k < count ? Math.floor(r() * keys) : 1e30;
+		pairs[2 * k] = key;
+		pairs[2 * k + 1] = k;
+		expect.push([Math.fround(key), k]);
+	}
+	expect.sort((a, c) => a[0] - c[0] || a[1] - c[1]);
+	const t0 = performance.now();
+	const { sorted, passes } = b.sort(new Texture(gl, side, side, 2, pairs));
+	const time = ms(gl, t0), got = sorted.read();
+	let same = true;
+	for (let k = 0; k < n && same; k++) same = got[2 * k] === expect[k][0] && got[2 * k + 1] === expect[k][1];
+	log(`bitonic sort of ${count} pairs (${n} texels): as Array.sort, ${passes} passes (${time} ms)`, same);
+	const tw = sideFor(keys), table = new Texture(gl, tw, tw, 1);
+	b.lowerBound(table, sorted, n);
+	const starts = table.read();
+	let bounds = true;
+	for (let k = 0, j = 0; k < keys && bounds; k++) {
+		while (j < n && expect[j][0] < k) j++;
+		bounds = starts[k] === j;
+	}
+	log(`lower bounds of ${keys} keys: as a scan of the sorted pairs`, bounds);
+	sorted.release();
+	table.release();
+}
+
+const SAMPLE_FIELD = GLSL_HEADER + `
+uniform sampler2D points;
+out vec4 frag;
+${FIELD_3D_GLSL}
+void main() {
+	vec3 p = texelFetch(points, ivec2(gl_FragCoord.xy), 0).xyz;
+	frag = vec4(field_gradient(p), field(p));
+}`;
+
+function checkField(gl, b, cell) {
+	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
+	collider.build(mesh);
+	// the unsigned distance to the open surface, the nearest triangle from the tree
+	const distance = (p) => collider.tree.nearest(p, (t) => { const [a, bb, c] = collider.corners(t); const q = closestPointOnTriangle(p, a, bb, c); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); }).distance;
+	const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+	for (const v of mesh.vertices) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[k] - 0.1); hi[k] = Math.max(hi[k], v[k] + 0.1); }
+	const sdf = new SdfCollider();
+	let t0 = performance.now();
+	sdf.build(distance, { lo, hi }, cell);
+	const buildMs = (performance.now() - t0).toFixed(0);
+	const field = new Field3D(gl, sdf);
+	const r = random(3), side = 64, n = side * side, points = new Float32Array(4 * n);
+	for (let k = 0; k < n; k++) {
+		let p;
+		if (k % 2) p = [0, 1, 2].map((c) => lo[c] + r() * (hi[c] - lo[c]));
+		else {		// within 3 cm of a random point of the surface
+			const t = Math.floor(r() * (mesh.triangles.length / 3 - 1));
+			let a = r(), c = r();
+			if (a + c > 1) { a = 1 - a; c = 1 - c; }
+			const [v0, v1, v2] = [0, 1, 2].map((m) => mesh.vertices[mesh.triangles[3 * t + m]]);
+			p = [0, 1, 2].map((m) => v0[m] + a * (v1[m] - v0[m]) + c * (v2[m] - v0[m]) + 0.03 * (2 * r() - 1));
+		}
+		points.set([Math.fround(p[0]), Math.fround(p[1]), Math.fround(p[2]), 0], 4 * k);
+	}
+	const input = new Texture(gl, side, side, 4, points), output = new Texture(gl, side, side, 4);
+	const prog = program(gl, GLSL_PASS_VERTEX, SAMPLE_FIELD);
+	gl.useProgram(prog);
+	gl.activeTexture(gl.TEXTURE0);
+	gl.bindTexture(gl.TEXTURE_2D, input.texture);
+	gl.uniform1i(gl.getUniformLocation(prog, 'points'), 0);
+	field.use(prog, 1);
+	b.pass(prog, output);
+	const got = output.read();
+	let cpuErr = 0, normalErr = 0, exactErr = 0;
+	for (let k = 0; k < n; k++) {
+		const p = [points[4 * k], points[4 * k + 1], points[4 * k + 2]], d = sdf.distance(p);
+		cpuErr = Math.max(cpuErr, Math.abs(got[4 * k + 3] - d));
+		if (d > cell) { const g = sdf.normal(p); normalErr = Math.max(normalErr, Math.hypot(g[0] - got[4 * k], g[1] - got[4 * k + 1], g[2] - got[4 * k + 2])); }
+		const exact = distance(p);
+		if (exact < 0.03) exactErr = Math.max(exactErr, Math.abs(got[4 * k + 3] - exact));
+	}
+	log(`funnel field ${sdf.nx}x${sdf.ny}x${sdf.nz} (${cell * 1000} mm cells, built in ${buildMs} ms): GPU as SdfCollider to ${cpuErr.toExponential(1)} m`, cpuErr < 1e-5);
+	log(`funnel field: gradient as SdfCollider.normal to ${normalErr.toExponential(1)}`, normalErr < 1e-3);
+	log(`funnel field within 3 cm of the wall: ${(exactErr * 1000).toFixed(1)} mm from the exact distance (the interpolation, under half a cell)`, exactErr < 0.5 * cell);
+	gl.deleteProgram(prog);
+	for (const t of [input, output, field]) t.release();
+}
+
+try {
+	const params = new URLSearchParams(location.search), size = Number(params.get('size') || 1323), cell = Number(params.get('cell') || 0.02);
+	const gl = document.createElement('canvas').getContext('webgl2');
+	if (!gl) throw new Error('no WebGL2');
+	const info = gl.getExtension('WEBGL_debug_renderer_info');
+	out.textContent += `WebGL2, ${info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}\n`;
+	const b = new Blocks(gl);
+	if (params.get('noblend')) b.canBlend = false;		// to check the fallback alone
+	out.textContent += `EXT_float_blend: ${b.canBlend ? 'yes' : 'no'}\n`;
+	checkScatter(gl, b, 4 * size, size);
+	checkSort(gl, b, size, 4 * size);
+	checkField(gl, b, cell);
+	b.release();
+} catch (e) {
+	log(`error: ${e.message}`, false);
+}
+out.textContent += failures ? `${failures} checks failed\n` : 'all checks passed\n';
+document.title += failures ? ' FAIL' : ' PASS';
+</script>
+</body>
+</html>

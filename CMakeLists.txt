@@ -208,7 +208,7 @@ if(OPENCLOTH_DEMOS)
 		verlet=OpenCloth_Demo_verlet
 		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd xpbd=OpenCloth_Demo_xpbd sbd=OpenCloth_Demo_sbd vbd=OpenCloth_Demo_vbd avbd=OpenCloth_Demo_avbd pd=OpenCloth_Demo_pd esic=OpenCloth_Demo_esic pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
 		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
-		self_collision=OpenCloth_Demo_self_collision)
+		self_collision=OpenCloth_Demo_self_collision gpu_checks=OpenCloth_GpuChecks)
 	foreach(pair ${demo_targets})
 		string(REPLACE "=" ";" pair ${pair})
 		list(GET pair 0 demo)

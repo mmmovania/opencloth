@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 23 December 2026
 // opencloth/mesh_collider.h: colliders made of triangles and signed distance
 // fields (#30), for cloth falling on a table, a body or any other still shape.
 //
@@ -97,6 +97,10 @@ public:
 	// particle i at x: true and a contact if it is closer than 'thickness'
 	bool Collide(int i, const Vec3& x, Real thickness, Real friction, Contact& c) const;
 	void FindContacts(const Points& x, std::size_t n, Real thickness, Real friction, std::vector<Contact>& out) const;
+	// the samples, x fastest, then y, then z, and the corner of sample (0, 0, 0)
+	// (to put the grid in a 3D texture)
+	const std::vector<Real>& values() const { return values_; }
+	const Vec3& origin() const { return origin_; }
 	int nx() const { return nx_; }
 	int ny() const { return ny_; }
 	int nz() const { return nz_; }

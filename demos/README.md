@@ -23,6 +23,7 @@ One short program per method of `opencloth_core`: a window, the solver step and 
 | [pbd_glsl](pbd_glsl/main.cpp) (`OpenCloth_PBD_GLSL(GPGPU)`) | Position-based Verlet in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA, GDC 2003 (itself after Jakobsen, "Advanced Character Physics", GDC 2001) | On the GPU, 4 substeps: 1 integrate pass, 20 constraint passes (Jacobi, structural, shear and bending neighbours, the ground and the ellipsoid), then a normals pass; drawn from the textures. `opencloth::JacobiVerlet` is the same on the CPU |
 | [spring_verlet_glsl](spring_verlet_glsl/main.cpp) (`OpenCloth_MassSpring_Verlet_GLSL(GPGPU)`) | Mass-spring cloth and position Verlet in GLSL fragment shaders, after the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)` | On the GPU, 24 substeps of 2 passes: forces and Verlet (12 springs per particle on the grid), then strain limiting and contact into two textures at once; a normals pass; drawn from the textures. `opencloth::GridSpringVerlet` is the same on the CPU |
 | [implicit_glsl](implicit_glsl/main.cpp) (`OpenCloth_ImplicitEuler_GLSL(GPGPU)`) | Mass-spring cloth, implicit (backward) Euler in GLSL fragment shaders, after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006 | On the GPU, 2 substeps: b, then 50 conjugate gradient iterations of three passes each (A p from the springs' 3x3 blocks, one reduction of four dot products, one update into three textures), the colliders, 4 passes of strain limiting; drawn from the textures. `opencloth::GridImplicitEuler` is the same on the CPU |
+| [gpu_checks](gpu_checks/main.cpp) (`OpenCloth_GpuChecks`) | The GLSL building blocks of 0.6 (#74, [gpu_blocks.h](common/gpu_blocks.h)): scatter-add, the bitonic sort, distance fields in 3D textures | Not a simulation: a hidden window that checks each block against the CPU (scatter-add by blending and by sorting and gathering, the sort against `std::sort`, the funnel's distance field against `SdfCollider`), prints the results and exits with 1 if one fails. `--size N`, `--cell C` |
 
 All of them show the scene of the 0.1 demos: a 4 m cloth of 20 × 20 quads held at two corners, falling onto an ellipsoid and the ground. A particle pushed out of the ellipsoid slides along it with a little friction. [common/viewer.h](common/viewer.h) has the rest: the GLFW window, the camera, drawing lines with OpenGL 3.3, and picking a particle with the mouse.
 
@@ -36,7 +37,7 @@ cmake --build build --config Release
 ./build/bin/OpenCloth_Demo_pbd          # build/bin/Release/ with Visual Studio
 ```
 
-In Visual Studio, they are the `OpenCloth_Demo_*` projects, `OpenCloth_PBD_GLSL(GPGPU)`, `OpenCloth_MassSpring_Verlet_GLSL(GPGPU)` and `OpenCloth_ImplicitEuler_GLSL(GPGPU)` of `visual_studio_project\opencloth.sln` (x64). With CMake the GPU demos are `OpenCloth_PBD_GLSL_GPGPU`, `OpenCloth_MassSpring_Verlet_GLSL_GPGPU` and `OpenCloth_ImplicitEuler_GLSL_GPGPU` (CMake target names cannot contain brackets); `--check N` runs N steps on the GPU and on the CPU and prints how far apart they are (the mass-spring one without the ellipsoid, whose slide is chaotic).
+In Visual Studio, they are the `OpenCloth_Demo_*` projects, `OpenCloth_PBD_GLSL(GPGPU)`, `OpenCloth_MassSpring_Verlet_GLSL(GPGPU)`, `OpenCloth_ImplicitEuler_GLSL(GPGPU)` and `OpenCloth_GpuChecks` of `visual_studio_project\opencloth.sln` (x64). With CMake the GPU demos are `OpenCloth_PBD_GLSL_GPGPU`, `OpenCloth_MassSpring_Verlet_GLSL_GPGPU` and `OpenCloth_ImplicitEuler_GLSL_GPGPU` (CMake target names cannot contain brackets); `--check N` runs N steps on the GPU and on the CPU and prints how far apart they are (the mass-spring one without the ellipsoid, whose slide is chaotic).
 
 **Mouse:** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
@@ -46,4 +47,4 @@ In Visual Studio, they are the `OpenCloth_Demo_*` projects, `OpenCloth_PBD_GLSL(
 
 Copy a folder, change its `main.cpp`, and add `folder=Target` to `demo_targets` at the end of the top `CMakeLists.txt`. For Visual Studio, rename the copied project, give it a new `ProjectGuid`, and add it to `visual_studio_project\opencloth.sln`.
 
-_Last modified: 21 December 2026_
+_Last modified: 23 December 2026_
