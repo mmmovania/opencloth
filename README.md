@@ -2,12 +2,12 @@
 <h1 align="center"><img width="50" height="50" src="./web/opencloth.png" alt="Project Logo" /> OpenCloth</h1>
 
 <p align="center">
-  <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, strain based dynamics, vertex block descent (and its augmented Lagrangian form), projective dynamics and inextensible cloth by fast projection, with continuous collision detection, written to be read.</b>
+  <b>Cloth and soft-body simulation in C++ and OpenGL, from mass-spring systems, finite elements and position based dynamics to XPBD, strain based dynamics, vertex block descent (and its augmented Lagrangian form), projective dynamics and inextensible cloth by fast projection, with continuous collision detection, rigid impact zones and incremental potential contact, written to be read.</b>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: BSD 2-Clause" src="https://img.shields.io/badge/license-BSD%202--Clause-blue.svg"></a>
-  <img alt="Version 0.4" src="https://img.shields.io/badge/version-0.4-orange.svg">
+  <img alt="Version 0.5" src="https://img.shields.io/badge/version-0.5-orange.svg">
   <img alt="C++14" src="https://img.shields.io/badge/C%2B%2B-14-00599C.svg">
   <img alt="OpenGL 3.3 and WebGL" src="https://img.shields.io/badge/OpenGL%203.3%20%7C%20WebGL-5586A4.svg">
   <img alt="Platforms: Windows, Linux, macOS, browser" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20browser-lightgrey.svg">
@@ -324,7 +324,18 @@ tools/                  the checks and git hooks
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
-## What is new in 0.45
+## What is new in 0.5
+
+0.5 (23 December 2026, tag [`v0.5`](https://github.com/mmmovania/opencloth/releases/tag/v0.5)) brings robust contact: benchmark scenes for every CPU method, one collision pass they all share, and incremental potential contact, in the core, both apps and the browser.
+
+- **Contact benchmark scenes** (#64): drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth through a funnel and three layers on a rotating sphere, the same for every CPU method, in the core, both apps' scene menu and `bench_solvers --part E`.
+- **One collision pass for every CPU method**, in both apps' Collision panel: self-collision and CCD with rigid impact zones (#36), predictive contacts for PBD, XPBD and SBD (#34), untangling of a cloth already through itself (#37), and for the force-based methods impulses on the velocities in every substep with the close pairs gathered again every few substeps. Debug drawing of the close pairs, the zones, the untangling and the BVH.
+- **Incremental potential contact** (#66; Li et al. 2020, C-IPC 2021): method 14 of both apps, with lagged friction, spinning spheres, ellipsoids and meshes as obstacles, and the cloth's thickness.
+- **Fixes found by the scenes:** IMEX's pinned particles and damping (it blew up on the twisted ribbon and stuck in the funnel), PBD's damping per 1/60 s and no velocity damping in the contact scenes (its cloth slid off the spinning sphere), PBD on XPBD's springs, and the position-based methods' friction on the whole push of their constraints and of the layers above (their stacked layers slid off the spinning sphere).
+- **Results:** no method's cloth passes through itself in any scene, and none blows up; see the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
+
+<details>
+<summary><b>What was new in 0.45</b></summary>
 
 0.45 (20 December 2026, tag [`v0.45`](https://github.com/mmmovania/opencloth/releases/tag/v0.45)) brings six newer solvers to the core, both apps and `demos/`, and compares every method on the same scenes.
 
@@ -343,15 +354,7 @@ tools/                  the checks and git hooks
   - cost against resolution.
   `tools/plot_solver_comparison.py` draws the first two plots. In both apps the Timing window has a Stretch tab next to the time per frame. Results and what they mean: the [Solver Comparison](https://github.com/mmmovania/opencloth/wiki/Solver-Comparison) page.
 
-### On master since 0.45
-
-Towards 0.5, robust contact (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)):
-
-- **Contact benchmark scenes** (#64): drape on a sphere, cloth on a rotating sphere, twisted cloth, cloth through a funnel and three layers on a rotating sphere, the same for every CPU method, in the core, both apps' scene menu and `bench_solvers --part E`.
-- **One collision pass for every CPU method**, in both apps' Collision panel: self-collision and CCD with rigid impact zones (#36), predictive contacts for PBD, XPBD and SBD (#34), untangling of a cloth already through itself (#37), and for the force-based methods impulses on the velocities in every substep with the close pairs gathered again every few substeps. Debug drawing of the close pairs, the zones, the untangling and the BVH.
-- **Incremental potential contact** (#66; Li et al. 2020, C-IPC 2021): method 14 of both apps, with lagged friction, spinning spheres, ellipsoids and meshes as obstacles, and the cloth's thickness.
-- **Fixes found by the scenes:** IMEX's pinned particles and damping (it blew up on the twisted ribbon and stuck in the funnel), PBD's damping per 1/60 s and no velocity damping in the contact scenes (its cloth slid off the spinning sphere), PBD on XPBD's springs, and the position-based methods' friction on the whole push of their constraints and of the layers above (their stacked layers slid off the spinning sphere).
-- **Results:** no method's cloth passes through itself in any scene, and none blows up; see the [Contact Benchmarks](https://github.com/mmmovania/opencloth/wiki/Contact-Benchmarks) page.
+</details>
 
 <details>
 <summary><b>What was new in 0.4</b></summary>
