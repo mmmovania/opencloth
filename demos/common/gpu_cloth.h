@@ -75,23 +75,30 @@ void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) *
 // 4. drawing: vertex gl_VertexID is particle j * columns + i, at texel (i, j)
 const char* kClothVertex = R"(#version 330 core
 uniform sampler2D x_tex, normal_tex;
-uniform int columns;
+uniform int columns, rows;		// rows: a layer's (contact scene 5's three layers one above the other)
 uniform mat4 mvp;
 out vec3 normal;
+flat out int layer;
 void main() {
 	ivec2 c = ivec2(gl_VertexID % columns, gl_VertexID / columns);
 	normal = texelFetch(normal_tex, c, 0).xyz;
+	layer = c.y / rows;
 	gl_Position = mvp * vec4(texelFetch(x_tex, c, 0).xyz, 1.0);
 })";
 // lit from above and in front, both sides (a cloth has no inside)
 const char* kClothFragment = R"(#version 330 core
 uniform vec3 color;
 uniform bool lit;
+uniform int layers;
 in vec3 normal;
+flat in int layer;
 out vec4 frag;
+// several layers each their own colour, as the CPU methods' (ClothMethod::Render), so that one through another shows
+const vec3 kShades[3] = vec3[3](vec3(0.86, 0.32, 0.3), vec3(0.3, 0.55, 0.86), vec3(0.93, 0.72, 0.25));
 void main() {
 	float diffuse = lit ? abs(dot(normalize(normal), normalize(vec3(0.3, 1.0, 0.6)))) : 1.0;
-	frag = vec4(color * (lit ? 0.35 + 0.65 * diffuse : 1.0), 1.0);
+	vec3 base = lit && layers > 1 ? kShades[layer % 3] : color;
+	frag = vec4(base * (lit ? 0.35 + 0.65 * diffuse : 1.0), 1.0);
 })";
 
 GLuint Program(const char* vertex, const char* fragment) {
@@ -242,6 +249,8 @@ struct GpuCloth {
 		glUseProgram(draw);
 		glUniformMatrix4fv(glGetUniformLocation(draw, "mvp"), 1, GL_FALSE, mvp);
 		glUniform1i(glGetUniformLocation(draw, "columns"), width);
+		glUniform1i(glGetUniformLocation(draw, "rows"), rows);
+		glUniform1i(glGetUniformLocation(draw, "layers"), rows > 0 ? height / rows : 1);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, cur.texture);
 		glUniform1i(glGetUniformLocation(draw, "x_tex"), 0);

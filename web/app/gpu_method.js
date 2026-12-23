@@ -54,11 +54,14 @@ void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const MESH_VERTEX = /* glsl */ `
 uniform highp sampler2D x_tex, normal_tex;
 uniform float pointSize;
+uniform int rows;				// a layer's (contact scene 5's three layers one above the other)
 attribute vec2 texel;
 varying vec3 vNormal;
+flat varying int vLayer;
 void main() {
 	ivec2 c = ivec2(texel);
 	vNormal = texelFetch(normal_tex, c, 0).xyz;
+	vLayer = c.y / rows;
 	gl_Position = projectionMatrix * viewMatrix * vec4(texelFetch(x_tex, c, 0).xyz, 1.0);
 	gl_PointSize = pointSize;
 }`;
@@ -66,10 +69,15 @@ void main() {
 const LIT = /* glsl */ `
 layout(location = 0) out highp vec4 fragColor;
 uniform vec3 color;
+uniform int layers;
 varying vec3 vNormal;
+flat varying int vLayer;
+// several layers each their own colour, as the CPU methods' (main.js), so that one through another shows
+const vec3 kShades[3] = vec3[3](vec3(0.86, 0.32, 0.3), vec3(0.3, 0.55, 0.86), vec3(0.93, 0.72, 0.25));
 void main() {
 	float diffuse = abs(dot(normalize(vNormal), normalize(vec3(0.3, 1.0, 0.6))));
-	fragColor = vec4(color * (0.35 + 0.65 * diffuse), 1.0);
+	vec3 base = layers > 1 ? kShades[vLayer % 3] : color;
+	fragColor = vec4(base * (0.35 + 0.65 * diffuse), 1.0);
 }`;
 const FLAT = /* glsl */ `
 layout(location = 0) out highp vec4 fragColor;
@@ -291,7 +299,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		const material = (fragmentShader, color, extra = {}) => new THREE.ShaderMaterial({
 			glslVersion: THREE.GLSL3, vertexShader: MESH_VERTEX, fragmentShader, side: THREE.DoubleSide,
 			// the colour as sRGB, written out as it is (no colour management in these shaders)
-			uniforms: { x_tex: { value: null }, normal_tex: { value: null }, pointSize: { value: 4 },
+			uniforms: { x_tex: { value: null }, normal_tex: { value: null }, pointSize: { value: 4 }, rows: { value: 1 }, layers: { value: 1 },
 				color: { value: new THREE.Vector3((color >> 16) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255) } },
 			...extra });
 		this.surface = new THREE.Mesh(geometry(cloth.triangles), material(LIT, 0xd97340,
@@ -308,6 +316,8 @@ const gpuMethod = (Reference) => class extends Reference {
 		for (const o of [this.surface, this.edges, this.points]) {
 			o.material.uniforms.x_tex.value = this.positionTexture();
 			o.material.uniforms.normal_tex.value = this.normalTarget.texture;
+			o.material.uniforms.rows.value = this.rows;
+			o.material.uniforms.layers.value = Math.round(this.height / this.rows);
 		}
 		const dragging = this.drag !== -1;
 		view.drawGpu(this, dragging ? this.position(this.drag) : null);
