@@ -10,7 +10,8 @@
 // Each of the 2 substeps of a 1/60 s step solves A v' = b with 50 conjugate
 // gradient iterations, every one of them three passes: u = A p (the springs'
 // 3x3 blocks computed in the shader, the matrix never stored), the four dot
-// products r.r, p.u, r.u and u.u reduced to one texel together, and x, r and p
+// products r.r, p.u, r.u and u.u reduced to one texel together (two passes:
+// each row's sum, then the rows'), and x, r and p
 // updated in one pass into three textures. Then the positions and the
 // colliders, and 4 passes of strain limiting. The passes and their shaders are
 // in ../common/gpu_implicit.h, shared with the OpenCloth app's GPU Implicit
@@ -19,8 +20,8 @@
 //
 // Command line: --check N runs N steps on the GPU and on the CPU and prints
 // the largest distance between them (exit code 1 above 10 cm). The GPU computes
-// in float, the CPU in double: 1 um after a step, 0.08 mm after 30, 2 mm after
-// 120; then the slide over the ellipsoid amplifies the rounding (on the CPU
+// in float, the CPU in double: 1 um after a step, 0.08 mm after 30, about 4 mm
+// after 120 (the order of the sums sets it: 2 to 4 mm); then the slide over the ellipsoid amplifies the rounding (on the CPU
 // alone, moving one particle by 10 um puts the cloth 1.7 cm elsewhere 300
 // steps later), and after 300 steps they are a few centimetres apart.
 #include "../common/viewer.h"

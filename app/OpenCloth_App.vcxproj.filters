@@ -192,6 +192,12 @@
     <None Include="..\shaders\linear_algebra\reduce_first.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\linear_algebra\reduce_rows.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\linear_algebra\sum_rows.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\mass_spring\strain_limit.frag">
       <Filter>Shaders</Filter>
     </None>

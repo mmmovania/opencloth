@@ -403,9 +403,16 @@ protected:
 		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with);
 	}
 	// 16 substeps in a contact scene, as the CPU implicit Euler: its contacts
-	// are outside its solve
+	// are outside its solve. And 25 conjugate gradient iterations there, not
+	// 50: the GPU runs them all (it reads nothing back to stop), and with the
+	// small substeps they reach the tolerance (|r| <= 0.001 |b|) in at most
+	// 25 in every scene (the funnel's the most; 15 on the spheres), measured
+	// on the GPU's residual. A pass costs its overhead, about 10 us, so the
+	// iterations are most of the time.
 	void InitSolver() override {
+		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_, 16, 2);
+		if (was != scene_substeps_) solver_.iterations = scene_substeps_ ? 25 : 50;
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
 	}

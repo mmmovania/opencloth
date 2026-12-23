@@ -52,6 +52,8 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -140,6 +142,7 @@ struct GpuCloth {
 	GLuint spring_verlet = 0, strain_limit = 0, two_targets = 0;	// the mass-spring solver
 	GLuint draw = 0, elements[2] = { 0, 0 };	// drawing: the program, the triangles and the edges
 	GLsizei num_triangle_indices = 0, num_edge_indices = 0;
+	std::map<std::pair<GLuint, std::string>, GLint> uniforms_;		// Uniform()
 
 	// the cloth's grids of 'columns' x 'rows_per_layer' particles (one after
 	// another); 'held' (a contact scene's held particles) start at 'held_start'
@@ -275,6 +278,26 @@ struct GpuCloth {
 		glDrawBuffers(k, buffers);
 		FullScreen(program, textures, tw, th);
 	}
+	// into a framebuffer of its own with 'outputs' textures attached (one set
+	// up once: no attaching every pass), tw x th texels
+	void PassTo(GLuint framebuffer, int outputs, GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures,
+	            int tw = 0, int th = 0) {
+		static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		glDrawBuffers(outputs, buffers);
+		FullScreen(program, textures, tw, th);
+	}
+	// a uniform's location, looked up once per program and name: a pass costs
+	// little more than its overhead, and the lookup was part of it
+	GLint Uniform(GLuint program, const char* name) {
+		const auto key = std::make_pair(program, std::string(name));
+		const auto at = uniforms_.find(key);
+		if (at != uniforms_.end())
+			return at->second;
+		const GLint l = glGetUniformLocation(program, name);
+		uniforms_[key] = l;
+		return l;
+	}
 	void FullScreen(GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures, int tw = 0, int th = 0) {
 		glViewport(0, 0, tw ? tw : width, th ? th : height);
 		glUseProgram(program);
@@ -282,7 +305,7 @@ struct GpuCloth {
 		for (const auto& t : textures) {
 			glActiveTexture(GL_TEXTURE0 + unit);
 			glBindTexture(GL_TEXTURE_2D, t.second);
-			glUniform1i(glGetUniformLocation(program, t.first), unit++);
+			glUniform1i(Uniform(program, t.first), unit++);
 		}
 		glBindVertexArray(vao);
 		glDrawArrays(GL_TRIANGLES, 0, 3);

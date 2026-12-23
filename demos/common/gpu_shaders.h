@@ -1038,6 +1038,56 @@ void main() {
 }
 )glsl";
 
+// shaders/linear_algebra/reduce_rows.frag
+const char* const kLinearAlgebraReduceRows =
+R"glsl(#version 330 core
+// Last modified: 23 December 2026
+// shaders/linear_algebra/reduce_rows.frag: the conjugate gradients' dot
+// products, first of two passes: into a 1 x height target, each fragment
+// adding up one row of the input (sum_rows.frag then adds the rows). For the
+// apps' cloths (a few hundred to a few thousand particles) two passes beat
+// reduce_first and reduce's log2 passes of 2 x 2 texels: at that size a pass
+// costs its overhead, about 10 us, more than what it computes.
+// mode 0: (r.r, p.u, r.u, u.u); mode 1: (r.r, p.p, 0, 0), with b bound as p
+uniform sampler2D r_tex, p_tex, u_tex;
+uniform ivec2 size;			// the input's
+uniform int mode;
+layout(location = 0) out vec4 frag;
+void main() {
+	int j = int(gl_FragCoord.y);
+	vec4 sum = vec4(0.0);
+	for (int i = 0; i < size.x; i++) {
+		ivec2 t = ivec2(i, j);
+		vec3 r = texelFetch(r_tex, t, 0).xyz, p = texelFetch(p_tex, t, 0).xyz;
+		if (mode == 1) {
+			sum += vec4(dot(r, r), dot(p, p), 0.0, 0.0);
+		} else {
+			vec3 u = texelFetch(u_tex, t, 0).xyz;
+			sum += vec4(dot(r, r), dot(p, u), dot(r, u), dot(u, u));
+		}
+	}
+	frag = sum;
+}
+)glsl";
+
+// shaders/linear_algebra/sum_rows.frag
+const char* const kLinearAlgebraSumRows =
+R"glsl(#version 330 core
+// Last modified: 23 December 2026
+// shaders/linear_algebra/sum_rows.frag: the dot products, second of two
+// passes: one fragment (a 1 x 1 target) adds up the 'rows' sums of
+// reduce_rows.frag
+uniform sampler2D src;
+uniform int rows;
+layout(location = 0) out vec4 frag;
+void main() {
+	vec4 sum = vec4(0.0);
+	for (int j = 0; j < rows; j++)
+		sum += texelFetch(src, ivec2(0, j), 0);
+	frag = sum;
+}
+)glsl";
+
 // shaders/mass_spring/strain_limit.frag
 const char* const kMassSpringStrainLimit =
 R"glsl(#version 330 core

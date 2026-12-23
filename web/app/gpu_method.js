@@ -533,6 +533,8 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			start: this.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
 			reduceFirst: this.pass(S.LINEAR_ALGEBRA_REDUCE_FIRST, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
 			reduce: this.pass(S.LINEAR_ALGEBRA_REDUCE, { src: u(null), size: u([1, 1]) }),
+			reduceRows: this.pass(S.LINEAR_ALGEBRA_REDUCE_ROWS, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
+			sumRows: this.pass(S.LINEAR_ALGEBRA_SUM_ROWS, { src: u(null), rows: u(1) }),
 			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
 			integrate: this.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
 				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
@@ -574,14 +576,25 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			this.levels.push(this.target(1, w, h));
 		}
 		this.norms = this.target(1, 1, 1);
-		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, ...this.levels, this.norms];
+		this.rowSums = this.target(1, 1, this.height);
+		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, ...this.levels, this.norms, this.rowSums];
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
 	}
 
-	// r, p, u (mode 0) or r, b (mode 1) reduced to one texel, the last level into 'last' if given
+	// r, p, u (mode 0) or r, b (mode 1) reduced to one texel, the last level
+	// into 'last' if given: in two passes (the rows, then their sums) up to
+	// 16384 particles, in log2 passes of 2 x 2 texels for larger cloths
 	reduceTo(mode, r, p, u, last) {
+		if (this.width * this.height <= 16384) {
+			const W = this.passes.reduceRows.uniforms, X = this.passes.sumRows.uniforms;
+			W.r_tex.value = r; W.p_tex.value = p; W.u_tex.value = u || p; W.size.value = [this.width, this.height]; W.mode.value = mode;
+			this.run(this.passes.reduceRows, this.rowSums);
+			X.src.value = this.rowSums.texture; X.rows.value = this.height;
+			this.run(this.passes.sumRows, last || this.levels[this.levels.length - 1]);
+			return;
+		}
 		const F = this.passes.reduceFirst.uniforms, R = this.passes.reduce.uniforms, n = this.levels.length;
 		F.r_tex.value = r; F.p_tex.value = p; F.u_tex.value = u || p; F.size.value = [this.width, this.height]; F.mode.value = mode;
 		this.run(this.passes.reduceFirst, n === 1 && last ? last : this.levels[0]);

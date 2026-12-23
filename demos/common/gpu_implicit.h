@@ -16,7 +16,8 @@
 //   2. u = A v, then x = v, r = b - u, p = r (one pass into three textures)
 //   3. the reduction of r.r and b.b to one texel
 //   4. 'iterations' times: u = A p; r.r, p.u, r.u, u.u reduced to one texel
-//      together (log2 side passes, each adding up 2 x 2 texels); x, r and p
+//      together (two passes: each row's sum, then the rows'; log2 side
+//      passes of 2 x 2 texels above 16384 particles); x, r and p
 //      updated in one pass into three textures, with alpha and beta computed
 //      in the shader from that texel, and no change once r.r <= tolerance^2 b.b.
 //      A p sums the 3x3 blocks of each particle's 12 springs, computed from the
@@ -24,6 +25,9 @@
 //   5. x' = x + h v', then the obstacles (into two textures: x and v)
 //   6. 'strain_passes' passes of strain limiting (into x and v)
 // and a normals pass. Nothing is read back: the CPU only sends the passes.
+// A pass costs about 10 us of overhead on desktop GPUs, more than the work at
+// these sizes, so the passes are few: 4 an iteration, the CG's three textures
+// in fixed framebuffers (no reattaching), the uniform locations cached.
 #pragma once
 
 #include "gpu_cloth.h"
@@ -37,10 +41,11 @@ namespace gpu_cloth {
 // shaders/linear_algebra/, through gpu_shaders.h (the same files as the web app's)
 
 struct GpuImplicit {
-	Target vel, vel_spare, b, u, cg[2][3], norms;	// cg: x, r, p, twice (ping-pong)
+	Target vel, vel_spare, b, u, cg[2][3], norms, row_sums;	// cg: x, r, p, twice (ping-pong)
 	std::vector<Target> levels;						// the reduction, down to 1 x 1
 	std::vector<int> widths, heights;				// their sizes
-	GLuint b_pass = 0, multiply = 0, start = 0, reduce_first = 0, reduce = 0, update = 0, integrate = 0, strain = 0;
+	GLuint b_pass = 0, multiply = 0, start = 0, reduce_first = 0, reduce = 0, reduce_rows = 0, sum_rows = 0, update = 0, integrate = 0, strain = 0;
+	GLuint cg_framebuffer[2] = { 0, 0 };				// x, r, p of each set attached once
 	int width = 0, height = 0, rows = 0;			// as the GpuCloth's
 
 	// the velocities start at 0
@@ -69,13 +74,23 @@ struct GpuImplicit {
 		start = Program(kPassVertex, gpu_shaders::kLinearAlgebraCgStart);
 		reduce_first = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduceFirst);
 		reduce = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduce);
+		reduce_rows = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduceRows);
+		sum_rows = Program(kPassVertex, gpu_shaders::kLinearAlgebraSumRows);
+		row_sums.Create(1, height, nullptr);
+		glGenFramebuffers(2, cg_framebuffer);
+		for (int k = 0; k < 2; k++) {
+			glBindFramebuffer(GL_FRAMEBUFFER, cg_framebuffer[k]);
+			for (int m = 0; m < 3; m++)
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + m), GL_TEXTURE_2D, cg[k][m].texture, 0);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		update = Program(kPassVertex, gpu_shaders::kLinearAlgebraCgUpdate);
 		integrate = Program(kPassVertex, gpu_shaders::kImplicitEulerIntegrate);
 		strain = Program(kPassVertex, gpu_shaders::kImplicitEulerStrainLimit);
 	}
 
 	void Release() {
-		std::vector<Target*> all = { &vel, &vel_spare, &b, &u, &norms };
+		std::vector<Target*> all = { &vel, &vel_spare, &b, &u, &norms, &row_sums };
 		for (auto& set : cg)
 			for (Target& t : set)
 				all.push_back(&t);
@@ -85,8 +100,9 @@ struct GpuImplicit {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { b_pass, multiply, start, reduce_first, reduce, update, integrate, strain })
+		for (GLuint p : { b_pass, multiply, start, reduce_first, reduce, reduce_rows, sum_rows, update, integrate, strain })
 			glDeleteProgram(p);
+		glDeleteFramebuffers(2, cg_framebuffer);
 		*this = GpuImplicit();
 	}
 
@@ -134,7 +150,7 @@ struct GpuImplicit {
 			gpu.Pass(b_pass, b, { { "x_tex", x }, { "v_tex", vel.texture }, { "pin_tex", pins } });
 			gpu.Pass(multiply, u, { { "x_tex", x }, { "w_tex", vel.texture }, { "pin_tex", pins } });
 			int k = 0;
-			gpu.PassN(start, { &cg[k][0], &cg[k][1], &cg[k][2] },
+			gpu.PassTo(cg_framebuffer[k], 3, start,
 			          { { "b_tex", b.texture }, { "u_tex", u.texture }, { "v_tex", vel.texture }, { "pin_tex", pins } });
 			// 3. r.r and b.b
 			Reduce(gpu, 1, cg[k][1].texture, b.texture, 0, &norms);
@@ -142,7 +158,7 @@ struct GpuImplicit {
 			for (int it = 0; it < g.iterations; it++) {
 				gpu.Pass(multiply, u, { { "x_tex", x }, { "w_tex", cg[k][2].texture }, { "pin_tex", pins } });
 				Reduce(gpu, 0, cg[k][1].texture, cg[k][2].texture, u.texture, nullptr);
-				gpu.PassN(update, { &cg[1 - k][0], &cg[1 - k][1], &cg[1 - k][2] },
+				gpu.PassTo(cg_framebuffer[1 - k], 3, update,
 				          { { "x_tex", cg[k][0].texture }, { "r_tex", cg[k][1].texture }, { "p_tex", cg[k][2].texture },
 				            { "u_tex", u.texture }, { "sums", levels.back().texture }, { "norms", norms.texture } });
 				k = 1 - k;
@@ -167,10 +183,24 @@ struct GpuImplicit {
 	}
 
 	// the dot products of mode 0 (r, p, u) or 1 (r, b) down to one texel, the
-	// last level written into 'last' if given
+	// last level written into 'last' if given: in two passes up to
+	// kTwoPasses particles, in log2 passes of 2 x 2 texels for larger cloths
+	static const std::size_t kTwoPasses = 16384;
 	void Reduce(GpuCloth& gpu, int mode, GLuint r, GLuint p, GLuint u_tex, Target* last) {
-		auto loc = [](GLuint prog, const char* name) { return glGetUniformLocation(prog, name); };
+		auto loc = [&](GLuint prog, const char* name) { return gpu.Uniform(prog, name); };
 		const std::size_t n = levels.size();
+		// a cloth of the apps' sizes: two passes, the rows, then their sums
+		if (std::size_t(width) * std::size_t(height) <= kTwoPasses) {
+			glUseProgram(reduce_rows);
+			glUniform2i(loc(reduce_rows, "size"), width, height);
+			glUniform1i(loc(reduce_rows, "mode"), mode);
+			gpu.PassTo(row_sums.framebuffer, 1, reduce_rows, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, 1, height);
+			glUseProgram(sum_rows);
+			glUniform1i(loc(sum_rows, "rows"), height);
+			Target* out = last ? last : &levels.back();
+			gpu.PassTo(out->framebuffer, 1, sum_rows, { { "src", row_sums.texture } }, 1, 1);
+			return;
+		}
 		glUseProgram(reduce_first);
 		glUniform2i(loc(reduce_first, "size"), width, height);
 		glUniform1i(loc(reduce_first, "mode"), mode);

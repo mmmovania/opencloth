@@ -152,6 +152,8 @@
     <None Include="..\shaders\linear_algebra\cg_update.frag" />
     <None Include="..\shaders\linear_algebra\reduce.frag" />
     <None Include="..\shaders\linear_algebra\reduce_first.frag" />
+    <None Include="..\shaders\linear_algebra\reduce_rows.frag" />
+    <None Include="..\shaders\linear_algebra\sum_rows.frag" />
     <None Include="..\shaders\mass_spring\strain_limit.frag" />
     <None Include="..\shaders\mass_spring\verlet.frag" />
     <None Include="..\shaders\pbd\constraints.frag" />

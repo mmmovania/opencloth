@@ -2187,8 +2187,13 @@ export class GpuImplicitReference extends MassSpringMethod {
 	get description() {
 		return 'Implicit Euler for the grid\'s springs, matrix-free, with the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 	}
+	// 16 substeps in a contact scene, and 25 conjugate gradient iterations
+	// there, not 50: the GPU runs them all, and with the small substeps they
+	// reach the tolerance in at most 25 in every scene (gpu_verlet_method.cpp)
 	initSolver() {
+		const was = !!this.substepsInScene;
 		this.sceneSubsteps(this, 'substeps', 16, 2);
+		if (was !== !!this.substepsInScene) this.solver.iterations = this.substepsInScene ? 25 : 50;
 		super.initSolver();
 		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
