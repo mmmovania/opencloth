@@ -114,6 +114,7 @@
     <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
+    <ClInclude Include="..\demos\common\gpu_self_collision.h" />
     <ClInclude Include="..\demos\common\gpu_obstacles.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->
@@ -161,6 +162,7 @@
     <None Include="..\shaders\mass_spring\verlet.frag" />
     <None Include="..\shaders\pbd\constraints.frag" />
     <None Include="..\shaders\pbd\friction.frag" />
+    <None Include="..\shaders\pbd\self_collision.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

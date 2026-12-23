@@ -51,6 +51,7 @@
 #include "gpu_shaders.h"
 
 #include <cstdio>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <string>
@@ -313,8 +314,11 @@ struct GpuCloth {
 
 	// one step with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos':
 	// Obstacles::Ellipsoid(e)); in a contact scene (o.coulomb) a friction pass
-	// (pbd/friction.frag) after the constraint passes of each substep
-	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
+	// (pbd/friction.frag) after the constraint passes of each substep; 'self'
+	// if given called after each constraint pass k (the self-collision,
+	// gpu_self_collision.h)
+	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
+	          const std::function<void(int k)>& self = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
@@ -357,6 +361,8 @@ struct GpuCloth {
 			for (int k = 0; k < j.iterations; k++) {
 				Pass(constraints, spare, { { "x_tex", cur.texture }, { "pin_tex", pins.texture } });
 				std::swap(cur, spare);
+				if (self)
+					self(k);
 			}
 			if (rub) {
 				Pass(friction, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });

@@ -26,6 +26,7 @@
 #include "../../demos/common/gpu_cloth.h"
 #include "../../demos/common/gpu_debug.h"
 #include "../../demos/common/gpu_implicit.h"
+#include "../../demos/common/gpu_self_collision.h"
 
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
@@ -44,8 +45,8 @@ protected:
 	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
 	bool HasWind() const override { return false; }		// not in the shaders yet
 	// every contact scene (#76: the ribbon's rectangle, its held ends, the
-	// layers' three grids); without self-collision yet the cloth can pass
-	// through itself
+	// layers' three grids); GPU PBD keeps the cloth off itself (#76), the
+	// other two can still pass through it
 	bool CanRunContactScenes() const override { return true; }
 	bool CanCollide() const override { return false; }			// no collision pass on the GPU
 public:
@@ -327,7 +328,27 @@ protected:
 			j.stiffness[2] = SceneBending(j.stiffness[2]);
 			j.damping = 1;
 		}
-		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o);
+		// the self-collision (#76): the frame's start and its hash, a pass
+		// after every fifth constraint pass and the last; on where the CPU
+		// methods' is (the contact scenes), the thickness and the friction
+		// between the layers theirs
+		if (collision.self && self_.program) {
+			self_.params.thickness = opencloth::Real(collision.thickness);
+			self_.params.max_depth = 3 * self_.params.thickness;
+			self_.params.friction = opencloth::Real(collision.self_friction);
+			self_.Resize(self_spacing_);
+			self_.BeginFrame(gpu_);
+			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, [this, &j](int k) { self_.AfterConstraints(gpu_, k, j.iterations); });
+		} else {
+			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o);
+		}
+	}
+	void CreateGpu() override {
+		GpuMethod::CreateGpu();
+		self_.Release();
+		const opencloth::ParticleData& p = cloth_.particles;
+		self_spacing_ = opencloth::Real(p.distance(0, 1));		// along a row
+		self_.Create(gpu_, gpu_.width, gpu_.rows, self_spacing_);
 	}
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
@@ -356,6 +377,15 @@ protected:
 		ImGui::TextDisabled("apply. In the 0.1 scene no friction; in a contact");
 		ImGui::TextDisabled("scene Coulomb's, after the passes; not damped there.");
 		ImGui::TextDisabled("Stiffer cloth: more substeps or iterations.");
+		ImGui::Checkbox("self-collision (#76)", &collision.self);
+		if (collision.self) {
+			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
+			ImGui::TextDisabled("Each particle pushed out of the triangles it is");
+			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+			ImGui::TextDisabled("closer than the thickness to, or passed through,");
+			ImGui::TextDisabled("after every fifth constraint pass; the hash of the");
+			ImGui::TextDisabled("frame's start (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
+		}
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -363,6 +393,8 @@ private:
 	opencloth::JacobiVerlet solver_;	// the parameters (and the rest lengths)
 	int substeps_ = 4;
 	bool scene_substeps_ = false;
+	gpu_cloth::GpuSelfCollision self_;
+	opencloth::Real self_spacing_ = opencloth::Real(0.1);
 };
 
 // The springs need small steps on the light particles of a fine grid (see

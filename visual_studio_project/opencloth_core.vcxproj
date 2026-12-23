@@ -77,6 +77,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\corotated_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\energy.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_self_collision.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\imex.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
@@ -107,6 +108,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\corotated_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\energy.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_self_collision.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\imex.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\interaction.h" />

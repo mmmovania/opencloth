@@ -9,17 +9,22 @@
 //      (negative cells too), in a 21 x 63 texture as contact scene 5's; each
 //      particle's neighbours closer than a radius found through the hash,
 //      against all pairs on the CPU
-//   4. the funnel of contact scene 4 as a distance field (the unsigned distance
+//   4. the self-collision pass of GPU PBD (#76, shaders/pbd/self_collision.frag):
+//      contact scene 5's three layers shaken so that they come close and pass
+//      through each other, one pass through the hash against
+//      opencloth::GridSelfCollision (every triangle) on the CPU
+//   5. the funnel of contact scene 4 as a distance field (the unsigned distance
 //      to its open surface) in a 3D texture, against SdfCollider on the CPU
 //      and against the exact distance to the mesh
 // Prints each check and the passes it took, and exits with 1 if any fails.
 // Command line: --size N particles for 1 and 2 (default 1323, the layers
-// scene's), --cell C metres for 4 (default 0.02).
+// scene's), --cell C metres for 5 (default 0.02).
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
 #include "../common/gpu_blocks.h"
 #include "opencloth/contact_scenes.h"
+#include "opencloth/grid_self_collision.h"
 #include "opencloth/mesh_collider.h"
 
 #include <algorithm>
@@ -168,14 +173,18 @@ void CheckHash(gpu_blocks::Blocks& b, int w, int h, float radius) {
 	out.Create(w, h, 4, nullptr);
 	gpu_blocks::SpatialHash hash;
 	hash.Create(n);
+	hash.Build(b, positions.texture, radius);		// once unmeasured: a shader's first use costs more
 	auto t0 = std::chrono::steady_clock::now();
-	const int passes = hash.Build(b, positions.texture, radius);
-	const double build_ms = Ms(t0);
+	const int builds = 10;
+	int passes = 0;
+	for (int r = 0; r < builds; r++) passes = hash.Build(b, positions.texture, radius);
+	const double build_ms = Ms(t0) / builds;
 	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugCheckHash);
 	glUseProgram(program);
 	gpu_blocks::Bind(program, "x_tex", 0, positions.texture);
 	hash.Use(program, 1);
 	glUniform1f(glGetUniformLocation(program, "radius"), radius);
+	gpu_blocks::Pass(program, b.vao, out);		// once unmeasured
 	t0 = std::chrono::steady_clock::now();
 	gpu_blocks::Pass(program, b.vao, out);
 	const double query_ms = Ms(t0);
@@ -214,7 +223,113 @@ void CheckHash(gpu_blocks::Blocks& b, int w, int h, float radius) {
 	out.Release();
 }
 
-// 4. the funnel as a distance field in a 3D texture
+// 4. the self-collision pass: scene 5's layers (6 cm apart) shaken up and down
+// by up to 4 cm at the start, then each particle moved by up to 'motion'
+void CheckSelfCollision(gpu_blocks::Blocks& b) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w;
+	GridSelfCollision self;
+	self.columns = scene.columns;
+	self.rows = scene.rows;
+	self.thickness = Real(0.01);
+	self.max_depth = Real(0.03);
+	const Real spacing = Real(2.0) / Real(scene.columns - 1), motion = Real(0.03);
+	std::mt19937 rng(9);
+	std::uniform_real_distribution<float> u(-1, 1);
+	std::vector<float> start(4 * std::size_t(n), 0.0f), x(4 * std::size_t(n), 0.0f), prev(4 * std::size_t(n), 0.0f),
+	                   pins(4 * std::size_t(n), 0.0f);
+	for (int k = 0; k < n; k++) {
+		start[4 * std::size_t(k)] = float(p.x[std::size_t(k)]);
+		start[4 * std::size_t(k) + 1] = float(p.y[std::size_t(k)]) + 0.04f * u(rng);
+		start[4 * std::size_t(k) + 2] = float(p.z[std::size_t(k)]);
+		for (int c = 0; c < 3; c++) {
+			const float m = c == 1 ? float(motion) : 0.3f * float(motion);
+			x[4 * std::size_t(k) + std::size_t(c)] = start[4 * std::size_t(k) + std::size_t(c)] + m * u(rng);
+		}
+		for (int c = 0; c < 3; c++)		// a substep ago: up to 5 mm off (velocities to 3 m/s)
+			prev[4 * std::size_t(k) + std::size_t(c)] = x[4 * std::size_t(k) + std::size_t(c)] + 0.005f * u(rng);
+		x[4 * std::size_t(k) + 3] = float(k % 7);		// the pushes out of the obstacles: kept
+		prev[4 * std::size_t(k) + 3] = float(k % 5);
+		if (k % 97 == 0) pins[4 * std::size_t(k)] = 1;	// a few pinned
+	}
+	Texture xt, vt, st, pt, out, out_prev;
+	xt.Create(w, h, 4, x.data());
+	vt.Create(w, h, 4, prev.data());
+	out_prev.Create(w, h, 4, nullptr);
+	st.Create(w, h, 4, start.data());
+	pt.Create(w, h, 4, pins.data());
+	out.Create(w, h, 4, nullptr);
+	gpu_blocks::SpatialHash hash;
+	hash.Create(n);
+	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kPbdSelfCollision);
+	const float cell = float(self.Reach(spacing, motion));
+	hash.Build(b, st.texture, cell);		// once unmeasured: a shader's first use costs more
+	auto t0 = std::chrono::steady_clock::now();
+	const int builds = 10;
+	int passes = 0;
+	for (int r = 0; r < builds; r++) passes = hash.Build(b, st.texture, cell);
+	const double build_ms = Ms(t0) / builds;
+	glUseProgram(program);
+	gpu_blocks::Bind(program, "x_tex", 0, xt.texture);
+	gpu_blocks::Bind(program, "prev_tex", 1, vt.texture);
+	gpu_blocks::Bind(program, "start_tex", 2, st.texture);
+	gpu_blocks::Bind(program, "pin_tex", 3, pt.texture);
+	hash.Use(program, 4);
+	// two outputs: the positions and the previous positions
+	GLuint fb = 0;
+	glGenFramebuffers(1, &fb);
+	glBindFramebuffer(GL_FRAMEBUFFER, fb);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, out.texture, 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, out_prev.texture, 0);
+	const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+	glDrawBuffers(2, buffers);
+	Texture both = out;
+	both.framebuffer = fb;
+	glUniform1f(glGetUniformLocation(program, "thickness"), float(self.thickness));
+	glUniform1f(glGetUniformLocation(program, "max_depth"), float(self.max_depth));
+	glUniform1f(glGetUniformLocation(program, "friction"), float(self.friction));
+	glUniform2i(glGetUniformLocation(program, "grid"), self.columns, self.rows);
+	gpu_blocks::Pass(program, b.vao, both);		// once unmeasured
+	t0 = std::chrono::steady_clock::now();
+	gpu_blocks::Pass(program, b.vao, both);
+	const double pass_ms = Ms(t0);
+	glDeleteFramebuffers(1, &fb);
+	const std::vector<float> got = out.Read(4), got_prev = out_prev.Read(4);
+
+	std::vector<Vec3> xv(static_cast<std::size_t>(n)), vv(static_cast<std::size_t>(n)), cpu, cpu_prev;
+	std::vector<unsigned char> pinned(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		xv[std::size_t(k)] = Vec3(x[4 * std::size_t(k)], x[4 * std::size_t(k) + 1], x[4 * std::size_t(k) + 2]);
+		vv[std::size_t(k)] = Vec3(prev[4 * std::size_t(k)], prev[4 * std::size_t(k) + 1], prev[4 * std::size_t(k) + 2]);
+		pinned[std::size_t(k)] = pins[4 * std::size_t(k)] > 0.5f;
+	}
+	self.Pass(vv, xv, pinned, cpu, cpu_prev);
+	double worst = 0, worst_prev = 0;
+	int moved = 0, kept_w = 0, stopped = 0;
+	for (int k = 0; k < n; k++) {
+		const Vec3 g(got[4 * std::size_t(k)], got[4 * std::size_t(k) + 1], got[4 * std::size_t(k) + 2]);
+		worst = std::max(worst, double(Length(g - cpu[std::size_t(k)])));
+		if (Length(cpu[std::size_t(k)] - xv[std::size_t(k)]) > 0) moved++;
+		const Vec3 gp(got_prev[4 * std::size_t(k)], got_prev[4 * std::size_t(k) + 1], got_prev[4 * std::size_t(k) + 2]);
+		worst_prev = std::max(worst_prev, double(Length(gp - cpu_prev[std::size_t(k)])));
+		if (Length((cpu[std::size_t(k)] - cpu_prev[std::size_t(k)]) - (xv[std::size_t(k)] - vv[std::size_t(k)])) > 0) stopped++;
+		if (got[4 * std::size_t(k) + 3] == x[4 * std::size_t(k) + 3] && got_prev[4 * std::size_t(k) + 3] == prev[4 * std::size_t(k) + 3]) kept_w++;
+	}
+	char line[240];
+	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers (%d particles, %d pushed): GPU as GridSelfCollision to %.2g m (pass %.2f ms; hash %.2f ms, %d passes, %.0f cm cells)",
+	              n, moved, worst, pass_ms, build_ms, passes, double(cell) * 100);
+	Check(worst < 1e-5 && moved > n / 20, line);
+	std::snprintf(line, sizeof(line), "self-collision: the previous positions (%d velocities towards a triangle taken out) as GridSelfCollision to %.2g m",
+	              stopped, worst_prev);
+	Check(worst_prev < 1e-5 && stopped > 0, line);
+	Check(kept_w == n, "self-collision: the pushes out of the obstacles (w) kept");
+	glDeleteProgram(program);
+	hash.Release();
+	for (Texture* t : { &xt, &vt, &st, &pt, &out, &out_prev }) t->Release();
+}
+
+// 5. the funnel as a distance field in a 3D texture
 void CheckField(gpu_blocks::Blocks& b, Real cell) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Funnel));
 	const TriangleMesh& mesh = scene.funnel;
@@ -319,6 +434,7 @@ int main(int argc, char** argv) {
 	CheckScatter(b, 4 * size, size);		// four contributions a particle
 	CheckSort(b, size, 4 * size);
 	CheckHash(b, 21, 3 * 21, 0.05f);
+	CheckSelfCollision(b);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

@@ -3,7 +3,8 @@
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
-     and its lower bounds, the spatial hash (#76), and the funnel of contact scene 4 as a distance
+     and its lower bounds, the spatial hash and GPU PBD's self-collision pass
+     (#76), and the funnel of contact scene 4 as a distance
      field in a 3D texture. Open it from a web server (modules do not load from
      file://); tools/check_gpu_web.sh runs it in a headless browser. The page's
      title ends in PASS or FAIL. -->
@@ -17,7 +18,8 @@
 <pre id="out"></pre>
 <script type="module">
 import { Blocks, Texture, Field3D, SpatialHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, PBD_SELF_COLLISION } from './app/gpu_shaders.js';
+import { GridSelfCollision } from './app/core.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, closestPointOnTriangle } from './app/collision.js';
 
@@ -140,6 +142,65 @@ function checkHash(gl, b, w, h, radius) {
 	for (const t of [positions, output, hash]) t.release();
 }
 
+// GPU PBD's self-collision pass: scene 5's layers (6 cm apart) shaken up and
+// down by up to 4 cm at the start, then each particle moved by up to 3 cm;
+// one pass through the hash against core.GridSelfCollision (every triangle)
+function checkSelfCollision(gl, b) {
+	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(9);
+	const self = new GridSelfCollision();
+	Object.assign(self, { columns: scene.columns, rows: scene.rows, thickness: 0.01, maxDepth: 0.03 });
+	const spacing = 2 / (scene.columns - 1), motion = 0.03;
+	const start = new Float32Array(4 * n), x = new Float32Array(4 * n), prev = new Float32Array(4 * n), pins = new Float32Array(4 * n);
+	for (let k = 0; k < n; k++) {
+		start.set([p.x[k], p.y[k] + 0.04 * (2 * r() - 1), p.z[k], 0], 4 * k);
+		for (let c = 0; c < 3; c++) x[4 * k + c] = start[4 * k + c] + (c === 1 ? motion : 0.3 * motion) * (2 * r() - 1);
+		for (let c = 0; c < 3; c++) prev[4 * k + c] = x[4 * k + c] + 0.005 * (2 * r() - 1);	// a substep ago
+		x[4 * k + 3] = k % 7;				// the pushes out of the obstacles: kept
+		prev[4 * k + 3] = k % 5;
+		if (k % 97 === 0) pins[4 * k] = 1;	// a few pinned
+	}
+	const xt = new Texture(gl, w, h, 4, x), vt = new Texture(gl, w, h, 4, prev), outPrev = new Texture(gl, w, h, 4), st = new Texture(gl, w, h, 4, start), pt = new Texture(gl, w, h, 4, pins), output = new Texture(gl, w, h, 4);
+	const hash = new SpatialHash(gl, n), cell = self.reach(spacing, motion);
+	const passes = hash.build(b, st.texture, cell);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + PBD_SELF_COLLISION);
+	gl.useProgram(prog);
+	bind(gl, prog, 'x_tex', 0, xt.texture);
+	bind(gl, prog, 'prev_tex', 1, vt.texture);
+	bind(gl, prog, 'start_tex', 2, st.texture);
+	bind(gl, prog, 'pin_tex', 3, pt.texture);
+	hash.use(prog, 4);
+	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), self.thickness);
+	gl.uniform1f(gl.getUniformLocation(prog, 'max_depth'), self.maxDepth);
+	gl.uniform1f(gl.getUniformLocation(prog, 'friction'), self.friction);
+	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), self.columns, self.rows);
+	// two outputs: the positions and the previous positions
+	const fb = gl.createFramebuffer();
+	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, output.texture, 0);
+	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, outPrev.texture, 0);
+	gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+	b.pass(prog, { framebuffer: fb, w, h });
+	gl.deleteFramebuffer(fb);
+	const got = output.read(), gotPrev = outPrev.read();
+	const v = (a, k) => [a[4 * k], a[4 * k + 1], a[4 * k + 2]];
+	const vv = [], xv = [], pinned = [];
+	for (let k = 0; k < n; k++) { vv.push(v(prev, k)); xv.push(v(x, k)); pinned.push(pins[4 * k] > 0.5); }
+	const { x: cpu, prev: cpuPrev } = self.pass(vv, xv, pinned);
+	let worst = 0, worstPrev = 0, moved = 0, keptW = 0, stopped = 0;
+	for (let k = 0; k < n; k++) {
+		worst = Math.max(worst, Math.hypot(got[4 * k] - cpu[k][0], got[4 * k + 1] - cpu[k][1], got[4 * k + 2] - cpu[k][2]));
+		if (cpu[k][0] !== xv[k][0] || cpu[k][1] !== xv[k][1] || cpu[k][2] !== xv[k][2]) moved++;
+		worstPrev = Math.max(worstPrev, Math.hypot(gotPrev[4 * k] - cpuPrev[k][0], gotPrev[4 * k + 1] - cpuPrev[k][1], gotPrev[4 * k + 2] - cpuPrev[k][2]));
+		if ([0, 1, 2].some((d) => cpu[k][d] - cpuPrev[k][d] !== xv[k][d] - vv[k][d])) stopped++;
+		if (got[4 * k + 3] === x[4 * k + 3] && gotPrev[4 * k + 3] === prev[4 * k + 3]) keptW++;
+	}
+	log(`self-collision of scene 5's layers (${n} particles, ${moved} pushed): GPU as GridSelfCollision to ${worst.toExponential(1)} m (hash ${passes} passes, ${(cell * 100).toFixed(0)} cm cells)`, worst < 1e-5 && moved > n / 20);
+	log(`self-collision: the previous positions (${stopped} velocities towards a triangle taken out) as GridSelfCollision to ${worstPrev.toExponential(1)} m`, worstPrev < 1e-5 && stopped > 0);
+	log('self-collision: the pushes out of the obstacles (w) kept', keptW === n);
+	gl.deleteProgram(prog);
+	for (const t of [xt, vt, st, pt, output, outPrev, hash]) t.release();
+}
+
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
 	collider.build(mesh);
@@ -201,6 +262,7 @@ try {
 	checkScatter(gl, b, 4 * size, size);
 	checkSort(gl, b, size, 4 * size);
 	checkHash(gl, b, 21, 63, 0.05);
+	checkSelfCollision(gl, b);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {

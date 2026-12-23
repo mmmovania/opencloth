@@ -5,7 +5,7 @@
 // corotated FEM, meshless FEM, XPBD, strain based dynamics, vertex block
 // descent, projective dynamics, inextensible cloth by fast projection,
 // wind, Provot's strain limiting,
-// position based dynamics, the ground and ellipsoid colliders, picking along
+// position based dynamics, the GPU methods' self-collision, the ground and ellipsoid colliders, picking along
 // the mouse ray and fixed time stepping. No rendering here.
 //
 // Particles are a structure of arrays, as in the C++ core: p.x, p.y, p.z,
@@ -861,6 +861,88 @@ export class JacobiVerlet {
 //      neighbours longer than maxStretch times their rest length; x_prev moves
 //      with x), then the colliders push it out and the velocity loses its part
 //      into the surface and 'friction' of the rest (contactVelocity).
+// The self-collision of the GPU methods (#76) as a fragment shader computes
+// it (shaders/pbd/self_collision.frag), on the CPU, to check the GPU against;
+// opencloth::GridSelfCollision in the C++ core (see its header). The grids of
+// 'columns' x 'rows' particles one after another, each quad split along
+// alternating diagonals; in one pass each free particle is pushed out of
+// every triangle not its own over which it lies, when it is closer than
+// 'thickness' to the triangle's plane on its side (at the substep's start if
+// it lay over the triangle then, else now), or has passed
+// through it by at most 'maxDepth'; its velocity relative to
+// the triangle loses what moves it towards it (the previous positions change too).
+export class GridSelfCollision {
+	constructor() {
+		this.columns = 0; this.rows = 0;
+		this.thickness = 0.01;
+		this.maxDepth = 0.05;
+		this.friction = 0.3;				// Coulomb's, between the layers
+	}
+	// the two triangles of the quad whose first corner is particle k, or null
+	quadTriangles(k) {
+		const c = this.columns, i = k % c, local = Math.floor(k / c) % this.rows;
+		if (i + 1 >= c || local + 1 >= this.rows) return null;
+		const i0 = k, i1 = k + 1, i2 = k + c, i3 = i2 + 1;
+		return (i + local) % 2 !== 0 ? [[i0, i2, i1], [i1, i2, i3]] : [[i0, i2, i3], [i0, i3, i1]];
+	}
+	// the hash's cells at least this: the quad's diagonal stretched by 20 %, the depth, twice 'motion'
+	reach(spacing, motion) { return 1.2 * Math.SQRT2 * spacing + Math.max(this.thickness, this.maxDepth) + 2 * motion; }
+	// one pass: arrays of [x, y, z] (the positions at the substep's start and
+	// now); pinned[k] true: particle k stays; returns { x, prev }
+	pass(prev, x, pinned) {
+		const n = x.length, out = x.map((v) => v.slice()), outPrev = prev.map((v) => v.slice());
+		const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+		// q over triangle a b c: { b1, b2, n } (barycentric of b and c, unit normal), or null
+		const over = (q, a, b, c) => {
+			const e1 = sub(b, a), e2 = sub(c, a), r = sub(q, a), m = cross(e1, e2), area2 = Math.sqrt(dot(m, m));
+			if (area2 === 0) return null;
+			const d00 = dot(e1, e1), d01 = dot(e1, e2), d11 = dot(e2, e2), d20 = dot(r, e1), d21 = dot(r, e2), den = d00 * d11 - d01 * d01;
+			const b1 = (d11 * d20 - d01 * d21) / den, b2 = (d00 * d21 - d01 * d20) / den;
+			return b1 >= 0 && b2 >= 0 && b1 + b2 <= 1 ? { b1, b2, n: [m[0] / area2, m[1] / area2, m[2] / area2] } : null;
+		};
+		for (let p = 0; p < n; p++) {
+			if (pinned[p]) continue;
+			const q = x[p], q1 = prev[p], vel = sub(q, q1), sum = [0, 0, 0], dv = [0, 0, 0];
+			let count = 0;
+			for (let k = 0; k < n; k++) {
+				const tris = this.quadTriangles(k);
+				if (!tris) continue;
+				for (const [i0, i1, i2] of tris) {
+					if (i0 === p || i1 === p || i2 === p) continue;
+					const now = over(q, x[i0], x[i1], x[i2]);
+					if (!now) continue;
+					const { b1, b2, n: nrm } = now, s = dot(sub(q, x[i0]), nrm);
+					// the side at the substep's start if it lay over the triangle
+					// then; else (it came from beside) the side it is on now
+					let side = s >= 0 ? 1 : -1;
+					const before = over(q1, prev[i0], prev[i1], prev[i2]);
+					if (before) side = dot(sub(q1, prev[i0]), before.n) >= 0 ? 1 : -1;
+					const depth = side * s;
+					if (depth >= this.thickness || depth < -this.maxDepth) continue;
+					for (let d = 0; d < 3; d++) sum[d] += (side * this.thickness - s) * nrm[d];
+					// the velocity towards the triangle, relative to its point under q
+					const m0 = sub(x[i0], prev[i0]), m1 = sub(x[i1], prev[i1]), m2 = sub(x[i2], prev[i2]);
+					const u = [0, 1, 2].map((d) => (1 - b1 - b2) * m0[d] + b1 * m1[d] + b2 * m2[d]);
+					const rel = sub(vel, u), rn = dot(rel, nrm), along = [0, 1, 2].map((d) => rel[d] - rn * nrm[d]);
+					const away = side * rn, pressed = Math.abs(side * this.thickness - s) + Math.max(-away, 0);
+					if (away < 0) for (let d = 0; d < 3; d++) dv[d] -= away * side * nrm[d];
+					// Coulomb's friction along the triangle
+					const l = Math.sqrt(dot(along, along)), most = this.friction * pressed;
+					if (l > 0) for (let d = 0; d < 3; d++) dv[d] -= Math.min(1, most / l) * along[d];
+					count++;
+				}
+			}
+			if (count) for (let d = 0; d < 3; d++) {
+				out[p][d] = q[d] + sum[d] / count;
+				outPrev[p][d] = out[p][d] - (vel[d] + dv[d] / count);
+			}
+		}
+		return { x: out, prev: outPrev };
+	}
+}
+
 export class GridSpringVerlet {
 	constructor() {
 		this.ks = [500, 500, 600];			// structural, shear, bending (N/m)

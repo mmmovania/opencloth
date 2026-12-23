@@ -339,6 +339,7 @@ Towards 0.6, every method on the GPU in GLSL (see the [roadmap](https://github.c
 - **The GPU methods in the contact scenes** (#75): the drape, the spinning sphere and the funnel, with Coulomb's friction, in both apps; `OpenCloth_App --gpu-bench` measures them as `bench_solvers --part E` does the CPU methods.
 - **All five contact scenes on the GPU** (#76, first step): the GPU textures hold any rectangle and several grids (the ribbon, the three layers), and the ribbon's held ends move on the GPU; the GPU self-collision comes next.
 - **The GPU spatial hash** (#76, second step): the particles in cells hashed to slots, sorted by slot on the GPU with each slot's first, in both apps from the same shaders (`shaders/collision/hash.glsl`); `OpenCloth_GpuChecks` and `web/test_gpu_blocks.html` check each particle's neighbours through it against all pairs. The self-collision builds on it next.
+- **GPU PBD self-collision, first part** (#76, third step, in progress): each particle pushed out of the triangles near it (found through the hash) to the thickness, its velocity towards them taken out, with friction between the layers (`shaders/pbd/self_collision.frag`, the CPU twin `opencloth::GridSelfCollision`, checked against each other in `OpenCloth_GpuChecks` and `web/test_gpu_blocks.html`). On in the contact scenes, as the CPU methods' collision. The twisted ribbon no longer passes through itself; the three layers still do in part (edge–edge contacts and two-sided pushes come next).
 
 ## What is new in 0.5
 

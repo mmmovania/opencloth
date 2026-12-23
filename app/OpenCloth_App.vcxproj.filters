@@ -121,6 +121,9 @@
     <ClInclude Include="..\demos\common\gpu_implicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_self_collision.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_obstacles.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -217,6 +220,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\friction.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\pbd\self_collision.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">

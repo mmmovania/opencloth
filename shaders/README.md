@@ -6,7 +6,7 @@ The GLSL of the GPU methods, written once for both apps: the C++ app and demos (
 |---|---|---|
 | `common/` | the normals for drawing; copying textures | every GPU method |
 | `linear_algebra/` | conjugate gradients (start, update) and the dot products' reduction, 2 x 2 texels a pass | GPU Implicit Euler; later IMEX, projective dynamics and FEM |
-| `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints | GPU PBD |
+| `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints, Coulomb friction with the obstacles, the self-collision (#76) | GPU PBD |
 | `mass_spring/` | GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): forces and Verlet, strain limiting and contact | GPU Mass Spring Verlet |
 | `implicit_euler/` | GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the springs' 3 x 3 blocks, b, A w, the positions and contact, strain limiting | GPU Implicit Euler |
 | `collision/` | what the methods collide with: the obstacles, a distance field in a 3D texture; the spatial hash (cells hashed to slots, the pairs sorted, each slot's first) | the obstacles of 0.6 (#75); the self-collision (#76) |
