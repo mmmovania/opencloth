@@ -42,17 +42,18 @@ class GpuMethod : public ClothMethod {
 protected:
 	bool CanSimulateSoftBody() const override { return false; }		// textures of a grid
 	bool HasWind() const override { return false; }		// not in the shaders yet
-	bool CanRunContactScenes() const override { return false; }		// the ellipsoid only
+	// the contact scenes with one square grid and no self-collision yet (#75):
+	// the drape, the spinning sphere and the funnel; the twisted ribbon and the
+	// layers come with the GPU self-collision (#76)
+	bool CanRunContactScenes() const override { return scene.setup == 1 || scene.setup == 2 || scene.setup == 4; }
 	bool CanCollide() const override { return false; }			// no collision pass on the GPU
 public:
 	void Step(opencloth::Real dt) override {
-		// the ellipsoid of the scene; radius 0 when it is off
-		opencloth::Ellipsoid e = ellipsoid_;
-		e.radius = scene.ellipsoid ? 1.0f + scene.margin : 0.0f;
+		const gpu_obstacles::Obstacles o = SceneObstacles(dt);
 		ReadTimer();
 		const bool timing = !query_pending_;
 		if (timing) glBeginQuery(GL_TIME_ELAPSED, query_);
-		GpuStep(dt, e);
+		GpuStep(dt, o);
 		if (timing) {
 			glEndQuery(GL_TIME_ELAPSED);
 			query_pending_ = true;
@@ -60,6 +61,10 @@ public:
 	}
 
 	double GpuStepMs() const override { return gpu_ms_; }
+	const opencloth::Cloth& Current() override {
+		gpu_.Read(cloth_.particles);
+		return cloth_;
+	}
 	double Stretch() const override { return -1.0; }		// the particles are on the GPU
 
 	bool OnMouse(const MouseEvent& event) override {
@@ -69,7 +74,58 @@ public:
 	}
 
 protected:
-	virtual void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) = 0;
+	// one step with the obstacles 'o'; a solver sets their friction in the 0.1
+	// scene (o.coulomb false), the contact scene's otherwise
+	virtual void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) = 0;
+
+	// what the GPU collides with: in the 0.1 scene the ground and the ellipsoid
+	// (radius 0 when it is off); in a contact scene the ground, the spinning
+	// sphere or the funnel (a distance field), kept 'offset' off, with
+	// Coulomb's friction (the sphere's surface moving at the middle of the step)
+	gpu_obstacles::Obstacles SceneObstacles(opencloth::Real dt) {
+		if (!InContactScene()) {
+			opencloth::Ellipsoid e = ellipsoid_;
+			e.radius = scene.ellipsoid ? 1.0f + scene.margin : 0.0f;
+			return gpu_obstacles::Obstacles::Ellipsoid(e);
+		}
+		const opencloth::ContactScene& s = contact_scene_;
+		gpu_obstacles::Obstacles o;
+		o.ground = true;
+		o.ground_y = float(s.ground.height);
+		o.offset = float(s.offset);
+		o.coulomb = true;
+		o.friction = float(s.friction);
+		o.ground_friction = float(s.ground.friction);
+		o.sphere = s.sphere;
+		o.sphere_centre = s.centre;
+		o.sphere_radius = float(s.radius);
+		o.sphere_spin = float(s.SphereSpin(scene_time_ + dt / 2));
+		if (!s.funnel.triangles.empty())
+			o.field = &FunnelField(s);
+		return o;
+	}
+	// the funnel as a distance field (the unsigned distance to its open
+	// surface, 2 cm cells as the web app's), built once for every GPU method
+	static const gpu_obstacles::Field3D& FunnelField(const opencloth::ContactScene& s) {
+		static gpu_obstacles::Field3D field;
+		if (field.texture)
+			return field;
+		const opencloth::TriangleMesh& m = s.funnel;
+		opencloth::Box bounds;
+		for (const opencloth::Vec3& v : m.vertices) bounds.Add(v);
+		bounds.Grow(opencloth::Real(0.1));
+		opencloth::SdfCollider sdf;
+		sdf.Build([&](const opencloth::Vec3& p) {
+			opencloth::Real best = opencloth::Real(1e30);
+			s.funnel_collider.tree().Nearest(p, best, [&](int t) {
+				const std::uint32_t* v = &m.triangles[3 * std::size_t(t)];
+				return opencloth::Length(p - opencloth::ClosestPointOnTriangle(p, m.vertices[v[0]], m.vertices[v[1]], m.vertices[v[2]]));
+			});
+			return best;
+		}, bounds, opencloth::Real(0.02));
+		field.Create(sdf);
+		return field;
+	}
 
 	// a new GPU cloth of the scene's grid
 	virtual void CreateGpu() {
@@ -79,7 +135,6 @@ protected:
 		if (!query_)
 			glGenQueries(1, &query_);
 	}
-	opencloth::Real Spacing() const { return opencloth::Real(scene.size) / scene.quads; }
 
 	// the GPU moves a dragged pinned particle in its integration pass
 	void MovePinned(int, const opencloth::Vec3&) override {}
@@ -130,7 +185,7 @@ protected:
 			ImGui::SetTooltip("The solver's float textures, coloured: hover a texel for its values.");
 	}
 
-	void DrawDebugWindows() override {
+	void DrawWindows() override {
 		if (!display.gpu_textures || !gpu_.side)
 			return;
 		if (!view_.program)
@@ -215,10 +270,20 @@ public:
 	}
 
 protected:
-	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
-		gpu_.Step(solver_, substeps_, dt, DragIndex(), MouseTarget(), e);
+	// in a contact scene the cloth is softer (shear and bending scaled as the
+	// CPU methods' springs) and not damped (#38: the damping slowed the cloth
+	// on the spinning sphere more than the friction gave back)
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		opencloth::JacobiVerlet j = solver_;
+		if (InContactScene()) {
+			j.stiffness[1] = SceneShear(j.stiffness[1]);
+			j.stiffness[2] = SceneBending(j.stiffness[2]);
+			j.damping = 1;
+		}
+		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o);
 	}
 	void InitSolver() override {
+		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
 	}
@@ -240,8 +305,9 @@ protected:
 		}
 		SliderReal("gravity (m/s^2)", &j.gravity.y, -20.0, 0.0, "%.2f");
 		SliderReal("mouse stiffness", &j.mouse_stiffness, 0.0, 1.0, "%.2f");
-		ImGui::TextDisabled("No forces or masses: the fabric weight and the");
-		ImGui::TextDisabled("ellipsoid contact and friction do not apply.");
+		ImGui::TextDisabled("No forces or masses: the fabric weight does not");
+		ImGui::TextDisabled("apply. In the 0.1 scene no friction; in a contact");
+		ImGui::TextDisabled("scene Coulomb's, after the passes; not damped there.");
 		ImGui::TextDisabled("Stiffer cloth: more substeps or iterations.");
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
@@ -249,6 +315,7 @@ protected:
 private:
 	opencloth::JacobiVerlet solver_;	// the parameters (and the rest lengths)
 	int substeps_ = 4;
+	bool scene_substeps_ = false;
 };
 
 // The springs need small steps on the light particles of a fine grid (see
@@ -263,9 +330,13 @@ public:
 	}
 
 protected:
-	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
-		gpu_.StepSprings(solver_, Substeps(), dt, DragIndex(), MouseTarget(), e);
+		opencloth::GridSpringVerlet g = solver_;
+		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		gpu_obstacles::Obstacles with = o;
+		if (!o.coulomb) with.friction = float(solver_.friction);
+		gpu_.StepSprings(g, Substeps(), dt, DragIndex(), MouseTarget(), with);
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -275,7 +346,7 @@ protected:
 
 	// the springs' rates (on the CPU springs of the same grid) and the substeps they need
 	void UpdateRates() {
-		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, solver_.stiffness));
+		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness)));
 		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(r)));
 	}
 	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
@@ -313,11 +384,18 @@ public:
 	}
 
 protected:
-	void GpuStep(opencloth::Real dt, const opencloth::Ellipsoid& e) override {
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
-		implicit_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), e);
+		opencloth::GridImplicitEuler g = solver_;
+		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		gpu_obstacles::Obstacles with = o;
+		if (!o.coulomb) with.friction = float(solver_.friction);
+		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with);
 	}
+	// 16 substeps in a contact scene, as the CPU implicit Euler: its contacts
+	// are outside its solve
 	void InitSolver() override {
+		SceneSubsteps(substeps_, scene_substeps_, 16, 2);
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
 	}
@@ -360,6 +438,7 @@ private:
 	opencloth::GridImplicitEuler solver_;		// the parameters (and the rest lengths)
 	gpu_cloth::GpuImplicit implicit_;
 	int substeps_ = 2;
+	bool scene_substeps_ = false;
 };
 
 }	// namespace

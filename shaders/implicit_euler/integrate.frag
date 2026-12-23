@@ -1,13 +1,14 @@
 // Last modified: 23 December 2026
-// shaders/implicit_euler/integrate.frag: GPU Implicit Euler, the positions and the colliders
-// 5. x' = x + h v', then the ground and the ellipsoid: pushed out, the
-// velocity loses its part into the surface and 'friction' of the rest
+// shaders/implicit_euler/integrate.frag: GPU Implicit Euler, the positions and the obstacles
+// (collision/obstacles.glsl)
+// 5. x' = x + h v', then the obstacles (gpu_obstacles.h): pushed out; the
+// velocity into the surface stops, and along it Coulomb's law relative to the
+// surface (the contact scenes) or the 0.1 demo's model (kept at 1 - friction)
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform float h, friction;
+uniform float h;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
-uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;
+#include "collision/obstacles.glsl"
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
 void main() {
@@ -20,17 +21,22 @@ void main() {
 	} else {
 		x += h * v;
 	}
-	vec3 pushed = x;
-	pushed.y = max(pushed.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(pushed, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		pushed += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	float mu;
+	vec3 surface, pushed = push_out(x, surface, mu);
 	vec3 push = pushed - x;
 	if (dot(push, push) > 0.0) {
 		vec3 n = normalize(push);
-		float vn = dot(v, n);
-		v = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+		if (coulomb != 0) {
+			vec3 rel = v - surface;
+			float vn = dot(rel, n);
+			vec3 along = rel - vn * n;
+			float l = length(along), most = mu * (max(-vn, 0.0) + length(push) / h);
+			along *= l <= most ? 0.0 : 1.0 - most / l;
+			v = surface + along + max(vn, 0.0) * n;
+		} else {
+			float vn = dot(v, n);
+			v = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+		}
 	}
 	x_out = vec4(pushed, 1.0);
 	v_out = vec4(v, 0.0);

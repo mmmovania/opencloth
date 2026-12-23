@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 23 December 2026
 // demos/implicit_glsl (OpenCloth_ImplicitEuler_GLSL(GPGPU)): mass-spring cloth
 // with implicit (backward) Euler simulated in GLSL fragment shaders, after
 // J. Rodriguez-Navarro and A. Susin, "Non structured meshes for Cloth GPU
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
 			CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
 		};
 		for (int k = 0; k < check; k++) {
-			implicit.Step(gpu, params, substeps, Real(1) / 60, -1, Vec3(), ellipsoid);
+			implicit.Step(gpu, params, substeps, Real(1) / 60, -1, Vec3(), gpu_obstacles::Obstacles::Ellipsoid(ellipsoid, float(params.friction)));
 			for (int s = 0; s < substeps; s++)
 				cpu.Step(ref.particles, Real(1) / 60 / substeps, -1, Vec3(), collide);
 		}
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
 
 		stepper.AddTime(viewer.FrameSeconds());
 		while (stepper.TakeStep())
-			implicit.Step(gpu, params, substeps, stepper.step, drag.index, drag.target, ellipsoid);
+			implicit.Step(gpu, params, substeps, stepper.step, drag.index, drag.target, gpu_obstacles::Obstacles::Ellipsoid(ellipsoid, float(params.friction)));
 
 		// the ground and the ellipsoid, then the cloth drawn from its textures
 		viewer.DrawScene(ellipsoid);

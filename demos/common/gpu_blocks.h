@@ -81,33 +81,8 @@ inline void Bind(GLuint program, const char* name, int unit, GLuint texture, GLe
 }
 
 // ---------------------------------------------------------------- 3D fields
-// a grid of samples (an SdfCollider's) in a 3D texture, read by collision/field3d.glsl
-struct Field3D {
-	GLuint texture = 0;
-	int nx = 0, ny = 0, nz = 0;
-	float cell = 1, origin[3] = { 0, 0, 0 };
-	void Create(const opencloth::SdfCollider& sdf) {
-		nx = sdf.nx(); ny = sdf.ny(); nz = sdf.nz();
-		cell = float(sdf.cell());
-		origin[0] = float(sdf.origin().x); origin[1] = float(sdf.origin().y); origin[2] = float(sdf.origin().z);
-		std::vector<float> v(sdf.values().begin(), sdf.values().end());
-		glGenTextures(1, &texture);
-		glBindTexture(GL_TEXTURE_3D, texture);
-		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-		glTexImage3D(GL_TEXTURE_3D, 0, GL_R32F, nx, ny, nz, 0, GL_RED, GL_FLOAT, v.data());
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glBindTexture(GL_TEXTURE_3D, 0);
-	}
-	// binds the texture to 'unit' and sets collision/field3d.glsl's uniforms of 'program'
-	void Use(GLuint program, int unit) const {
-		Bind(program, "field_tex", unit, texture, GL_TEXTURE_3D);
-		glUniform3f(glGetUniformLocation(program, "field_origin"), origin[0], origin[1], origin[2]);
-		glUniform1f(glGetUniformLocation(program, "field_cell"), cell);
-		glUniform3i(glGetUniformLocation(program, "field_dims"), nx, ny, nz);
-	}
-	void Release() { glDeleteTextures(1, &texture); *this = Field3D(); }
-};
+// in gpu_obstacles.h, which every GPU method includes (through gpu_cloth.h)
+using gpu_obstacles::Field3D;
 
 // ---------------------------------------------------------------- the blocks
 struct Blocks {

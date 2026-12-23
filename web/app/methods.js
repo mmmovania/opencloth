@@ -79,7 +79,8 @@ export class ClothMethod {
 	}
 
 	// ------------------------------------------------ the contact scenes and the collision pass
-	// false for a method that runs the 0.1 scene only (the GPU methods)
+	// false for a method that runs the 0.1 scene only (meshless FEM; the GPU
+	// methods run scenes 1, 2 and 4)
 	canRunContactScenes() { return true; }
 	inContactScene() { return ClothMethod.scene.setup > 0 && this.canRunContactScenes() && this.canSimulateCloth(); }
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
@@ -410,7 +411,7 @@ export class ClothMethod {
 	// table (a triangle mesh; 'start' where they began the step, so a path
 	// through it is caught too) or the torus (a distance field), 'margin'
 	// metres off it; onHit(i, nx, ny, nz) as for the ellipsoid. The GPU methods
-	// (and their CPU versions) collide with the ellipsoid only.
+	// (and their CPU versions) do not collide with the still shapes.
 	collideShape(x, onHit, start = null) {
 		const sc = ClothMethod.scene;
 		if (sc.shape === 'none') return;
@@ -503,8 +504,8 @@ export class ClothMethod {
 // margin: the cloth keeps this fraction of the radius away from the ellipsoid,
 // so its triangles do not cut into it between the particles.
 // setup: 0 the 0.1 demos' scene; 1 to 5 a contact benchmark scene (#64)
-// with its own obstacles and the quads and fabric here. The GPU methods and
-// meshless FEM run the 0.1 scene only.
+// with its own obstacles and the quads and fabric here. Meshless FEM runs
+// the 0.1 scene only, the GPU methods scenes 1, 2 and 4 (#75).
 ClothMethod.scene = { setup: 0, quads: 20, size: 4, gsm: 200, ellipsoid: true, contact: 'slide', friction: 0.2, margin: 0.05, shape: 'none',
 	body: 'cloth', density: 15 };
 ClothMethod.setups = ["the 0.1 demos' scene", ...CONTACT_SCENES.map((name, k) => `${k + 1} ${name}`)];
@@ -2069,7 +2070,7 @@ export class Ipc extends ClothMethod {
 export class GpuVerletReference extends ClothMethod {
 	hasWind() { return false; }		// not in the shaders yet
 	canSimulateSoftBody() { return false; }		// textures of a grid
-	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canRunContactScenes() { return false; }		// the 0.1 scene only (the GPU methods run three contact scenes)
 	canCollide() { return false; }
 	constructor() {
 		super();
@@ -2082,8 +2083,8 @@ export class GpuVerletReference extends ClothMethod {
 		return 'Position-based Verlet with distance constraints, solved per particle (Jacobi) as fragment shaders do (Green, GDC 2003).';
 	}
 	initSolver() {
-		const sc = ClothMethod.scene;
-		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
+		this.sceneSubsteps(this, 'substeps', 10, 4);
+		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
 	// the mouse for the solver: a dragged particle and the mouse position
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
@@ -2115,7 +2116,7 @@ export class GpuVerletReference extends ClothMethod {
 		folder.add(j, 'mouseStiffness', 0, 1, 0.01).name('mouse stiffness');
 		const note = document.createElement('div');
 		note.className = 'note';
-		note.textContent = 'No forces or masses: the fabric weight and the ellipsoid contact and friction do not apply. ' +
+		note.textContent = 'No forces or masses: the fabric weight does not apply. No friction in the 0.1 scene; in a contact scene Coulomb\'s, after the passes, and no damping. ' +
 			'Stiffer cloth: more substeps or iterations.';
 		folder.$children.appendChild(note);
 	}
@@ -2142,15 +2143,14 @@ export class GpuSpringReference extends MassSpringMethod {
 	}
 	initSolver() {
 		super.initSolver();		// the springs, for the rates
-		const sc = ClothMethod.scene;
-		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
+		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
 	stableStep(r) { return core.verletStableStep(r); }
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
 	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
 	// the method's settings into the solver
 	syncSolver() {
-		const j = this.solver, k = this.stiffness, sc = ClothMethod.scene;
+		const j = this.solver, k = this.sceneSprings(this.stiffness), sc = ClothMethod.scene;		// softer in a contact scene
 		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
 		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
 		j.gravity = this.forces.gravity;
@@ -2189,14 +2189,14 @@ export class GpuImplicitReference extends MassSpringMethod {
 		return 'Implicit Euler for the grid\'s springs, matrix-free, with the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 	}
 	initSolver() {
+		this.sceneSubsteps(this, 'substeps', 16, 2);
 		super.initSolver();
-		const sc = ClothMethod.scene;
-		this.solver.init(this.particles, sc.quads, sc.size / sc.quads);
+		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
 	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
 	syncSolver() {
-		const j = this.solver, k = this.stiffness, sc = ClothMethod.scene;
+		const j = this.solver, k = this.sceneSprings(this.stiffness), sc = ClothMethod.scene;		// softer in a contact scene
 		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
 		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
 		j.gravity = this.forces.gravity;

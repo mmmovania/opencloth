@@ -25,8 +25,9 @@
 //   1. integrate: Verlet, x' = x + damping (x - x_prev) + g h^2
 //   2. constraints, 'iterations' passes: each particle moves towards the rest
 //      lengths of its structural, shear and bending neighbours (Jacobi: from
-//      the positions of the last pass), and the mouse; then the ground and the
-//      ellipsoid push it out
+//      the positions of the last pass), and the mouse; then the obstacles
+//      push it out (gpu_obstacles.js), w adding up the pushes; in a contact
+//      scene a friction pass after them
 //   3. normals, from the neighbours' positions (central differences)
 //   4. drawing: the mesh's vertex shader reads its position and normal from
 //      the textures, so the positions never go back to the CPU (the paper's
@@ -37,6 +38,7 @@
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 import * as S from './gpu_shaders.js';
+import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
 // ---------------------------------------------------------------- the shaders: drawing (GLSL ES 3.0)
 // three.js adds the version line and its uniforms (projectionMatrix, ...);
@@ -97,7 +99,9 @@ const gpuMethod = (Reference) => class extends Reference {
 	// (its fragment shader is one of shaders/, through gpu_shaders.js; three.js
 	// puts the version and the precision of floats and ints first, this the
 	// samplers')
+	// A pass that includes collision/obstacles.glsl gets its uniforms too.
 	pass(fragmentShader, uniforms) {
+		if (fragmentShader.includes('vec3 push_out(')) uniforms = { ...uniforms, ...obstacleUniforms() };
 		fragmentShader = 'precision highp sampler2D;\nprecision highp sampler3D;\n' + fragmentShader;
 		return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
 	}
@@ -178,6 +182,7 @@ const gpuMethod = (Reference) => class extends Reference {
 	}
 
 	step(dt) {
+		if (this.inContactScene()) { this.sceneTime = this.nextTime; this.nextTime += dt; }
 		this.syncSolver();
 		const query = this.beginTimer();
 		this.gpuStep(dt);
@@ -185,13 +190,26 @@ const gpuMethod = (Reference) => class extends Reference {
 		this.endTimer(query);
 	}
 	// the dragged particle's texel, or (-1, -1)
-	drag_texel(drag) { return drag.index === -1 ? [-1, -1] : [drag.index % this.side, Math.floor(drag.index / this.side)]; }
-	// the scene's ellipsoid into a pass's uniforms
-	ellipsoidUniforms(U) {
+	dragTexel(drag) { return drag.index === -1 ? [-1, -1] : [drag.index % this.side, Math.floor(drag.index / this.side)]; }
+	// the contact scenes with one square grid and no self-collision yet (#75):
+	// the drape, the spinning sphere and the funnel; the twisted ribbon and
+	// the layers come with the GPU self-collision (#76)
+	canRunContactScenes() { const s = ClothMethod.scene.setup; return s === 1 || s === 2 || s === 4; }
+	// what the GPU collides with (gpu_obstacles.js): in the 0.1 scene the ground
+	// and the ellipsoid (radius 0: none), with 'friction' (the 0.1 demos'
+	// model); in a contact scene the ground, the spinning sphere or the funnel
+	// (a distance field), kept 'offset' off, with Coulomb's friction (the
+	// sphere's surface moving at the middle of the step)
+	sceneObstacles(dt, friction = 0) {
 		const sc = ClothMethod.scene;
-		U.ellipsoid.value.fromArray(this.ellipsoid.transform);
-		U.ellipsoid_inverse.value.fromArray(this.ellipsoid.inverse);
-		U.radius.value = sc.ellipsoid ? 1 + sc.margin : 0;		// 0: no ellipsoid
+		if (!this.inContactScene())
+			return { ground: true, ellipsoid: sc.ellipsoid ? this.ellipsoid : null, radius: 1 + sc.margin, friction };
+		const s = this.contactScene;
+		return {
+			ground: true, groundY: 0, offset: s.offset, coulomb: true, friction: s.friction, groundFriction: s.groundFriction,
+			sphere: s.sphere ? { centre: s.centre, radius: s.radius, spin: s.sphereSpin(this.sceneTime + dt / 2) } : null,
+			field: s.funnel ? funnelField(s) : null,
+		};
 	}
 
 	largestStretch() { return -1; }		// the particles are on the GPU: no stretch measured (#60)
@@ -312,8 +330,8 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 				damping: u(0), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
 			constraints: this.pass(S.PBD_CONSTRAINTS, { x_tex: u(null), pin_tex: u(null), side: u(0), rest: u(new THREE.Vector3()),
 				stiffness: u(new THREE.Vector3()), enabled: u(new THREE.Vector3()), relaxation: u(1), mouse_stiffness: u(0),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()),
-				ellipsoid: u(new THREE.Matrix4()), ellipsoid_inverse: u(new THREE.Matrix4()), radius: u(1) }),
+				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
+			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), side: u(0) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
 		};
@@ -337,10 +355,13 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 	}
 
 	gpuStep(dt) {
-		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.drag_texel(drag);
-		const I = this.passes.integrate.uniforms, C = this.passes.constraints.uniforms;
+		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag);
+		const I = this.passes.integrate.uniforms, C = this.passes.constraints.uniforms, F = this.passes.friction.uniforms;
+		// in a contact scene the cloth is softer (shear and bending scaled as
+		// the CPU methods' springs) and not damped (#38)
+		const o = this.sceneObstacles(dt);
 		I.gravity.value.fromArray(j.gravity);
-		I.damping.value = j.damping;
+		I.damping.value = this.inContactScene() ? 1 : j.damping;
 		I.h.value = h;
 		I.pin_tex.value = C.pin_tex.value = this.pinTexture;
 		for (const U of [I, C]) {
@@ -349,11 +370,19 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		}
 		C.side.value = this.side;
 		C.rest.value.fromArray(j.rest);
-		C.stiffness.value.fromArray(j.stiffness);
+		C.stiffness.value.fromArray([j.stiffness[0], this.sceneShear(j.stiffness[1]), this.sceneBending(j.stiffness[2])]);
 		C.enabled.value.fromArray(j.enabled.map((on) => (on ? 1 : 0)));
 		C.relaxation.value = j.relaxation;
 		C.mouse_stiffness.value = j.mouseStiffness;
-		this.ellipsoidUniforms(C);
+		setObstacles(C, o);
+		// in a contact scene, Coulomb's friction after the constraint passes
+		const rub = o.coulomb && o.friction > 0;
+		if (rub) {
+			setObstacles(F, o);
+			F.pin_tex.value = this.pinTexture;
+			F.h.value = h;
+			F.slack.value = 1e-4 + 0.05 * o.offset;
+		}
 		for (let s = 0; s < this.substeps; s++) {
 			// 1. integrate into the spare texture; the current one becomes the previous
 			I.x_tex.value = this.cur.texture;
@@ -364,6 +393,12 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			for (let k = 0; k < j.iterations; k++) {
 				C.x_tex.value = this.cur.texture;
 				this.run(this.passes.constraints, this.spare);
+				[this.cur, this.spare] = [this.spare, this.cur];
+			}
+			if (rub) {
+				F.x_tex.value = this.cur.texture;
+				F.prev_tex.value = this.prev.texture;
+				this.run(this.passes.friction, this.spare);
 				[this.cur, this.spare] = [this.spare, this.cur];
 			}
 		}
@@ -392,8 +427,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 			springs: this.pass(S.MASS_SPRING_VERLET, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), side: u(0), rest: V3(), ks: V3(), kd: V3(),
 				gravity: V3(), damping: u(0), h: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
 			strain: this.pass(S.MASS_SPRING_STRAIN_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), side: u(0), rest: V3(),
-				max_stretch: u(0), friction: u(0),
-				ellipsoid: u(new THREE.Matrix4()), ellipsoid_inverse: u(new THREE.Matrix4()), radius: u(1) }),
+				max_stretch: u(0), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), side: u(0) }),
 			copy: this.pass(S.COMMON_COPY2, { src: u(null) }),
 		};
@@ -416,7 +450,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 	}
 
 	gpuStep(dt) {
-		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.drag_texel(drag);
+		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.dragTexel(drag);
 		const V = this.passes.springs.uniforms, L = this.passes.strain.uniforms;
 		V.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		V.side.value = L.side.value = this.side;
@@ -431,8 +465,8 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		V.drag_texel.value.set(texel[0], texel[1]);
 		V.drag_target.value.fromArray(drag.target);
 		L.max_stretch.value = j.strainLimit ? j.maxStretch : 0;
-		L.friction.value = j.friction;
-		this.ellipsoidUniforms(L);
+		L.h.value = h;
+		setObstacles(L, this.sceneObstacles(dt, j.friction));
 		for (let s = 0; s < substeps; s++) {
 			for (const [pass, U] of [[this.passes.springs, V], [this.passes.strain, L]]) {
 				U.x_tex.value = this.state.textures[0];
@@ -480,9 +514,8 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			reduceFirst: this.pass(S.LINEAR_ALGEBRA_REDUCE_FIRST, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u(0), mode: u(0) }),
 			reduce: this.pass(S.LINEAR_ALGEBRA_REDUCE, { src: u(null), size: u(0) }),
 			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
-			integrate: this.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0), friction: u(0),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(),
-				ellipsoid: u(new THREE.Matrix4()), ellipsoid_inverse: u(new THREE.Matrix4()), radius: u(1) }),
+			integrate: this.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
+				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
 			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), side: u(0), rest: V3(), max_stretch: u(1.1), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), side: u(0) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
@@ -538,7 +571,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	}
 
 	gpuStep(dt) {
-		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.drag_texel(drag), P = this.passes;
+		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		for (const U of [P.b.uniforms, P.multiply.uniforms]) {
 			U.side.value = this.side;
 			U.rest.value.fromArray(j.rest);
@@ -559,10 +592,9 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		const I = P.integrate.uniforms, S = P.strain.uniforms;
 		I.pin_tex.value = S.pin_tex.value = this.pinTexture;
 		I.h.value = S.h.value = h;
-		I.friction.value = j.friction;
 		I.drag_texel.value.set(texel[0], texel[1]);
 		I.drag_target.value.fromArray(drag.target);
-		this.ellipsoidUniforms(I);
+		setObstacles(I, this.sceneObstacles(dt, j.friction));
 		S.side.value = this.side;
 		S.rest.value.fromArray(j.rest);
 		S.max_stretch.value = j.maxStretch;

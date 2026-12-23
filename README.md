@@ -329,6 +329,15 @@ tools/                  the checks, git hooks and embed_shaders.py
 
 **Demos (`demos/`):** left drag on the cloth pulls a particle; left drag elsewhere turns the camera, right drag moves it, and the wheel zooms. Esc quits.
 
+### On master since 0.5
+
+Towards 0.6, every method on the GPU in GLSL (see the [roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)):
+
+- **The GPU building blocks** (#74): scatter-add, a bitonic sort and its lower bounds, distance fields in 3D textures, checked against the CPU by `OpenCloth_GpuChecks` and `web/test_gpu_blocks.html`.
+- **The GPU textures window** in both apps: every float texture of a GPU method, coloured, with each texel's values.
+- **One GLSL source for both apps**: `shaders/`, a folder per technique (`tools/embed_shaders.py`).
+- **The GPU methods in the contact scenes** (#75): the drape, the spinning sphere and the funnel, with Coulomb's friction, in both apps; `OpenCloth_App --gpu-bench` measures them as `bench_solvers --part E` does the CPU methods.
+
 ## What is new in 0.5
 
 0.5 (23 December 2026, tag [`v0.5`](https://github.com/mmmovania/opencloth/releases/tag/v0.5)) brings robust contact: benchmark scenes for every CPU method, one collision pass they all share, and incremental potential contact, in the core, both apps and the browser.

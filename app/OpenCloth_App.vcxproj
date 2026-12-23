@@ -104,6 +104,7 @@
     <ClInclude Include="camera.h" />
     <ClInclude Include="renderer.h" />
     <ClInclude Include="cloth_method.h" />
+    <ClInclude Include="contact_bench.h" />
     <ClInclude Include="timing.h" />
     <ClInclude Include="methods\methods.h" />
     <ClInclude Include="methods\mass_spring_ui.h" />
@@ -113,6 +114,7 @@
     <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
+    <ClInclude Include="..\demos\common\gpu_obstacles.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->
   <ItemGroup>
@@ -134,6 +136,7 @@
     <None Include="..\shaders\blocks\scatter.frag" />
     <None Include="..\shaders\blocks\scatter.vert" />
     <None Include="..\shaders\collision\field3d.glsl" />
+    <None Include="..\shaders\collision\obstacles.glsl" />
     <None Include="..\shaders\common\copy.frag" />
     <None Include="..\shaders\common\copy2.frag" />
     <None Include="..\shaders\common\normals.frag" />
@@ -152,6 +155,7 @@
     <None Include="..\shaders\mass_spring\strain_limit.frag" />
     <None Include="..\shaders\mass_spring\verlet.frag" />
     <None Include="..\shaders\pbd\constraints.frag" />
+    <None Include="..\shaders\pbd\friction.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

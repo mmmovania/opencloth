@@ -138,6 +138,127 @@ vec3 field_gradient(vec3 p) {
 }
 `;
 
+// shaders/collision/obstacles.glsl
+export const COLLISION_OBSTACLES = `// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
+uniform mat4 ellipsoid, ellipsoid_inverse;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
+`;
+
 // shaders/common/copy.frag
 export const COMMON_COPY = `// Last modified: 23 December 2026
 // shaders/common/copy.frag: a texture copied (the web app's GPU methods start their
@@ -350,15 +471,133 @@ void main() { x_out = texelFetch(src, ivec2(gl_FragCoord.xy), 0); v_out = vec4(0
 
 // shaders/implicit_euler/integrate.frag
 export const IMPLICIT_EULER_INTEGRATE = `// Last modified: 23 December 2026
-// shaders/implicit_euler/integrate.frag: GPU Implicit Euler, the positions and the colliders
-// 5. x' = x + h v', then the ground and the ellipsoid: pushed out, the
-// velocity loses its part into the surface and 'friction' of the rest
+// shaders/implicit_euler/integrate.frag: GPU Implicit Euler, the positions and the obstacles
+// (collision/obstacles.glsl)
+// 5. x' = x + h v', then the obstacles (gpu_obstacles.h): pushed out; the
+// velocity into the surface stops, and along it Coulomb's law relative to the
+// surface (the contact scenes) or the 0.1 demo's model (kept at 1 - friction)
 uniform sampler2D x_tex, v_tex, pin_tex;
-uniform float h, friction;
+uniform float h;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
 uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
 void main() {
@@ -371,17 +610,22 @@ void main() {
 	} else {
 		x += h * v;
 	}
-	vec3 pushed = x;
-	pushed.y = max(pushed.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(pushed, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		pushed += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	float mu;
+	vec3 surface, pushed = push_out(x, surface, mu);
 	vec3 push = pushed - x;
 	if (dot(push, push) > 0.0) {
 		vec3 n = normalize(push);
-		float vn = dot(v, n);
-		v = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+		if (coulomb != 0) {
+			vec3 rel = v - surface;
+			float vn = dot(rel, n);
+			vec3 along = rel - vn * n;
+			float l = length(along), most = mu * (max(-vn, 0.0) + length(push) / h);
+			along *= l <= most ? 0.0 : 1.0 - most / l;
+			v = surface + along + max(vn, 0.0) * n;
+		} else {
+			float vn = dot(v, n);
+			v = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+		}
 	}
 	x_out = vec4(pushed, 1.0);
 	v_out = vec4(v, 0.0);
@@ -621,17 +865,135 @@ void main() {
 
 // shaders/mass_spring/strain_limit.frag
 export const MASS_SPRING_STRAIN_LIMIT = `// Last modified: 23 December 2026
-// shaders/mass_spring/strain_limit.frag: GPU Mass Spring Verlet, pass 2: strain limiting and the colliders
-// mass-spring 2. strain limiting (x_prev moves with x), then the colliders:
-// pushed out, the velocity loses its part into the surface and 'friction' of
-// the rest. Writes the positions and the previous positions.
+// shaders/mass_spring/strain_limit.frag: GPU Mass Spring Verlet, pass 2: strain limiting and the
+// obstacles (collision/obstacles.glsl)
+// mass-spring 2. strain limiting (x_prev moves with x), then the obstacles:
+// pushed out; the motion into the surface stops, and along it Coulomb's law
+// relative to the surface (the contact scenes) or the 0.1 demo's model (kept
+// at 1 - friction). Writes the positions and the previous positions.
 uniform sampler2D x_tex, prev_tex, pin_tex;
 uniform int side;
 uniform vec3 rest;
 uniform float max_stretch;		// 0: no strain limiting
-uniform float friction;
+uniform float h;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
 uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
 layout(location = 0) out vec4 frag;
 layout(location = 1) out vec4 frag_prev;
 const ivec3 kNeighbours[8] = ivec3[8](
@@ -661,19 +1023,26 @@ void main() {
 			x_prev += correction / stretched;
 		}
 	}
-	// the ground, then the ellipsoid
-	vec3 pushed = x;
-	pushed.y = max(pushed.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(pushed, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		pushed += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	// the obstacles (gpu_obstacles.h)
+	float mu;
+	vec3 surface, pushed = push_out(x, surface, mu);
 	vec3 push = pushed - x;
 	if (dot(push, push) > 0.0) {
-		vec3 n = normalize(push), v = x - x_prev;
-		float vn = dot(v, n);
-		vec3 kept = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
-		x_prev = pushed - kept;
+		vec3 n = normalize(push), v = x - x_prev;		// v: the motion over the substep
+		if (coulomb != 0) {
+			// Coulomb's law relative to the surface: the motion into it stops,
+			// and the sliding loses friction x (that and the push), all of it if less
+			vec3 rel = v - surface * h;
+			float vn = dot(rel, n);
+			vec3 along = rel - vn * n;
+			float l = length(along), most = mu * (max(-vn, 0.0) + length(push));
+			along *= l <= most ? 0.0 : 1.0 - most / l;
+			x_prev = pushed - (surface * h + along + max(vn, 0.0) * n);
+		} else {
+			float vn = dot(v, n);
+			vec3 kept = (1.0 - friction) * (v - vn * n) + max(vn, 0.0) * n;
+			x_prev = pushed - kept;
+		}
 	}
 	frag = vec4(pushed, 1.0);
 	frag_prev = vec4(x_prev, 1.0);
@@ -742,7 +1111,8 @@ void main() {
 
 // shaders/pbd/constraints.frag
 export const PBD_CONSTRAINTS = `// Last modified: 23 December 2026
-// shaders/pbd/constraints.frag: GPU PBD, pass 2: one Jacobi pass of the distance constraints, then the colliders
+// shaders/pbd/constraints.frag: GPU PBD, pass 2: one Jacobi pass of the distance constraints, then the
+// obstacles (collision/obstacles.glsl)
 // 2. one constraint pass (Jacobi), then the colliders
 uniform sampler2D x_tex, pin_tex;
 uniform int side;				// particles per side
@@ -752,8 +1122,124 @@ uniform vec3 enabled;			// 1: on
 uniform float relaxation, mouse_stiffness;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
 uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;			// of the ellipsoid in its sphere space
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
 layout(location = 0) out vec4 frag;
 // neighbours on the grid: (di, dj, kind); kind 0 structural, 1 shear, 2 bending
 const ivec3 kNeighbours[12] = ivec3[12](
@@ -762,7 +1248,8 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	vec4 here = texelFetch(x_tex, c, 0);
+	vec3 x = here.xyz;
 	if (texelFetch(pin_tex, c, 0).r < 0.5) {
 		vec3 sum = vec3(0.0);
 		float count = 0.0;
@@ -788,20 +1275,162 @@ void main() {
 		if (count > 0.0)
 			x += (relaxation / count) * sum;
 	}
-	// the ground, then the ellipsoid: pushed out in its sphere space
-	x.y = max(x.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
-	frag = vec4(x, 1.0);
+	// the obstacles (gpu_obstacles.h), the push added up in w
+	float mu;
+	vec3 surface, pushed = push_out(x, surface, mu);
+	frag = vec4(pushed, here.w + length(pushed - x));
+}
+`;
+
+// shaders/pbd/friction.frag
+export const PBD_FRICTION = `// Last modified: 23 December 2026
+// shaders/pbd/friction.frag: GPU PBD, pass 2b (the contact scenes): Coulomb friction with
+// the obstacles, after the constraint passes
+// 2b. Coulomb friction with the obstacles (the contact scenes), after the
+// constraint passes: a particle touching one may slide along it, relative to
+// its surface, by what it moved since the substep's start less friction x the
+// pushes out of it over the passes (w), and stops if that is less
+uniform sampler2D x_tex, prev_tex, pin_tex;
+uniform float h, slack;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
+uniform mat4 ellipsoid, ellipsoid_inverse;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
+layout(location = 0) out vec4 frag;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec4 here = texelFetch(x_tex, c, 0);
+	vec3 x = here.xyz, n, surface;
+	float mu;
+	if (texelFetch(pin_tex, c, 0).r < 0.5 && here.w > 0.0 && touching(x, slack, n, surface, mu)) {
+		vec3 d = (x - texelFetch(prev_tex, c, 0).xyz) - surface * h;
+		vec3 along = d - dot(d, n) * n;
+		float l = length(along), most = mu * here.w;
+		x -= l <= most ? along : along * (most / l);
+	}
+	frag = vec4(x, here.w);
 }
 `;
 
 // shaders/pbd/integrate.frag
 export const PBD_INTEGRATE = `// Last modified: 23 December 2026
 // shaders/pbd/integrate.frag: GPU PBD (Green, GDC 2003), pass 1: Verlet integration
-// 1. integrate
+// 1. integrate; w counts the pushes out of the obstacles over this substep
+// (the friction's normal force), from 0
 uniform sampler2D x_tex, prev_tex, pin_tex;
 uniform vec3 gravity;
 uniform float damping, h;
@@ -816,6 +1445,6 @@ void main() {
 		x += damping * (x - x_prev) + gravity * (h * h);
 	else if (c == drag_texel)
 		x = drag_target;		// a pinned particle follows the mouse
-	frag = vec4(x, 1.0);
+	frag = vec4(x, 0.0);
 }
 `;

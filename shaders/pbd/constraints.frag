@@ -1,5 +1,6 @@
 // Last modified: 23 December 2026
-// shaders/pbd/constraints.frag: GPU PBD, pass 2: one Jacobi pass of the distance constraints, then the colliders
+// shaders/pbd/constraints.frag: GPU PBD, pass 2: one Jacobi pass of the distance constraints, then the
+// obstacles (collision/obstacles.glsl)
 // 2. one constraint pass (Jacobi), then the colliders
 uniform sampler2D x_tex, pin_tex;
 uniform int side;				// particles per side
@@ -9,8 +10,7 @@ uniform vec3 enabled;			// 1: on
 uniform float relaxation, mouse_stiffness;
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
-uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;			// of the ellipsoid in its sphere space
+#include "collision/obstacles.glsl"
 layout(location = 0) out vec4 frag;
 // neighbours on the grid: (di, dj, kind); kind 0 structural, 1 shear, 2 bending
 const ivec3 kNeighbours[12] = ivec3[12](
@@ -19,7 +19,8 @@ const ivec3 kNeighbours[12] = ivec3[12](
 	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	vec4 here = texelFetch(x_tex, c, 0);
+	vec3 x = here.xyz;
 	if (texelFetch(pin_tex, c, 0).r < 0.5) {
 		vec3 sum = vec3(0.0);
 		float count = 0.0;
@@ -45,11 +46,8 @@ void main() {
 		if (count > 0.0)
 			x += (relaxation / count) * sum;
 	}
-	// the ground, then the ellipsoid: pushed out in its sphere space
-	x.y = max(x.y, 0.0);
-	vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
-	float dist = length(local);
-	if (dist < radius && dist > 0.0)
-		x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
-	frag = vec4(x, 1.0);
+	// the obstacles (gpu_obstacles.h), the push added up in w
+	float mu;
+	vec3 surface, pushed = push_out(x, surface, mu);
+	frag = vec4(pushed, here.w + length(pushed - x));
 }

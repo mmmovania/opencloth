@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 23 December 2026
 // demos/pbd_glsl (OpenCloth_PBD_GLSL(GPGPU)): position-based cloth simulated
 // in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks",
 // NVIDIA, Game Developers Conference 2003, which runs Thomas Jakobsen's
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
 			CollideEllipsoid(ellipsoid, x, y, z, n, [](std::size_t) {});
 		};
 		for (int k = 0; k < check; k++) {
-			gpu.Step(params, substeps, Real(1) / 60, -1, Vec3(), ellipsoid);
+			gpu.Step(params, substeps, Real(1) / 60, -1, Vec3(), gpu_obstacles::Obstacles::Ellipsoid(ellipsoid));
 			for (int s = 0; s < substeps; s++)
 				cpu.Step(ref.particles, Real(1) / 60 / substeps, -1, Vec3(), collide);
 		}
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
 
 		stepper.AddTime(viewer.FrameSeconds());
 		while (stepper.TakeStep())
-			gpu.Step(params, substeps, stepper.step, drag.index, drag.target, ellipsoid);
+			gpu.Step(params, substeps, stepper.step, drag.index, drag.target, gpu_obstacles::Obstacles::Ellipsoid(ellipsoid));
 
 		// the ground and the ellipsoid, then the cloth drawn from its textures
 		viewer.DrawScene(ellipsoid);

@@ -24,6 +24,9 @@
 
 class ClothMethod : public Method {
 public:
+	// the cloth as it is now (--gpu-bench): a GPU method reads its particles back first
+	virtual const opencloth::Cloth& Current() { return cloth_; }
+	bool RunsContactScene() const { return InContactScene(); }
 	// the scene, shared by all methods so they can be compared
 	struct Scene {
 		// 0: the 0.1 demos' scene, below; 1 to 5: a contact benchmark scene
@@ -162,9 +165,6 @@ protected:
 	virtual bool DrawElements(Renderer& /*renderer*/, const std::vector<float>& /*xyz*/) { return false; }
 	// a method's own display settings (corotated FEM's elements), under Display
 	virtual void DrawDisplayUI() {}
-	// a method's own windows, drawn whether or not its panel is open (the GPU
-	// methods' textures)
-	virtual void DrawDebugWindows() {}
 	// moves a pinned particle that is being dragged (it follows the mouse
 	// directly); Verlet also moves its previous position
 	virtual void MovePinned(int i, const opencloth::Vec3& p);

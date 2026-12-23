@@ -805,7 +805,7 @@ bool ClothMethod::DrawDemoSceneUI() {
 	ImGui::SliderFloat("collision margin", &scene.margin, 0.0f, 0.2f, "%.3f");
 	ImGui::TextDisabled("The body, quads, fabric, density, the ellipsoid and the shape restart the simulation.");
 	if (scene.shape != 0)
-		ImGui::TextDisabled("The GPU methods collide with the ellipsoid only.");
+		ImGui::TextDisabled("The GPU methods collide with the ellipsoid and the ground, not the shape.");
 	ImGui::TextDisabled("\"stop\" with margin 0 is the 0.1 demos' contact.");
 	return changed;
 }
@@ -841,7 +841,8 @@ void ClothMethod::DrawUI() {
 			                    double(contact_scene_.bend_scale), double(contact_scene_.shear_scale));
 		} else {
 			if (scene.setup > 0 && CanSimulateCloth())
-				ImGui::TextDisabled("This method runs the 0.1 scene only.");
+				ImGui::TextDisabled(GpuStepMs() >= 0 ? "The GPU methods run scenes 1, 2 and 4 (3 and 5 need self-collision)."
+				                                      : "This method runs the 0.1 scene only.");
 			changed |= DrawDemoSceneUI();
 		}
 		if (changed)
@@ -874,5 +875,4 @@ void ClothMethod::DrawUI() {
 	}
 	if (ImGui::CollapsingHeader("Solver", ImGuiTreeNodeFlags_DefaultOpen))
 		DrawSolverUI();
-	DrawDebugWindows();
 }

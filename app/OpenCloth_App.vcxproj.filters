@@ -43,6 +43,9 @@
     <ClInclude Include="cloth_method.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="contact_bench.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="timing.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -118,6 +121,9 @@
     <ClInclude Include="..\demos\common\gpu_implicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_obstacles.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="..\shaders\blocks\bitonic.frag">
@@ -136,6 +142,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\collision\field3d.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\obstacles.glsl">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\common\copy.frag">
@@ -190,6 +199,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\constraints.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\pbd\friction.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">

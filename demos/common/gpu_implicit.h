@@ -21,7 +21,7 @@
 //      in the shader from that texel, and no change once r.r <= tolerance^2 b.b.
 //      A p sums the 3x3 blocks of each particle's 12 springs, computed from the
 //      positions in the shader: the matrix is never stored.
-//   5. x' = x + h v', then the colliders (into two textures: x and v)
+//   5. x' = x + h v', then the obstacles (into two textures: x and v)
 //   6. 'strain_passes' passes of strain limiting (into x and v)
 // and a normals pass. Nothing is read back: the CPU only sends the passes.
 #pragma once
@@ -86,13 +86,12 @@ struct GpuImplicit {
 	}
 
 	// one step of 'substeps' substeps with opencloth::GridImplicitEuler's parameters
+	// ... with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos': Obstacles::Ellipsoid(e, friction))
 	void Step(GpuCloth& gpu, const opencloth::GridImplicitEuler& g, int substeps, opencloth::Real dt, int drag,
-	          const opencloth::Vec3& target, const opencloth::Ellipsoid& e) {
+	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
-		float m[16], inv[16];
-		for (int k = 0; k < 16; k++) { m[k] = float(e.transform.m[k]); inv[k] = float(e.inverse.m[k]); }
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		// the springs' uniforms of the two passes that use them
 		for (GLuint p : { b_pass, multiply }) {
@@ -113,12 +112,9 @@ struct GpuImplicit {
 		glUniform1f(loc(update, "tol2"), float(g.tolerance * g.tolerance));
 		glUseProgram(integrate);
 		glUniform1f(loc(integrate, "h"), h);
-		glUniform1f(loc(integrate, "friction"), float(g.friction));
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
-		glUniformMatrix4fv(loc(integrate, "ellipsoid"), 1, GL_FALSE, m);
-		glUniformMatrix4fv(loc(integrate, "ellipsoid_inverse"), 1, GL_FALSE, inv);
-		glUniform1f(loc(integrate, "radius"), float(e.radius));
+		o.Set(integrate);
 		glUseProgram(strain);
 		glUniform1i(loc(strain, "side"), side);
 		glUniform3f(loc(strain, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));

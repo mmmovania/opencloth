@@ -15,6 +15,9 @@
 //   --shape N            the still shape: 0 none, 1 the table (a mesh), 2 the torus (a distance field)
 //   --body N             what is simulated: 0 the cloth, 1 the soft body (tetrahedra)
 //   --gpu-textures       open the GPU methods' textures window
+//   --gpu-bench          run the start method through contact scene --scene N for
+//                        the scene's duration and print bench_solvers --part E's row
+//                        for it (app/contact_bench.h): the GPU methods' benchmark
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -25,6 +28,7 @@
 
 #include "camera.h"
 #include "cloth_method.h"
+#include "contact_bench.h"
 #include "method.h"
 #include "methods/methods.h"
 #include "renderer.h"
@@ -338,6 +342,7 @@ void GlfwError(int code, const char* message) { std::fprintf(stderr, "GLFW error
 
 int main(int argc, char** argv) {
 	int start_method = 0, max_frames = 0, compare_frames = 0;
+	bool bench = false;
 	std::string screenshot;
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--method") && i + 1 < argc) start_method = std::atoi(argv[++i]);
@@ -345,13 +350,14 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
+		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -397,9 +403,21 @@ int main(int argc, char** argv) {
 		start_method = 0;
 	// --compare N: every method runs N frames in turn (filling the timing
 	// plots), then the start method; the frames count from there
-	const int compare_total = compare_frames > 0 ? compare_frames * int(app.methods.size()) : 0;
+	int compare_total = compare_frames > 0 ? compare_frames * int(app.methods.size()) : 0;
 	app.current = compare_total ? 0 : start_method;
 	app.method().Init();
+	// --gpu-bench: the scene's frames, measured after each
+	ContactBench contact_bench;
+	ClothMethod* benched = bench ? dynamic_cast<ClothMethod*>(&app.method()) : nullptr;
+	double bench_ms = 0;
+	if (bench) {
+		if (!benched || !benched->RunsContactScene()) {
+			std::fprintf(stderr, "--gpu-bench: method %d cannot run contact scene %d\n", start_method, ClothMethod::scene.setup);
+			return 1;
+		}
+		max_frames = contact_bench.Start(ClothMethod::scene.setup, ClothMethod::scene.quads, opencloth::Real(ClothMethod::scene.gsm));
+		compare_total = 0;
+	}
 
 	double last = glfwGetTime();
 	for (int frame = 0; !glfwWindowShouldClose(window); frame++) {
@@ -422,7 +440,13 @@ int main(int argc, char** argv) {
 		if (compare_total && frame <= compare_total && frame % compare_frames == 0)
 			app.Select(frame < compare_total ? frame / compare_frames : start_method);
 		app.HandleInput(pixel_scale);
+		const auto sim_start = std::chrono::steady_clock::now();
 		app.Simulate(frame_seconds);
+		if (benched) {
+			const double gpu = app.method().GpuStepMs();
+			bench_ms += gpu >= 0 ? gpu : std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sim_start).count();
+			contact_bench.Frame(benched->Current());
+		}
 		app.DrawPanel();
 		app.DrawTiming(float(win_w), float(win_h));
 		app.method().DrawWindows();
@@ -444,6 +468,8 @@ int main(int argc, char** argv) {
 		if (last_frame)
 			break;
 	}
+	if (benched)
+		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current());
 
 	renderer.Shutdown();
 	ImGui_ImplOpenGL3_Shutdown();

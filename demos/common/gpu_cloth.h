@@ -21,7 +21,9 @@
 //   2. constraints, 'iterations' passes: each particle moves towards the rest
 //      lengths of its structural, shear and bending neighbours, from the
 //      positions of the last pass (Jacobi), and towards the mouse; then the
-//      ground and the ellipsoid push it out
+//      obstacles push it out (collision/obstacles.glsl: the ground, the
+//      ellipsoid; in a contact scene the spinning sphere or the funnel),
+//      w adding up the pushes; in a contact scene a friction pass after them
 //   3. normals from the neighbours' positions
 //   4. Draw(): the vertex shader reads each vertex from the textures
 // The parameters are opencloth::JacobiVerlet's, which computes the same on
@@ -45,6 +47,7 @@
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
 
+#include "gpu_obstacles.h"
 #include "gpu_shaders.h"
 
 #include <cstdio>
@@ -130,7 +133,7 @@ struct Target {
 struct GpuCloth {
 	int side = 0;
 	Target prev, cur, spare, spare2, normals, pins;
-	GLuint integrate = 0, constraints = 0, normal = 0, vao = 0;
+	GLuint integrate = 0, constraints = 0, friction = 0, normal = 0, vao = 0;
 	GLuint spring_verlet = 0, strain_limit = 0, two_targets = 0;	// the mass-spring solver
 	GLuint draw = 0, elements[2] = { 0, 0 };	// drawing: the program, the triangles and the edges
 	GLsizei num_triangle_indices = 0, num_edge_indices = 0;
@@ -152,6 +155,7 @@ struct GpuCloth {
 		pins.Create(side, pinned.data());
 		integrate = Program(kPassVertex, gpu_shaders::kPbdIntegrate);
 		constraints = Program(kPassVertex, gpu_shaders::kPbdConstraints);
+		friction = Program(kPassVertex, gpu_shaders::kPbdFriction);
 		normal = Program(kPassVertex, gpu_shaders::kCommonNormals);
 		spring_verlet = Program(kPassVertex, gpu_shaders::kMassSpringVerlet);
 		strain_limit = Program(kPassVertex, gpu_shaders::kMassSpringStrainLimit);
@@ -177,7 +181,7 @@ struct GpuCloth {
 			glDeleteFramebuffers(1, &t->framebuffer);
 			*t = Target();
 		}
-		for (GLuint p : { integrate, constraints, normal, draw, spring_verlet, strain_limit })
+		for (GLuint p : { integrate, constraints, friction, normal, draw, spring_verlet, strain_limit })
 			glDeleteProgram(p);
 		glDeleteFramebuffers(1, &two_targets);
 		glDeleteBuffers(2, elements);
@@ -270,12 +274,13 @@ struct GpuCloth {
 		glDrawArrays(GL_TRIANGLES, 0, 3);
 	}
 
-	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const Ellipsoid& e) {
+	// one step with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos':
+	// Obstacles::Ellipsoid(e)); in a contact scene (o.coulomb) a friction pass
+	// (pbd/friction.frag) after the constraint passes of each substep
+	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
-		float m[16], inv[16];
-		for (int k = 0; k < 16; k++) { m[k] = float(e.transform.m[k]); inv[k] = float(e.inverse.m[k]); }
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		glUseProgram(integrate);
 		glUniform3f(loc(integrate, "gravity"), float(j.gravity.x), float(j.gravity.y), float(j.gravity.z));
@@ -292,9 +297,14 @@ struct GpuCloth {
 		glUniform1f(loc(constraints, "mouse_stiffness"), float(j.mouse_stiffness));
 		glUniform2i(loc(constraints, "drag_texel"), ti, tj);
 		glUniform3f(loc(constraints, "drag_target"), float(target.x), float(target.y), float(target.z));
-		glUniformMatrix4fv(loc(constraints, "ellipsoid"), 1, GL_FALSE, m);
-		glUniformMatrix4fv(loc(constraints, "ellipsoid_inverse"), 1, GL_FALSE, inv);
-		glUniform1f(loc(constraints, "radius"), float(e.radius));
+		o.Set(constraints);
+		const bool rub = o.coulomb && o.friction > 0;
+		if (rub) {
+			glUseProgram(friction);
+			o.Set(friction);
+			glUniform1f(loc(friction, "h"), h);
+			glUniform1f(loc(friction, "slack"), 1e-4f + 0.05f * o.offset);
+		}
 
 		for (int s = 0; s < substeps; s++) {
 			// 1. integrate into the spare texture; the current one becomes the previous
@@ -306,18 +316,20 @@ struct GpuCloth {
 				Pass(constraints, spare, { { "x_tex", cur.texture }, { "pin_tex", pins.texture } });
 				std::swap(cur, spare);
 			}
+			if (rub) {
+				Pass(friction, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
+				std::swap(cur, spare);
+			}
 		}
 		Normals();
 	}
 
 	// one step of the mass-spring solver (opencloth::GridSpringVerlet's
-	// parameters); 'friction' at the contacts
-	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const Ellipsoid& e) {
+	// parameters), with the obstacles 'o' and their friction
+	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
 		glDisable(GL_DEPTH_TEST);
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % side, tj = drag < 0 ? -1 : drag / side;
-		float m[16], inv[16];
-		for (int k = 0; k < 16; k++) { m[k] = float(e.transform.m[k]); inv[k] = float(e.inverse.m[k]); }
 		auto loc = [](GLuint p, const char* name) { return glGetUniformLocation(p, name); };
 		const GLuint v = spring_verlet, l = strain_limit;
 		glUseProgram(v);
@@ -335,10 +347,8 @@ struct GpuCloth {
 		glUniform1i(loc(l, "side"), side);
 		glUniform3f(loc(l, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
 		glUniform1f(loc(l, "max_stretch"), g.strain_limit ? float(g.max_stretch) : 0.0f);
-		glUniform1f(loc(l, "friction"), float(g.friction));
-		glUniformMatrix4fv(loc(l, "ellipsoid"), 1, GL_FALSE, m);
-		glUniformMatrix4fv(loc(l, "ellipsoid_inverse"), 1, GL_FALSE, inv);
-		glUniform1f(loc(l, "radius"), float(e.radius));
+		glUniform1f(loc(l, "h"), h);
+		o.Set(l);
 
 		for (int s = 0; s < substeps; s++) {
 			// 1. forces and Verlet into the spare textures: the new positions, and
