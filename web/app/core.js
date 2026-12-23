@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -1216,13 +1216,15 @@ export class BandedCholesky {
 export class Imex {
 	constructor() {
 		this.correctRotation = true; this.h = 0; this.lastCorrection = 0;
-		// the springs' damping in the filter too, A = M + h^2 K + h D (Desbrun
-		// et al.'s has the stiffness only): explicit, a light particle's
-		// kd h / m far above 2 (the twisted ribbon's 0.1 g particles) blew up
-		// within a frame. False reproduces the 0.1 demo; init() after a change.
-		// Pinned particles are fixed in the filter either way: their springs
-		// hold the free ones in full and none of the filtered force goes to them.
-		this.filterDamping = true;
+		// the springs' damping taken out of f and applied to each spring
+		// exactly, on the step's start velocities: the ends' relative velocity
+		// along it decays by exp(-kd h (1/m_a + 1/m_b)), stable for any kd h / m
+		// and only along the springs (explicit, a light particle's kd h / m far
+		// above 2 blew the twisted ribbon up; in the filter, A = M + h^2 L + h D,
+		// it damped folding too). False: explicit, as the 0.1 demo.
+		// Pinned particles are fixed in the filter: their springs hold the free
+		// ones in full and none of the filtered force goes to them.
+		this.implicitDamping = true;
 	}
 	init(p, springs, h) {
 		this.springs = springs; this.h = h; this.n = p.n;
@@ -1232,8 +1234,8 @@ export class Imex {
 		const A = new BandedCholesky(p.n, bw);
 		for (let i = 0; i < p.n; i++) A.add(i, i, p.mass[i]);
 		for (let s = 0; s < springs.count; s++) {
-			const a = springs.a[s], b = springs.b[s], kd = springs.kd[s] < 0 ? -springs.kd[s] : 0;
-			const k = h * h * springs.ks[s] + (this.filterDamping ? h * kd : 0), fa = this.fixed[a], fb = this.fixed[b];
+			const a = springs.a[s], b = springs.b[s];
+			const k = h * h * springs.ks[s], fa = this.fixed[a], fb = this.fixed[b];
 			// a fixed particle does not move: its spring holds the free one in
 			// full (on its diagonal), and nothing reaches the fixed one
 			if (!fa) A.add(a, a, k);
@@ -1249,6 +1251,7 @@ export class Imex {
 		for (let i = 0; !pins && i < p.n; i++) pins = this.fixed[i] !== (p.invMass[i] === 0 ? 1 : 0);
 		if (h !== this.h || p.n !== this.n || pins) this.init(p, this.springs, h);
 		const n = p.n, fx = this.fx, fy = this.fy, fz = this.fz;
+		if (this.implicitDamping) f = this.dampExactly(p, f, h);
 		fx.set(f.x); fy.set(f.y); fz.set(f.z);
 		this.filter.solve(fx); this.filter.solve(fy); this.filter.solve(fz);
 		for (let i = 0; i < n; i++) {
@@ -1293,6 +1296,37 @@ export class Imex {
 			p.vx[i] -= wy * rz - wz * ry; p.vy[i] -= wz * rx - wx * rz; p.vz[i] -= wx * ry - wy * rx;
 			p.x[i] += h * p.vx[i]; p.y[i] += h * p.vy[i]; p.z[i] += h * p.vz[i];
 		}
+	}
+	// f without the springs' damping (computeForces put kd (dv . u) u on a,
+	// minus that on b, the free ends), and that damping applied exactly to the
+	// start velocities, one spring after another (before the filtered step,
+	// so that it damps the motion the cloth has, not this step's spring pull)
+	dampExactly(p, f, h) {
+		const sp = this.springs, n = p.n;
+		const g = (this.g = this.g && this.g.x.length === n ? this.g : { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) });
+		g.x.set(f.x); g.y.set(f.y); g.z.set(f.z);
+		for (let s = 0; s < sp.count; s++) {
+			const kd = sp.kd[s] < 0 ? -sp.kd[s] : 0;
+			if (kd === 0) continue;
+			const a = sp.a[s], b = sp.b[s], dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], len = Math.hypot(dx, dy, dz);
+			if (len < 1e-12) continue;
+			const ux = dx / len, uy = dy / len, uz = dz / len;
+			const along = (p.vx[a] - p.vx[b]) * ux + (p.vy[a] - p.vy[b]) * uy + (p.vz[a] - p.vz[b]) * uz, c = -kd * along;
+			if (p.invMass[a] > 0) { g.x[a] -= c * ux; g.y[a] -= c * uy; g.z[a] -= c * uz; }
+			if (p.invMass[b] > 0) { g.x[b] += c * ux; g.y[b] += c * uy; g.z[b] += c * uz; }
+		}
+		for (let s = 0; s < sp.count; s++) {
+			const kd = sp.kd[s] < 0 ? -sp.kd[s] : 0, a = sp.a[s], b = sp.b[s], wa = p.invMass[a], wb = p.invMass[b], w = wa + wb;
+			if (kd === 0 || w <= 0) continue;
+			const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], len = Math.hypot(dx, dy, dz);
+			if (len < 1e-12) continue;
+			const ux = dx / len, uy = dy / len, uz = dz / len;
+			const along = (p.vx[a] - p.vx[b]) * ux + (p.vy[a] - p.vy[b]) * uy + (p.vz[a] - p.vz[b]) * uz;
+			const change = along * (Math.exp(-kd * h * w) - 1), ca = (wa / w) * change, cb = (wb / w) * change;
+			p.vx[a] += ca * ux; p.vy[a] += ca * uy; p.vz[a] += ca * uz;
+			p.vx[b] -= cb * ux; p.vy[b] -= cb * uy; p.vz[b] -= cb * uz;
+		}
+		return g;
 	}
 }
 

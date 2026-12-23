@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -921,6 +921,10 @@ export class Imex extends MassSpringMethod {
 		// stays until the scene changes.
 		if (this.inContactScene() !== !!this.correctorInScene) this.solver.correctRotation = !this.inContactScene();
 		this.correctorInScene = this.inContactScene();
+		// sixteen substeps in the contact scenes (eight in the 0.1 scene): the
+		// filter treats folding like stretching, and with their light particles
+		// (h^2 ks / m about 10 at eight) it held the cloth stiff as a card
+		this.sceneSubsteps(this, 'substeps', 16, 8);
 		super.initSolver();
 	}
 	// the springs changed: the filter A = M + h^2 L + h D depends on their ks and kd
@@ -943,7 +947,7 @@ export class Imex extends MassSpringMethod {
 	drawUI(folder) {
 		folder.add(this, 'substeps', 1, 200, 1);
 		folder.add(this.solver, 'correctRotation').name('angular momentum correction');
-		folder.add(this.solver, 'filterDamping').name('damping in the filter').onChange(() => this.springsChanged());
+		folder.add(this.solver, 'implicitDamping').name('implicit damping');
 		const info = document.createElement('div');
 		info.className = 'note';
 		folder.$children.appendChild(info);
@@ -951,7 +955,7 @@ export class Imex extends MassSpringMethod {
 			const f = this.solver.filter;
 			info.textContent = (f ? `filter: ${f.n} × ${f.n}, bandwidth ${f.bw}, factored once for h = 1/${Math.round(1 / this.solver.h)} s; ` +
 				`rotation removed, last substep: ${this.solver.lastCorrection.toPrecision(2)} rad/s. ` : '') +
-				'Damping in the filter (on): the springs\' damping implicit too, stable with light particles; off: the 0.1 demo. ' +
+				'Implicit damping (on): the springs\' damping applied exactly along each spring, stable with light particles; off: explicit, as the 0.1 demo. ' +
 				'Fast, not accurate under large deformation: the filter is the rest shape\'s, the same in every direction ' +
 				'(for a twisted ribbon: implicit Euler, IPC).';
 		};
