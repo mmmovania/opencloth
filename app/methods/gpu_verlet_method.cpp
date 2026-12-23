@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace {
 
@@ -247,12 +248,48 @@ protected:
 		int w, h;
 		v.ImageSize(s, w, h);
 		if (image) {
-			// texel (0, 0) bottom left, as in the shaders
-			const ImVec2 at = ImGui::GetCursorScreenPos(), size(float(w) * v.zoom, float(h) * v.zoom);
-			ImGui::Image(ImTextureRef(ImTextureID(std::intptr_t(image))), size, ImVec2(0, 1), ImVec2(1, 0));
-			if (ImGui::IsItemHovered()) {
+			// texel row 0 at the top, as the particles are numbered; the axes:
+			// the texel column below, the row on the left (and the layers of
+			// contact scene 5's three cloths)
+			const int layer = !s.depth && s.h == gpu_.height && gpu_.rows < gpu_.height ? gpu_.rows : 0;
+			const float tick = 4.0f, gap = 2.0f, text_h = ImGui::GetTextLineHeight();
+			const float left = ImGui::CalcTextSize(layer ? "L3 999" : "9999").x + tick + 2 * gap + 4.0f;
+			const ImVec2 start = ImGui::GetCursorScreenPos(), size(float(w) * v.zoom, float(h) * v.zoom);
+			const ImVec2 at(start.x + left, start.y);
+			ImGui::SetCursorScreenPos(at);
+			ImGui::Image(ImTextureRef(ImTextureID(std::intptr_t(image))), size, ImVec2(0, 0), ImVec2(1, 1));
+			const bool hovered = ImGui::IsItemHovered();
+			ImDrawList* d = ImGui::GetWindowDrawList();
+			const ImU32 ink = ImGui::GetColorU32(ImGuiCol_TextDisabled), strong = ImGui::GetColorU32(ImGuiCol_Text);
+			const ImVec2 corner(at.x, at.y + size.y);
+			d->AddLine(ImVec2(corner.x, corner.y + gap), ImVec2(corner.x + size.x, corner.y + gap), ink);		// x axis
+			d->AddLine(ImVec2(at.x - gap, at.y), ImVec2(at.x - gap, corner.y), ink);					// y axis
+			char label[32];
+			const int sx = gpu_debug::TickStep(w, v.zoom, ImGui::CalcTextSize("999").x + 6.0f);
+			for (int i = 0; i < w; i += sx) {
+				const float x = at.x + (float(i) + 0.5f) * v.zoom;
+				d->AddLine(ImVec2(x, corner.y + gap), ImVec2(x, corner.y + gap + tick), ink);
+				std::snprintf(label, sizeof label, "%d", i);
+				d->AddText(ImVec2(x - ImGui::CalcTextSize(label).x * 0.5f, corner.y + gap + tick), ink, label);
+			}
+			const int sy = gpu_debug::TickStep(h, v.zoom, text_h + 2.0f);
+			for (int j = 0; j < h; j++) {
+				const bool first = layer && j % layer == 0;
+				if (j % sy && !first) continue;
+				const float y = at.y + (float(j) + 0.5f) * v.zoom;
+				d->AddLine(ImVec2(at.x - gap - tick, y), ImVec2(at.x - gap, y), first ? strong : ink);
+				if (first) std::snprintf(label, sizeof label, "L%d %d", j / layer + 1, j);
+				else std::snprintf(label, sizeof label, "%d", j);
+				if (!first && layer && (j % layer) * v.zoom < text_h) continue;	// too close to the layer's label
+				d->AddText(ImVec2(at.x - gap - tick - gap - ImGui::CalcTextSize(label).x, y - text_h * 0.5f), first ? strong : ink, label);
+			}
+			for (int l = layer; layer && l < h; l += layer)		// the layers' boundaries
+				d->AddLine(ImVec2(at.x, at.y + float(l) * v.zoom), ImVec2(corner.x + size.x, at.y + float(l) * v.zoom), strong);
+			ImGui::SetCursorScreenPos(start);
+			ImGui::Dummy(ImVec2(left + size.x, size.y + gap + tick + text_h));
+			if (hovered) {
 				const ImVec2 m = ImGui::GetMousePos();
-				const int x = std::min(w - 1, int((m.x - at.x) / v.zoom)), y = std::min(h - 1, int((at.y + size.y - m.y) / v.zoom));
+				const int x = std::min(w - 1, int((m.x - at.x) / v.zoom)), y = std::min(h - 1, int((m.y - at.y) / v.zoom));
 				float t[4];
 				v.Texel(s, x, y, t);
 				if (s.depth)

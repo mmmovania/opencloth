@@ -119,7 +119,9 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   and masses; GPU Implicit Euler also b, A p and the conjugate gradients' x, r and p), each coloured
   as xyz to rgb, the length of xyz or one channel on viridis, or one channel signed (blue below
   zero, red above, the zero level black), over a range from the texture or set by hand, with each
-  texel's particle and values on hover. Reading a texture back stalls the GPU: a debug view, not
+  texel's particle and values on hover. Texel row 0 is at the top, as the particles are numbered,
+  with the texel column's axis below and the row's on the left (each layer's first row marked in
+  the three-layer scene). Reading a texture back stalls the GPU: a debug view, not
   for timing. The web app has the same window under Display (`?gputextures=1` opens it), and the
   textures of 0.6's collision (sort keys, distance fields, sliced) will show there as they come.
 * **Solver**: the method's own parameters, applied while it runs.

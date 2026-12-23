@@ -3,7 +3,10 @@
 // (positions, velocities, the solvers' vectors, sort keys, distance fields):
 // a texture, or a slice of a 3D one, coloured into an 8-bit texture to show
 // (ImGui::Image in the app), with the float values of a texel read back for a
-// tooltip. The colourings:
+// tooltip. Texel row 0 is shown at the top, rows going down, so the picture
+// reads in the order of the particles (particle j * width + i at texel (i, j)),
+// with the texel column's axis below it and the row's on its left. The
+// colourings:
 //   - xyz as rgb: each of the first three channels from its own range to [0, 1]
 //   - length: |xyz| from [lo, hi] on a colour map (viridis)
 //   - channel: one channel from [lo, hi] on the colour map
@@ -41,6 +44,14 @@ struct Shown {
 	std::string note;					// what the channels hold
 };
 
+
+// the axes' ticks: every 5 texels, every 10 above 40; doubled until the
+// labels (zoom pixels a texel) are at least 'min_px' apart
+inline int TickStep(int n, float zoom, float min_px = 18.0f) {
+	int step = n > 40 ? 10 : 5;
+	while (float(step) * zoom < min_px) step *= 2;
+	return step;
+}
 
 struct View {
 	GLuint program = 0, vao = 0, out = 0, framebuffer = 0, read_fb = 0;

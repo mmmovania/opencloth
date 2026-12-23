@@ -3,7 +3,10 @@
 // (demos/common/gpu_debug.h): a method's float textures (positions,
 // velocities, the solvers' vectors; later the sort keys and distance fields of
 // 0.6), read back and coloured on a canvas, with each texel's values on hover.
-// The colourings:
+// Texel row 0 is drawn at the top, rows going down, so the picture reads in
+// the order of the particles (particle j * width + i at texel (i, j)), with
+// the texel column's axis below it and the row's on its left (and the layers
+// of contact scene 5's three cloths). The colourings:
 //   - xyz as rgb: each of the first three channels from its own range to [0, 1]
 //   - length of xyz on a colour map (viridis)
 //   - one channel on the colour map
@@ -34,7 +37,9 @@ const STYLE = `
 #gpu-textures select, #gpu-textures input[type=number] { background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 2px; }
 #gpu-textures input[type=number] { width: 70px; }
 #gpu-textures .note { color: #999; margin: 2px 0 4px; line-height: 1.35; }
-#gpu-textures canvas { display: block; margin-top: 6px; image-rendering: pixelated; background: #1a1a1a; }
+#gpu-textures .plot { position: relative; margin-top: 6px; }
+#gpu-textures .plot canvas.image { display: block; image-rendering: pixelated; background: #1a1a1a; }
+#gpu-textures .plot canvas.axes { position: absolute; left: 0; top: 0; pointer-events: none; }
 #gpu-textures .tip { position: fixed; pointer-events: none; background: #111; color: #eee; padding: 4px 6px; border-radius: 3px; white-space: pre; font: 11px monospace; }
 `;
 
@@ -54,12 +59,13 @@ export class TexturesWindow {
 			<div class="row"><label><input type="checkbox" data-k="auto" checked> range</label>lo <input type="number" step="any" data-k="lo" value="0"> hi <input type="number" step="any" data-k="hi" value="1"></div>
 			<div class="note" data-k="legend"></div>
 			<div class="row"><label>zoom</label><input type="range" min="1" max="16" value="8" data-k="zoom"></div>
-			<canvas></canvas><div class="tip" hidden></div>`;
+			<div class="plot"><canvas class="image"></canvas><canvas class="axes"></canvas></div><div class="tip" hidden></div>`;
 		document.body.appendChild(el);
 		const q = (k) => el.querySelector(`[data-k="${k}"]`);
 		this.ui = { texture: q('texture'), note: q('note'), colouring: q('colouring'), channelRow: q('channel-row'), channel: q('channel'),
 			auto: q('auto'), lo: q('lo'), hi: q('hi'), legend: q('legend'), zoom: q('zoom') };
-		this.canvas = el.querySelector('canvas');
+		this.canvas = el.querySelector('canvas.image');
+		this.axes = el.querySelector('canvas.axes');
 		this.tip = el.querySelector('.tip');
 		this.onClose = null;
 		el.querySelector('h3 button').addEventListener('click', () => { this.hide(); if (this.onClose) this.onClose(); });
@@ -129,10 +135,12 @@ export class TexturesWindow {
 		ui.legend.textContent = colouring === 0 ? `r ${lo3[0].toPrecision(3)} to ${hi3[0].toPrecision(3)}, g ${lo3[1].toPrecision(3)} to ${hi3[1].toPrecision(3)}, b ${lo3[2].toPrecision(3)} to ${hi3[2].toPrecision(3)}`
 			: colouring === 3 ? `blue below 0, red above, to ${Math.max(Math.abs(lo), Math.abs(hi)).toPrecision(3)}; black: the zero level`
 				: `dark purple ${lo.toPrecision(3)}, yellow ${hi.toPrecision(3)} (viridis)`;
-		// the pixels: texel (0, 0) bottom left, as in the shaders
+		// the pixels: texel row 0 at the top, as the particles are numbered
 		const zoom = Number(ui.zoom.value), c = this.canvas;
 		c.width = t.w; c.height = t.h;
 		c.style.width = `${t.w * zoom}px`; c.style.height = `${t.h * zoom}px`;
+		const M = this.method, layer = M.height && t.h === M.height && M.rows < M.height ? M.rows : 0;
+		c.style.marginLeft = `${this.drawAxes(t.w, t.h, zoom, layer)}px`;
 		const g = c.getContext('2d'), img = g.createImageData(t.w, t.h), m = Math.max(Math.abs(lo), Math.abs(hi), 1e-30);
 		for (let y = 0; y < t.h; y++)
 			for (let x = 0; x < t.w; x++) {
@@ -146,10 +154,49 @@ export class TexturesWindow {
 					const r = value(y * t.w + Math.min(x + 1, t.w - 1)), u = value(Math.min(y + 1, t.h - 1) * t.w + x);
 					if (value(k) * r < 0 || value(k) * u < 0 || value(k) === 0) rgb = [0, 0, 0];
 				}
-				const o = 4 * ((t.h - 1 - y) * t.w + x);
+				const o = 4 * k;
 				img.data[o] = 255 * rgb[0]; img.data[o + 1] = 255 * rgb[1]; img.data[o + 2] = 255 * rgb[2]; img.data[o + 3] = 255;
 			}
 		g.putImageData(img, 0, 0);
+	}
+
+	// the axes around the image of w x h texels, 'zoom' pixels each: the texel
+	// column below, the row on the left, ticks every 5 texels (10 above 40,
+	// doubled until the labels fit), each layer's first row labelled; returns
+	// the left margin
+	drawAxes(w, h, zoom, layer) {
+		const a = this.axes, dpr = window.devicePixelRatio || 1, font = '11px system-ui, sans-serif';
+		const g = a.getContext('2d');
+		g.font = font;
+		const tick = 4, gap = 2, textH = 12, left = Math.ceil(g.measureText(layer ? 'L3 999' : '9999').width) + tick + 2 * gap + 4;
+		const W = left + w * zoom + 8, H = h * zoom + gap + tick + textH + 2;
+		a.width = Math.round(W * dpr); a.height = Math.round(H * dpr);		// resets the context
+		a.style.width = `${W}px`; a.style.height = `${H}px`;
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.font = font; g.lineWidth = 1;
+		const ink = '#999', strong = '#eee', x0 = left, y1 = h * zoom;
+		const line = (xa, ya, xb, yb, colour) => { g.strokeStyle = colour; g.beginPath(); g.moveTo(xa, ya); g.lineTo(xb, yb); g.stroke(); };
+		const step = (n, minPx) => { let s = n > 40 ? 10 : 5; while (s * zoom < minPx) s *= 2; return s; };
+		line(x0, y1 + gap + 0.5, x0 + w * zoom, y1 + gap + 0.5, ink);		// x axis
+		line(x0 - gap - 0.5, 0, x0 - gap - 0.5, y1, ink);				// y axis
+		g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = ink;
+		for (let i = 0, s = step(w, g.measureText('999').width + 6); i < w; i += s) {
+			const x = x0 + (i + 0.5) * zoom;
+			line(x, y1 + gap, x, y1 + gap + tick, ink);
+			g.fillText(String(i), x, y1 + gap + tick);
+		}
+		g.textAlign = 'right'; g.textBaseline = 'middle';
+		for (let j = 0, s = step(h, textH + 2); j < h; j++) {
+			const first = layer && j % layer === 0;
+			if (j % s && !first) continue;
+			const y = (j + 0.5) * zoom;
+			line(x0 - gap - tick, y, x0 - gap, y, first ? strong : ink);
+			if (!first && layer && (j % layer) * zoom < textH) continue;	// too close to the layer's label
+			g.fillStyle = first ? strong : ink;
+			g.fillText(first ? `L${j / layer + 1} ${j}` : String(j), x0 - 2 * gap - tick, y);
+		}
+		for (let l = layer; layer && l < h; l += layer) line(x0, l * zoom, x0 + w * zoom, l * zoom, strong);	// the layers' boundaries
+		return left;
 	}
 
 	hover(e) {
@@ -157,7 +204,7 @@ export class TexturesWindow {
 		if (!t || !v) return;
 		const r = this.canvas.getBoundingClientRect();
 		const x = Math.min(t.w - 1, Math.floor(((e.clientX - r.left) / r.width) * t.w));
-		const y = Math.min(t.h - 1, Math.floor(((r.bottom - e.clientY) / r.height) * t.h));
+		const y = Math.min(t.h - 1, Math.floor(((e.clientY - r.top) / r.height) * t.h));
 		const k = y * t.w + x, f = (a) => (Math.abs(a) < 1e-3 && a !== 0 ? a.toExponential(3) : a.toFixed(4));
 		this.tip.textContent = `texel (${x}, ${y}): particle ${k}\n${[0, 1, 2, 3].map((c) => f(v[4 * k + c])).join('  ')}`;
 		this.tip.style.left = `${e.clientX + 14}px`;
