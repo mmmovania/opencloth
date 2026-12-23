@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -17,13 +17,14 @@
 // URL: ?method=N starts with method N (0 = the first); ?scene=N with contact
 // benchmark scene N (1 to 5; 0 the 0.1 demos'); ?shape=N with still shape N
 // (0 none, 1 the table, 2 the torus); ?body=1 with the soft body; ?wind=S
-// with the wind on at S m/s.
+// with the wind on at S m/s; ?gputextures=1 with the GPU textures window open.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
 import { GpuPbd, GpuMassSpring, GpuImplicit } from './gpu_method.js';
+import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
 const VIRIDIS = [[68, 1, 84], [72, 36, 117], [65, 68, 135], [53, 95, 141], [42, 120, 142], [33, 145, 140],
@@ -71,7 +72,7 @@ class View {
 	constructor() {
 		this.group = new THREE.Group();
 		scene.add(this.group);
-		this.display = { surface: true, edges: true, particles: false };
+		this.display = { surface: true, edges: true, particles: false, 'GPU textures': false };
 		this.ellipsoid = new THREE.Mesh(new THREE.SphereGeometry(1, 30, 30),
 			new THREE.MeshStandardMaterial({ color: 0x8c8c99, roughness: 0.8 }));
 		this.ellipsoid.matrixAutoUpdate = false;
@@ -464,6 +465,7 @@ function select(i) {
 	reset();
 	buildSolverUI();
 	showIntegrators(app.method.circleShown);
+	textures.setMethod(app.method);
 }
 
 // runs the fixed steps for a frame and times them
@@ -583,6 +585,12 @@ const displayFolder = gui.addFolder('Display').close();
 displayFolder.add(view.display, 'surface');
 displayFolder.add(view.display, 'edges');
 displayFolder.add(view.display, 'particles');
+// the GPU methods' float textures, coloured (gpu_debug.js)
+const textures = new TexturesWindow();
+const texturesController = displayFolder.add(view.display, 'GPU textures').onChange((on) => {
+	if (on) { textures.setMethod(app.method); textures.show(); } else textures.hide();
+});
+textures.onClose = () => { view.display['GPU textures'] = false; texturesController.updateDisplay(); };
 
 // the collision pass (methods.js ClothMethod.collision), shared by the CPU
 // cloth methods; built again with the method (the force-based ones have
@@ -1148,6 +1156,7 @@ const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();
 takeView();
+if (new URLSearchParams(window.location.search).get('gputextures') === '1') { view.display['GPU textures'] = true; texturesController.updateDisplay(); textures.setMethod(app.method); textures.show(); }
 buildSolverUI();
 showIntegrators(app.method.circleShown);
 
@@ -1163,6 +1172,7 @@ renderer.setAnimationLoop((timestamp) => {
 	renderer.render(scene, camera);
 	if (frame % 4 === 0 && plot.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty; none while folded
 	if (frame++ % 4 === 2) drawPlots();
+	textures.update();
 });
 
 // for testing: the app's state, and the GPU methods against their CPU versions:

@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -874,4 +874,5 @@ void ClothMethod::DrawUI() {
 	}
 	if (ImGui::CollapsingHeader("Solver", ImGuiTreeNodeFlags_DefaultOpen))
 		DrawSolverUI();
+	DrawDebugWindows();
 }

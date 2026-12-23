@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 23 December 2026
 // app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -24,6 +24,7 @@
 #include "../cloth_method.h"
 #include "../renderer.h"
 #include "../../demos/common/gpu_cloth.h"
+#include "../../demos/common/gpu_debug.h"
 #include "../../demos/common/gpu_implicit.h"
 
 #include "opencloth/grid_spring_verlet.h"
@@ -111,7 +112,95 @@ protected:
 		query_pending_ = false;
 	}
 
+	// the textures the debug window shows: the positions, the previous
+	// positions, the normals and the pins; a solver adds its own
+	virtual void DebugTextures(std::vector<gpu_debug::Shown>& out) const {
+		const int s = gpu_.side;
+		out.push_back({ "positions", gpu_.cur.texture, s, s, 0, 3, "xyz (m) of particle j * side + i at texel (i, j)" });
+		out.push_back({ "previous positions", gpu_.prev.texture, s, s, 0, 3, "xyz (m) a substep ago (Verlet's velocity)" });
+		out.push_back({ "normals", gpu_.normals.texture, s, s, 0, 3, "unit, for drawing" });
+		out.push_back({ "pins and masses", gpu_.pins.texture, s, s, 0, 2, "r: 1 pinned; g: mass (kg)" });
+	}
+
+	void DrawDisplayUI() override {
+		ImGui::Checkbox("GPU textures window", &display.gpu_textures);
+		ImGui::SameLine();
+		ImGui::TextDisabled("(?)");
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("The solver's float textures, coloured: hover a texel for its values.");
+	}
+
+	void DrawDebugWindows() override {
+		if (!display.gpu_textures || !gpu_.side)
+			return;
+		if (!view_.program)
+			view_.Create();
+		std::vector<gpu_debug::Shown> shown;
+		DebugTextures(shown);
+		gpu_debug::View& v = view_;
+		v.shown = std::min(std::max(v.shown, 0), int(shown.size()) - 1);
+		ImGui::SetNextWindowPos(ImVec2(420, 10), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(420, 560), ImGuiCond_FirstUseEver);
+		if (!ImGui::Begin("GPU textures", &display.gpu_textures)) {
+			ImGui::End();
+			return;
+		}
+		if (ImGui::BeginCombo("texture", shown[std::size_t(v.shown)].name.c_str())) {
+			for (std::size_t k = 0; k < shown.size(); k++)
+				if (ImGui::Selectable(shown[k].name.c_str(), int(k) == v.shown))
+					v.shown = int(k);
+			ImGui::EndCombo();
+		}
+		const gpu_debug::Shown& s = shown[std::size_t(v.shown)];
+		ImGui::TextDisabled("%dx%d%s, %s", s.w, s.h, s.depth ? (std::string("x") + std::to_string(s.depth)).c_str() : "", s.note.c_str());
+		ImGui::Combo("colouring", &v.colouring, gpu_debug::ColouringNames(), 4);
+		if (v.colouring >= int(gpu_debug::Colouring::Channel)) {
+			const char* channels[] = { "r (x)", "g (y)", "b (z)", "a (w)" };
+			ImGui::Combo("channel", &v.channel, channels, s.channels);
+		}
+		if (s.depth) {
+			const char* axes[] = { "x", "y", "z" };
+			ImGui::Combo("slice across", &v.axis, axes, 3);
+			ImGui::SliderInt("slice", &v.slice, 0, (v.axis == 0 ? s.w : v.axis == 1 ? s.h : s.depth) - 1);
+		}
+		ImGui::Checkbox("range from the texture", &v.auto_range);
+		ImGui::BeginDisabled(v.auto_range);
+		if (v.colouring == int(gpu_debug::Colouring::XyzAsRgb)) {
+			ImGui::DragFloat3("lo (r g b)", v.lo3, 0.01f);
+			ImGui::DragFloat3("hi (r g b)", v.hi3, 0.01f);
+		} else {
+			ImGui::DragFloat("lo", &v.lo, 0.01f);
+			ImGui::DragFloat("hi", &v.hi, 0.01f);
+		}
+		ImGui::EndDisabled();
+		if (v.colouring == int(gpu_debug::Colouring::Signed))
+			ImGui::TextDisabled("blue below 0, red above, to %g; black: the zero level", double(std::max(std::fabs(v.lo), std::fabs(v.hi))));
+		else if (v.colouring != int(gpu_debug::Colouring::XyzAsRgb))
+			ImGui::TextDisabled("dark purple %g, yellow %g (viridis)", double(v.lo), double(v.hi));
+		ImGui::SliderFloat("zoom", &v.zoom, 1.0f, 16.0f, "%.0f");
+		const GLuint image = v.Render(s);
+		int w, h;
+		v.ImageSize(s, w, h);
+		if (image) {
+			// texel (0, 0) bottom left, as in the shaders
+			const ImVec2 at = ImGui::GetCursorScreenPos(), size(float(w) * v.zoom, float(h) * v.zoom);
+			ImGui::Image(ImTextureRef(ImTextureID(std::intptr_t(image))), size, ImVec2(0, 1), ImVec2(1, 0));
+			if (ImGui::IsItemHovered()) {
+				const ImVec2 m = ImGui::GetMousePos();
+				const int x = std::min(w - 1, int((m.x - at.x) / v.zoom)), y = std::min(h - 1, int((at.y + size.y - m.y) / v.zoom));
+				float t[4];
+				v.Texel(s, x, y, t);
+				if (s.depth)
+					ImGui::SetTooltip("texel (%d, %d) of slice %d\n%g  %g  %g  %g", x, y, v.slice, double(t[0]), double(t[1]), double(t[2]), double(t[3]));
+				else
+					ImGui::SetTooltip("texel (%d, %d): particle %d\n%g  %g  %g  %g", x, y, y * s.w + x, double(t[0]), double(t[1]), double(t[2]), double(t[3]));
+			}
+		}
+		ImGui::End();
+	}
+
 	gpu_cloth::GpuCloth gpu_;
+	gpu_debug::View view_;
 	GLuint query_ = 0;
 	bool query_pending_ = false;
 	double gpu_ms_ = 0;
@@ -231,6 +320,17 @@ protected:
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		const int s = gpu_.side;
+		out.push_back({ "velocities", implicit_.vel.texture, s, s, 0, 3, "v (m/s) at the end of the last substep" });
+		out.push_back({ "b", implicit_.b.texture, s, s, 0, 3, "the right-hand side M v + h f - h df/dv v" });
+		out.push_back({ "A p", implicit_.u.texture, s, s, 0, 3, "the last product of the matrix" });
+		const char* names[3] = { "CG x", "CG r", "CG p" };
+		const char* notes[3] = { "the new velocities being solved for", "the residual b - A x", "the search direction" };
+		for (int k = 0; k < 3; k++)
+			out.push_back({ names[k], implicit_.cg[solver_.iterations % 2][k].texture, s, s, 0, 3, notes[k] });	// the last iteration's
 	}
 	void CreateGpu() override {
 		if (implicit_.side)

@@ -74,6 +74,7 @@ public:
 		bool solid = true;			// lit cloth surface
 		bool wireframe = true;		// the springs / constraints' edges
 		bool points = false;		// the particles
+		bool gpu_textures = false;	// the GPU methods' textures window
 	};
 	static Display display;
 
@@ -161,6 +162,9 @@ protected:
 	virtual bool DrawElements(Renderer& /*renderer*/, const std::vector<float>& /*xyz*/) { return false; }
 	// a method's own display settings (corotated FEM's elements), under Display
 	virtual void DrawDisplayUI() {}
+	// a method's own windows, drawn whether or not its panel is open (the GPU
+	// methods' textures)
+	virtual void DrawDebugWindows() {}
 	// moves a pinned particle that is being dragged (it follows the mouse
 	// directly); Verlet also moves its previous position
 	virtual void MovePinned(int i, const opencloth::Vec3& p);

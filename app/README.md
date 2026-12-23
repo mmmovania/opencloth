@@ -114,7 +114,14 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   the wind like a sail face-on and hardly edge-on. Every CPU method takes it where it takes its
   forces (PBD in its prediction, the FEM methods in their steps), for the cloth and the soft body's
   surface; the GPU methods have none yet. An arrow above the held edge shows the air's velocity.
-* **Display**: the cloth's surface, its edges and its particles.
+* **Display**: the cloth's surface, its edges and its particles. For the GPU methods, **GPU textures
+  window**: the solver's float textures (positions, previous positions or velocities, normals, pins
+  and masses; GPU Implicit Euler also b, A p and the conjugate gradients' x, r and p), each coloured
+  as xyz to rgb, the length of xyz or one channel on viridis, or one channel signed (blue below
+  zero, red above, the zero level black), over a range from the texture or set by hand, with each
+  texel's particle and values on hover. Reading a texture back stalls the GPU: a debug view, not
+  for timing. The web app has the same window under Display (`?gputextures=1` opens it), and the
+  textures of 0.6's collision (sort keys, distance fields, sliced) will show there as they come.
 * **Solver**: the method's own parameters, applied while it runs.
 * **Timing**, two tabs. **Time**: the simulation time of every frame for the current method, and
   the mean time per 1/60 s step of every method that has run, side by side: a horizontal bar each,
@@ -181,7 +188,7 @@ For testing without a screen: `--method N` starts with method N, `--frames N` qu
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--scene N` starts
 with contact benchmark scene N (1 to 5), `--collision` with self-collision and CCD on, `--shape N`
 starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
-the wind on at S m/s, and `--compare N` first runs every method for N frames in turn, so that the
+the wind on at S m/s, `--gpu-textures` with the GPU textures window open, and `--compare N` first runs every method for N frames in turn, so that the
 timing plot compares them, before the start method's frames.
 
 ## The code

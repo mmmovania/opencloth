@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -14,6 +14,7 @@
 //   --screenshot FILE    save the last frame as a PPM image
 //   --shape N            the still shape: 0 none, 1 the table (a mesh), 2 the torus (a distance field)
 //   --body N             what is simulated: 0 the cloth, 1 the soft body (tetrahedra)
+//   --gpu-textures       open the GPU methods' textures window
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -343,13 +344,14 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
+		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures]\n", argv[0]);
 			return 1;
 		}
 	}

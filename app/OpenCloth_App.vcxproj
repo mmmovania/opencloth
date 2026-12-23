@@ -110,6 +110,7 @@
     <ClInclude Include="methods\stability_plot.h" />
     <ClInclude Include="methods\real_slider.h" />
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
+    <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->

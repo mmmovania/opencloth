@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 23 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -585,6 +585,28 @@ const gpuMethod = (Reference) => class extends Reference {
 	}
 	positionTexture() { return this.current.target.textures[this.current.index]; }
 
+	// the textures window (gpu_debug.js): texture 'index' of render target
+	// 'target', read back as w * h RGBA floats
+	readTarget(target, index = 0) {
+		const w = target.width, h = target.height, out = new Float32Array(4 * w * h);
+		this.renderer.readRenderTargetPixels(target, 0, 0, w, h, out, undefined, index);
+		return out;
+	}
+	shownTexture(name, target, index, channels, note) {
+		return { name, w: target.width, h: target.height, channels, note, read: () => this.readTarget(target, index) };
+	}
+	// the positions, the normals and the pins; a solver adds its own
+	debugTextures() {
+		const s = this.side, pins = this.pinTexture;
+		return [
+			this.shownTexture('positions', this.current.target, this.current.index, 3, 'xyz (m) of particle j * side + i at texel (i, j)'),
+			...this.solverTextures(),
+			this.shownTexture('normals', this.normalTarget, 0, 3, 'unit, for drawing'),
+			{ name: 'pins and masses', w: s, h: s, channels: 2, note: 'r: 1 pinned; g: mass (kg)', read: () => Float32Array.from(pins.image.data) },
+		];
+	}
+	solverTextures() { return []; }
+
 	initSolver() {
 		super.initSolver();			// the CPU solver's rest lengths, for the uniforms
 		const p = this.particles;
@@ -779,6 +801,8 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			'float textures, one pass to integrate, one per constraint iteration.';
 	}
 
+	solverTextures() { return [this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) a substep ago (Verlet\'s velocity)')]; }
+
 	// three textures in turn: the previous, the current and the next positions
 	createState(start) {
 		this.targets = [this.target(), this.target(), this.target()];
@@ -856,6 +880,8 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		return 'Mass-spring cloth and position Verlet in GLSL fragment shaders (the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU)): ' +
 			'one pass for the forces and Verlet, one for strain limiting and contact, each writing two textures.';
 	}
+
+	solverTextures() { return [this.shownTexture('previous positions', this.state, 1, 3, 'xyz (m) a substep ago (Verlet\'s velocity)')]; }
 
 	// two render targets of two textures each (positions, previous positions)
 	createState(start) {
@@ -943,6 +969,18 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	get description() {
 		return 'Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro and Susin, VRIPHYS 2006): ' +
 			'per iteration one pass for A p, one reduction of four dot products, one update into three textures.';
+	}
+
+	solverTextures() {
+		const k = this.solver.iterations % 2;		// the last iteration's x, r, p
+		return [
+			this.shownTexture('velocities', this.current.target, 1, 3, 'v (m/s) at the end of the last substep'),
+			this.shownTexture('b', this.b, 0, 3, 'the right-hand side M v + h f - h df/dv v'),
+			this.shownTexture('A p', this.u, 0, 3, 'the last product of the matrix'),
+			this.shownTexture('CG x', this.cg[k], 0, 3, 'the new velocities being solved for'),
+			this.shownTexture('CG r', this.cg[k], 1, 3, 'the residual b - A x'),
+			this.shownTexture('CG p', this.cg[k], 2, 3, 'the search direction'),
+		];
 	}
 
 	// the state (positions, velocities) twice, b, u, the solver's x, r, p

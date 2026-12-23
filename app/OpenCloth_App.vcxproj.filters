@@ -106,6 +106,9 @@
     <ClInclude Include="..\demos\common\gpu_cloth.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_debug.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_implicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>

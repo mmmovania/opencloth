@@ -184,7 +184,7 @@ if(OPENCLOTH_APP)
 		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp ${app}/methods/corotated_fem_method.cpp ${app}/methods/meshless_fem_method.cpp
 		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp ${app}/methods/xpbd_method.cpp ${app}/methods/sbd_method.cpp ${app}/methods/vbd_method.cpp ${app}/methods/pd_method.cpp ${app}/methods/esic_method.cpp ${app}/methods/ipc_method.cpp
 		${app}/methods/gpu_verlet_method.cpp ${CMAKE_SOURCE_DIR}/demos/common/gpu_cloth.h
-		${CMAKE_SOURCE_DIR}/demos/common/gpu_implicit.h)
+		${CMAKE_SOURCE_DIR}/demos/common/gpu_implicit.h ${CMAKE_SOURCE_DIR}/demos/common/gpu_debug.h)
 	target_include_directories(OpenCloth_App PRIVATE ${GLM_INCLUDE_DIR})
 	target_link_libraries(OpenCloth_App PRIVATE opencloth_imgui opencloth_core ${GLEW_TARGET} OpenGL::GL)
 	if(MSVC)
