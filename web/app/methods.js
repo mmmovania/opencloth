@@ -104,6 +104,11 @@ export class ClothMethod {
 	sceneSprings(k) { const c = { ...k }; if (this.inContactScene()) this.contactScene.soften(c); return c; }
 	sceneBending(k) { return this.inContactScene() ? k * this.contactScene.bendScale : k; }
 	sceneShear(k) { return this.inContactScene() ? k * this.contactScene.shearScale : k; }
+	// PBD's and SBD's velocity damping: the 0.1 demos' 0.98 each 1/60 s in the
+	// 0.1 scene, none in a contact scene (#38): it slowed the cloth's motion
+	// with the spinning sphere, more than the friction gave back, and the
+	// cloth slid off. Their rigid-motion damping (kDamp) stays.
+	sceneVelocityDamping() { return this.inContactScene() ? 1 : 0.98; }
 	// a method's substeps in the contact scenes ('scene') and the 0.1 scene
 	// ('plain'): obj[key] set when the scene changes; a number the user chose
 	// stays until then
@@ -1296,12 +1301,16 @@ export class Pbd extends ClothMethod {
 	positionBased() { return true; }
 	springs() { return this.constraints !== "PBD's (distance + triangle bending)"; }
 
-	// the contact scenes: ten substeps and XPBD's springs (the cloth as soft as
-	// XPBD's there); the 0.1 scene: the demo's constraints
+	// the contact scenes: ten substeps, XPBD's springs (the cloth as soft as
+	// XPBD's there) and no velocity damping (#38); the 0.1 scene: the demo's
+	// constraints and damping. A choice stays until the scene changes.
 	initSolver() {
 		const was = !!this.substepsInScene;
 		this.sceneSubsteps(this, 'substeps');
-		if (was !== this.substepsInScene) this.constraints = this.substepsInScene ? "XPBD's springs (N/m)" : "PBD's (distance + triangle bending)";
+		if (was !== this.substepsInScene) {
+			this.constraints = this.substepsInScene ? "XPBD's springs (N/m)" : "PBD's (distance + triangle bending)";
+			this.solver.velocityDamping = this.sceneVelocityDamping();
+		}
 		if (this.springs()) {
 			this.springH = 1 / 60 / this.substeps;
 			this.springIterations = this.solver.iterations;
@@ -1472,7 +1481,10 @@ export class Sbd extends ClothMethod {
 	// the stiffness, the shear and the bending softened in a contact scene
 	stiffness() { return { ...this.k, shearUV: this.sceneShear(this.k.shearUV), bend: this.sceneBending(this.k.bend) }; }
 	initSolver() {
-		this.sceneSubsteps(this, 'substeps');		// ten in the contact scenes
+		// ten substeps and no velocity damping in the contact scenes (#38), as PBD
+		const was = !!this.substepsInScene;
+		this.sceneSubsteps(this, 'substeps');
+		if (was !== this.substepsInScene) this.solver.pbd.velocityDamping = this.sceneVelocityDamping();
 		this.solver.init(this.cloth, this.stiffness());
 	}
 	stepSolver(dt) {

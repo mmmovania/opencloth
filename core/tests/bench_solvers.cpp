@@ -448,6 +448,9 @@ struct PbdSim : Sim {
 		// the contact scenes: XPBD's springs, as the app (as soft as XPBD's cloth)
 		if (has_scene) solver.InitSprings(cloth, MakeSprings(cloth, Soft(SpringStiffness())), kFrame / Real(substeps));
 		else solver.Init(cloth, Real(1.0), Bend(Real(0.5)));
+		// no velocity damping in the contact scenes, as the app (#38): it slowed
+		// the cloth's motion with the spinning sphere, which it slid off
+		if (has_scene) solver.velocity_damping = Real(1.0);
 	}
 	void Frame() override {
 		const Real h = kFrame / Real(substeps);
@@ -472,6 +475,7 @@ struct SbdSim : Sim {
 		k.bend = Bend(k.bend);
 		if (has_scene) k.shear_uv *= scene.shear_scale;
 		solver.Init(cloth, k);
+		if (has_scene) solver.pbd.velocity_damping = Real(1.0);		// as PBD (#38)
 	}
 	void Frame() override {
 		const Real h = kFrame / Real(substeps);

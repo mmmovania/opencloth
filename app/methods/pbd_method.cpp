@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -59,11 +59,15 @@ protected:
 	bool PositionBased() const override { return true; }
 
 	void InitSolver() override {
-		// the contact scenes: ten substeps and XPBD's springs (the cloth as
-		// soft as XPBD's there); the 0.1 scene: the demo's constraints
+		// the contact scenes: ten substeps, XPBD's springs (the cloth as soft
+		// as XPBD's there) and no velocity damping (#38); the 0.1 scene: the
+		// demo's constraints and damping. A choice stays until the scene changes.
 		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_);
-		if (was != scene_substeps_) springs_ = scene_substeps_;
+		if (was != scene_substeps_) {
+			springs_ = scene_substeps_;
+			solver_.velocity_damping = SceneVelocityDamping();
+		}
 		solver_.iterations = iterations_;
 		if (springs_) {
 			opencloth::SpringStiffness k = SceneSprings(stiffness_);

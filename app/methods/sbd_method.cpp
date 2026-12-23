@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/methods/sbd_method.cpp: strain based dynamics (opencloth/sbd.h, #61),
 // after Mueller, Chentanez, Kim and Macklin (SCA 2014) and the author's Game
 // Engine Gems 3 chapter: PBD whose constraints are the entries of each
@@ -49,7 +49,10 @@ public:
 protected:
 	bool PositionBased() const override { return true; }
 	void InitSolver() override {
+		// the contact scenes: ten substeps and no velocity damping (#38), as PBD
+		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_);
+		if (was != scene_substeps_) solver_.pbd.velocity_damping = SceneVelocityDamping();
 		solver_.iterations = iterations_;
 		solver_.Init(cloth_, Stiffness());
 	}

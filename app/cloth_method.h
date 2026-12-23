@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 23 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), or one of the contact benchmark
@@ -270,6 +270,13 @@ protected:
 		if (InContactScene()) contact_scene_.Soften(k);
 		return k;
 	}
+	// PBD's and SBD's velocity damping: the 0.1 demos' 0.98 each 1/60 s in the
+	// 0.1 scene, none in a contact scene (#38). It slows every velocity, the
+	// cloth's motion with an obstacle included: on the spinning sphere it took
+	// 2 % of the cloth's speed a frame, more than the friction gave back, and
+	// the cloth slid off (285 degrees of the sphere's 1031; XPBD, which has
+	// none, 944). Their rigid-motion damping (Mueller et al.'s k_damp) stays.
+	opencloth::Real SceneVelocityDamping() const { return InContactScene() ? opencloth::Real(1.0) : opencloth::Real(0.98); }
 	// A method's substeps in the contact scenes: PBD's and SBD's demos take one
 	// step a frame, ten in a contact scene (one step stretched them 20-55 % and
 	// let them sink 2 cm into the sphere); implicit Euler two and sixteen (its
