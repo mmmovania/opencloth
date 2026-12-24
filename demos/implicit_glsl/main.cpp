@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/implicit_glsl (OpenCloth_ImplicitEuler_GLSL(GPGPU)): mass-spring cloth
 // with implicit (backward) Euler simulated in GLSL fragment shaders, after
 // J. Rodriguez-Navarro and A. Susin, "Non structured meshes for Cloth GPU
@@ -26,6 +26,7 @@
 // steps later), and after 300 steps they are a few centimetres apart.
 #include "../common/viewer.h"
 #include "../common/gpu_implicit.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/stepping.h"
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open("OpenCloth demo: implicit Euler in GLSL fragment shaders (VRIPHYS 2006)", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -59,6 +61,9 @@ int main(int argc, char** argv) {
 	gpu.Create(cloth, params.side(), params.side());
 	gpu_cloth::GpuImplicit implicit;
 	implicit.Create(gpu);
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::GridImplicitEuler), then compared

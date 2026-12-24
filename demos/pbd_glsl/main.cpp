@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/pbd_glsl (OpenCloth_PBD_GLSL(GPGPU)): position-based cloth simulated
 // in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks",
 // NVIDIA, Game Developers Conference 2003, which runs Thomas Jakobsen's
@@ -27,6 +27,7 @@
 // rounding.
 #include "../common/viewer.h"
 #include "../common/gpu_cloth.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/jacobi_verlet.h"
 #include "opencloth/stepping.h"
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open("OpenCloth demo: PBD in GLSL fragment shaders (GDC 2003)", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -58,6 +60,9 @@ int main(int argc, char** argv) {
 	const int substeps = 4;
 	gpu_cloth::GpuCloth gpu;
 	gpu.Create(cloth, params.side(), params.side());
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::JacobiVerlet), then compared

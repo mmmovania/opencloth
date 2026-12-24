@@ -135,6 +135,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		this.quadScene.add(this.quad);
 		this.quadCamera = new THREE.Camera();
 		this.passes = {};
+		this.materials = [];		// every pass's, for precompile()
 		this.group = new THREE.Group();
 		const gl = renderer.getContext();
 		this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -148,7 +149,31 @@ const gpuMethod = (Reference) => class extends Reference {
 	pass(fragmentShader, uniforms) {
 		if (fragmentShader.includes('vec3 push_out(') || fragmentShader.includes('bool held_at(')) uniforms = { held_tex: { value: null }, ...uniforms, ...obstacleUniforms() };
 		fragmentShader = 'precision highp sampler2D;\nprecision highp sampler3D;\n' + fragmentShader;
-		return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+		const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+		this.materials.push(material);
+		return material;
+	}
+	// every pass's shader (and the cloth's drawing) compiled, without waiting
+	// for them where the browser compiles on threads of its own
+	// (KHR_parallel_shader_compile): a promise, made once. three.js compiles a
+	// shader at its first draw otherwise, so a method's first steps waited for
+	// all its passes. The passes are compiled as they are drawn, into a float
+	// render target (three.js's programs depend on it).
+	precompile() {
+		if (!this.compiling) {
+			const scene = new THREE.Scene(), target = this.target(1, 1, 1), was = this.renderer.getRenderTarget();
+			for (const m of this.materials) {
+				const mesh = new THREE.Mesh(this.quad.geometry, m);
+				mesh.frustumCulled = false;
+				scene.add(mesh);
+			}
+			this.renderer.setRenderTarget(target);
+			const passes = this.renderer.compileAsync(scene, this.quadCamera);
+			this.renderer.setRenderTarget(was);
+			const drawing = this.renderer.compileAsync(this.group, this.quadCamera);
+			this.compiling = Promise.all([passes, drawing]).finally(() => target.dispose()).then(() => { this.compiled = true; });
+		}
+		return this.compiling;
 	}
 	// a float render target, the cloth's width x height (count: its textures)
 	target(count = 1, w = this.width, h = this.height) {
@@ -2047,3 +2072,20 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 export class GpuAvbd extends GpuVbd {
 	constructor(renderer) { super(renderer, true); }
 }
+
+// ---------------------------------------------------------------- compiling shaders
+// a notice over the page while a GPU method's shaders compile (precompile()):
+// compilingNotice('...') shows it, compilingNotice(null) hides it
+let noticeBox = null;
+export function compilingNotice(text) {
+	if (!noticeBox) {
+		noticeBox = document.createElement('div');
+		Object.assign(noticeBox.style, { position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', padding: '10px 16px',
+			background: 'rgba(20, 22, 28, 0.85)', color: '#ddd', font: '14px sans-serif', borderRadius: '6px', pointerEvents: 'none', zIndex: 10 });
+		document.body.appendChild(noticeBox);
+	}
+	noticeBox.textContent = text || '';
+	noticeBox.style.display = text ? 'block' : 'none';
+}
+// two frames, so that a notice shown now is on the screen before a compile that may block
+export const afterPaint = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

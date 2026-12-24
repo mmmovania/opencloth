@@ -113,6 +113,7 @@
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
     <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
+    <ClInclude Include="..\demos\common\gpu_precompile.h" />
     <ClInclude Include="..\demos\common\gpu_vbd.h" />
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />

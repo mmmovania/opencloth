@@ -33,6 +33,7 @@
 // the strain material. The GPU computes in float, the CPU in double.
 #include "../common/viewer.h"
 #include "../common/gpu_pd.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_pd.h"
 #include "opencloth/pd.h"
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open("OpenCloth demo: projective dynamics in GLSL fragment shaders", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -72,6 +74,9 @@ int main(int argc, char** argv) {
 	gpu_cloth::GpuPd pd;
 	pd.Create(gpu, params);
 	const gpu_obstacles::Obstacles obstacles = gpu_obstacles::Obstacles::Ellipsoid(ellipsoid);
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// how far one step is from PdSolver's, the same constraints with the

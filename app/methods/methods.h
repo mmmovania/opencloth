@@ -35,3 +35,8 @@ std::unique_ptr<Method> MakeGpuSbd();				// GPU SBD (GLSL), SBD on the grid's tr
 std::unique_ptr<Method> MakeGpuPd();				// GPU PD (GLSL), projective dynamics, Chebyshev Jacobi (#80)
 std::unique_ptr<Method> MakeGpuVbd();				// GPU VBD (GLSL), vertex block descent in five colours (#79)
 std::unique_ptr<Method> MakeGpuAvbd();				// GPU AVBD (GLSL), augmented VBD, its state in textures (#79)
+
+// the GPU methods' shaders compiled ahead (gpu_verlet_method.cpp, demos/common/gpu_precompile.h):
+void StartGpuPrecompile();						// every pass's program linked, on the driver's threads where it has them
+int StepGpuPrecompile(double budget_ms);		// a frame's share kept as program binaries; the programs left
+void WarmUpGpuPrograms();						// the programs made since the last call drawn once (compiled now)

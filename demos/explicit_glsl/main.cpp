@@ -26,6 +26,7 @@
 // computes in float, the CPU in double.
 #include "../common/viewer.h"
 #include "../common/gpu_explicit.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_explicit_euler.h"
 #include "opencloth/stepping.h"
@@ -58,6 +59,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open(kTitle, argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -77,6 +79,9 @@ int main(int argc, char** argv) {
 	gpu_cloth::GpuExplicit expl;
 	expl.Create(gpu);
 	const gpu_obstacles::Obstacles obstacles = gpu_obstacles::Obstacles::Ellipsoid(ellipsoid, float(params.friction));
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::GridExplicitEuler), then compared

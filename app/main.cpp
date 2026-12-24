@@ -100,10 +100,30 @@ struct App {
 	bool dragging_particle = false;	// the method took the mouse
 	bool turning_camera = false;
 
+	// a method switch or reset asked for from the panel or a key, done at the
+	// next frame's start, after a frame that says "compiling shaders" when a
+	// GPU method's shaders may not be ready (NeedsNotice())
+	int requested = -1;
+	bool reset_requested = false;
+	std::vector<bool> started = std::vector<bool>(methods.size(), false);	// each method's Init() done once
+	int shaders_left = 0;				// StepGpuPrecompile()'s, for the panel
+	bool time_first_step = false;		// the console line after a GPU method's Init()
+	double init_ms = 0;
+
 	Method& method() { return *methods[current]; }
+	bool IsGpu(int i) const { return methods[std::size_t(i)]->GpuStepMs() >= 0; }
+	bool NeedsNotice(int i) const { return IsGpu(i) && (shaders_left > 0 || !started[std::size_t(i)]); }
 
 	void Reset() {
+		const auto start = std::chrono::steady_clock::now();
 		method().Init();
+		if (IsGpu(current)) {		// its shaders compiled now (drawn once), timed to the console with its first step
+			WarmUpGpuPrograms();
+			glFinish();
+			init_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			time_first_step = true;
+		}
+		started[std::size_t(current)] = true;
 		stepper.Reset();
 		steps = 0;
 		dragging_particle = false;
@@ -150,7 +170,7 @@ struct App {
 		if (!io.WantCaptureKeyboard) {
 			if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) paused = !paused;
 			if (ImGui::IsKeyPressed(ImGuiKey_S) && paused) step_once = true;
-			if (ImGui::IsKeyPressed(ImGuiKey_R, false)) Reset();
+			if (ImGui::IsKeyPressed(ImGuiKey_R, false)) reset_requested = true;
 		}
 	}
 
@@ -172,6 +192,14 @@ struct App {
 			method().AfterStep(stepper.step);
 			n++;
 			step_once = false;
+		}
+		if (time_first_step && n > 0) {		// a GPU method's set-up and first steps, waited for
+			glFinish();
+			const std::chrono::duration<double, std::milli> first = std::chrono::steady_clock::now() - start;
+			std::printf("%s: set up in %.1f ms (shaders compiled), first %d step%s in %.1f ms\n", method().Name(), init_ms, n,
+			            n > 1 ? "s" : "", first.count());
+			std::fflush(stdout);
+			time_first_step = false;
 		}
 		if (n > 0) {
 			const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
@@ -199,8 +227,8 @@ struct App {
 					if ((methods[i]->GpuStepMs() >= 0) != (gpu == 1))
 						continue;
 					const bool is_current = int(i) == current;
-					if (ImGui::Selectable(methods[i]->Name(), is_current))
-						Select(int(i));
+					if (ImGui::Selectable(methods[i]->Name(), is_current) && !is_current)
+						requested = int(i);
 					if (is_current)
 						ImGui::SetItemDefaultFocus();
 				}
@@ -218,8 +246,10 @@ struct App {
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		if (ImGui::Button("Reset"))
-			Reset();
+			reset_requested = true;
 		ImGui::Text("%d particles, %.2f s simulated", method().NumParticles(), steps * stepper.step);
+		if (shaders_left > 0)
+			ImGui::TextDisabled("Compiling the GPU methods' shaders in the background: %d left", shaders_left);
 		ImGui::Separator();
 
 		method().DrawUI();
@@ -414,8 +444,34 @@ int main(int argc, char** argv) {
 	// --compare N: every method runs N frames in turn (filling the timing
 	// plots), then the start method; the frames count from there
 	int compare_total = compare_frames > 0 ? compare_frames * int(app.methods.size()) : 0;
+	// "compiling shaders" over a cleared window for one frame, before a GPU
+	// method's Init() compiles its shaders (App::NeedsNotice())
+	auto notice_frame = [&](const char* name) {
+		int w = 0, h = 0;
+		glfwGetFramebufferSize(window, &w, &h);
+		ImGui_ImplOpenGL3_NewFrame();
+		ImGui_ImplGlfw_NewFrame();
+		ImGui::NewFrame();
+		const ImGuiViewport* vp = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+		ImGui::Begin("##compiling", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+		                                     ImGuiWindowFlags_NoSavedSettings);
+		ImGui::Text("Compiling shaders for %s...", name);
+		ImGui::End();
+		ImGui::Render();
+		glViewport(0, 0, w, h);
+		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		glfwSwapBuffers(window);
+	};
 	app.current = compare_total ? 0 : start_method;
-	app.method().Init();
+	if (!compare_total && !bench && app.NeedsNotice(app.current))
+		notice_frame(app.method().Name());
+	app.Reset();
+	// then every GPU method's shaders, a few each frame (not while testing)
+	if (!compare_total && !bench && !max_frames)
+		StartGpuPrecompile();
 	// --gpu-bench: the scene's frames, measured after each
 	ContactBench contact_bench;
 	ClothMethod* benched = bench ? dynamic_cast<ClothMethod*>(&app.method()) : nullptr;
@@ -433,6 +489,18 @@ int main(int argc, char** argv) {
 	double last = glfwGetTime();
 	for (int frame = 0; !glfwWindowShouldClose(window); frame++) {
 		glfwPollEvents();
+		// a switch or reset from the panel, after a "compiling shaders" frame if needed
+		if (app.requested >= 0 || app.reset_requested) {
+			const int next = app.requested >= 0 ? app.requested : app.current;
+			if (app.NeedsNotice(next))
+				notice_frame(app.methods[std::size_t(next)]->Name());
+			if (app.requested >= 0 && app.requested != app.current) app.Select(app.requested);
+			else app.Reset();
+			app.requested = -1;
+			app.reset_requested = false;
+			last = glfwGetTime();		// the compile is not simulated time
+		}
+		app.shaders_left = StepGpuPrecompile(3.0);
 		int fb_w = 0, fb_h = 0, win_w = 0, win_h = 0;
 		glfwGetFramebufferSize(window, &fb_w, &fb_h);
 		glfwGetWindowSize(window, &win_w, &win_h);

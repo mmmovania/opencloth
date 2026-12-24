@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 23 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <!-- demos\pbd_glsl: position-based cloth in GLSL fragment shaders (Green, GDC 2003);
      it links the core and GLFW, built by their projects in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -85,6 +85,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\common\gpu_cloth.h" />
+    <ClInclude Include="..\common\gpu_precompile.h" />
     <ClInclude Include="..\common\gpu_obstacles.h" />
     <ClInclude Include="..\common\gpu_shaders.h" />
     <ClInclude Include="..\common\viewer.h" />

@@ -34,10 +34,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, compilingNotice, afterPaint } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.debug.checkShaderErrors = new URLSearchParams(window.location.search).has('debug');		// the check waits for each compile (the page's ?debug)
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
@@ -98,6 +99,19 @@ const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('e
 	: params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
+// the shaders compiled before the first steps, with a notice meanwhile
+let compiling = true, timeFirstStep = false;
+compilingNotice(`Compiling shaders for ${cloth.name}…`);
+{
+	const start = performance.now();
+	afterPaint().then(() => cloth.precompile()).then(() => {
+		console.log(`${cloth.name}: shaders compiled in ${(performance.now() - start).toFixed(0)} ms`);
+		compiling = false;
+		timeFirstStep = true;
+		compilingNotice(null);
+		stepper.reset();
+	});
+}
 const state = {
 	paused: false,
 	reset: () => { cloth.init(); stepper.reset(); },
@@ -164,8 +178,15 @@ const timer = new THREE.Timer();
 timer.connect(document);		// pauses the clock while the tab is hidden
 renderer.setAnimationLoop((timestamp) => {
 	timer.update(timestamp);
-	if (!state.paused) stepper.addTime(timer.getDelta());
-	while (stepper.takeStep()) cloth.step(stepper.step);
+	if (!state.paused && !compiling) stepper.addTime(timer.getDelta());
+	const start = performance.now();
+	let n = 0;
+	while (stepper.takeStep()) { cloth.step(stepper.step); n++; }
+	if (timeFirstStep && n > 0) {
+		renderer.getContext().finish();
+		console.log(`${cloth.name}: first ${n} step${n > 1 ? 's' : ''} in ${(performance.now() - start).toFixed(1)} ms`);
+		timeFirstStep = false;
+	}
 	cloth.render(view);
 	controls.update();
 	renderer.render(scene, camera);

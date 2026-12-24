@@ -80,9 +80,7 @@ struct GpuVbd {
 		now_state = 0;
 		contacts = Program(kPassVertex, gpu_shaders::kVbdContacts);
 		solve = Program(kPassVertex, gpu_shaders::kVbdSolve);
-		std::string avbd_source = gpu_shaders::kVbdSolve;		// "#version 330 core" first, then the define
-		avbd_source.insert(avbd_source.find('\n') + 1, "#define AVBD\n");
-		solve_avbd = Program(kPassVertex, avbd_source.c_str());
+		solve_avbd = Program(kPassVertex, WithDefine(gpu_shaders::kVbdSolve, "AVBD").c_str());
 		avbd_springs = Program(kPassVertex, gpu_shaders::kVbdAvbdSprings);
 		avbd_contacts = Program(kPassVertex, gpu_shaders::kVbdAvbdContacts);
 		last_h = 0;

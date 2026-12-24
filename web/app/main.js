@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -37,6 +37,9 @@ const css = (rgb) => `rgb(${rgb.map((c) => Math.round(c * 255)).join(',')})`;
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
+// three.js checks each shader for errors as it links it, which waits for the
+// compile; only with ?debug
+renderer.debug.checkShaderErrors = new URLSearchParams(window.location.search).has('debug');
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
@@ -436,6 +439,9 @@ const app = {
 	stepOnce: false,
 	steps: 0,
 	get method() { return this.methods[this.current]; },
+	waiting: false,			// for the method's shaders (prepareShaders()): no steps
+	timeFirstStep: false,	// the console line after a GPU method's shaders
+	shadersLeft: 0,			// the GPU methods' shaders compiled in the background (precompileAll())
 };
 app.timing = app.methods.map(() => new Timing());
 
@@ -461,10 +467,42 @@ function takeView() {
 	controls.update();
 }
 
+// a GPU method's shaders compiled before its first steps (precompile()), with
+// a notice while they compile; the steps wait
+async function prepareShaders(m) {
+	if (!m.precompile || m.compiled) return;
+	app.waiting = true;
+	compilingNotice(`Compiling shaders for ${m.name}…`);
+	const start = performance.now();
+	await afterPaint();
+	await m.precompile();
+	console.log(`${m.name}: shaders compiled in ${(performance.now() - start).toFixed(0)} ms`);
+	if (app.method !== m) return;		// another method was chosen meanwhile
+	app.waiting = false;
+	compilingNotice(null);
+	app.timeFirstStep = true;
+	app.stepper.reset();		// the compile is not simulated time
+}
+// then every GPU method's shaders, one method after another, where the
+// browser compiles on threads of its own (elsewhere each would block the page)
+async function precompileAll() {
+	if (!renderer.extensions.has('KHR_parallel_shader_compile')) return;
+	const left = app.methods.filter((m) => m.precompile && !m.compiled);
+	app.shadersLeft = left.length;
+	for (const m of left) {
+		await m.precompile();
+		app.shadersLeft--;
+		await afterPaint();
+	}
+}
+
 function select(i) {
 	if (i === app.current) return;
 	app.current = i;
+	app.waiting = false;
+	compilingNotice(null);
 	reset();
+	prepareShaders(app.method);
 	buildSolverUI();
 	showIntegrators(app.method.circleShown);
 	textures.setMethod(app.method);
@@ -472,11 +510,17 @@ function select(i) {
 
 // runs the fixed steps for a frame and times them
 function simulate(seconds) {
+	if (app.waiting) return;
 	if (!app.paused) app.stepper.addTime(seconds);
 	const start = performance.now();
 	let n = 0;
 	while (app.stepper.takeStep()) { app.method.step(app.stepper.step); n++; }
 	if (app.stepOnce) { app.method.step(app.stepper.step); n++; app.stepOnce = false; }
+	if (app.timeFirstStep && n > 0) {		// a GPU method's first steps after its shaders, waited for
+		renderer.getContext().finish();
+		console.log(`${app.method.name}: first ${n} step${n > 1 ? 's' : ''} in ${(performance.now() - start).toFixed(1)} ms`);
+		app.timeFirstStep = false;
+	}
 	if (n > 0) {
 		// a GPU method's own GPU time where the browser reports it (gpuStepMs():
 		// 0 until measured); its step() only sends commands to the GPU
@@ -1157,6 +1201,7 @@ if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().for
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));
 if (shape >= 1 && shape <= 2) { ClothMethod.scene.shape = sceneShapes().names[shape]; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 app.method.init();
+prepareShaders(app.method).then(precompileAll);
 takeView();
 if (new URLSearchParams(window.location.search).get('gputextures') === '1') { view.display['GPU textures'] = true; texturesController.updateDisplay(); textures.setMethod(app.method); textures.show(); }
 buildSolverUI();
@@ -1168,7 +1213,8 @@ let frame = 0;
 renderer.setAnimationLoop((timestamp) => {
 	timer.update(timestamp);
 	simulate(timer.getDelta());
-	statsLine.textContent = `${app.method.numParticles()} particles, ${(app.steps * app.stepper.step).toFixed(2)} s simulated`;
+	statsLine.textContent = `${app.method.numParticles()} particles, ${(app.steps * app.stepper.step).toFixed(2)} s simulated` +
+		(app.shadersLeft > 0 ? ` · compiling the GPU methods' shaders: ${app.shadersLeft} left` : '');
 	app.method.render(view);
 	controls.update();
 	renderer.render(scene, camera);

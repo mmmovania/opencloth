@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 24 December 2026
 // demos/common/viewer.h: the little that every program in demos/ needs to
 // show a cloth, so that each main.cpp is only about its method: a GLFW
 // window with OpenGL 3.3, an orbit camera, line drawing, the demos' scene
@@ -76,6 +76,7 @@ public:
 		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 		glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);	// macOS
 		glfwWindowHint(GLFW_SAMPLES, 4);
+		title_ = title;
 		window_ = glfwCreateWindow(1024, 768, title, nullptr, nullptr);
 		if (!window_) {
 			std::fprintf(stderr, "Could not open an OpenGL 3.3 window.\n");
@@ -258,6 +259,17 @@ public:
 	// the camera: it looks at 'target' from 'distance' metres, turned by yaw
 	// and pitch (degrees)
 	void SetTitle(const char* title) { glfwSetWindowTitle(window_, title); }
+	// "compiling shaders" in the title over a cleared window, shown before the
+	// GPU demos create their passes and compile them (gpu_precompile.h's
+	// WarmUpNewPrograms()); EndNotice() puts the title back
+	void ShowNotice(const char* text = "compiling shaders...") {
+		glfwSetWindowTitle(window_, (title_ + " - " + text).c_str());
+		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		glfwSwapBuffers(window_);
+		glfwPollEvents();
+	}
+	void EndNotice() { glfwSetWindowTitle(window_, title_.c_str()); }
 
 	void SetView(const opencloth::Vec3& target, float distance, float yaw, float pitch) {
 		target_ = target;
@@ -292,6 +304,7 @@ private:
 	std::vector<float> lines_;
 	int frame_ = 0, max_frames_ = 0;
 	std::string screenshot_;
+	std::string title_;
 	double last_time_ = 0, frame_seconds_ = 1.0 / 60.0, mouse_x_ = 0, mouse_y_ = 0;
 	float mouse_dx_ = 0, mouse_dy_ = 0;
 	bool was_down_ = false, dragging_ = false, turning_ = false;

@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/spring_verlet_glsl (OpenCloth_MassSpring_Verlet_GLSL(GPGPU)):
 // mass-spring cloth with position Verlet simulated in GLSL fragment shaders,
 // after the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU) (in the v0.4 tag). The cloth
@@ -32,6 +32,7 @@
 // puts the cloth 17 cm elsewhere 150 steps later.
 #include "../common/viewer.h"
 #include "../common/gpu_cloth.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/stepping.h"
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open("OpenCloth demo: mass-spring Verlet in GLSL fragment shaders", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -63,6 +65,9 @@ int main(int argc, char** argv) {
 	const int substeps = 24;
 	gpu_cloth::GpuCloth gpu;
 	gpu.Create(cloth, params.side(), params.side());
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::GridSpringVerlet), then compared;

@@ -26,6 +26,7 @@
 // starts with Jacobi. The GPU computes in float, the CPU in double.
 #include "../common/viewer.h"
 #include "../common/gpu_xpbd.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_xpbd.h"
 #include "opencloth/stepping.h"
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
 	Viewer viewer;
 	if (!viewer.Open("OpenCloth demo: XPBD in GLSL fragment shaders", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -64,6 +66,9 @@ int main(int argc, char** argv) {
 	gpu_cloth::GpuXpbd xpbd;
 	xpbd.Create(gpu);
 	const gpu_obstacles::Obstacles obstacles = gpu_obstacles::Obstacles::Ellipsoid(ellipsoid);
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::GridXpbd), then compared

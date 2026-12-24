@@ -118,6 +118,9 @@
     <ClInclude Include="..\demos\common\gpu_shaders.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_precompile.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_vbd.h">
       <Filter>GPU headers</Filter>
     </ClInclude>

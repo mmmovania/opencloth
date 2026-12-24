@@ -101,11 +101,50 @@ void main() {
 	frag = vec4(base * (lit ? 0.35 + 0.65 * diffuse : 1.0), 1.0);
 })";
 
-GLuint Program(const char* vertex, const char* fragment) {
-	auto compile = [](GLenum type, const char* source) {
+// compiled programs kept in memory, by their source (gpu_precompile.h fills
+// it ahead of time): Program() then loads a program's binary rather than
+// compiling it, when the driver can (ARB_get_program_binary)
+struct ProgramBinary { GLenum format = 0; std::vector<char> bytes; };
+inline std::map<std::string, ProgramBinary>& ProgramBinaries() {
+	static std::map<std::string, ProgramBinary> binaries;
+	return binaries;
+}
+inline std::string ProgramKey(const char* vertex, const char* fragment) { return std::string(vertex) + '\0' + fragment; }
+inline bool CanKeepBinaries() { return GLEW_ARB_get_program_binary || GLEW_VERSION_4_1; }
+// the programs made since gpu_precompile.h's WarmUpNewPrograms() last drew them
+inline std::vector<GLuint>& NewPrograms() {
+	static std::vector<GLuint> programs;
+	return programs;
+}
+
+// a shader's source with '#define <name>' after its "#version" line
+inline std::string WithDefine(const char* source, const char* name) {
+	std::string s = source;
+	s.insert(s.find('\n') + 1, std::string("#define ") + name + "\n");
+	return s;
+}
+
+// a program from its vertex and fragment shaders; 'retrievable' asks the
+// driver to keep its binary (gpu_precompile.h); the link is not waited for
+// with 'wait' false
+inline GLuint Program(const char* vertex, const char* fragment, bool retrievable = false, bool wait = true) {
+	if (!retrievable && CanKeepBinaries()) {
+		const auto found = ProgramBinaries().find(ProgramKey(vertex, fragment));
+		if (found != ProgramBinaries().end()) {
+			GLuint p = glCreateProgram();
+			glProgramBinary(p, found->second.format, found->second.bytes.data(), GLsizei(found->second.bytes.size()));
+			GLint ok = 0;
+			glGetProgramiv(p, GL_LINK_STATUS, &ok);
+			if (ok) { NewPrograms().push_back(p); return p; }
+			glDeleteProgram(p);		// the driver changed: compiled as usual
+			ProgramBinaries().erase(found);
+		}
+	}
+	auto compile = [wait](GLenum type, const char* source) {
 		GLuint s = glCreateShader(type);
 		glShaderSource(s, 1, &source, nullptr);
 		glCompileShader(s);
+		if (!wait) return s;
 		GLint ok = 0;
 		glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
 		if (!ok) {
@@ -116,9 +155,16 @@ GLuint Program(const char* vertex, const char* fragment) {
 		return s;
 	};
 	GLuint p = glCreateProgram();
-	glAttachShader(p, compile(GL_VERTEX_SHADER, vertex));
-	glAttachShader(p, compile(GL_FRAGMENT_SHADER, fragment));
+	const GLuint vs = compile(GL_VERTEX_SHADER, vertex), fs = compile(GL_FRAGMENT_SHADER, fragment);
+	glAttachShader(p, vs);
+	glAttachShader(p, fs);
+	if (retrievable && CanKeepBinaries()) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 	glLinkProgram(p);
+	glDetachShader(p, vs);
+	glDetachShader(p, fs);
+	glDeleteShader(vs);		// deleted once the program no longer needs them
+	glDeleteShader(fs);
+	if (!retrievable) NewPrograms().push_back(p);
 	return p;
 }
 

@@ -86,6 +86,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\common\gpu_cloth.h" />
+    <ClInclude Include="..\common\gpu_precompile.h" />
     <ClInclude Include="..\common\gpu_obstacles.h" />
     <ClInclude Include="..\common\gpu_shaders.h" />
     <ClInclude Include="..\common\gpu_xpbd.h" />

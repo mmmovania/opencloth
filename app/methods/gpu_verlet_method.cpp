@@ -52,6 +52,7 @@
 #include "../../demos/common/gpu_self_collision.h"
 #include "../../demos/common/gpu_imex.h"
 #include "../../demos/common/gpu_pd.h"
+#include "../../demos/common/gpu_precompile.h"
 #include "../../demos/common/gpu_sbd.h"
 #include "../../demos/common/gpu_vbd.h"
 #include "../../demos/common/gpu_xpbd.h"
@@ -1132,6 +1133,19 @@ std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuIm
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
+
+namespace {
+gpu_cloth::Precompiler& ThePrecompiler() {
+	static gpu_cloth::Precompiler precompiler;
+	return precompiler;
+}
+}	// namespace
+void StartGpuPrecompile() { ThePrecompiler().Start(); }
+int StepGpuPrecompile(double budget_ms) {
+	ThePrecompiler().Step(budget_ms);
+	return ThePrecompiler().Left();
+}
+void WarmUpGpuPrograms() { gpu_cloth::WarmUpNewPrograms(); }
 std::unique_ptr<Method> MakeGpuPd() { return std::unique_ptr<Method>(new GpuPdMethod()); }
 std::unique_ptr<Method> MakeGpuSbd() { return std::unique_ptr<Method>(new GpuSbdMethod()); }
 std::unique_ptr<Method> MakeGpuXpbd() { return std::unique_ptr<Method>(new GpuXpbdMethod()); }

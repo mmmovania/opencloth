@@ -34,6 +34,7 @@
 // ramped springs, not hard. The GPU computes in float, the CPU in double.
 #include "../common/viewer.h"
 #include "../common/gpu_vbd.h"
+#include "../common/gpu_precompile.h"
 
 #include "opencloth/grid_vbd.h"
 #include "opencloth/stepping.h"
@@ -65,6 +66,7 @@ int main(int argc, char** argv) {
 	if (!viewer.Open(augmented ? "OpenCloth demo: augmented vertex block descent in GLSL fragment shaders"
 	                           : "OpenCloth demo: vertex block descent in GLSL fragment shaders", argc, argv))
 		return 1;
+	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
 	Cloth cloth = DemoCloth();
 	const Ellipsoid ellipsoid = DemoEllipsoid();
@@ -84,6 +86,9 @@ int main(int argc, char** argv) {
 	vbd.Create(gpu, params);
 	const gpu_obstacles::Obstacles obstacles = gpu_obstacles::Obstacles::Ellipsoid(ellipsoid);
 	params.friction = obstacles.friction;
+
+	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
+	viewer.EndNotice();
 
 	if (check > 0) {
 		// the same steps on the CPU (opencloth::GridVbd), then compared

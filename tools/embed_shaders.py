@@ -75,6 +75,17 @@ def cpp():
         lines += [f'R"glsl({p})glsl"' for p in pieces]
         lines[-1] += ';'
         lines.append('')
+    # every fragment shader drawn with gpu_cloth.h's pass vertex shader (those
+    # with a vertex shader of their own left out), for gpu_precompile.h
+    all_names = names()
+    vertex_stems = {os.path.splitext(f)[0] for f, _, _ in all_names if f.endswith('.vert')}
+    passes = [k for f, k, _ in all_names if f.endswith('.frag') and os.path.splitext(f)[0] not in vertex_stems]
+    lines.append('// the fragment shaders of the passes (drawn with gpu_cloth.h\'s kPassVertex), for gpu_precompile.h')
+    lines.append('const char* const kPassFragments[] = {')
+    lines += [f'\t{k},' for k in passes]
+    lines.append('};')
+    lines.append(f'const int kPassFragmentCount = {len(passes)};')
+    lines.append('')
     lines += ['}	// namespace gpu_shaders', '']
     return '\n'.join(lines)
 
