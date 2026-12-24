@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -957,6 +957,130 @@ export class GridSpringVerlet {
 	}
 }
 
+// ---------------------------------------------------------------- the end of a grid substep (GPU)
+// The end of a substep of the grid methods with velocities (GridImplicitEuler,
+// GridExplicitEuler; opencloth::GridEndStep): p holds the moved positions and
+// vel (3n) the velocities. collide(p) pushes p out and each pushed velocity
+// loses its part into the surface and 'friction' of the rest
+// (contactVelocity); then, if strainLimit, 'passes' Jacobi passes of strain
+// limiting on the side x side grid (structural and shear springs longer than
+// maxStretch times rest: each free particle moves by the mean of half the
+// excess of each, all of it towards a pinned neighbour, and its velocity by
+// that / h). a and b are scratch (3n).
+export function gridEndStep(p, side, rest, h, collide, friction, strainLimit, maxStretch, passes, vel, a, b) {
+	const n = p.n;
+	for (let i = 0; i < n; i++) { a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i]; }
+	collide(p);
+	for (let i = 0; i < n; i++) {
+		const k3 = 3 * i, px = p.x[i] - a[k3], py = p.y[i] - a[k3 + 1], pz = p.z[i] - a[k3 + 2], len = Math.hypot(px, py, pz);
+		if (len > 0) {
+			const v = contactVelocity(vel[k3], vel[k3 + 1], vel[k3 + 2], px / len, py / len, pz / len, friction);
+			vel[k3] = v[0]; vel[k3 + 1] = v[1]; vel[k3 + 2] = v[2];
+		}
+	}
+	// strain limiting, Jacobi passes; the velocity changes by the correction / h
+	for (let pass = 0; strainLimit && pass < passes; pass++) {
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			let xi = p.x[i], yi = p.y[i], zi = p.z[i];
+			let vx = vel[k3], vy = vel[k3 + 1], vz = vel[k3 + 2];
+			if (p.invMass[i] !== 0) {
+				const ci = i % side, cj = Math.floor(i / side);
+				let cx = 0, cy = 0, cz = 0, stretched = 0;
+				for (let k = 0; k < 8; k++) {
+					const [di, dj, kind] = GRID_NEIGHBOURS[k], ni = ci + di, nj = cj + dj;
+					if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+					const j = nj * side + ni;
+					const dx = p.x[j] - xi, dy = p.y[j] - yi, dz = p.z[j] - zi, l = Math.hypot(dx, dy, dz), limit = maxStretch * rest[kind];
+					if (l > limit) {
+						const c = ((p.invMass[j] === 0 ? 1 : 0.5) * (l - limit)) / l;
+						cx += c * dx; cy += c * dy; cz += c * dz;
+						stretched++;
+					}
+				}
+				if (stretched) {
+					cx /= stretched; cy /= stretched; cz /= stretched;
+					xi += cx; yi += cy; zi += cz;
+					vx += cx / h; vy += cy / h; vz += cz / h;
+				}
+			}
+			a[k3] = xi; a[k3 + 1] = yi; a[k3 + 2] = zi;
+			b[k3] = vx; b[k3 + 1] = vy; b[k3 + 2] = vz;
+		}
+		for (let i = 0; i < n; i++) { p.x[i] = a[3 * i]; p.y[i] = a[3 * i + 1]; p.z[i] = a[3 * i + 2]; }
+		vel.set(b);
+	}
+}
+
+// ---------------------------------------------------------------- explicit Euler on the grid (GPU)
+// The mass-spring cloth with explicit (forward) or semi-implicit Euler as
+// fragment shaders compute it: the CPU version of gpu_method.js's
+// GpuExplicitEuler and GpuSemiImplicitEuler, operation for operation
+// (opencloth::GridExplicitEuler in C++, whose header has the steps): each
+// particle's force (gravity, air drag, its 12 springs, the mouse) from the
+// positions and velocities before the substep, v' = v + h f / m,
+// x' = x + h v (explicit) or x + h v' (semiImplicit); a pinned particle stops
+// or follows the mouse; then gridEndStep. The velocities are the particles'
+// own (p.vx, ...).
+export class GridExplicitEuler {
+	constructor() {
+		this.ks = [500, 500, 600];
+		this.kd = [-1, -1, -1];
+		this.gravity = [0, -9.81, 0];
+		this.damping = -1.25;
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.semiImplicit = false;
+		this.strainLimit = true;
+		this.maxStretch = 1.1;
+		this.strainPasses = 1;
+		this.friction = 0.2;
+	}
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		const v = () => new Float64Array(3 * p.n);
+		this.next = v(); this.vel = v(); this.a = v(); this.b = v();
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, { next, vel } = this, g = this.gravity;
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) {
+				if (i === drag.index) [next[k3], next[k3 + 1], next[k3 + 2]] = drag.target;
+				else { next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i]; }
+				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+				continue;
+			}
+			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+			let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
+			const ci = i % side, cj = Math.floor(i / side);
+			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+				const ni = ci + di, nj = cj + dj;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const j = nj * side + ni;
+				const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
+				if (l === 0) continue;
+				const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * (((vx - p.vx[j]) * dx + (vy - p.vy[j]) * dy + (vz - p.vz[j]) * dz) / l);
+				fx += (s / l) * dx; fy += (s / l) * dy; fz += (s / l) * dz;
+			}
+			if (i === drag.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+			}
+			const nvx = vx + fx * (h / m), nvy = vy + fy * (h / m), nvz = vz + fz * (h / m);
+			const ux = this.semiImplicit ? nvx : vx, uy = this.semiImplicit ? nvy : vy, uz = this.semiImplicit ? nvz : vz;
+			next[k3] = p.x[i] + h * ux; next[k3 + 1] = p.y[i] + h * uy; next[k3 + 2] = p.z[i] + h * uz;
+			vel[k3] = nvx; vel[k3 + 1] = nvy; vel[k3 + 2] = nvz;
+		}
+		for (let i = 0; i < n; i++) { p.x[i] = next[3 * i]; p.y[i] = next[3 * i + 1]; p.z[i] = next[3 * i + 2]; }
+		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, this.a, this.b);
+		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
+	}
+}
+
 // ---------------------------------------------------------------- implicit Euler on the grid (GPU)
 // Implicit Euler for the mass-spring cloth as fragment shaders compute it,
 // after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
@@ -1103,48 +1227,8 @@ export class GridImplicitEuler {
 			}
 			next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i];
 		}
-		collide(p);
-		for (let i = 0; i < n; i++) {
-			const k3 = 3 * i, px = p.x[i] - next[k3], py = p.y[i] - next[k3 + 1], pz = p.z[i] - next[k3 + 2], len = Math.hypot(px, py, pz);
-			if (len > 0) {
-				const v = contactVelocity(vel[k3], vel[k3 + 1], vel[k3 + 2], px / len, py / len, pz / len, this.friction);
-				vel[k3] = v[0]; vel[k3 + 1] = v[1]; vel[k3 + 2] = v[2];
-			}
-		}
-		// strain limiting, Jacobi passes; the velocity changes by the correction / h
-		for (let pass = 0; this.strainLimit && pass < this.strainPasses; pass++) {
-			for (let i = 0; i < n; i++) {
-				const k3 = 3 * i;
-				let xi = p.x[i], yi = p.y[i], zi = p.z[i];
-				let vx = vel[k3], vy = vel[k3 + 1], vz = vel[k3 + 2];
-				if (p.invMass[i] !== 0) {
-					const ci = i % side, cj = Math.floor(i / side);
-					let cx = 0, cy = 0, cz = 0, stretched = 0;
-					for (let k = 0; k < 8; k++) {
-						const [di, dj, kind] = GRID_NEIGHBOURS[k], ni = ci + di, nj = cj + dj;
-						if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
-						const j = nj * side + ni;
-						const dx = p.x[j] - xi, dy = p.y[j] - yi, dz = p.z[j] - zi, l = Math.hypot(dx, dy, dz), limit = this.maxStretch * this.rest[kind];
-						if (l > limit) {
-							const c = ((p.invMass[j] === 0 ? 1 : 0.5) * (l - limit)) / l;
-							cx += c * dx; cy += c * dy; cz += c * dz;
-							stretched++;
-						}
-					}
-					if (stretched) {
-						cx /= stretched; cy /= stretched; cz /= stretched;
-						xi += cx; yi += cy; zi += cz;
-						vx += cx / h; vy += cy / h; vz += cz / h;
-					}
-				}
-				next[k3] = xi; next[k3 + 1] = yi; next[k3 + 2] = zi;
-				b[k3] = vx; b[k3 + 1] = vy; b[k3 + 2] = vz;		// b is free now: the new velocities
-			}
-			for (let i = 0; i < n; i++) {
-				p.x[i] = next[3 * i]; p.y[i] = next[3 * i + 1]; p.z[i] = next[3 * i + 2];
-			}
-			vel.set(b);
-		}
+		// the colliders and strain limiting (gridEndStep; next and b its scratch)
+		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, next, b);
 		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 }

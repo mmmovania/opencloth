@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 21 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <!-- the folders Solution Explorer shows for the project's files -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
@@ -36,6 +36,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\energy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_explicit_euler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp">
@@ -122,6 +125,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\energy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_explicit_euler.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h">

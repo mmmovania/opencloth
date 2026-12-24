@@ -1,4 +1,4 @@
-# Last modified: 22 December 2026
+# Last modified: 24 December 2026
 # opencloth_core: the cloth data and solvers shared by the demos (see README.md). It needs
 # only a C++14 compiler: no OpenGL, no window library, nothing from dep/.
 #
@@ -36,6 +36,7 @@ set(opencloth_core_sources
 	include/opencloth/fast_projection.h
 	include/opencloth/ipc.h
 	include/opencloth/interaction.h
+	include/opencloth/grid_explicit_euler.h
 	include/opencloth/grid_implicit_euler.h
 	include/opencloth/grid_spring_verlet.h
 	include/opencloth/jacobi_verlet.h
@@ -59,6 +60,7 @@ set(opencloth_core_sources
 	src/fast_projection.cpp
 	src/ipc.cpp
 	src/interaction.cpp
+	src/grid_explicit_euler.cpp
 	src/grid_implicit_euler.cpp
 	src/grid_spring_verlet.cpp
 	src/imex.cpp

@@ -1,6 +1,7 @@
-// Last modified: 16 December 2026
+// Last modified: 24 December 2026
 // src/grid_implicit_euler.cpp: see opencloth/grid_implicit_euler.h
 #include "opencloth/grid_implicit_euler.h"
+#include "opencloth/grid_explicit_euler.h"		// GridEndStep
 
 #include "opencloth/colliders.h"
 #include "opencloth/jacobi_verlet.h"		// kGridNeighbours
@@ -155,50 +156,8 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 		}
 	}
 	for (std::size_t i = 0; i < n; i++) { p.x[i] = next_[i].x; p.y[i] = next_[i].y; p.z[i] = next_[i].z; }
-	// the colliders: pushed out, the velocity loses its part into the surface
-	collide(p.x.data(), p.y.data(), p.z.data(), n);
-	for (std::size_t i = 0; i < n; i++) {
-		const Vec3 push = pos(i) - next_[i];
-		const Real len = Length(push);
-		if (len > 0)
-			vel_[i] = ContactVelocity(vel_[i], push / len, friction);
-	}
-
-	// strain limiting, 'strain_passes' Jacobi passes from the positions of the
-	// last; as in Provot's (and opencloth::LimitStrain), the velocity changes by
-	// the correction / h
-	for (int pass = 0; strain_limit && pass < strain_passes; pass++) {
-		for (std::size_t i = 0; i < n; i++) {
-			Vec3 x = pos(i), v = vel_[i];
-			if (p.inv_mass[i] != 0) {
-				const int ci = int(i) % side_, cj = int(i) / side_;
-				Vec3 correction(0, 0, 0);
-				Real stretched = 0;
-				for (int k = 0; k < 8; k++) {		// structural and shear
-					const int ni = ci + kGridNeighbours[k][0], nj = cj + kGridNeighbours[k][1], kind = kGridNeighbours[k][2];
-					if (ni < 0 || nj < 0 || ni >= side_ || nj >= side_)
-						continue;
-					const std::size_t j = std::size_t(nj) * side_ + ni;
-					const Vec3 d = pos(j) - x;
-					const Real l = Length(d), limit = max_stretch * rest_[kind];
-					if (l > limit) {
-						correction += ((p.inv_mass[j] == 0 ? Real(1) : Real(0.5)) * (l - limit) / l) * d;
-						stretched += 1;
-					}
-				}
-				if (stretched > 0) {
-					x += correction / stretched;
-					v += correction / (stretched * h);
-				}
-			}
-			next_[i] = x;
-			b_[i] = v;		// b is free now: the new velocities
-		}
-		for (std::size_t i = 0; i < n; i++) {
-			p.x[i] = next_[i].x; p.y[i] = next_[i].y; p.z[i] = next_[i].z;
-			vel_[i] = b_[i];
-		}
-	}
+	// the colliders and strain limiting (GridEndStep; next_ and b_ its scratch)
+	GridEndStep(p, side_, rest_, h, collide, friction, strain_limit, max_stretch, strain_passes, vel_, next_, b_);
 	for (std::size_t i = 0; i < n; i++) { p.vx[i] = vel_[i].x; p.vy[i] = vel_[i].y; p.vz[i] = vel_[i].z; }
 }
 

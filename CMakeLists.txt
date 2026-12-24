@@ -1,4 +1,4 @@
-# Last modified: 23 December 2026
+# Last modified: 24 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build
@@ -209,11 +209,9 @@ if(OPENCLOTH_DEMOS)
 		verlet=OpenCloth_Demo_verlet
 		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd xpbd=OpenCloth_Demo_xpbd sbd=OpenCloth_Demo_sbd vbd=OpenCloth_Demo_vbd avbd=OpenCloth_Demo_avbd pd=OpenCloth_Demo_pd esic=OpenCloth_Demo_esic pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
 		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
+		explicit_glsl=OpenCloth_ExplicitEuler_GLSL_GPGPU
 		self_collision=OpenCloth_Demo_self_collision gpu_checks=OpenCloth_GpuChecks)
-	foreach(pair ${demo_targets})
-		string(REPLACE "=" ";" pair ${pair})
-		list(GET pair 0 demo)
-		list(GET pair 1 target)
+	function(opencloth_demo target demo)
 		add_executable(${target} ${CMAKE_SOURCE_DIR}/demos/${demo}/main.cpp ${CMAKE_SOURCE_DIR}/demos/common/viewer.h)
 		target_link_libraries(${target} PRIVATE opencloth_core glfw ${GLEW_TARGET} OpenGL::GL)
 		if(APPLE)
@@ -225,5 +223,14 @@ if(OPENCLOTH_DEMOS)
 				COMMAND ${CMAKE_COMMAND} -E copy_if_different ${opencloth_dlls} $<TARGET_FILE_DIR:${target}>
 				VERBATIM)
 		endif()
+	endfunction()
+	foreach(pair ${demo_targets})
+		string(REPLACE "=" ";" pair ${pair})
+		list(GET pair 0 demo)
+		list(GET pair 1 target)
+		opencloth_demo(${target} ${demo})
 	endforeach()
+	# OpenCloth_SemiImplicit_GLSL(GPGPU): demos/explicit_glsl with semi-implicit Euler
+	opencloth_demo(OpenCloth_SemiImplicit_GLSL_GPGPU explicit_glsl)
+	target_compile_definitions(OpenCloth_SemiImplicit_GLSL_GPGPU PRIVATE OPENCLOTH_SEMI_IMPLICIT)
 endif()

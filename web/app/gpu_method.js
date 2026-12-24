@@ -1,10 +1,14 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
 //    Tricks", NVIDIA, Game Developers Conference 2003, which runs Thomas
 //    Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
 //    on the GPU. CPU version: core.JacobiVerlet.
+//  - GpuExplicitEuler, GpuSemiImplicitEuler, "GPU Explicit Euler (GLSL)" and
+//    "GPU Semi-implicit Euler (GLSL)" (#77): the mass-spring cloth with
+//    explicit or semi-implicit Euler, one pass a substep. CPU version:
+//    core.GridExplicitEuler.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -36,7 +40,7 @@
 // draw the mouse spring while dragging. core.JacobiVerlet computes the same on
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
-import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
+import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
@@ -623,6 +627,90 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		return ref;
 	}
 }
+
+// ---------------------------------------------------------------- GPU Explicit and Semi-implicit Euler
+// The mass-spring cloth with explicit (forward) or semi-implicit (symplectic)
+// Euler (#77), as demos/common/gpu_explicit.h: per substep one pass for the
+// forces, the velocities, the positions and the obstacles
+// (shaders/explicit_euler/step.frag), then the strain-limiting passes of GPU
+// Implicit Euler; the state (positions, velocities) two textures of a target.
+// core.GridExplicitEuler computes the same on the CPU.
+const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		this.passes = {
+			step: this.pass(S.EXPLICIT_EULER_STEP, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(),
+				gravity: V3(), damping: u(0), h: u(0), semi_implicit: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
+		};
+	}
+	get name() { return this.solver.semiImplicit ? 'GPU Semi-implicit Euler (GLSL)' : 'GPU Explicit Euler (GLSL)'; }
+	get description() {
+		return `Mass-spring cloth, ${this.solver.semiImplicit ? 'semi-implicit (symplectic)' : 'explicit (forward)'} Euler in GLSL fragment shaders: ` +
+			'one pass for the forces, the velocities and the positions, one for strain limiting, each writing two textures.';
+	}
+
+	solverTextures() { return [this.shownTexture('velocities', this.state, 1, 3, 'v (m/s) at the end of the last substep')]; }
+
+	// two render targets of two textures each (positions, velocities from 0)
+	createState(start) {
+		this.targets = [this.target(2), this.target(2)];
+		[this.state, this.spare] = this.targets;
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.state);
+		this.current = { target: this.state, index: 0 };
+	}
+
+	gpuStep(dt) {
+		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.dragTexel(drag);
+		const V = this.passes.step.uniforms, L = this.passes.strain.uniforms;
+		V.pin_tex.value = L.pin_tex.value = this.pinTexture;
+		V.grid.value = L.grid.value = [this.width, this.rows];
+		V.rest.value.fromArray(j.rest);
+		L.rest.value.fromArray(j.rest);
+		V.ks.value.fromArray(j.ks);
+		V.kd.value.fromArray(j.kd);
+		V.gravity.value.fromArray(j.gravity);
+		V.damping.value = j.damping;
+		V.h.value = L.h.value = h;
+		V.semi_implicit.value = j.semiImplicit ? 1 : 0;
+		V.mouse.value.set(j.mouse.ks, j.mouse.kd, j.mouse.maxForce);
+		V.drag_texel.value.set(texel[0], texel[1]);
+		V.drag_target.value.fromArray(drag.target);
+		L.max_stretch.value = j.maxStretch;
+		const o = this.sceneObstacles(dt, j.friction);
+		setObstacles(V, o);
+		V.held_tex.value = this.heldTexture;
+		for (let s = 0; s < substeps; s++) {
+			V.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
+			V.x_tex.value = this.state.textures[0]; V.v_tex.value = this.state.textures[1];
+			this.run(this.passes.step, this.spare);
+			[this.state, this.spare] = [this.spare, this.state];
+			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
+				L.x_tex.value = this.state.textures[0]; L.v_tex.value = this.state.textures[1];
+				this.run(this.passes.strain, this.spare);
+				[this.state, this.spare] = [this.spare, this.state];
+			}
+		}
+		this.current = { target: this.state, index: 0 };
+	}
+
+	makeReference() {
+		const ref = new (this.solver.semiImplicit ? GpuSemiImplicitReference : GpuExplicitReference)();
+		for (const key of ['substeps', 'autoSubsteps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
+		ref.solver.strainPasses = this.solver.strainPasses;
+		Object.assign(ref.stiffness, this.stiffness);
+		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		return ref;
+	}
+};
+export class GpuExplicitEuler extends gpuExplicit(GpuExplicitReference) {}
+export class GpuSemiImplicitEuler extends gpuExplicit(GpuSemiImplicitReference) {}
 
 // ---------------------------------------------------------------- GPU Implicit Euler
 export class GpuImplicit extends gpuMethod(GpuImplicitReference) {

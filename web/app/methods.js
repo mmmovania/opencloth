@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -2168,6 +2168,59 @@ export class GpuSpringReference extends MassSpringMethod {
 		this.substepsUI(folder);
 		this.springUI(folder);
 	}
+}
+
+// The CPU version of the GPU Explicit Euler and GPU Semi-implicit Euler
+// methods (gpu_method.js, #77): the grid's springs, every particle on its own
+// as fragment shaders do (core.GridExplicitEuler). The springs and defaults
+// of explicit Euler (48 substeps, kd -1) or semi-implicit Euler (24, kd
+// -0.25), with auto substeps from the same stable steps.
+export class GpuExplicitReference extends MassSpringMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor(semiImplicit = false) {
+		super(semiImplicit ? { substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } } : { substeps: 48, damping: -1.25 });
+		this.solver = new core.GridExplicitEuler();
+		this.solver.semiImplicit = semiImplicit;
+	}
+	get name() { return this.solver.semiImplicit ? 'GPU Semi-implicit Euler (CPU reference)' : 'GPU Explicit Euler (CPU reference)'; }
+	get description() {
+		return `Mass-spring cloth, ${this.solver.semiImplicit ? 'semi-implicit' : 'explicit'} Euler, every particle on its own as fragment shaders do.`;
+	}
+	initSolver() {
+		super.initSolver();		// the springs, for the rates
+		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
+	}
+	stableStep(r) { return this.solver.semiImplicit ? core.semiImplicitStableStep(r) : core.explicitStableStep(r); }
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	// the method's settings into the solver
+	syncSolver() {
+		const j = this.solver, k = this.sceneSprings(this.stiffness), sc = ClothMethod.scene;		// softer in a contact scene
+		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
+		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		j.gravity = this.forces.gravity;
+		j.damping = this.forces.damping;
+		j.mouse = this.mouseSpring;
+		j.strainLimit = this.strainLimit;
+		j.maxStretch = this.maxStretch;
+		j.friction = sc.contact === 'slide' ? sc.friction : 1;		// "stop": no sliding
+	}
+	step(dt) {
+		this.syncSolver();
+		const substeps = this.effectiveSubsteps(), h = dt / substeps, drag = this.dragState();
+		for (let s = 0; s < substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		this.substepsUI(folder);
+		folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
+		this.springUI(folder);
+	}
+}
+export class GpuSemiImplicitReference extends GpuExplicitReference {
+	constructor() { super(true); }
 }
 
 // The CPU version of the GPU Implicit Euler method (gpu_method.js), after

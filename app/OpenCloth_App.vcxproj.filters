@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 23 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <!-- the folders Solution Explorer shows for the project's files -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
@@ -118,6 +118,9 @@
     <ClInclude Include="..\demos\common\gpu_shaders.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_explicit.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_implicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -196,6 +199,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\debug\texture_view.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\explicit_euler\step.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\implicit_euler\b.frag">

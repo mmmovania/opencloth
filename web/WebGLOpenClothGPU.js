@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 24 December 2026
 // WebGLOpenClothGPU.js: the GPU demos on their own pages, cloth in GLSL
 // fragment shaders. Loaded as WebGLOpenClothGPU.js it is GPU PBD
 // (WebGLOpenClothGPU.html): the cloth of Simon Green, "Stupid OpenGL Shader
@@ -10,7 +10,10 @@
 // OpenCloth_Verlet_GLSL(GPGPU). Loaded as WebGLOpenClothGPU.js?implicit it is
 // GPU Implicit Euler (WebGLOpenClothGPUImplicit.html), after Rodriguez-Navarro
 // and Susin, "Non structured meshes for Cloth GPU simulation using FEM",
-// VRIPHYS 2006. The solvers are the web app's
+// VRIPHYS 2006. Loaded as WebGLOpenClothGPU.js?explicit or ?semi it is GPU
+// Explicit Euler or GPU Semi-implicit Euler (WebGLOpenClothGPUExplicit.html,
+// WebGLOpenClothGPUSemiImplicit.html), the 0.1 demos OpenCloth_ExplicitEuler
+// and OpenCloth_SemiImplicit on the GPU. The solvers are the web app's
 // (app/gpu_method.js), so these pages and the app's GPU methods are the same
 // simulations; this file only sets up the scene, the mouse and a small panel.
 // openclothGpu.check(300) in the console compares the GPU with its CPU version
@@ -20,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -77,8 +80,9 @@ scene.add(view.ellipsoid, view.mouseLine);
 
 // ---------------------------------------------------------------- the simulation
 const params = new URL(import.meta.url).searchParams;
-const springs = params.has('springs') || params.has('implicit');		// a method with masses
-const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
+const springs = ['springs', 'implicit', 'explicit', 'semi'].some((k) => params.has(k));		// a method with masses
+const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('explicit') ? new GpuExplicitEuler(renderer)
+	: params.has('semi') ? new GpuSemiImplicitEuler(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
 const state = {

@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -25,6 +25,7 @@
 #include "../renderer.h"
 #include "../../demos/common/gpu_cloth.h"
 #include "../../demos/common/gpu_debug.h"
+#include "../../demos/common/gpu_explicit.h"
 #include "../../demos/common/gpu_implicit.h"
 #include "../../demos/common/gpu_self_collision.h"
 
@@ -524,8 +525,89 @@ private:
 	bool scene_substeps_ = false;
 };
 
+// The GPU's explicit and semi-implicit Euler (#77): per substep one pass for
+// the forces, the velocities, the positions and the obstacles, then strain
+// limiting; the CPU methods' settings (explicit_euler_method.cpp), with
+// auto substeps from the same stable steps.
+class GpuExplicitMethod : public GpuMethod {
+public:
+	explicit GpuExplicitMethod(bool semi_implicit) {
+		solver_.semi_implicit = semi_implicit;
+		if (semi_implicit) {		// OpenCloth_SemiImplicit's: 24 substeps, kd -0.25
+			substeps_ = 24;
+			solver_.stiffness.kd_struct = solver_.stiffness.kd_shear = solver_.stiffness.kd_bend = -opencloth::Real(0.25);
+		}
+	}
+	const char* Name() const override { return solver_.semi_implicit ? "GPU Semi-implicit Euler (GLSL)" : "GPU Explicit Euler (GLSL)"; }
+	const char* Description() const override {
+		return solver_.semi_implicit
+		           ? "Mass-spring cloth, semi-implicit (symplectic) Euler in GLSL fragment shaders: one pass for the forces, the "
+		             "velocities and the positions, one for strain limiting."
+		           : "Mass-spring cloth, explicit (forward) Euler in GLSL fragment shaders: one pass for the forces, the velocities "
+		             "and the positions, one for strain limiting.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		opencloth::GridExplicitEuler g = solver_;
+		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		gpu_obstacles::Obstacles with = o;
+		if (!o.coulomb) with.friction = float(solver_.friction);
+		explicit_.Step(gpu_, g, Substeps(), dt, DragIndex(), MouseTarget(), with);
+	}
+	void InitSolver() override {
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		UpdateRates();
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		if (explicit_.width)
+			explicit_.Release();
+		GpuMethod::CreateGpu();
+		explicit_.Create(gpu_);
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		out.push_back({ "velocities", explicit_.vel.texture, gpu_.width, gpu_.height, 0, 3, "v (m/s) at the end of the last substep" });
+	}
+
+	// the springs' rates (on the CPU springs of the same grid) and the
+	// substeps the method needs for them, as the CPU method's
+	void UpdateRates() {
+		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness)));
+		required_ = RequiredSubsteps(double(solver_.semi_implicit ? opencloth::SemiImplicitStableStep(r) : opencloth::ExplicitStableStep(r)));
+	}
+	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
+
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 200);
+		AutoSubstepsUI(auto_substeps_, substeps_, required_);
+		if (SpringSliders(solver_.stiffness))
+			UpdateRates();
+		ForceSliders(solver_.forces);
+		ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit) {
+			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
+			ImGui::SliderInt("strain passes", &solver_.strain_passes, 1, 10);
+		}
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridExplicitEuler solver_;		// the parameters (and the rest lengths)
+	gpu_cloth::GpuExplicit explicit_;
+	int substeps_ = 48;		// OpenCloth_ExplicitEuler's
+	bool auto_substeps_ = true;
+	int required_ = 1;
+};
+
 }	// namespace
 
+std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(false)); }
+std::unique_ptr<Method> MakeGpuSemiImplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(true)); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }
