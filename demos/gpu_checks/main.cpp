@@ -263,7 +263,10 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	hash.Create(n);
 	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * thickness + 2 * motion;
 	hash.Build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
+	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
 	const GLuint push = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfPush);
+	Texture lists[4];		// the search's: each particle's number of contacts, then their codes
+	for (Texture& t : lists) t.Create(w, h, 4, nullptr);
 	const GLuint rub = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfFriction);
 	auto run = [&](GLuint program, const Texture& x, Texture& out) {
 		glUseProgram(program);
@@ -276,13 +279,49 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(program, "max_correction"), max_correction);
 		glUniform1f(glGetUniformLocation(program, "friction"), friction);
-		glUniform1i(glGetUniformLocation(program, "field_tex"), 7);		// a 3D sampler on a unit of its own, though unused
+		glUniform1i(glGetUniformLocation(program, "field_tex"), gpu_obstacles::kFieldUnit);	// a 3D sampler on a unit of its own, though unused
+		for (int k = 0; k < 4; k++) {
+			const char* names[4] = { "list0", "list1", "list2", "list3" };
+			gpu_blocks::Bind(program, names[k], 8 + k, lists[k].texture);
+		}
 		gpu_blocks::Pass(program, b.vao, out);		// (no obstacles: their uniforms 0)
 	};
+	// the search, into the four lists at once
+	auto gather = [&]() {
+		glUseProgram(search);
+		gpu_blocks::Bind(search, "gather_tex", 2, now.texture);
+		gpu_blocks::Bind(search, "start_tex", 3, start.texture);
+		hash.Use(search, 4, 3, 2, thickness);
+		glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
+		glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
+		glBindFramebuffer(GL_FRAMEBUFFER, lists[0].framebuffer);
+		for (int k = 1; k < 4; k++)
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, lists[k].texture, 0);
+		static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+		glDrawBuffers(4, buffers);
+		glViewport(0, 0, w, h);
+		glBindVertexArray(b.vao);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		for (int k = 1; k < 4; k++)
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, 0, 0);
+		glDrawBuffers(1, buffers);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	};
+	gather();
 	run(push, now, pushed);
 	auto t0 = std::chrono::steady_clock::now();
+	gather();
+	glFinish();
+	const double search_ms = Ms(t0);
+	t0 = std::chrono::steady_clock::now();
 	run(push, now, pushed);
+	glFinish();
 	const double push_ms = Ms(t0);
+	int most = 0;
+	{
+		const std::vector<float> counts = lists[0].Read(4);
+		for (int k = 0; k < n; k++) most = std::max(most, int(counts[4 * std::size_t(k)]));
+	}
 	run(rub, pushed, rubbed);
 	const std::vector<float> got_push = pushed.Read(4), got_rub = rubbed.Read(4);
 
@@ -316,9 +355,10 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	};
 	int moved = 0;
 	const double e_push = worst(got_push, moved);
-	char line[260];
+	char line[400];
 	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers: %zu pairs (%zu vertex-triangle, %zu edge-edge), one push apart moves %d particles, "
-	              "GPU as SelfCollision (Jacobi) to %.2g m (%.2f ms)", pairs, vt, pairs - vt, moved, e_push, push_ms);
+	              "GPU as SelfCollision (Jacobi) to %.2g m (the search %.2f ms, at most %d contacts a particle; a push %.2f ms)",
+	              pairs, vt, pairs - vt, moved, e_push, search_ms, most, push_ms);
 	Check(e_push < 1e-5 && pairs > std::size_t(n / 20) && vt > 0 && pairs > vt, line);
 	cpu.ApplyGatheredFriction(s0, Real(friction), x.data(), y.data(), z.data(), inv_mass.data());
 	const double e_rub = worst(got_rub, moved);
@@ -327,8 +367,10 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	int kept_w = 0;
 	for (int k = 0; k < n; k++) kept_w += got_rub[4 * std::size_t(k) + 3] == x1[4 * std::size_t(k) + 3] ? 1 : 0;
 	Check(kept_w == n, "self-collision: the pushes out of the obstacles (w) kept");
+	glDeleteProgram(search);
 	glDeleteProgram(push);
 	glDeleteProgram(rub);
+	for (Texture& t : lists) t.Release();
 	hash.Release();
 	for (Texture* t : { &start, &now, &pt, &pushed, &rubbed }) t->Release();
 }

@@ -55,7 +55,7 @@ const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, 
 	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 } });
 // those of shaders/collision/self_contacts.glsl's passes
 const selfUniforms = () => ({ ...hashUniforms(), x_tex: { value: null }, pin_tex: { value: null }, gather_tex: { value: null }, start_tex: { value: null },
-	thickness: { value: 0.01 }, grid: { value: [1, 1] } });
+	thickness: { value: 0.01 }, grid: { value: [1, 1] }, list0: { value: null }, list1: { value: null }, list2: { value: null }, list3: { value: null } });
 
 // ---------------------------------------------------------------- the shaders: drawing (GLSL ES 3.0)
 // three.js adds the version line and its uniforms (projectionMatrix, ...);
@@ -434,6 +434,7 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			boxKeys: this.pass(S.COLLISION_BOX_KEYS, { ...hashUniforms(), grid: u([1, 1]), particles: u(0), pairs_w: u(1) }),
 			bitonic: this.pass(S.BLOCKS_BITONIC, { pairs: u(null), k: u(0), j: u(0) }),
 			lowerBound: this.pass(S.BLOCKS_LOWER_BOUND, { sorted: u(null), count: u(0), table_w: u(1) }),
+			selfSearch: this.pass(S.COLLISION_SELF_GATHER, selfUniforms()),
 			selfPush: this.pass(S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
 			selfFriction: this.pass(S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
 		};
@@ -473,7 +474,8 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		this.pairs = [this.target(1, side, side), this.target(1, side, side)];
 		this.starts = this.target(1, table, table);
 		this.gather = this.target();
-		this.targets.push(this.hashX, ...this.pairs, this.starts, this.gather);
+		this.lists = this.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
+		this.targets.push(this.hashX, ...this.pairs, this.starts, this.gather, this.lists);
 		const p = this.particles;
 		this.selfSpacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);		// along a row
 	}
@@ -505,7 +507,7 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		Object.assign(P.lowerBound.uniforms, { sorted: { value: this.pairs[0].texture }, count: { value: slots }, table_w: { value: this.starts.width } });
 		this.run(P.lowerBound, this.starts);
 		const c = ClothMethod.collision;
-		for (const U of [P.selfPush.uniforms, P.selfFriction.uniforms])
+		for (const U of [P.selfSearch.uniforms, P.selfPush.uniforms, P.selfFriction.uniforms])
 			Object.assign(U, { hash_pairs: { value: this.pairs[0].texture }, hash_starts: { value: this.starts.texture }, box_a: { value: this.hashX.texture },
 				box_b: { value: this.hashX.texture }, box_margin: { value: margin },
 				hash_cell: { value: cell }, hash_size: { value: slots }, gather_tex: { value: this.gather.texture }, pin_tex: { value: this.pinTexture },
@@ -520,6 +522,11 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		const P = this.passes, c = ClothMethod.collision;
 		P.copy.uniforms.src.value = this.cur.texture;
 		this.run(P.copy, this.gather);
+		// the search, once: each particle's contacts as codes in the four lists
+		P.selfSearch.uniforms.start_tex.value = this.prev.texture;
+		this.run(P.selfSearch, this.lists);
+		for (const U of [P.selfPush.uniforms, P.selfFriction.uniforms])
+			for (let k = 0; k < 4; k++) U[`list${k}`].value = this.lists.textures[k];
 		setObstacles(P.selfPush.uniforms, o);
 		for (let k = 0; k < c.iterations; k++) {
 			Object.assign(P.selfPush.uniforms, { x_tex: { value: this.cur.texture }, start_tex: { value: this.prev.texture } });
@@ -531,7 +538,7 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			this.run(P.selfFriction, this.spare);
 			[this.cur, this.spare] = [this.spare, this.cur];
 		}
-		this.selfPasses += 1 + c.iterations + (c.selfFriction > 0 ? 1 : 0);
+		this.selfPasses += 2 + c.iterations + (c.selfFriction > 0 ? 1 : 0);
 	}
 
 	gpuStep(dt) {

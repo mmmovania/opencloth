@@ -18,13 +18,24 @@
 // its edges'), the others found through the box hash (collision/box_hash.glsl,
 // opencloth::HashBroadPhase's broad phase), each pair once.
 //
+// The search (contacts) runs once a substep, in self_gather.frag, which
+// keeps each particle's contacts as codes (contact_code: the role, which of
+// its own triangles or edges, the other primitive) in four textures, up to
+// 15, and their number; the passes after it (the pushes apart, the friction)
+// take them from there (gathered_contacts), each contact's proximity
+// computed again from the same positions, so the same as the search found,
+// in the same order: as the CPU gathers once and applies the gathered pairs.
+// A particle with more than 15 searches again.
+//
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 // called for each contact the particle is in: i the four particles, w their
 // weights, n the normal, distance the separation where gathered, share the
 // particle's own weight (w at its place).
 uniform sampler2D gather_tex, start_tex;
+uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
 uniform float thickness;
+int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/cloth_mesh.glsl"
 #include "collision/boxes.glsl"
@@ -53,13 +64,13 @@ void ee(ivec2 a, ivec2 b, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 }
 
-// every contact particle p is in
-void contacts(int p) {
-	// its own triangles and edges: those of the quads round it (whose first
-	// corners are it and the three before it) that have it
-	ivec3 tri[8];
-	ivec2 edge[8];
-	int triangles = 0, edges = 0;
+// particle p's own triangles and edges: those of the quads round it (whose
+// first corners are it and the three before it) that have it
+ivec3 own_tri[8];
+ivec2 own_edge[8];
+int own_triangles = 0, own_edges = 0;
+void own_primitives(int p) {
+	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
 	for (int dj = -1; dj <= 0; dj++)
 		for (int di = -1; di <= 0; di++) {
@@ -68,65 +79,90 @@ void contacts(int p) {
 			int k = o.y * grid.x + o.x;
 			ivec3 t0, t1;
 			if (quad(k, t0, t1)) {
-				if (in3(t0, p)) tri[triangles++] = t0;
-				if (in3(t1, p)) tri[triangles++] = t1;
+				if (in3(t0, p)) own_tri[own_triangles++] = t0;
+				if (in3(t1, p)) own_tri[own_triangles++] = t1;
 			}
 			ivec2 e[3];
 			owned_edges(k, e);
 			for (int m = 0; m < 3; m++)
-				if (e[m].x == p || e[m].y == p) edge[edges++] = e[m];
+				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
 		}
-	// 1. p, the vertex, against the triangles whose boxes overlap its own
-	Box bp = particle_box(p);
-	ivec3 lo = hash_cell_of(bp.lo), hi = hash_cell_of(bp.hi);
+}
+
+// the search: every contact particle p is in, through the box hash. One
+// scan of the cells its own triangles' boxes overlap (its own box and its
+// edges' are inside them): there, (1) p, the vertex, against the
+// triangles whose boxes overlap its own, (2) its triangles against the
+// vertices whose boxes overlap theirs, (3) its edges against the edges
+// whose boxes overlap theirs; each pair in one cell (box_pair)
+void contacts(int p) {
+	own_primitives(p);
+	Box bp = particle_box(p), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
-				ivec2 run = box_run(cell, 1);
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
+					ivec2 run = box_run(cell, 1);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), id = v / 8;
+						ivec3 t;
+						triangle_of(id, t);
+						if (in3(t, p)) continue;
+						Box b = triangle_box(t);
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						contact_code = (id * 8) * 4 + 1;
+						vt(p, t, p);
+					}
+				}
+				// 2. its triangles against the vertices
+				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
-					int v = hash_particle(s);
-					ivec3 t;
-					triangle_of(v / 8, t);
-					if (in3(t, p)) continue;
-					Box bt = triangle_box(t);
-					if (box_entry(bt, v % 8, cell) && box_pair(bp, bt, cell)) vt(p, t, p);
+					int v = hash_particle(s), r = v / 8;
+					Box b = particle_box(r);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++) {
+						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+						contact_code = (r * 8 + m) * 4 + 2;
+						vt(r, own_tri[m], p);
+					}
+				}
+				// 3. its edges against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++) {
+						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+						contact_code = (id * 8 + a) * 4 + 3;
+						ee(own_edge[a], eb, p);
+					}
 				}
 			}
-	// 2. p's own triangles against the vertices whose boxes overlap theirs
-	for (int m = 0; m < triangles; m++) {
-		Box bt = triangle_box(tri[m]);
-		lo = hash_cell_of(bt.lo); hi = hash_cell_of(bt.hi);
-		for (int z = lo.z; z <= hi.z; z++)
-			for (int y = lo.y; y <= hi.y; y++)
-				for (int x = lo.x; x <= hi.x; x++) {
-					ivec3 cell = ivec3(x, y, z);
-					ivec2 run = box_run(cell, 0);
-					for (int s = run.x; s < run.y; s++) {
-						int v = hash_particle(s), r = v / 8;
-						if (in3(tri[m], r)) continue;
-						Box br = particle_box(r);
-						if (box_entry(br, v % 8, cell) && box_pair(bt, br, cell)) vt(r, tri[m], p);
-					}
-				}
-	}
-	// 3. p's own edges against the edges whose boxes overlap theirs
-	for (int a = 0; a < edges; a++) {
-		Box ba = edge_box(edge[a]);
-		lo = hash_cell_of(ba.lo); hi = hash_cell_of(ba.hi);
-		for (int z = lo.z; z <= hi.z; z++)
-			for (int y = lo.y; y <= hi.y; y++)
-				for (int x = lo.x; x <= hi.x; x++) {
-					ivec3 cell = ivec3(x, y, z);
-					ivec2 run = box_run(cell, 2);
-					for (int s = run.x; s < run.y; s++) {
-						int v = hash_particle(s);
-						ivec2 b;
-						edge_of(v / 8, b);
-						if (shares(edge[a], b)) continue;
-						Box bb = edge_box(b);
-						if (box_entry(bb, v % 8, cell) && box_pair(ba, bb, cell)) ee(edge[a], b, p);
-					}
-				}
+}
+
+// the contacts self_gather.frag kept for particle p (its texel in list0 to
+// list3: the number, then the codes), each tested again as the search did;
+// more than 15: the search again
+void gathered_contacts(int p) {
+	int w = textureSize(list0, 0).x;
+	ivec2 c = ivec2(p % w, p / w);
+	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
+	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
+	int count = int(codes[0]);
+	if (count > 15) { contacts(p); return; }
+	own_primitives(p);
+	for (int k = 1; k <= count; k++) {
+		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
+		else if (role == 2) vt(other, own_tri[own], p);
+		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
 }

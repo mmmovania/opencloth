@@ -1,7 +1,8 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/collision/self_push.frag: one of the self-collision's pushes apart
 // (#76), as opencloth::SelfCollision::ApplyGathered (core/src/ccd.cpp) in
-// its Jacobi form: every contact the particle is in (self_contacts.glsl)
+// its Jacobi form: every contact the particle is in (the search's codes,
+// self_gather.frag; self_contacts.glsl)
 // asks, from the positions now, for the pair at 1.01 thickness along its
 // normal, shared in proportion to w[k] / m[k] (ApplyContactPosition, each
 // particle's part at most 'max_correction'); the particle takes the mean of
@@ -41,7 +42,7 @@ void main() {
 	own_inv_mass = inv_mass(p);
 	vec3 x = here.xyz;
 	if (own_inv_mass > 0.0) {
-		contacts(p);
+		gathered_contacts(p);
 		if (count > 0.0) x += sum / count;
 	}
 	float mu;

@@ -189,6 +189,9 @@
     <None Include="..\shaders\collision\self_contacts.glsl">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\collision\self_gather.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\collision\self_friction.frag">
       <Filter>Shaders</Filter>
     </None>

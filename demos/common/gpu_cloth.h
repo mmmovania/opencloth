@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -165,7 +165,7 @@ struct GpuCloth {
 	};
 	std::map<std::pair<GLuint, const void*>, UniformEntry, UniformKey> uniforms_;
 	static const GLuint kUnknown = ~GLuint(0);
-	GLuint bound_program_ = kUnknown, bound_framebuffer_ = kUnknown, bound_vao_ = kUnknown, bound_textures_[8] = {};
+	GLuint bound_program_ = kUnknown, bound_framebuffer_ = kUnknown, bound_vao_ = kUnknown, bound_textures_[16] = {};
 	int viewport_[2] = { -1, -1 };
 
 	// the cloth's grids of 'columns' x 'rows_per_layer' particles (one after

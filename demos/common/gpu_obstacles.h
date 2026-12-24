@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/common/gpu_obstacles.h: what the GPU methods collide with (#75), the
 // C++ side of shaders/collision/obstacles.glsl (which every pass that pushes
 // the cloth out includes): Obstacles, the ground, the ellipsoid of the 0.1
@@ -51,7 +51,7 @@ struct Field3D {
 };
 
 // the texture unit the field's 3D texture is bound to, apart from the passes' 2D ones
-const int kFieldUnit = 7;
+const int kFieldUnit = 15;
 
 struct Obstacles {
 	bool ground = true;

@@ -1,8 +1,8 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/collision/self_friction.frag: Coulomb friction between the
 // cloth's layers (#76), after the pushes apart, as
 // opencloth::SelfCollision::ApplyGatheredFriction (core/src/ccd.cpp) in its
-// Jacobi form: each contact (self_contacts.glsl) takes back its pair's
+// Jacobi form: each contact (the search's, self_gather.frag) takes back its pair's
 // sliding since the step's start (start_tex), relative and along the
 // contact, by at most 'friction' times how far it was pressed (the
 // deeper of how far inside the thickness it was gathered and how far the
@@ -46,7 +46,7 @@ void main() {
 	own_inv_mass = inv_mass(p);
 	vec3 x = here.xyz;
 	if (own_inv_mass > 0.0) {
-		contacts(p);
+		gathered_contacts(p);
 		if (count > 0.0) x += sum / count;
 	}
 	frag = vec4(x, here.w);

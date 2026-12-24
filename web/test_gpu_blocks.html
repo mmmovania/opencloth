@@ -18,7 +18,7 @@
 <pre id="out"></pre>
 <script type="module">
 import { Blocks, Texture, Field3D, SpatialHash, BoxHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, closestPointOnTriangle } from './app/collision.js';
 
@@ -164,6 +164,22 @@ function checkSelfCollision(gl, b) {
 	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = new BoxHash(gl, n);
 	const cell = 1.5 * Math.SQRT2 * spacing + 2 * thickness + 2 * motion;
 	hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_GATHER);
+	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));		// the search's: each particle's number of contacts, then their codes
+	const listsFb = gl.createFramebuffer();
+	gl.bindFramebuffer(gl.FRAMEBUFFER, listsFb);
+	lists.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
+	gl.drawBuffers([0, 1, 2, 3].map((k) => gl.COLOR_ATTACHMENT0 + k));
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	gl.useProgram(search);
+	bind(gl, search, 'gather_tex', 2, now.texture);
+	bind(gl, search, 'start_tex', 3, start.texture);
+	hash.use(search, 4, 3, 2, thickness);
+	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
+	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
+	b.pass(search, { framebuffer: listsFb, w, h });
+	let most = 0;
+	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
 	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_FRICTION);
 	const run = (prog, x, out) => {
 		gl.useProgram(prog);
@@ -176,7 +192,8 @@ function checkSelfCollision(gl, b) {
 		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 		gl.uniform1f(gl.getUniformLocation(prog, 'max_correction'), maxCorrection);
 		gl.uniform1f(gl.getUniformLocation(prog, 'friction'), friction);
-		gl.uniform1i(gl.getUniformLocation(prog, 'field_tex'), 7);		// a 3D sampler on a unit of its own, though unused
+		gl.uniform1i(gl.getUniformLocation(prog, 'field_tex'), 15);		// a 3D sampler on a unit of its own, though unused
+		lists.forEach((t, k) => bind(gl, prog, `list${k}`, 8 + k, t.texture));		// the search's codes
 		b.pass(prog, out);		// (no obstacles: their uniforms 0)
 	};
 	run(push, now, pushed);
@@ -199,7 +216,7 @@ function checkSelfCollision(gl, b) {
 		return { e, moved };
 	};
 	const a = worst(gotPush);
-	log(`self-collision of scene 5's layers: ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m`,
+	log(`self-collision of scene 5's layers: ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m (at most ${most} contacts a particle)`,
 		a.e < 1e-5 && pairs > n / 20 && vt > 0 && pairs > vt);
 	cpu.applyGatheredFriction(S0, friction, X, invMass);
 	const f = worst(gotRub);
@@ -207,8 +224,11 @@ function checkSelfCollision(gl, b) {
 	let keptW = 0;
 	for (let k = 0; k < n; k++) if (gotRub[4 * k + 3] === x1[4 * k + 3]) keptW++;
 	log('self-collision: the pushes out of the obstacles (w) kept', keptW === n);
+	gl.deleteProgram(search);
 	gl.deleteProgram(push);
 	gl.deleteProgram(rub);
+	gl.deleteFramebuffer(listsFb);
+	lists.forEach((t) => t.release());
 	for (const t of [start, now, pt, pushed, rubbed, hash]) t.release();
 }
 
