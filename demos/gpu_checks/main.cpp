@@ -14,6 +14,10 @@
 //      they come close, one push apart and the friction through the box
 //      hash (BoxHash, the broad phase),
 //      against opencloth::SelfCollision in Jacobi form on the CPU
+//   4b. the force-based methods' self-collision on the velocities (#76,
+//      self_ahead.frag, self_gather.frag, self_velocity.frag): the layers
+//      moving towards each other, the pairs gathered ahead and 4 sweeps,
+//      against opencloth::CollisionPass::ApplyVelocities on the CPU
 //   5. the funnel of contact scene 4 as a distance field (the unsigned distance
 //      to its open surface) in a 3D texture, against SdfCollider on the CPU
 //      and against the exact distance to the mesh
@@ -26,6 +30,7 @@
 #include "../common/gpu_blocks.h"
 #include "opencloth/contact_scenes.h"
 #include "opencloth/ccd.h"
+#include "opencloth/collision_pass.h"
 #include "opencloth/mesh_collider.h"
 
 #include <algorithm>
@@ -375,6 +380,159 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	for (Texture* t : { &start, &now, &pt, &pushed, &rubbed }) t->Release();
 }
 
+// 4b. the force-based methods' self-collision (#76, velocity mode):
+// scene 5's layers shaken at the substep's start (x0) and moving towards
+// each other (v), the substep's end x = x0 + h v and its pairs gathered
+// ahead over a frame (shaders/collision/self_ahead.frag's positions, the
+// box hash of the paths, self_gather.frag within twice the thickness),
+// then 4 sweeps of self_velocity.frag, against
+// opencloth::CollisionPass::GatherAhead and ApplyVelocities on the CPU
+void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w;
+	const float thickness = 0.01f, spacing = 0.1f, friction = 0.3f, step = 1.0f / 600, frame = 1.0f / 60, separation_time = 0.02f;
+	const int sweeps = 4;
+	std::mt19937 rng(11);
+	std::uniform_real_distribution<float> u(-1, 1);
+	const std::size_t count = static_cast<std::size_t>(n);
+	std::vector<float> x0(4 * count, 0.0f), x1(4 * count, 0.0f), ahead(4 * count, 0.0f), v(4 * count, 0.0f), pins(4 * count, 0.0f);
+	std::vector<Real> inv_mass(count);
+	const float fall = 0.5f * 9.81f * frame * frame;
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		const int layer = k / (w * scene.rows);
+		x0[q] = float(p.x[std::size_t(k)]);
+		x0[q + 1] = float(p.y[std::size_t(k)]) + 0.02f * u(rng);
+		x0[q + 2] = float(p.z[std::size_t(k)]);
+		v[q] = 0.3f * u(rng);
+		v[q + 1] = (layer == 1 ? -2.0f : 2.0f) * (0.5f + 0.5f * u(rng));		// the middle layer down, the others up
+		v[q + 2] = 0.3f * u(rng);
+		for (int c = 0; c < 3; c++) {
+			x1[q + std::size_t(c)] = x0[q + std::size_t(c)] + step * v[q + std::size_t(c)];
+			ahead[q + std::size_t(c)] = x0[q + std::size_t(c)] + frame * v[q + std::size_t(c)] - (c == 1 ? fall : 0.0f);
+		}
+		x0[q + 3] = x1[q + 3] = ahead[q + 3] = 1;
+		const bool pinned = k % 97 == 0;
+		pins[q] = pinned ? 1.0f : 0.0f;
+		pins[q + 1] = float(p.mass[std::size_t(k)]);
+		inv_mass[std::size_t(k)] = pinned ? Real(0) : Real(1) / Real(pins[q + 1]);
+	}
+	Texture start, gather, now[2], vel[2], pt, lists[4];
+	start.Create(w, h, 4, x0.data());
+	gather.Create(w, h, 4, ahead.data());
+	now[0].Create(w, h, 4, x1.data());
+	now[1].Create(w, h, 4, nullptr);
+	vel[0].Create(w, h, 4, v.data());
+	vel[1].Create(w, h, 4, nullptr);
+	pt.Create(w, h, 4, pins.data());
+	for (Texture& t : lists) t.Create(w, h, 4, nullptr);
+	const float reach = 2 * thickness;
+	gpu_blocks::BoxHash hash;
+	hash.Create(n);
+	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * reach + 2 * 0.05f;		// the paths' boxes (up to about 4 cm)
+	hash.Build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, cell);
+	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
+	const GLuint sweep = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfVelocity);
+	static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+	// draws 'program' into the textures 'out' at once
+	auto mrt = [&](GLuint program, std::initializer_list<Texture*> out) {
+		glBindFramebuffer(GL_FRAMEBUFFER, (*out.begin())->framebuffer);
+		int k = 0;
+		for (Texture* t : out) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k++), GL_TEXTURE_2D, t->texture, 0);
+		glDrawBuffers(k, buffers);
+		glViewport(0, 0, w, h);
+		glUseProgram(program);
+		glBindVertexArray(b.vao);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		for (int m = 1; m < k; m++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + m), GL_TEXTURE_2D, 0, 0);
+		glDrawBuffers(1, buffers);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	};
+	glUseProgram(search);
+	gpu_blocks::Bind(search, "gather_tex", 0, gather.texture);
+	gpu_blocks::Bind(search, "start_tex", 1, start.texture);
+	hash.Use(search, 4, 1, 0, reach);
+	glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
+	glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
+	glUniform1f(glGetUniformLocation(search, "reach"), reach);
+	glUniform1i(glGetUniformLocation(search, "evaluate_now"), 0);
+	auto t0 = std::chrono::steady_clock::now();
+	mrt(search, { &lists[0], &lists[1], &lists[2], &lists[3] });
+	const double search_ms = Ms(t0);
+	glUseProgram(sweep);
+	gpu_blocks::Bind(sweep, "from_tex", 2, start.texture);
+	gpu_blocks::Bind(sweep, "pin_tex", 3, pt.texture);
+	static const char* const names[4] = { "list0", "list1", "list2", "list3" };
+	for (int k = 0; k < 4; k++) gpu_blocks::Bind(sweep, names[k], 8 + k, lists[k].texture);
+	gpu_blocks::Bind(sweep, "start_tex", 9, start.texture);
+	gpu_blocks::Bind(sweep, "gather_tex", 10, gather.texture);
+	gpu_blocks::Bind(sweep, "prev_tex", 11, start.texture);
+	hash.Use(sweep, 12, 9, 10, reach);
+	glUniform2i(glGetUniformLocation(sweep, "grid"), scene.columns, scene.rows);
+	glUniform1f(glGetUniformLocation(sweep, "thickness"), thickness);
+	glUniform1f(glGetUniformLocation(sweep, "reach"), reach);
+	glUniform1i(glGetUniformLocation(sweep, "evaluate_now"), 1);
+	glUniform1f(glGetUniformLocation(sweep, "h"), step);
+	glUniform1f(glGetUniformLocation(sweep, "friction"), friction);
+	glUniform1f(glGetUniformLocation(sweep, "separation_time"), separation_time);
+	glUniform1i(glGetUniformLocation(sweep, "verlet_first"), 0);
+	glUniform1i(glGetUniformLocation(sweep, "field_tex"), gpu_obstacles::kFieldUnit);
+	int cur = 0;
+	t0 = std::chrono::steady_clock::now();
+	for (int k = 0; k < sweeps; k++) {
+		glUseProgram(sweep);
+		gpu_blocks::Bind(sweep, "now_tex", 0, now[cur].texture);
+		gpu_blocks::Bind(sweep, "v_tex", 1, vel[cur].texture);
+		mrt(sweep, { &now[1 - cur], &vel[1 - cur] });
+		cur = 1 - cur;
+	}
+	const double sweeps_ms = Ms(t0);
+	const std::vector<float> got_x = now[cur].Read(4), got_v = vel[cur].Read(4);
+	int most = 0;
+	{
+		const std::vector<float> counts = lists[0].Read(4);
+		for (int k = 0; k < n; k++) most = std::max(most, int(counts[4 * std::size_t(k)]));
+	}
+
+	// the CPU: CollisionPass's GatherAhead and ApplyVelocities, the same data
+	CollisionPass pass;
+	pass.Init(scene.cloth, Real(spacing));
+	pass.thickness = Real(thickness);
+	pass.self_friction = Real(friction);
+	pass.separation_time = Real(separation_time);
+	pass.velocity_sweeps = sweeps;
+	pass.self().jacobi = true;
+	std::vector<Real> sx(count), sy(count), sz(count), ax(count), ay(count), az(count), x(count), y(count), z(count), vx(count), vy(count), vz(count);
+	for (std::size_t i = 0; i < count; i++) {
+		const std::size_t q = 4 * i;
+		sx[i] = x0[q]; sy[i] = x0[q + 1]; sz[i] = x0[q + 2];
+		ax[i] = ahead[q]; ay[i] = ahead[q + 1]; az[i] = ahead[q + 2];
+		x[i] = x1[q]; y[i] = x1[q + 1]; z[i] = x1[q + 2];
+		vx[i] = v[q]; vy[i] = v[q + 1]; vz[i] = v[q + 2];
+	}
+	const Points s0{ sx.data(), sy.data(), sz.data() }, a1{ ax.data(), ay.data(), az.data() };
+	const std::size_t pairs = pass.GatherAhead(s0, a1);
+	pass.ApplyVelocities(x.data(), y.data(), z.data(), vx.data(), vy.data(), vz.data(), inv_mass.data(), Real(step), &s0);
+	double ex = 0, ev = 0;
+	int changed = 0;
+	for (std::size_t i = 0; i < count; i++) {
+		const std::size_t q = 4 * i;
+		ex = std::max(ex, double(Length(Vec3(got_x[q] - x[i], got_x[q + 1] - y[i], got_x[q + 2] - z[i]))));
+		ev = std::max(ev, double(Length(Vec3(got_v[q] - vx[i], got_v[q + 1] - vy[i], got_v[q + 2] - vz[i]))));
+		if (Length(Vec3(vx[i] - v[q], vy[i] - v[q + 1], vz[i] - v[q + 2])) > Real(1e-6)) changed++;
+	}
+	char line[400];
+	std::snprintf(line, sizeof(line), "self-collision on the velocities (scene 5's layers): %zu pairs gathered ahead, %d sweeps change %d velocities, "
+	              "GPU as CollisionPass::ApplyVelocities to %.2g m and %.2g m/s (the search %.2f ms, at most %d contacts a particle; the sweeps %.2f ms)",
+	              pairs, sweeps, changed, ex, ev, search_ms, most, sweeps_ms);
+	Check(ex < 1e-5 && ev < 1e-3 && pairs > std::size_t(n / 20) && changed > 0, line);
+	glDeleteProgram(search);
+	glDeleteProgram(sweep);
+	hash.Release();
+	for (Texture* t : { &start, &gather, &now[0], &now[1], &vel[0], &vel[1], &pt, &lists[0], &lists[1], &lists[2], &lists[3] }) t->Release();
+}
+
 // 5. the funnel as a distance field in a 3D texture
 void CheckField(gpu_blocks::Blocks& b, Real cell) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Funnel));
@@ -481,6 +639,7 @@ int main(int argc, char** argv) {
 	CheckSort(b, size, 4 * size);
 	CheckHash(b, 21, 3 * 21, 0.05f);
 	CheckSelfCollision(b);
+	CheckVelocitySelfCollision(b);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

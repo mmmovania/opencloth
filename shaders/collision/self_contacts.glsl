@@ -10,7 +10,7 @@
 // quads' sides and one diagonal each). A contact (proximity.glsl, on the
 // positions where the pairs are gathered, gather_tex; turned to the side
 // the pair was on at the step's start, start_tex) is a vertex closer than
-// 'thickness' to a triangle not its own, or an edge to an edge sharing no
+// 'reach' to a triangle not its own, or an edge to an edge sharing no
 // particle; the edges of a pair in the order of their particles. The
 // particle meets them in three roles: as the vertex (the triangles whose
 // boxes overlap its own), as a triangle's corner (the vertices whose boxes
@@ -32,9 +32,18 @@
 // called for each contact the particle is in: i the four particles, w their
 // weights, n the normal, distance the separation where gathered, share the
 // particle's own weight (w at its place).
+// A contact is a pair within 'reach' at gather_tex (the side from
+// start_tex): the thickness for the position-based self-collision; twice it
+// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
+// With evaluate_now (the force-based methods' sweeps) use() gets the pair
+// where it is now instead (now_tex, the side from from_tex, any distance):
+// the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
+uniform sampler2D now_tex, from_tex;
 uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
-uniform float thickness;
+uniform float thickness, reach;
+uniform int evaluate_now;
+bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
 int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/cloth_mesh.glsl"
@@ -46,9 +55,14 @@ void vt(int v, ivec3 t, int p) {
 	vec4 w;
 	vec3 n;
 	float distance;
-	if (!vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	if ((searching || evaluate_now == 0) &&
+	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
 	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
-	                     thickness, w, n, distance)) return;
+	                     reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
+	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+	                     1e30, w, n, distance)) return;
 	ivec4 i = ivec4(v, t);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 }
@@ -57,9 +71,14 @@ void ee(ivec2 a, ivec2 b, int p) {
 	vec4 w;
 	vec3 n;
 	float distance;
-	if (!edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	if ((searching || evaluate_now == 0) &&
+	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
-	               thickness, w, n, distance)) return;
+	               reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 }
@@ -96,6 +115,7 @@ void own_primitives(int p) {
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
 void contacts(int p) {
+	searching = true;
 	own_primitives(p);
 	Box bp = particle_box(p), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
@@ -146,6 +166,7 @@ void contacts(int p) {
 					}
 				}
 			}
+	searching = false;
 }
 
 // the contacts self_gather.frag kept for particle p (its texel in list0 to

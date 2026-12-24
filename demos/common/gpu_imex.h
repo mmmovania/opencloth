@@ -101,7 +101,8 @@ struct GpuImex {
 	// one step of dt in 'substeps' substeps with g's parameters, the dragged
 	// particle (-1: none) and the mouse, and the obstacles 'o' (gpu_obstacles.h)
 	void Step(GpuCloth& gpu, const opencloth::GridImex& g, int substeps, opencloth::Real dt, int drag,
-	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
+	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
+	          const SubstepHooks* hooks = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -145,6 +146,7 @@ struct GpuImex {
 
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
+			if (hooks && hooks->begin) hooks->begin(s);
 			const GLuint x = gpu.cur.texture;
 			// 1. the forces (and m x, m for the corrector)
 			if (g.correct_rotation)
@@ -211,6 +213,7 @@ struct GpuImex {
 				std::swap(gpu.cur, gpu.spare);
 				std::swap(vel, vel_spare);
 			}
+			if (hooks && hooks->end) hooks->end(s);
 		}
 		gpu.Normals();
 	}

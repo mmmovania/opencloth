@@ -153,6 +153,46 @@ protected:
 			gpu_.Create(cloth_, scene.quads + 1, scene.quads + 1);
 		if (!query_)
 			glGenQueries(1, &query_);
+		vself_.Release();
+		if (ForceBased()) {
+			const opencloth::ParticleData& p = cloth_.particles;
+			vself_.Create(gpu_, gpu_.width, gpu_.rows, float(p.distance(0, 1)));		// the spacing along a row
+		}
+	}
+
+	// The force-based GPU methods' self-collision (#76), on the velocities as
+	// the CPU's force-based methods' (ClothMethod: GatherAhead at the frame's
+	// start and every collision.regather substeps, ApplyVelocities after each
+	// substep; gpu_self_collision.h, velocity mode), with the collision
+	// settings, when self-collision is on: the hooks for the solver's Step
+	// (vel, vel_spare: its velocities; none for Verlet), or null
+	virtual bool ForceBased() const { return true; }
+	gpu_cloth::GpuSelfCollision vself_;
+	gpu_cloth::SubstepHooks hooks_;
+	const gpu_cloth::SubstepHooks* SelfHooks(opencloth::Real dt, int substeps, gpu_cloth::Target* vel, gpu_cloth::Target* vel_spare) {
+		if (!collision.self || !vself_.sweep)
+			return nullptr;
+		vself_.thickness = collision.thickness;
+		vself_.friction = collision.self_friction;
+		vself_.regather = collision.regather;
+		const float h = float(dt / substeps), frame = float(dt);
+		vself_.passes = 0;
+		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
+		hooks_.begin = [this, vel, h, frame](int) { vself_.SubstepBegin(gpu_, vel ? vel->texture : 0, h, frame); };
+		hooks_.end = [this, vel, vel_spare, h](int) { vself_.SubstepEnd(gpu_, vel, vel_spare, h, vel == nullptr); };
+		return &hooks_;
+	}
+	// its settings in the panel
+	void SelfUI() {
+		ImGui::Checkbox("self-collision (#76)", &collision.self);
+		if (collision.self) {
+			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
+			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
+			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
+			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep (no CCD");
+			ImGui::TextDisabled("yet): %d passes a frame.", vself_.passes);
+		}
 	}
 
 	// the GPU moves a dragged pinned particle in its integration pass
@@ -319,6 +359,7 @@ protected:
 
 class GpuPbdMethod : public GpuMethod {
 public:
+	bool ForceBased() const override { return false; }		// its own self-collision, on the positions
 	const char* Name() const override { return "GPU PBD (GLSL)"; }
 	const char* Description() const override {
 		return "Position-based Verlet in GLSL fragment shaders (Green, \"Stupid OpenGL Shader Tricks\", GDC 2003; "
@@ -421,7 +462,7 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		gpu_.StepSprings(g, Substeps(), dt, DragIndex(), MouseTarget(), with);
+		gpu_.StepSprings(g, Substeps(), dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, Substeps(), nullptr, nullptr));
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -455,6 +496,7 @@ protected:
 			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		SelfUI();
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -485,7 +527,7 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with);
+		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare));
 	}
 	// 16 substeps in a contact scene, as the CPU implicit Euler: its contacts
 	// are outside its solve. And 25 conjugate gradient iterations there, not
@@ -533,6 +575,7 @@ protected:
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("All iterations always run (no read back);");
 		ImGui::TextDisabled("once converged they change nothing.");
+		SelfUI();
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -585,7 +628,7 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		explicit_.Step(gpu_, g, Substeps(), dt, DragIndex(), MouseTarget(), with);
+		explicit_.Step(gpu_, g, Substeps(), dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, Substeps(), &explicit_.vel, &explicit_.vel_spare));
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -636,6 +679,7 @@ protected:
 		}
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		SelfUI();
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -668,7 +712,7 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		imex_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with);
+		imex_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, substeps_, &imex_.vel, &imex_.vel_spare));
 	}
 	void InitSolver() override {
 		// as the CPU IMEX: the corrector assumes a free cloth (off in the
@@ -712,6 +756,7 @@ protected:
 		}
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		SelfUI();
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 

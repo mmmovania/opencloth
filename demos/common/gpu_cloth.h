@@ -138,6 +138,13 @@ struct Target {
 	}
 };
 
+// what a solver's Step calls at the start and the end of each substep s
+// (after its strain limiting), if given: the force-based methods'
+// self-collision (gpu_self_collision.h, velocity mode)
+struct SubstepHooks {
+	std::function<void(int s)> begin, end;
+};
+
 // ---------------------------------------------------------------- the GPU solver
 // the parameters are JacobiVerlet's, so the CPU and the GPU run the same
 struct GpuCloth {
@@ -421,7 +428,8 @@ struct GpuCloth {
 
 	// one step of the mass-spring solver (opencloth::GridSpringVerlet's
 	// parameters), with the obstacles 'o' and their friction
-	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o) {
+	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
+	                 const SubstepHooks* hooks = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -449,6 +457,7 @@ struct GpuCloth {
 		o.Set(l, loc);
 
 		for (int s = 0; s < substeps; s++) {
+			if (hooks && hooks->begin) hooks->begin(s);
 			// 1. forces and Verlet into the spare textures: the new positions, and
 			// the current ones as the previous; the held particles where they are
 			// at the substep's end
@@ -461,6 +470,7 @@ struct GpuCloth {
 			Pass2(l, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });
 			std::swap(cur, spare);
 			std::swap(prev, spare2);
+			if (hooks && hooks->end) hooks->end(s);
 		}
 		Normals();
 	}

@@ -186,6 +186,9 @@
     <None Include="..\shaders\collision\respond.glsl">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\collision\self_ahead.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\collision\self_contacts.glsl">
       <Filter>Shaders</Filter>
     </None>
@@ -196,6 +199,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\collision\self_push.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_velocity.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\common\copy.frag">

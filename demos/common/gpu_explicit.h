@@ -73,7 +73,8 @@ struct GpuExplicit {
 	// which method), the dragged particle (-1: none) and the mouse, and the
 	// obstacles 'o' (gpu_obstacles.h)
 	void Step(GpuCloth& gpu, const opencloth::GridExplicitEuler& g, int substeps, opencloth::Real dt, int drag,
-	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
+	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
+	          const SubstepHooks* hooks = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		typedef opencloth::GridExplicitEuler G;
 		const bool staged = g.integrator == G::kMidpoint || g.integrator == G::kRK4;
@@ -117,6 +118,7 @@ struct GpuExplicit {
 
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
+			if (hooks && hooks->begin) hooks->begin(s);
 			// 1. forces, velocities and positions, the obstacles; the held
 			// particles where they are at the substep's end
 			gpu.Use(first);
@@ -164,6 +166,7 @@ struct GpuExplicit {
 				std::swap(gpu.cur, gpu.spare);
 				std::swap(vel, vel_spare);
 			}
+			if (hooks && hooks->end) hooks->end(s);
 		}
 		gpu.Normals();
 	}

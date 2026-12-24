@@ -55,7 +55,8 @@ const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, 
 	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 } });
 // those of shaders/collision/self_contacts.glsl's passes
 const selfUniforms = () => ({ ...hashUniforms(), x_tex: { value: null }, pin_tex: { value: null }, gather_tex: { value: null }, start_tex: { value: null },
-	thickness: { value: 0.01 }, grid: { value: [1, 1] }, list0: { value: null }, list1: { value: null }, list2: { value: null }, list3: { value: null } });
+	thickness: { value: 0.01 }, reach: { value: 0.01 }, evaluate_now: { value: 0 }, now_tex: { value: null }, from_tex: { value: null }, grid: { value: [1, 1] },
+	list0: { value: null }, list1: { value: null }, list2: { value: null }, list3: { value: null } });
 
 // ---------------------------------------------------------------- the shaders: drawing (GLSL ES 3.0)
 // three.js adds the version line and its uniforms (projectionMatrix, ...);
@@ -185,6 +186,45 @@ const gpuMethod = (Reference) => class extends Reference {
 			this.run(P.reduce, k === n - 1 && last ? last : this.levels[k]);
 		}
 	}
+	// the self-collision's box hash (#76; gpu_blocks.h BoxHash): makeBoxHash()
+	// in createState() makes its targets (the pairs twice, for the sort, 48 a
+	// particle; each key's first) and returns them; buildBoxHash() enters the
+	// boxes of the positions in textures a and b (b may be a) grown by
+	// 'margin' into cells of side 'cell', and returns the hash's uniforms
+	// (collision/box_hash.glsl, boxes.glsl) and its passes
+	makeBoxHash() {
+		const u = (value) => ({ value });
+		if (!this.boxPasses) this.boxPasses = {
+			keys: this.pass(S.COLLISION_BOX_KEYS, { ...hashUniforms(), grid: u([1, 1]), particles: u(0), pairs_w: u(1) }),
+			bitonic: this.pass(S.BLOCKS_BITONIC, { pairs: u(null), k: u(0), j: u(0) }),
+			lowerBound: this.pass(S.BLOCKS_LOWER_BOUND, { sorted: u(null), count: u(0), table_w: u(1) }),
+		};
+		const sideFor = (n) => { let k = 1; while (k * k < n) k <<= 1; return k; };
+		const side = sideFor(48 * this.width * this.height), table = sideFor(3 * side * side + 1);
+		this.boxPairs = [this.target(1, side, side), this.target(1, side, side)];
+		this.boxStarts = this.target(1, table, table);
+		return [...this.boxPairs, this.boxStarts];
+	}
+	buildBoxHash(a, b, margin, cell) {
+		const P = this.boxPasses, side = this.boxPairs[0].width, slots = side * side;
+		Object.assign(P.keys.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: [this.width, this.rows] },
+			particles: { value: this.width * this.height }, pairs_w: { value: side }, hash_cell: { value: cell }, hash_size: { value: slots } });
+		this.run(P.keys, this.boxPairs[0]);
+		const B = P.bitonic.uniforms;
+		let passes = 2;
+		for (let k = 2; k <= slots; k <<= 1)
+			for (let j = k >> 1; j > 0; j >>= 1) {
+				B.pairs.value = this.boxPairs[0].texture; B.k.value = k; B.j.value = j;
+				this.run(P.bitonic, this.boxPairs[1]);
+				this.boxPairs.reverse();
+				passes++;
+			}
+		Object.assign(P.lowerBound.uniforms, { sorted: { value: this.boxPairs[0].texture }, count: { value: slots }, table_w: { value: this.boxStarts.width } });
+		this.run(P.lowerBound, this.boxStarts);
+		return { uniforms: { hash_pairs: { value: this.boxPairs[0].texture }, hash_starts: { value: this.boxStarts.texture }, box_a: { value: a }, box_b: { value: b },
+			box_margin: { value: margin }, hash_cell: { value: cell }, hash_size: { value: slots }, grid: { value: [this.width, this.rows] } }, passes };
+	}
+
 	// the current positions into this.particles (for the springs' rates, followRates)
 	readPositions() {
 		if (!this.current) return;
@@ -393,7 +433,21 @@ const gpuMethod = (Reference) => class extends Reference {
 
 	drawUI(folder) {
 		super.drawUI(folder);
+		if (this.vself) {		// the force-based methods' self-collision (VelocitySelf)
+			const c = ClothMethod.collision;
+			folder.add(c, 'self').name('self-collision (#76)');
+			folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
+			folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
+			folder.add(c, 'regather', 1, 32, 1).name('gather again every (substeps)');
+		}
 		folder.add(this.gpu, 'time').name('GPU time per step (ms)').listen().disable();
+	}
+	// the force-based methods' self-collision for this step (dt in substeps of
+	// h; verlet: the state's second texture is the previous positions), or null
+	velocitySelf(dt, h, verlet) {
+		if (!this.vself || !this.vself.lists || !ClothMethod.collision.self) return null;
+		this.vself.frame(dt, h, verlet);
+		return this.vself;
 	}
 
 	// ---------------------------------------------------------------- checking
@@ -431,9 +485,6 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			// the self-collision (#76), as gpu_self_collision.h: the box hash
 			// (its pairs, sorted, each key's first), the pushes apart and the
 			// friction between the layers
-			boxKeys: this.pass(S.COLLISION_BOX_KEYS, { ...hashUniforms(), grid: u([1, 1]), particles: u(0), pairs_w: u(1) }),
-			bitonic: this.pass(S.BLOCKS_BITONIC, { pairs: u(null), k: u(0), j: u(0) }),
-			lowerBound: this.pass(S.BLOCKS_LOWER_BOUND, { sorted: u(null), count: u(0), table_w: u(1) }),
 			selfSearch: this.pass(S.COLLISION_SELF_GATHER, selfUniforms()),
 			selfPush: this.pass(S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
 			selfFriction: this.pass(S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
@@ -468,14 +519,10 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		// the self-collision: the positions the box hash is built from, its
 		// pairs (twice, for the sort; 48 a particle) and each key's first, and
 		// the positions where the pairs are gathered
-		const sideFor = (n) => { let k = 1; while (k * k < n) k <<= 1; return k; };
-		const side = sideFor(48 * this.width * this.height), table = sideFor(3 * side * side + 1);
 		this.hashX = this.target();
-		this.pairs = [this.target(1, side, side), this.target(1, side, side)];
-		this.starts = this.target(1, table, table);
 		this.gather = this.target();
 		this.lists = this.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
-		this.targets.push(this.hashX, ...this.pairs, this.starts, this.gather, this.lists);
+		this.targets.push(this.hashX, this.gather, this.lists, ...this.makeBoxHash());
 		const p = this.particles;
 		this.selfSpacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);		// along a row
 	}
@@ -487,34 +534,19 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 	// the thickness and up to 0.3 of the spacing it may move in a frame; the
 	// cells as wide as a triangle's box, a quad's diagonal stretched up to 50 %)
 	selfBegin() {
-		const P = this.passes, n = this.width * this.height, side = this.pairs[0].width, slots = side * side;
+		const P = this.passes;
 		const margin = this.selfThickness() + 0.3 * this.selfSpacing, cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * margin;
 		P.copy.uniforms.src.value = this.cur.texture;
 		this.run(P.copy, this.hashX);
-		const K = P.boxKeys.uniforms;
-		Object.assign(K, { box_a: { value: this.hashX.texture }, box_b: { value: this.hashX.texture }, box_margin: { value: margin }, grid: { value: [this.width, this.rows] },
-			particles: { value: n }, pairs_w: { value: side }, hash_cell: { value: cell }, hash_size: { value: slots } });
-		this.run(P.boxKeys, this.pairs[0]);
-		const B = P.bitonic.uniforms;
-		let passes = 2;
-		for (let k = 2; k <= slots; k <<= 1)
-			for (let j = k >> 1; j > 0; j >>= 1) {
-				B.pairs.value = this.pairs[0].texture; B.k.value = k; B.j.value = j;
-				this.run(P.bitonic, this.pairs[1]);
-				this.pairs.reverse();
-				passes++;
-			}
-		Object.assign(P.lowerBound.uniforms, { sorted: { value: this.pairs[0].texture }, count: { value: slots }, table_w: { value: this.starts.width } });
-		this.run(P.lowerBound, this.starts);
+		const { uniforms, passes } = this.buildBoxHash(this.hashX.texture, this.hashX.texture, margin, cell);
 		const c = ClothMethod.collision;
 		for (const U of [P.selfSearch.uniforms, P.selfPush.uniforms, P.selfFriction.uniforms])
-			Object.assign(U, { hash_pairs: { value: this.pairs[0].texture }, hash_starts: { value: this.starts.texture }, box_a: { value: this.hashX.texture },
-				box_b: { value: this.hashX.texture }, box_margin: { value: margin },
-				hash_cell: { value: cell }, hash_size: { value: slots }, gather_tex: { value: this.gather.texture }, pin_tex: { value: this.pinTexture },
-				thickness: { value: this.selfThickness() }, grid: { value: [this.width, this.rows] } });
+			Object.assign(U, uniforms, { gather_tex: { value: this.gather.texture }, pin_tex: { value: this.pinTexture },
+				thickness: { value: this.selfThickness() }, reach: { value: this.selfThickness() }, evaluate_now: { value: 0 } });
 		P.selfFriction.uniforms.friction.value = c.selfFriction;
 		this.selfPasses = passes + 1;
 	}
+
 	// after a substep's solver, on the current positions (the previous ones:
 	// the substep's start): the pushes apart, the obstacles 'o' kept after
 	// each, then the friction between the layers (CollisionPass.apply, step 2)
@@ -628,6 +660,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY2, { src: u(null) }),
 		};
+		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
 	get name() { return 'GPU Mass Spring Verlet (GLSL)'; }
 	get description() {
@@ -641,6 +674,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 	createState(start) {
 		this.targets = [this.target(2), this.target(2)];
 		[this.state, this.spare] = this.targets;
+		this.targets.push(...this.vself.create());
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -667,7 +701,9 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		setObstacles(L, o);
 		setObstacles(V, o);
 		V.held_tex.value = this.heldTexture;
+		const vs = this.velocitySelf(dt, h, true);		// the self-collision on the velocities, or null
 		for (let s = 0; s < substeps; s++) {
+			vs?.begin();
 			V.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
 			for (const [pass, U] of [[this.passes.springs, V], [this.passes.strain, L]]) {
 				U.x_tex.value = this.state.textures[0];
@@ -675,6 +711,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 				this.run(pass, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
 			}
+			vs?.end();
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -697,6 +734,97 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);
 		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- the force-based methods' self-collision
+// On the velocities, as gpu_self_collision.h's velocity mode and the CPU's
+// force-based methods (CollisionPass gatherAhead, applyVelocities; Bridson,
+// Fedkiw and Anderson 2002): at the frame's start (frame) and every
+// collision.regather substeps (begin) the pairs gathered ahead, where the
+// velocities and gravity take the particles (collision/self_ahead.frag, the
+// box hash of the paths, self_gather.frag within twice the thickness); after
+// each substep (end) 4 sweeps of self_velocity.frag over those pairs where
+// they are now. The method's state: a target of (x, v), or (x, prev) for
+// Verlet; create() in its createState() gives the targets.
+class VelocitySelf {
+	constructor(m) {
+		this.m = m;
+		const u = (value) => ({ value });
+		this.passes = {
+			ahead: m.pass(S.COLLISION_SELF_AHEAD, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), span: u(0), h: u(0), verlet: u(0) }),
+			search: m.pass(S.COLLISION_SELF_GATHER, selfUniforms()),
+			sweep: m.pass(S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
+				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0) }),
+			copy: m.pass(S.COMMON_COPY, { src: u(null) }),
+		};
+		this.sweeps = 4;		// CollisionPass velocitySweeps
+		this.passCount = 0;
+		this.lists = null;
+	}
+	create() {
+		const m = this.m, p = m.particles;
+		this.spacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);		// along a row
+		this.ahead = m.target(2);		// where the pairs start, where they are gathered
+		this.lists = m.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
+		this.from = m.target();			// the substep's start
+		this.work = [m.target(2), m.target(2)];		// Verlet's sweeps: (x, v)
+		return [this.ahead, this.lists, this.from, ...this.work, ...m.makeBoxHash()];
+	}
+	thickness() { return Math.min(ClothMethod.collision.thickness, 0.2 * this.spacing); }
+	frame(dt, h, verlet) {
+		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0 });
+		this.gather(dt);
+	}
+	// where the pairs start and where they are 'span' seconds ahead, their box
+	// hash (boxes over the paths grown by twice the thickness), the search
+	gather(span) {
+		const m = this.m, P = this.passes, A = P.ahead.uniforms;
+		A.x_tex.value = m.state.textures[0]; A.v_tex.value = m.state.textures[1]; A.prev_tex.value = m.state.textures[1];
+		A.span.value = span; A.h.value = this.h; A.verlet.value = this.verlet ? 1 : 0;
+		m.run(P.ahead, this.ahead);
+		const t = this.thickness(), reach = 2 * t;
+		const cell = 1.5 * Math.SQRT2 * this.spacing + 2 * (reach + 0.3 * this.spacing * span / this.dt);
+		const [start, ahead] = this.ahead.textures;
+		const { uniforms, passes } = m.buildBoxHash(start, ahead, reach, cell);
+		const common = { gather_tex: { value: ahead }, start_tex: { value: start }, thickness: { value: t }, reach: { value: reach }, pin_tex: { value: m.pinTexture } };
+		Object.assign(P.search.uniforms, uniforms, common, { evaluate_now: { value: 0 } });
+		m.run(P.search, this.lists);
+		Object.assign(P.sweep.uniforms, uniforms, common, { evaluate_now: { value: 1 }, from_tex: { value: this.from.texture } });
+		for (let k = 0; k < 4; k++) P.sweep.uniforms[`list${k}`].value = this.lists.textures[k];
+		this.passCount += passes + 2;
+	}
+	// at a substep's start: its positions, and the pairs gathered again when it is time
+	begin() {
+		const m = this.m, c = ClothMethod.collision;
+		this.passes.copy.uniforms.src.value = m.state.textures[0];
+		m.run(this.passes.copy, this.from);
+		const perFrame = Math.round(this.dt / this.h), every = Math.min(c.regather, Math.max(1, Math.floor(perFrame / 8)));
+		if (c.regather > 0 && ++this.count % every === 0) this.gather(2 * every * this.h);
+		this.passCount++;
+	}
+	// after a substep: the sweeps on the state (x, v); Verlet's in the work
+	// targets, the last back into the state with its previous positions
+	end() {
+		const m = this.m, U = this.passes.sweep.uniforms;
+		U.h.value = this.h;
+		U.friction.value = ClothMethod.collision.selfFriction;
+		const prev = m.state.textures[1];
+		let src = m.state;
+		for (let k = 0; k < this.sweeps; k++) {
+			const last = k === this.sweeps - 1;
+			U.now_tex.value = src.textures[0];
+			U.v_tex.value = src.textures[1];
+			U.prev_tex.value = prev;
+			U.verlet_first.value = this.verlet && k === 0 ? 1 : 0;
+			U.verlet_last.value = this.verlet && last ? 1 : 0;
+			const out = !this.verlet || last ? m.spare : this.work[k % 2];
+			m.run(this.passes.sweep, out);
+			if (!this.verlet) [m.state, m.spare] = [m.spare, m.state];
+			src = this.verlet ? out : m.state;
+		}
+		if (this.verlet) [m.state, m.spare] = [m.spare, m.state];
+		this.passCount += this.sweeps;
 	}
 }
 
@@ -725,6 +853,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
+		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
 	get name() { return `GPU ${this.integratorName} (GLSL)`; }
 	get description() {
@@ -747,6 +876,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 		const i = this.solver.integrator;
 		this.stages = i === 'rk4' ? [this.target(4), this.target(4)] : i === 'midpoint' ? [this.target(2)] : [];
 		this.targets.push(...this.stages);
+		this.targets.push(...this.vself.create());
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -776,7 +906,9 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 		// the stages (stage.frag): the next state at x0 + ch k, the sum + w k
 		// (RK4) or the new state x0 + w k (midpoint's second stage)
 		const count = rk4 ? 4 : 2, ch = [h / 2, h / 2, h, 0], w = rk4 ? [h / 6, h / 3, h / 3, h / 6] : [0, h];
+		const vs = this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
 		for (let s = 0; s < substeps; s++) {
+			vs?.begin();
 			V.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
 			if (!staged) {
 				V.x_tex.value = this.state.textures[0]; V.v_tex.value = this.state.textures[1];
@@ -802,6 +934,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 				this.run(this.passes.strain, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
 			}
+			vs?.end();
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -840,6 +973,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
+		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
 	get name() { return 'GPU Implicit Euler (GLSL)'; }
 	get description() {
@@ -867,6 +1001,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.cg = [this.target(3), this.target(3)];
 		this.norms = this.target(1, 1, 1);
 		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, this.norms, ...this.makeReduction()];
+		this.targets.push(...this.vself.create());
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -903,7 +1038,9 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		S.rest.value.fromArray(j.rest);
 		S.max_stretch.value = j.maxStretch;
 
+		const vs = this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
 		for (let s = 0; s < this.substeps; s++) {
+			vs?.begin();
 			const x = this.state.textures[0], v = this.state.textures[1];
 			P.b.uniforms.x_tex.value = x; P.b.uniforms.v_tex.value = v;
 			this.run(P.b, this.b);
@@ -933,6 +1070,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 				this.run(P.strain, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
 			}
+			vs?.end();
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -977,6 +1115,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
+		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
 	get name() { return 'GPU IMEX (GLSL)'; }
 	get description() {
@@ -1008,6 +1147,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		this.last = 0;
 		this.targets = [this.state, this.spare, ...this.vel, this.forcesOut, this.u, ...this.cg, this.moments, ...Object.values(this.sums), this.norms, this.rot,
 			...this.makeReduction()];
+		this.targets.push(...this.vself.create());
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -1046,7 +1186,9 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		R.mass_tex.value = Mo.mass_tex.value = this.sums.mass.texture;
 		R.l_tex.value = this.sums.l.texture; R.diag_tex.value = this.sums.diag.texture; R.off_tex.value = this.sums.off.texture;
 
+		const vs = this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
 		for (let s = 0; s < this.substeps; s++) {
+			vs?.begin();
 			const x = this.state.textures[0];
 			let v = this.state.textures[1];
 			// 1. the forces (and m x, m)
@@ -1105,6 +1247,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 				this.run(P.strain, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
 			}
+			vs?.end();
 		}
 		this.current = { target: this.state, index: 0 };
 	}

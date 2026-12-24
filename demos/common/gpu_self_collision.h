@@ -31,6 +31,7 @@
 
 #include "gpu_blocks.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gpu_cloth {
@@ -49,6 +50,14 @@ struct GpuSelfCollision {
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
 	Target lists[4];				// each particle's contacts: their number, then up to 15 codes
 	GLuint search = 0, push = 0, rub = 0, copy = 0;
+	// the force-based methods' (velocity mode, below): the substep's start
+	// positions, two velocities for Verlet's sweeps; the passes
+	Target from, verlet_v[2];
+	GLuint ahead = 0, sweep = 0;
+	int regather = 8;				// gathered again every this many substeps (ClothMethod::collision.regather)
+	int sweeps = 4;					// CollisionPass::velocity_sweeps
+	float separation_time = 0.02f;	// CollisionPass::separation_time
+	int substep_count = 0;
 	float cell = 1, margin = 0;
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
 
@@ -62,6 +71,9 @@ struct GpuSelfCollision {
 		hash_x.Create(gpu.width, gpu.height, nullptr);
 		gather.Create(gpu.width, gpu.height, nullptr);
 		for (Target& t : lists) t.Create(gpu.width, gpu.height, nullptr);
+		for (Target* t : { &from, &verlet_v[0], &verlet_v[1] }) t->Create(gpu.width, gpu.height, nullptr);
+		ahead = Program(kPassVertex, gpu_shaders::kCollisionSelfAhead);
+		sweep = Program(kPassVertex, gpu_shaders::kCollisionSelfVelocity);
 		search = Program(kPassVertex, gpu_shaders::kCollisionSelfGather);
 		push = Program(kPassVertex, gpu_shaders::kCollisionSelfPush);
 		rub = Program(kPassVertex, gpu_shaders::kCollisionSelfFriction);
@@ -71,11 +83,11 @@ struct GpuSelfCollision {
 		if (!push) return;
 		blocks.Release();
 		hash.Release();
-		for (Target* t : { &hash_x, &gather, &lists[0], &lists[1], &lists[2], &lists[3] }) {
+		for (Target* t : { &hash_x, &gather, &lists[0], &lists[1], &lists[2], &lists[3], &from, &verlet_v[0], &verlet_v[1] }) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { search, push, rub, copy }) glDeleteProgram(p);
+		for (GLuint p : { search, push, rub, copy, ahead, sweep }) glDeleteProgram(p);
 		*this = GpuSelfCollision();
 	}
 	// the thickness used: at most 0.2 of the spacing (CollisionPass::Thickness)
@@ -102,6 +114,8 @@ struct GpuSelfCollision {
 			gpu_blocks::Bind(p, "box_a", 6, hash_x.texture);
 			glUniform2i(loc(p, "grid"), columns, rows);
 			glUniform1f(loc(p, "thickness"), Thickness());
+			glUniform1f(loc(p, "reach"), Thickness());		// a contact: within the thickness
+			glUniform1i(loc(p, "evaluate_now"), 0);
 		}
 		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
 		gpu.PassN(search, { &lists[0], &lists[1], &lists[2], &lists[3] },
@@ -128,6 +142,104 @@ struct GpuSelfCollision {
 			std::swap(gpu.cur, gpu.spare);
 		}
 		passes += 2 + iterations + (friction > 0 ? 1 : 0);
+	}
+
+	// ------------------------------------------------------------ velocity mode
+	// The force-based methods' self-collision (GPU Mass Spring Verlet,
+	// Explicit and Semi-implicit Euler, Midpoint, RK4, Implicit Euler, IMEX),
+	// as the apps' ClothMethod runs opencloth::CollisionPass for the CPU's
+	// (Bridson, Fedkiw and Anderson 2002):
+	//   - GatherAhead at the frame's start (BeginVelocityFrame, over the
+	//     frame) and again every 'regather' substeps (SubstepBegin, over twice
+	//     that; at least eight times a frame): where the velocities and
+	//     gravity take the particles (self_ahead.frag), the box hash of those
+	//     paths, the search for the pairs within twice the thickness there
+	//     (self_gather.frag), their codes kept
+	//   - ApplyVelocities after each substep (SubstepEnd): 'sweeps' sweeps of
+	//     self_velocity.frag over the kept pairs where they are now
+	// v: the method's velocities, or 0 for Verlet (v = (x - prev) / h). The
+	// boxes are as wide as the paths, so the cell is too: the cell allows the
+	// particles 0.3 of the spacing a frame, as the position-based mode does.
+	void BeginVelocityFrame(GpuCloth& gpu, GLuint v, float dt, float h) {
+		substep_count = 0;
+		GatherAhead(gpu, v, dt, dt, h);
+	}
+	// at a substep's start (before the solver): its positions, and the pairs
+	// gathered again when it is time
+	void SubstepBegin(GpuCloth& gpu, GLuint v, float h, float dt) {
+		gpu.Pass(copy, from, { { "src", gpu.cur.texture } });
+		const int per_frame = int(std::lround(dt / h));		// substeps a frame (ClothMethod::SubstepStart: 1/60 s / h)
+		const int every = std::min(regather, std::max(1, per_frame / 8));
+		if (regather > 0 && ++substep_count % every == 0)
+			GatherAhead(gpu, v, 2.0f * float(every) * h, dt, h);
+		passes++;
+	}
+	// after a substep (its solver, its strain limiting): the sweeps, on
+	// gpu.cur and the velocities 'vel' (vel_spare: their spare), or with
+	// verlet on gpu.cur only (the velocities from gpu.prev, kept apart for
+	// the sweeps and dropped after, as the CPU's CollideSelf with x_last)
+	void SubstepEnd(GpuCloth& gpu, Target* vel, Target* vel_spare, float h, bool verlet) {
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		gpu.Use(sweep);
+		SweepUniforms(gpu, h);
+		gpu.Forget();
+		Target* v = verlet ? &verlet_v[0] : vel;
+		Target* v_spare = verlet ? &verlet_v[1] : vel_spare;
+		for (int k = 0; k < sweeps; k++) {
+			gpu.Use(sweep);
+			glUniform1i(loc(sweep, "verlet_first"), verlet && k == 0 ? 1 : 0);
+			gpu.PassN(sweep, { &gpu.spare, v_spare },
+			          { { "now_tex", gpu.cur.texture }, { "v_tex", v->texture }, { "from_tex", from.texture }, { "pin_tex", gpu.pins.texture },
+			            { "list0", lists[0].texture }, { "list1", lists[1].texture }, { "list2", lists[2].texture }, { "list3", lists[3].texture },
+			            { "prev_tex", gpu.prev.texture }, { "start_tex", hash_x.texture }, { "gather_tex", gather.texture } });
+			std::swap(gpu.cur, gpu.spare);
+			std::swap(*v, *v_spare);
+		}
+		passes += sweeps;
+	}
+
+private:
+	// where the pairs start (hash_x) and where they are gathered (gather):
+	// the positions now and 'span' seconds ahead; their box hash; the search
+	void GatherAhead(GpuCloth& gpu, GLuint v, float span, float dt, float h) {
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		gpu.Forget();
+		gpu.Use(ahead);
+		glUniform1f(loc(ahead, "span"), span);
+		glUniform1f(loc(ahead, "h"), h);
+		glUniform1i(loc(ahead, "verlet"), v ? 0 : 1);
+		gpu.PassN(ahead, { &hash_x, &gather }, { { "x_tex", gpu.cur.texture }, { "v_tex", v ? v : gpu.cur.texture }, { "prev_tex", gpu.prev.texture } });
+		// CollisionPass::GatherAhead: boxes over the paths grown by twice the
+		// thickness, the pairs within twice it (Gather's reach: the thickness and
+		// a margin of a thickness)
+		const float reach = 2 * Thickness();
+		margin = reach;
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + 0.3f * spacing * span / dt);
+		passes += 1 + hash.Build(blocks, hash_x.texture, gather.texture, columns, rows, margin, cell);
+		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
+		gpu.Use(search);
+		hash.Use(search, 4, 1, 0, margin);		// the boxes from start_tex (1) to gather_tex (0)
+		glUniform2i(loc(search, "grid"), columns, rows);
+		glUniform1f(loc(search, "thickness"), Thickness());
+		glUniform1f(loc(search, "reach"), reach);
+		glUniform1i(loc(search, "evaluate_now"), 0);
+		gpu.Forget();
+		gpu.PassN(search, { &lists[0], &lists[1], &lists[2], &lists[3] },
+		          { { "gather_tex", gather.texture }, { "start_tex", hash_x.texture } });
+		passes++;
+	}
+	// the sweeps' uniforms: the hash (units 12, 13; the passes bind 0 to 10,
+	// the boxes from start_tex (9) to gather_tex (10); the field 15), the settings
+	void SweepUniforms(GpuCloth& gpu, float h) {
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		hash.Use(sweep, 12, 9, 10, margin);
+		glUniform2i(loc(sweep, "grid"), columns, rows);
+		glUniform1f(loc(sweep, "thickness"), Thickness());
+		glUniform1f(loc(sweep, "reach"), 2 * Thickness());
+		glUniform1i(loc(sweep, "evaluate_now"), 1);
+		glUniform1f(loc(sweep, "h"), h);
+		glUniform1f(loc(sweep, "friction"), friction);
+		glUniform1f(loc(sweep, "separation_time"), separation_time);
 	}
 };
 

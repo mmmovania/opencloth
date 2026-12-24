@@ -95,7 +95,8 @@ struct GpuImplicit {
 	// one step of 'substeps' substeps with opencloth::GridImplicitEuler's parameters
 	// ... with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos': Obstacles::Ellipsoid(e, friction))
 	void Step(GpuCloth& gpu, const opencloth::GridImplicitEuler& g, int substeps, opencloth::Real dt, int drag,
-	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
+	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
+	          const SubstepHooks* hooks = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -132,6 +133,7 @@ struct GpuImplicit {
 
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
+			if (hooks && hooks->begin) hooks->begin(s);
 			const GLuint x = gpu.cur.texture;
 			// 1. b; 2. u = A v, then x, r, p
 			gpu.Pass(b_pass, b, { { "x_tex", x }, { "v_tex", vel.texture }, { "pin_tex", pins } });
@@ -165,6 +167,7 @@ struct GpuImplicit {
 				std::swap(gpu.cur, gpu.spare);
 				std::swap(vel, vel_spare);
 			}
+			if (hooks && hooks->end) hooks->end(s);
 		}
 		gpu.Normals();
 	}

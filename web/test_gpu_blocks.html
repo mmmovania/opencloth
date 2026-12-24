@@ -18,9 +18,9 @@
 <pre id="out"></pre>
 <script type="module">
 import { Blocks, Texture, Field3D, SpatialHash, BoxHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, closestPointOnTriangle } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -232,6 +232,102 @@ function checkSelfCollision(gl, b) {
 	for (const t of [start, now, pt, pushed, rubbed, hash]) t.release();
 }
 
+// the force-based methods' self-collision on the velocities (#76): scene
+// 5's layers moving towards each other, the pairs gathered ahead over a
+// frame (the box hash of the paths, self_gather.frag within twice the
+// thickness), then 4 sweeps of self_velocity.frag, against CollisionPass's
+// gatherAhead and applyVelocities (as OpenCloth_GpuChecks)
+function checkVelocitySelfCollision(gl, b) {
+	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(11);
+	const thickness = 0.01, spacing = 0.1, friction = 0.3, step = 1 / 600, frame = 1 / 60, separationTime = 0.02, sweeps = 4, reach = 2 * thickness;
+	const x0 = new Float32Array(4 * n), x1 = new Float32Array(4 * n), ahead = new Float32Array(4 * n), v = new Float32Array(4 * n), pins = new Float32Array(4 * n);
+	const invMass = new Float64Array(n), fall = 0.5 * 9.81 * frame * frame;
+	for (let k = 0; k < n; k++) {
+		const layer = Math.floor(k / (w * scene.rows));
+		x0.set([p.x[k], p.y[k] + 0.02 * (2 * r() - 1), p.z[k], 1], 4 * k);
+		v.set([0.3 * (2 * r() - 1), (layer === 1 ? -2 : 2) * (0.5 + 0.5 * (2 * r() - 1)), 0.3 * (2 * r() - 1), 0], 4 * k);
+		for (let c = 0; c < 3; c++) {
+			x1[4 * k + c] = Math.fround(x0[4 * k + c] + step * v[4 * k + c]);
+			ahead[4 * k + c] = Math.fround(x0[4 * k + c] + frame * v[4 * k + c] - (c === 1 ? fall : 0));
+		}
+		x1[4 * k + 3] = ahead[4 * k + 3] = 1;
+		const pinned = k % 97 === 0;
+		pins[4 * k] = pinned ? 1 : 0;
+		pins[4 * k + 1] = p.mass[k];
+		invMass[k] = pinned ? 0 : 1 / Math.fround(p.mass[k]);
+	}
+	const start = new Texture(gl, w, h, 4, x0), gather = new Texture(gl, w, h, 4, ahead), pt = new Texture(gl, w, h, 4, pins);
+	const now = [new Texture(gl, w, h, 4, x1), new Texture(gl, w, h, 4)], vel = [new Texture(gl, w, h, 4, v), new Texture(gl, w, h, 4)];
+	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));
+	const hash = new BoxHash(gl, n);
+	hash.build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, 1.5 * Math.SQRT2 * spacing + 2 * reach + 2 * 0.05);
+	// draws 'prog' into the textures 'out' at once
+	const fb = gl.createFramebuffer();
+	const mrt = (prog, out) => {
+		gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+		for (let k = 0; k < 4; k++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, k < out.length ? out[k].texture : null, 0);
+		gl.drawBuffers(out.map((_, k) => gl.COLOR_ATTACHMENT0 + k));
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		b.pass(prog, { framebuffer: fb, w, h });
+	};
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_VELOCITY);
+	gl.useProgram(search);
+	bind(gl, search, 'gather_tex', 0, gather.texture);
+	bind(gl, search, 'start_tex', 1, start.texture);
+	hash.use(search, 4, 1, 0, reach);
+	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
+	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
+	gl.uniform1f(gl.getUniformLocation(search, 'reach'), reach);
+	gl.uniform1i(gl.getUniformLocation(search, 'evaluate_now'), 0);
+	mrt(search, lists);
+	let most = 0;
+	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
+	gl.useProgram(sweep);
+	bind(gl, sweep, 'from_tex', 2, start.texture);
+	bind(gl, sweep, 'pin_tex', 3, pt.texture);
+	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 8 + k, t.texture));
+	bind(gl, sweep, 'start_tex', 9, start.texture);
+	bind(gl, sweep, 'gather_tex', 10, gather.texture);
+	bind(gl, sweep, 'prev_tex', 11, start.texture);
+	hash.use(sweep, 12, 9, 10, reach);
+	gl.uniform2i(gl.getUniformLocation(sweep, 'grid'), scene.columns, scene.rows);
+	for (const [name, value] of [['thickness', thickness], ['reach', reach], ['h', step], ['friction', friction], ['separation_time', separationTime]])
+		gl.uniform1f(gl.getUniformLocation(sweep, name), value);
+	gl.uniform1i(gl.getUniformLocation(sweep, 'evaluate_now'), 1);
+	gl.uniform1i(gl.getUniformLocation(sweep, 'field_tex'), 15);		// a 3D sampler on a unit of its own, though unused
+	let cur = 0;
+	for (let k = 0; k < sweeps; k++) {
+		gl.useProgram(sweep);
+		bind(gl, sweep, 'now_tex', 0, now[cur].texture);
+		bind(gl, sweep, 'v_tex', 1, vel[cur].texture);
+		mrt(sweep, [now[1 - cur], vel[1 - cur]]);
+		cur = 1 - cur;
+	}
+	const gotX = now[cur].read(), gotV = vel[cur].read();
+	// the CPU: CollisionPass's gatherAhead and applyVelocities
+	const pass = new CollisionPass();
+	pass.init(scene.cloth, spacing);
+	Object.assign(pass, { thickness, selfFriction: friction, separationTime, velocitySweeps: sweeps });
+	pass.self.jacobi = true;
+	const pick = (a) => ({ x: Float64Array.from({ length: n }, (_, k) => a[4 * k]), y: Float64Array.from({ length: n }, (_, k) => a[4 * k + 1]), z: Float64Array.from({ length: n }, (_, k) => a[4 * k + 2]) });
+	const S0 = pick(x0), A1 = pick(ahead), X = pick(x1), V = pick(v);
+	const pairs = pass.gatherAhead(S0, A1);
+	pass.applyVelocities(X, V, invMass, step, S0);
+	let ex = 0, ev = 0, changed = 0;
+	for (let k = 0; k < n; k++) {
+		ex = Math.max(ex, Math.hypot(gotX[4 * k] - X.x[k], gotX[4 * k + 1] - X.y[k], gotX[4 * k + 2] - X.z[k]));
+		ev = Math.max(ev, Math.hypot(gotV[4 * k] - V.x[k], gotV[4 * k + 1] - V.y[k], gotV[4 * k + 2] - V.z[k]));
+		if (Math.hypot(V.x[k] - v[4 * k], V.y[k] - v[4 * k + 1], V.z[k] - v[4 * k + 2]) > 1e-6) changed++;
+	}
+	log(`self-collision on the velocities (scene 5's layers): ${pairs} pairs gathered ahead, ${sweeps} sweeps change ${changed} velocities, ` +
+		`GPU as CollisionPass.applyVelocities to ${ex.toExponential(1)} m and ${ev.toExponential(1)} m/s (at most ${most} contacts a particle)`,
+		ex < 1e-5 && ev < 1e-3 && pairs > n / 20 && changed > 0);
+	gl.deleteProgram(search);
+	gl.deleteProgram(sweep);
+	gl.deleteFramebuffer(fb);
+	for (const t of [start, gather, pt, ...now, ...vel, ...lists, hash]) t.release();
+}
+
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
 	collider.build(mesh);
@@ -294,6 +390,7 @@ try {
 	checkSort(gl, b, size, 4 * size);
 	checkHash(gl, b, 21, 63, 0.05);
 	checkSelfCollision(gl, b);
+	checkVelocitySelfCollision(gl, b);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {

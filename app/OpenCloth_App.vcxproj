@@ -150,10 +150,12 @@
     <None Include="..\shaders\collision\obstacles.glsl" />
     <None Include="..\shaders\collision\proximity.glsl" />
     <None Include="..\shaders\collision\respond.glsl" />
+    <None Include="..\shaders\collision\self_ahead.frag" />
     <None Include="..\shaders\collision\self_contacts.glsl" />
     <None Include="..\shaders\collision\self_gather.frag" />
     <None Include="..\shaders\collision\self_friction.frag" />
     <None Include="..\shaders\collision\self_push.frag" />
+    <None Include="..\shaders\collision\self_velocity.frag" />
     <None Include="..\shaders\common\copy.frag" />
     <None Include="..\shaders\common\copy2.frag" />
     <None Include="..\shaders\common\drag.glsl" />
