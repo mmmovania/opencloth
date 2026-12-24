@@ -2,7 +2,7 @@
 // src/grid_pd.cpp: see opencloth/grid_pd.h
 #include "opencloth/grid_pd.h"
 
-#include "opencloth/energy.h"			// MakeTriangleRest, PolarRotation, MembraneLameFromYoung
+#include "opencloth/energy.h"			// PolarRotation, MembraneLameFromYoung
 #include "opencloth/grid_triangles.h"
 #include "opencloth/jacobi_verlet.h"	// kGridNeighbours
 
@@ -36,27 +36,12 @@ void GridPd::Init(const ParticleData& p, int columns, int rows, int layers, Real
 	rest_[2] = 2 * spacing;
 	if (!(mu > 0)) mu = MembraneLameFromYoung(Real(1000), Real(0.3)).mu;		// PD's cloth (pd_method.cpp)
 	const std::size_t n = p.size();
-	tri_.assign(8 * n, 0);
-	area_.assign(2 * n, 0);
 	start_.resize(n);
 	for (std::size_t i = 0; i < n; i++) start_[i] = Pos(p, i);		// at rest: x_prev = x
 	y_.assign(n, Vec3(0, 0, 0));
 	prev_ = next_ = y_;
 	last_h_ = 0;
-	for (int layer = 0; layer < layers; layer++)
-		for (int j = 0; j + 1 < rows; j++)
-			for (int i = 0; i + 1 < columns; i++)
-				for (int t = 0; t < 2; t++) {
-					int c[3];
-					GridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t, c);		// the quad's triangle t
-					TriangleRest rest;
-					if (!MakeTriangleRest(Pos(p, std::size_t(c[0])), Pos(p, std::size_t(c[1])), Pos(p, std::size_t(c[2])), rest))
-						continue;
-					const std::size_t k = std::size_t((layer * rows + j) * columns + i);
-					Real* d = &tri_[8 * k + 4 * std::size_t(t)];
-					d[0] = rest.dm_inv[0][0]; d[1] = rest.dm_inv[0][1]; d[2] = rest.dm_inv[1][0]; d[3] = rest.dm_inv[1][1];
-					area_[2 * k + std::size_t(t)] = rest.area;
-				}
+	GridTriangleRests(p, columns, rows, layers, tri_, area_);
 }
 
 void GridPd::Restart(const ParticleData& p, Real h) {
@@ -90,11 +75,10 @@ Vec3 GridPd::Sweep(const ParticleData& p, const std::vector<Vec3>& x, int ci, in
 	if (wa > 0)
 		for (int g = 0; g < 8; g++) {
 			const int pi = (g / 2) % 2, pj = g / 4, t = g % 2;
-			int c[3];
-			if (!GridGroupTriangle(C, R, ci, cj, layer, pi, pj, t, c))
+			int c[3], first = 0;
+			if (!GridGroupTriangle(C, R, ci, cj, layer, pi, pj, t, c, &first))
 				continue;
-			const int qi = ci % 2 == pi ? ci : ci - 1, qj = cj % 2 == pj ? cj : cj - 1;
-			const std::size_t qk = std::size_t((layer * R + qj) * C + qi);
+			const std::size_t qk = std::size_t(first);
 			const Real w = wa * Area(qk, t);
 			if (!(w > 0))
 				continue;
@@ -145,10 +129,9 @@ Real GridPd::JacobiRadius(const ParticleData& p, Real h) const {
 				if (wa > 0)
 					for (int g = 0; g < 8; g++) {
 						const int pi = (g / 2) % 2, pj = g / 4, t = g % 2;
-						int c[3];
-						if (!GridGroupTriangle(C, R, ci, cj, layer, pi, pj, t, c)) continue;
-						const int qi = ci % 2 == pi ? ci : ci - 1, qj = cj % 2 == pj ? cj : cj - 1;
-						const std::size_t qk = std::size_t((layer * R + qj) * C + qi);
+						int c[3], first = 0;
+						if (!GridGroupTriangle(C, R, ci, cj, layer, pi, pj, t, c, &first)) continue;
+						const std::size_t qk = std::size_t(first);
 						const Real w = wa * Area(qk, t);
 						const Real* dm = Triangle(qk, t);
 						const Real cc[3][2] = { { -(dm[0] + dm[2]), -(dm[1] + dm[3]) }, { dm[0], dm[1] }, { dm[2], dm[3] } };
@@ -165,7 +148,7 @@ Real GridPd::JacobiRadius(const ParticleData& p, Real h) const {
 
 void GridPd::Step(ParticleData& p, Real h, int drag, const Vec3& target, const GridCollide& collide) {
 	const std::size_t n = p.size();
-	// 1. y (pd/predict.frag): Verlet's x + (h / h_last)(x - x_prev), gravity and the mouse's force
+	// 1. y (pbd/integrate.frag): Verlet's x + (h / h_last)(x - x_prev), gravity and the mouse's force
 	const Real ratio = last_h_ > 0 ? h / last_h_ : Real(1);
 	for (std::size_t i = 0; i < n; i++) {
 		const Vec3 x = Pos(p, i);

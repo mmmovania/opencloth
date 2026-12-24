@@ -82,6 +82,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\grid_pd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_sbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_vbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_xpbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\imex.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\interaction.cpp" />
@@ -118,6 +119,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_sbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_triangles.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_vbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_xpbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\imex.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\interaction.h" />

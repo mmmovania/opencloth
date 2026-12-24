@@ -35,6 +35,10 @@
 //    the local projections and one Jacobi sweep of the global step in one
 //    pass, with Chebyshev acceleration (Wang 2015). Demo
 //    OpenCloth_PD_GLSL(GPGPU); opencloth::GridPd on the CPU.
+//  - GPU VBD (#79): vertex block descent (Chen et al. 2024), the particles
+//    in five colours (i + 2j mod 5), one pass a colour, each a Newton step on
+//    its 3 x 3 block. Demo OpenCloth_VBD_GLSL(GPGPU); opencloth::GridVbd on
+//    the CPU.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -49,6 +53,7 @@
 #include "../../demos/common/gpu_imex.h"
 #include "../../demos/common/gpu_pd.h"
 #include "../../demos/common/gpu_sbd.h"
+#include "../../demos/common/gpu_vbd.h"
 #include "../../demos/common/gpu_xpbd.h"
 
 #include "opencloth/energy.h"
@@ -697,6 +702,74 @@ private:
 	float young_ = 1000.0f, poisson_ = 0.3f;		// the strain's, as PD's (corotated FEM's cloth)
 };
 
+// GPU VBD (#79): the CPU VBD's energies and settings (vbd_method.cpp: 10
+// substeps of 2 iterations, Verlet's springs with kd -0.25, or StVK triangles
+// with the bending springs; penalty contacts with friction) on the grid's
+// particles in five colours, one pass a colour (opencloth::GridVbd on the CPU,
+// demos/common/gpu_vbd.h); GPU PBD's self-collision on the positions.
+class GpuVbdMethod : public GpuPositionMethod {
+public:
+	const char* Name() const override { return "GPU VBD (GLSL)"; }
+	const char* Description() const override {
+		return "Vertex block descent (Chen et al. 2024) in GLSL fragment shaders: each particle a Newton step on its 3 x 3 block, "
+		       "the particles in five colours (i + 2j mod 5), one pass a colour; penalty contacts with friction.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		// softer in a contact scene (for this step: solver_ also holds the rest shape)
+		const opencloth::SpringStiffness k = solver_.stiffness;
+		solver_.stiffness = SceneSprings(k);
+		if (solver_.material == 1) solver_.stiffness.ks_bend = SceneBending(k.ks_bend);
+		solver_.lame = opencloth::MembraneLameFromYoung(opencloth::Real(young_), opencloth::Real(poisson_));
+		vbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		solver_.stiffness = k;
+	}
+	void InitSolver() override { CreateGpu(); }
+	void CreateGpu() override {
+		if (vbd_.width)
+			vbd_.Release();
+		GpuPositionMethod::CreateGpu();
+		solver_.Init(cloth_.particles, gpu_.width, gpu_.rows, gpu_.rows > 0 ? gpu_.height / gpu_.rows : 1, Spacing());
+		vbd_.Create(gpu_, solver_);
+	}
+
+	void DrawSolverUI() override {
+		const char* materials[] = { "mass-spring (the springs)", "StVK (triangles)" };
+		ImGui::Combo("material", &solver_.material, materials, 2);
+		ImGui::SliderInt("substeps", &substeps_, 1, 50);
+		ImGui::SliderInt("iterations", &solver_.iterations, 1, 100);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Per substep: sweeps over the five colours, one pass each. Cut short, a step is still stable.");
+		ImGui::Checkbox("Hessian blocks made positive semidefinite", &solver_.project_hessians);
+		if (solver_.material == 0) {
+			SpringSliders(solver_.stiffness);
+			ImGui::TextDisabled("Rayleigh damping of each spring: beta = -kd/ks (s).");
+		} else {
+			ImGui::SliderFloat("Young's modulus x thickness (N/m)", &young_, 10.0f, 1e5f, "%.3g", ImGuiSliderFlags_Logarithmic);
+			ImGui::SliderFloat("Poisson's ratio", &poisson_, 0.0f, 0.49f, "%.2f");
+			SliderReal("Rayleigh damping beta (s)", &solver_.triangle_beta, 0.0, 0.05, "%.4f");
+			SliderReal("ks bend (N/m)", &solver_.stiffness.ks_bend, 10.0, 5000.0, "%.0f");
+		}
+		SliderReal("contact stiffness (N/m)", &solver_.contact_stiffness, 1e3, 1e7, "%.3g", ImGuiSliderFlags_Logarithmic);
+		SliderReal("friction eps_v (m/s)", &solver_.friction_epsilon, 0.001, 1.0, "%.3f", ImGuiSliderFlags_Logarithmic);
+		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0, 0.0, "%.2f");
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("Starts from y (the CPU VBD: adaptive); no");
+		ImGui::TextDisabled("Chebyshev. Contacts found at y, penalties with");
+		ImGui::TextDisabled("friction in the solve, then pushed out.");
+		PositionSelfUI();
+		ImGui::Text("%d passes a step", vbd_.passes);
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridVbd solver_;			// the parameters and the rest shape
+	gpu_cloth::GpuVbd vbd_;
+	int substeps_ = 10;
+	float young_ = 1000.0f, poisson_ = 0.3f;		// StVK's, as VBD's
+};
+
 // The springs need small steps on the light particles of a fine grid (see
 // explicit_euler_method.cpp): "auto substeps" raises the substeps to
 // opencloth::VerletStableStep of the springs' largest rates, with a 5 % margin.
@@ -1030,6 +1103,7 @@ std::unique_ptr<Method> MakeGpuMidpoint() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kRK4)); }
 std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuImexMethod()); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
+std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuPd() { return std::unique_ptr<Method>(new GpuPdMethod()); }
 std::unique_ptr<Method> MakeGpuSbd() { return std::unique_ptr<Method>(new GpuSbdMethod()); }
 std::unique_ptr<Method> MakeGpuXpbd() { return std::unique_ptr<Method>(new GpuXpbdMethod()); }

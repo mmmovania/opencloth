@@ -43,6 +43,7 @@ set(opencloth_core_sources
 	include/opencloth/grid_sbd.h
 	include/opencloth/grid_spring_verlet.h
 	include/opencloth/grid_triangles.h
+	include/opencloth/grid_vbd.h
 	include/opencloth/grid_xpbd.h
 	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
@@ -71,6 +72,7 @@ set(opencloth_core_sources
 	src/grid_pd.cpp
 	src/grid_sbd.cpp
 	src/grid_spring_verlet.cpp
+	src/grid_vbd.cpp
 	src/grid_xpbd.cpp
 	src/imex.cpp
 	src/jacobi_verlet.cpp

@@ -1628,6 +1628,166 @@ export class GridPd {
 	}
 }
 
+// ---------------------------------------------------------------- vertex block descent on the grid (GPU)
+// Vertex block descent (Chen et al. 2024) as fragment shaders compute it: the
+// CPU version of gpu_method.js's GpuVbd, operation for operation
+// (opencloth::GridVbd in C++, whose header has the steps): the particles in
+// five colours ((i + 2 j) mod 5), each moved by a Newton step on its 3 x 3
+// block (VbdSolver.updateVertex's terms: the springs or the StVK triangles
+// with the bending springs, their damping, the mouse, a penalty contact found
+// at y with smoothed friction); y from Verlet's velocity and gravity, the
+// initial guess y; the colliders after the iterations.
+export class GridVbd {
+	constructor() {
+		this.material = 0;
+		this.ks = [500, 500, 600];
+		this.kd = [-0.25, -0.25, -0.25];	// VBD's
+		this.lame = lameFromYoung(1000, 0.3, true);
+		this.triangleBeta = 0.0005;
+		this.gravity = [0, -9.81, 0];
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.iterations = 2;
+		this.contactStiffness = 1e4;
+		this.frictionEpsilon = 0.01;
+		this.friction = 0;
+		this.projectHessians = true;
+	}
+	static colour(i, j) { return (i + 2 * j) % 5; }
+	springKs(kind) { return this.material === 1 && kind !== 2 ? 0 : Math.max(this.ks[kind], 0); }
+	springBeta(kind) {
+		const ks = this.springKs(kind);
+		if (!(ks > 0)) return 0;
+		return this.material === 1 ? this.triangleBeta : -this.kd[kind] / ks;
+	}
+	init(p, columns, rows, layers, spacing) {
+		Object.assign(this, { columns, rows, layers });
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		const n = p.n;
+		this.start = Array.from({ length: n }, (_, i) => [p.x[i], p.y[i], p.z[i]]);
+		this.y = this.start.map((v) => v.slice());
+		this.contacts = new Array(n).fill(null);
+		this.lastH = 0;
+		// each quad's triangles' rest shape, as core.GridPd's (and GPU PD's textures)
+		this.tri = new Float64Array(8 * n);
+		this.area = new Float64Array(2 * n);
+		const P = (i) => [p.x[i], p.y[i], p.z[i]];
+		for (let layer = 0; layer < layers; layer++)
+			for (let j = 0; j + 1 < rows; j++)
+				for (let i = 0; i + 1 < columns; i++)
+					for (let t = 0; t < 2; t++) {
+						const c = gridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t)[1], r = stvkRest(c.map(P));
+						if (!r) continue;
+						const k = (layer * rows + j) * columns + i;
+						this.tri.set([r.dinv[0][0], r.dinv[0][1], r.dinv[1][0], r.dinv[1][1]], 8 * k + 4 * t);
+						this.area[2 * k + t] = r.size;
+					}
+	}
+	// particle (ci, cj) of grid 'layer' moved by its Newton step (vbd/solve.frag)
+	update(p, x, ci, cj, layer, h, drag) {
+		const C = this.columns, R = this.rows, i = (layer * R + cj) * C + ci, xi = x[i], st = this.start, dx = v3.sub(xi, st[i]);
+		const inertia = p.mass[i] / (h * h);
+		let f = v3.scale(v3.sub(xi, this.y[i]), -inertia);
+		const H = [inertia, 0, 0, 0, inertia, 0, 0, 0, inertia];
+		const addH = (m, s = 1) => { for (let k = 0; k < 9; k++) H[k] += s * m[k]; };
+		const outer = (a, b) => [a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1], a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]];
+		const mulv = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+		const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+		for (const [di, dj, kind] of GRID_NEIGHBOURS) {		// the springs
+			const ni = ci + di, nj = cj + dj, ks = this.springKs(kind);
+			if (!(ks > 0) || ni < 0 || nj < 0 || ni >= C || nj >= R) continue;
+			const o = (layer * R + nj) * C + ni, u = v3.sub(xi, x[o]), l = v3.len(u);
+			if (!(l > 1e-12)) continue;
+			const n = v3.scale(u, 1 / l), nn = outer(n, n), rest = this.rest[kind];
+			f = v3.sub(f, v3.scale(n, ks * (l - rest)));
+			if (l >= 1e-6) { const t = Math.max(1 - rest / l, 0); for (let k = 0; k < 9; k++) H[k] += ks * (nn[k] + t * (I[k] - nn[k])); }
+			const beta = this.springBeta(kind);
+			if (beta > 0) {
+				const damp = nn.map((v) => ks * v);
+				f = v3.sub(f, v3.scale(mulv(damp, v3.sub(dx, v3.sub(x[o], st[o]))), beta / h));
+				addH(damp, beta / h);
+			}
+		}
+		if (this.material === 1)
+			for (let g = 0; g < 8; g++) {		// the StVK triangles holding the particle
+				const pi = (g >> 1) % 2, pj = g >> 2, t = g % 2;
+				const [holds, c] = gridGroupTriangle(C, R, ci, cj, layer, pi, pj, t);
+				if (!holds) continue;
+				const qi = ci % 2 === pi ? ci : ci - 1, qj = cj % 2 === pj ? cj : cj - 1, qk = (layer * R + qj) * C + qi;
+				const area = this.area[2 * qk + t];
+				if (!(area > 0)) continue;
+				const d = this.tri.subarray(8 * qk + 4 * t, 8 * qk + 4 * t + 4), rest = { k: 2, dinv: [[d[0], d[1]], [d[2], d[3]]], size: area };
+				const damped = this.triangleBeta > 0, o = c.indexOf(i);
+				let { g: g3, h: he, damp, dampDx } = stvkVertex(rest, this.lame.mu, this.lame.lambda, c.map((j) => x[j]), o, damped ? c.map((j) => v3.sub(x[j], st[j])) : null);
+				if (this.projectHessians) he = projectPositiveSemidefinite(he);
+				f = v3.sub(f, g3);
+				addH(he);
+				if (damped) { f = v3.sub(f, v3.scale(dampDx, this.triangleBeta / h)); addH(damp, this.triangleBeta / h); }
+			}
+		if (i === drag.index) {		// the mouse: a zero-length spring, its force at most maxForce
+			const d = v3.sub(xi, drag.target), l = v3.len(d), m = this.mouse;
+			if (m.ks * l <= m.maxForce) { f = v3.sub(f, v3.scale(d, m.ks)); addH(I, m.ks); }
+			else { const nrm = v3.scale(d, 1 / l); f = v3.sub(f, v3.scale(nrm, m.maxForce)); addH(I.map((v, k) => v - outer(nrm, nrm)[k]), m.maxForce / l); }
+		}
+		const ct = this.contacts[i];
+		if (ct) {		// its contact: a penalty energy with friction
+			const depth = v3.dot(ct.n, v3.sub(ct.target, xi));
+			if (depth > 0) {
+				const lambda = this.contactStiffness * depth, nn = outer(ct.n, ct.n), tangent = I.map((v, k) => v - nn[k]);
+				f = v3.add(f, v3.scale(ct.n, lambda));
+				addH(nn, this.contactStiffness);
+				if (this.friction > 0) {
+					const u = mulv(tangent, dx), ul = v3.len(u), eps = this.frictionEpsilon * h;
+					const k = this.friction * lambda * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
+					f = v3.sub(f, v3.scale(u, k));
+					addH(tangent, k);
+				}
+			}
+		}
+		const c00 = H[4] * H[8] - H[5] * H[7], c01 = H[5] * H[6] - H[3] * H[8], c02 = H[3] * H[7] - H[4] * H[6];
+		const det = H[0] * c00 + H[1] * c01 + H[2] * c02;
+		if (!(Math.abs(det) > 1e-20 * inertia * inertia * inertia)) return;
+		const c10 = H[2] * H[7] - H[1] * H[8], c11 = H[0] * H[8] - H[2] * H[6], c12 = H[1] * H[6] - H[0] * H[7];
+		const c20 = H[1] * H[5] - H[2] * H[4], c21 = H[2] * H[3] - H[0] * H[5], c22 = H[0] * H[4] - H[1] * H[3];
+		x[i] = [xi[0] + (c00 * f[0] + c10 * f[1] + c20 * f[2]) / det, xi[1] + (c01 * f[0] + c11 * f[1] + c21 * f[2]) / det,
+			xi[2] + (c02 * f[0] + c12 * f[1] + c22 * f[2]) / det];
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x) pushes x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, st = this.start, g = this.gravity, ratio = this.lastH > 0 ? h / this.lastH : 1;
+		for (let i = 0; i < n; i++) {
+			const x = [p.x[i], p.y[i], p.z[i]];
+			let y = x;
+			if (p.invMass[i] !== 0) y = v3.add(x, v3.add(v3.scale(v3.sub(x, st[i]), ratio), v3.scale(g, h * h)));
+			else if (i === drag.index) y = drag.target.slice();
+			st[i] = x;
+			this.y[i] = y;
+		}
+		this.lastH = h;
+		// the contacts at y: y pushed out
+		const c = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		for (let i = 0; i < n; i++) [c.x[i], c.y[i], c.z[i]] = this.y[i];
+		collide(c);
+		for (let i = 0; i < n; i++) {
+			const d = v3.sub([c.x[i], c.y[i], c.z[i]], this.y[i]), l = v3.len(d);
+			this.contacts[i] = l > 0 ? { target: [c.x[i], c.y[i], c.z[i]], n: v3.scale(d, 1 / l) } : null;
+		}
+		const x = this.y.map((v) => v.slice());
+		for (let it = 0; it < Math.max(1, this.iterations); it++)
+			for (let colour = 0; colour < 5; colour++)
+				for (let layer = 0; layer < this.layers; layer++)
+					for (let cj = 0; cj < this.rows; cj++)
+						for (let ci = 0; ci < this.columns; ci++) {
+							const i = (layer * this.rows + cj) * this.columns + ci;
+							if (GridVbd.colour(ci, cj) === colour && p.invMass[i] > 0) this.update(p, x, ci, cj, layer, h, drag);
+						}
+		for (let i = 0; i < n; i++) [p.x[i], p.y[i], p.z[i]] = x[i];
+		collide(p);
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = (p.x[i] - st[i][0]) / h; p.vy[i] = (p.y[i] - st[i][1]) / h; p.vz[i] = (p.z[i] - st[i][2]) / h;
+		}
+	}
+}
+
 // ---------------------------------------------------------------- SBD on the grid (GPU)
 // Strain based dynamics (Mueller, Chentanez, Kim and Macklin, SCA 2014) on
 // the grid's triangles as fragment shaders compute it: the CPU version of

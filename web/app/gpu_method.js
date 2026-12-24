@@ -25,6 +25,9 @@
 //    2014), each iteration the local projections and one Jacobi sweep of the
 //    global step in one pass, with Chebyshev acceleration (Wang 2015). CPU
 //    version: core.GridPd. At the end.
+//  - GpuVbd, "GPU VBD (GLSL)" (#79): vertex block descent (Chen et al.
+//    2024), the particles in five colours, one pass a colour. CPU version:
+//    core.GridVbd. At the end.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -57,7 +60,7 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference } from './methods.js';
+	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS, GridPd } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
@@ -1815,6 +1818,161 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 		ref.chebyshev = this.chebyshev;
 		ref.rhoSet = this.rhoSet;
 		for (const key of ['material', 'iterations', 'chebyshevDelay']) ref.solver[key] = this.solver[key];
+		ref.solver.gravity = this.solver.gravity.slice();
+		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- GPU VBD
+// Vertex block descent (Chen et al. 2024) (#79), as demos/common/gpu_vbd.h:
+// pbd/integrate.frag gives y (damping h / hLast), the initial guess;
+// vbd/contacts.frag each particle's contact at y (three outputs: one render
+// target of three textures); then 'iterations' times 5 passes of
+// vbd/solve.frag, one a colour ((i + 2 j) mod 5), each particle of the colour
+// a Newton step on its 3 x 3 block, the very last pass pushing every particle
+// out; GPU PBD's self-collision after (the friction was the solve's). The
+// StVK membrane's rest shape is three data textures from core.GridVbd, the
+// CPU version.
+export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		this.passes = {
+			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
+				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), mouse_spring: V3() }),
+			contacts: this.pass(S.VBD_CONTACTS, { y_tex: u(null) }),
+			solve: this.pass(S.VBD_SOLVE, { x_tex: u(null), start_tex: u(null), y_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
+				contact1_tex: u(null), contact2_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(),
+				spring_ks: V3(), spring_beta: V3(), triangles: u(false), triangle_beta: u(0), lame: u(new THREE.Vector2()), h: u(0),
+				contact_k: u(0), friction_eps: u(0), mouse: u(new THREE.Vector2()), colour: u(0), last: u(false),
+				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
+			...this.selfPassesOf(),
+		};
+		this.passCount = 0;
+	}
+	get name() { return 'GPU VBD (GLSL)'; }
+	get description() {
+		return 'Vertex block descent (Chen et al. 2024) in GLSL fragment shaders: each particle a Newton step on its 3 x 3 block, the particles in five colours ' +
+			'(i + 2j mod 5), one pass a colour; penalty contacts with friction.';
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		folder.add(this, 'passCount').name('passes a step').listen().disable();
+	}
+
+	solverTextures() {
+		const data = (name, t, channels, note) => ({ name, w: this.width, h: this.height, channels, note, read: () => Float32Array.from(t.image.data) });
+		return [
+			this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) at the substep\'s start (x_t; Verlet\'s velocity)'),
+			this.shownTexture('y', this.yTarget, 0, 3, 'the inertial positions x + h v + h² g, the initial guess'),
+			this.shownTexture('contact target', this.contactTarget, 0, 4, 'y pushed out of the obstacles; w 1: a contact'),
+			this.shownTexture('contact normal', this.contactTarget, 1, 4, 'along the push; w the friction'),
+			data('triangle 0', this.restTextures[0], 4, 'Dm^-1 of the quad\'s first triangle at its first corner'),
+			data('areas', this.restTextures[2], 2, 'the quad\'s triangles\' areas (m²)'),
+		];
+	}
+
+	// the substep's start and the current positions (GPU PBD's), y, the
+	// contacts (three textures); the rest shape's data textures; the self-collision's
+	createState(start) {
+		this.targets = [this.target(), this.target(), this.target(), this.target(), this.target(3)];
+		[this.prev, this.cur, this.spare, this.yTarget, this.contactTarget] = this.targets;
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.prev);
+		this.run(this.passes.copy, this.cur);
+		this.current = { target: this.cur, index: 0 };
+		const n = this.width * this.height, g = this.solver, t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), a = new Float32Array(4 * n);
+		for (let k = 0; k < n; k++) {
+			for (let c = 0; c < 4; c++) { t0[4 * k + c] = g.tri[8 * k + c]; t1[4 * k + c] = g.tri[8 * k + 4 + c]; }
+			a[4 * k] = g.area[2 * k];
+			a[4 * k + 1] = g.area[2 * k + 1];
+		}
+		for (const t of this.restTextures || []) t.dispose();
+		this.restTextures = [t0, t1, a].map((arr) => {
+			const t = new THREE.DataTexture(arr, this.width, this.height, THREE.RGBAFormat, THREE.FloatType);
+			t.needsUpdate = true;
+			return t;
+		});
+		this.lastH = 0;
+		this.targets.push(...this.makeSelf());
+	}
+
+	gpuStep(dt) {
+		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		const I = P.integrate.uniforms, C = P.contacts.uniforms, V = P.solve.uniforms;
+		const o = this.sceneObstacles(dt);
+		I.gravity.value.fromArray(g.gravity);
+		I.damping.value = this.lastH > 0 ? h / this.lastH : 1;		// Verlet's velocity of the last substep's h
+		I.h.value = h;
+		I.pin_tex.value = V.pin_tex.value = this.pinTexture;
+		I.drag_texel.value.set(texel[0], texel[1]);
+		I.drag_target.value.fromArray(drag.target);
+		I.mouse_spring.value.set(0, 0, 0);		// the mouse is the solve's
+		setObstacles(I, o);
+		I.held_tex.value = this.heldTexture;
+		setObstacles(C, o);
+		C.y_tex.value = this.yTarget.texture;
+		[V.tri0_tex.value, V.tri1_tex.value, V.area_tex.value] = this.restTextures;
+		[V.contact0_tex.value, V.contact1_tex.value, V.contact2_tex.value] = this.contactTarget.textures;
+		V.y_tex.value = this.yTarget.texture;
+		V.grid.value = [this.width, this.rows];
+		V.rest.value.fromArray(this.solver.rest);
+		V.spring_ks.value.set(g.springKs(0), g.springKs(1), g.springKs(2));
+		V.spring_beta.value.set(g.springBeta(0), g.springBeta(1), g.springBeta(2));
+		V.triangles.value = g.material === 1;
+		V.triangle_beta.value = g.triangleBeta;
+		V.lame.value.set(g.lame.mu, g.lame.lambda);
+		V.h.value = h;
+		V.contact_k.value = g.contactStiffness;
+		V.friction_eps.value = g.frictionEpsilon;
+		V.mouse.value.set(g.mouse.ks, g.mouse.maxForce);
+		V.drag_texel.value.set(texel[0], texel[1]);
+		V.drag_target.value.fromArray(drag.target);
+		setObstacles(V, o);
+		const iterations = Math.max(1, g.iterations);
+		if (ClothMethod.collision.self) this.selfBegin();
+		this.passCount = 0;
+		for (let s = 0; s < this.substeps; s++) {
+			// 1. y; the current positions become the previous (x_t)
+			I.held_time.value = (o.time || 0) + (s + 1) * h;
+			I.x_tex.value = this.cur.texture;
+			I.prev_tex.value = this.prev.texture;
+			this.run(P.integrate, this.yTarget);
+			[this.prev, this.cur] = [this.cur, this.prev];
+			// 2. the contacts at y
+			this.run(P.contacts, this.contactTarget);
+			this.passCount += 2;
+			// 3. the colours: the first pass from y into cur, then cur and spare in turn
+			V.start_tex.value = this.prev.texture;
+			let now = this.yTarget.texture;
+			for (let it = 0; it < iterations; it++)
+				for (let colour = 0; colour < 5; colour++) {
+					const first = it === 0 && colour === 0;
+					V.x_tex.value = now;
+					V.colour.value = colour;
+					V.last.value = it + 1 === iterations && colour === 4;
+					this.run(P.solve, first ? this.cur : this.spare);
+					if (!first) [this.cur, this.spare] = [this.spare, this.cur];
+					now = this.cur.texture;
+					this.passCount++;
+				}
+			// 4. the self-collision
+			if (ClothMethod.collision.self) this.selfSubstep(o);
+		}
+		this.lastH = h;
+		this.current = { target: this.cur, index: 0 };
+	}
+
+	makeReference() {
+		const ref = new GpuVbdReference();
+		ref.substeps = this.substeps;
+		Object.assign(ref.stiffness, this.stiffness);
+		Object.assign(ref.strain, this.strain);
+		Object.assign(ref.solver.mouse, this.solver.mouse);
+		for (const key of ['material', 'iterations', 'triangleBeta', 'contactStiffness', 'frictionEpsilon', 'projectHessians']) ref.solver[key] = this.solver[key];
 		ref.solver.gravity = this.solver.gravity.slice();
 		return ref;
 	}

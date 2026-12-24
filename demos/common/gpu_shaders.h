@@ -7823,6 +7823,698 @@ void main() {
 }
 )glsl";
 
+// shaders/vbd/contacts.frag
+const char* const kVbdContacts =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/vbd/contacts.frag: GPU VBD, once a substep: each particle's contact
+// at y (VbdSolver's obstacle contacts, as opencloth::GridVbd finds them): y
+// pushed out of the obstacles (collision/obstacles.glsl); if it moved, the
+// plane through where it went with the normal along the push, the surface's
+// friction and velocity. Three outputs: (target, 1 if a contact), (n, mu),
+// (the surface's velocity).
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
+uniform mat4 ellipsoid, ellipsoid_inverse;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
+uniform sampler2D y_tex;
+layout(location = 0) out vec4 target_out;
+layout(location = 1) out vec4 normal_out;
+layout(location = 2) out vec4 velocity_out;
+void main() {
+	vec3 y = texelFetch(y_tex, ivec2(gl_FragCoord.xy), 0).xyz, surface;
+	float mu;
+	vec3 pushed = push_out(y, surface, mu), d = pushed - y;
+	float l = length(d);
+	target_out = vec4(pushed, l > 0.0 ? 1.0 : 0.0);
+	normal_out = vec4(l > 0.0 ? d / l : vec3(0.0, 1.0, 0.0), mu);
+	velocity_out = vec4(surface, 0.0);
+}
+)glsl";
+
+// shaders/vbd/solve.frag
+const char* const kVbdSolve =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/vbd/solve.frag: GPU VBD (Chen et al. 2024), one colour's pass: the
+// particles of colour 'colour' ((i + 2 j) mod 5, j within its grid: no spring
+// or triangle has two of a colour) each move by one Newton step on their own
+// 3 x 3 block, as opencloth::GridVbd::Update (VbdSolver::UpdateVertex):
+//   f = -m/h^2 (x - y) - the springs' and triangles' gradients and damping,
+//       the mouse, the contact (a penalty with smoothed friction)
+//   H =  m/h^2 I + their Hessian blocks and damping blocks
+//   x += H^-1 f  (skipped when det H is about 0)
+// The others keep their positions. The last pass of a step ('last') then
+// pushes every particle out of the obstacles.
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 24 December 2026
+// shaders/common/drag.glsl: the particle the mouse drags ((-1, -1): none) and
+// where to, for the passes that move it or pull it
+uniform ivec2 drag_texel;
+uniform vec3 drag_target;
+// Last modified: 24 December 2026
+// shaders/common/triangles.glsl: the grid's triangles (MakeGrid's alternating
+// diagonals, as collision/cloth_mesh.glsl's quad()) found from a particle and
+// a group, included (after common/grid.glsl) by GPU SBD's and GPU PD's passes;
+// opencloth::GridGroupTriangle (core) and gridGroupTriangle (web/app/core.js)
+// are the same on the CPU.
+
+// the quad of particle c whose first corner has column and row parities p,
+// and its triangle t's corners (MakeGrid's order): false if there is none or
+// it lacks c; 'first' the quad's first corner (where a method keeps the
+// quad's data, as GPU SBD's Q^-1)
+bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ivec2 first) {
+	int local = c.y - rows.x;
+	int qi = c.x % 2 == p.x ? c.x : c.x - 1, qj = local % 2 == p.y ? local : local - 1;
+	first = ivec2(qi, rows.x + qj);
+	q[0] = q[1] = q[2] = ivec2(-1);
+	if (qi < 0 || qj < 0 || qi + 1 >= grid.x || qj + 1 >= grid.y)
+		return false;
+	ivec2 i0 = first, i1 = first + ivec2(1, 0), i2 = first + ivec2(0, 1), i3 = first + ivec2(1, 1);
+	if ((qi + qj) % 2 != 0) {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i1; } else { q[0] = i1; q[1] = i2; q[2] = i3; }
+	} else {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i3; } else { q[0] = i0; q[1] = i3; q[2] = i1; }
+	}
+	return q[0] == c || q[1] == c || q[2] == c;
+}
+// Last modified: 24 December 2026
+// shaders/vbd/stvk.glsl: GPU VBD's StVK membrane (opencloth/energy.h's
+// StvkVertex and ProjectPositiveSemidefinite, operation for operation),
+// included by vbd/solve.frag:
+//   - stvk_vertex: a triangle's gradient on one corner, its own Hessian block,
+//     and with the corners' displacements the damping's (the material part of
+//     the Hessian: its row times the displacements, and its own block)
+//   - project_psd: a 3 x 3 block made positive semidefinite (symmetrised;
+//     kept if positive definite, else its negative eigenvalues dropped, by
+//     cyclic Jacobi rotations as SymmetricEigen)
+// A triangle is its rest Dm^-1 (dm: [0][0], [0][1], [1][0], [1][1]) and area;
+// F = Ds Dm^-1, the Green strain G = (F^T F - I) / 2, the second Piola-Kirchhoff
+// stress S = 2 mu G + lambda tr(G) I, the gradient A P Dm^-T with P = F S.
+uniform vec2 lame;			// mu, lambda (N/m)
+float dinv(vec4 dm, int i, int j) { return i == 0 ? (j == 0 ? dm.x : dm.y) : (j == 0 ? dm.z : dm.w); }
+// the stress of a strain g (g00, g01, g10, g11), as the same layout
+vec4 stress(vec4 g) {
+	float tr = g.x + g.w;
+	return vec4(2.0 * lame.x * g.x + lame.y * tr, 2.0 * lame.x * g.y, 2.0 * lame.x * g.z, 2.0 * lame.x * g.w + lame.y * tr);
+}
+float entry(vec4 m, int i, int j) { return i == 0 ? (j == 0 ? m.x : m.y) : (j == 0 ? m.z : m.w); }
+// corner v's gradient from P's columns (p0, p1): A (P Dm^-T), corner 0 minus the others
+vec3 vertex_gradient(vec4 dm, float area, vec3 p0, vec3 p1, int v) {
+	vec3 o1 = area * (vec3(0.0) + p0 * dinv(dm, 0, 0) + p1 * dinv(dm, 0, 1));
+	vec3 o2 = area * (vec3(0.0) + p0 * dinv(dm, 1, 0) + p1 * dinv(dm, 1, 1));
+	return v == 1 ? o1 : v == 2 ? o2 : vec3(0.0) - o1 - o2;
+}
+// (a00 . b0 + ..): the strain change 0.5 (df_i . f_j + f_i . df_j)
+vec4 strain_change(vec3 df0, vec3 df1, vec3 f0, vec3 f1) {
+	return 0.5 * vec4(dot(df0, f0) + dot(f0, df0), dot(df0, f1) + dot(f0, df1), dot(df1, f0) + dot(f1, df0), dot(df1, f1) + dot(f1, df1));
+}
+void stvk_vertex(vec4 dm, float area, vec3 xs[3], vec3 ds[3], int v, bool damped, out vec3 g, out mat3 he, out vec3 damp_dx, out mat3 damp) {
+	vec3 e1 = xs[1] - xs[0], e2 = xs[2] - xs[0];
+	vec3 f0 = vec3(0.0) + e1 * dinv(dm, 0, 0) + e2 * dinv(dm, 1, 0);
+	vec3 f1 = vec3(0.0) + e1 * dinv(dm, 0, 1) + e2 * dinv(dm, 1, 1);
+	vec4 gr = 0.5 * vec4(dot(f0, f0) - 1.0, dot(f0, f1), dot(f1, f0), dot(f1, f1) - 1.0);
+	vec4 s = stress(gr);
+	vec3 p0 = vec3(0.0) + f0 * s.x + f1 * s.z, p1 = vec3(0.0) + f0 * s.y + f1 * s.w;		// P = F S
+	g = vertex_gradient(dm, area, p0, p1, v);
+	// moving corner v along axis c changes F by dF = e_c r^T
+	vec2 r = v > 0 ? vec2(dinv(dm, v - 1, 0), dinv(dm, v - 1, 1)) : vec2(0.0 - dinv(dm, 0, 0) - dinv(dm, 1, 0), 0.0 - dinv(dm, 0, 1) - dinv(dm, 1, 1));
+	for (int c = 0; c < 3; c++) {
+		vec3 axis = vec3(c == 0 ? 1.0 : 0.0, c == 1 ? 1.0 : 0.0, c == 2 ? 1.0 : 0.0);
+		vec3 df0 = axis * r.x, df1 = axis * r.y;
+		vec4 dsg = stress(strain_change(df0, df1, f0, f1));
+		vec3 fds0 = vec3(0.0) + f0 * dsg.x + f1 * dsg.z, fds1 = vec3(0.0) + f0 * dsg.y + f1 * dsg.w;
+		vec3 dp0 = vec3(0.0) + (df0 * s.x + f0 * dsg.x) + (df1 * s.z + f1 * dsg.z);
+		vec3 dp1 = vec3(0.0) + (df0 * s.y + f0 * dsg.y) + (df1 * s.w + f1 * dsg.w);
+		he[c] = vertex_gradient(dm, area, dp0, dp1, v);
+		vec3 m0 = vec3(0.0) + (df0 * 0.0 + f0 * dsg.x) + (df1 * 0.0 + f1 * dsg.z);		// S = 0: the material part
+		vec3 m1 = vec3(0.0) + (df0 * 0.0 + f0 * dsg.y) + (df1 * 0.0 + f1 * dsg.w);
+		damp[c] = vertex_gradient(dm, area, m0, m1, v);
+	}
+	damp_dx = vec3(0.0);
+	if (!damped)
+		return;
+	vec3 d1 = ds[1] - ds[0], d2 = ds[2] - ds[0];
+	vec3 df0 = vec3(0.0) + d1 * dinv(dm, 0, 0) + d2 * dinv(dm, 1, 0);
+	vec3 df1 = vec3(0.0) + d1 * dinv(dm, 0, 1) + d2 * dinv(dm, 1, 1);
+	vec4 dsg = stress(strain_change(df0, df1, f0, f1));
+	damp_dx = vertex_gradient(dm, area, vec3(0.0) + f0 * dsg.x + f1 * dsg.z, vec3(0.0) + f0 * dsg.y + f1 * dsg.w, v);
+}
+
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+)glsl"
+R"glsl(void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
+mat3 project_psd(mat3 h) {
+	mat3 sym = 0.5 * (h + transpose(h));
+	float m1 = sym[0][0], m2 = sym[0][0] * sym[1][1] - sym[1][0] * sym[0][1];
+	if (m1 > 0.0 && m2 > 0.0 && determinant(sym) > 0.0)
+		return sym;
+	vec3 w;
+	mat3 v, r = mat3(0.0);
+	symmetric_eigen(sym, w, v);
+	for (int i = 0; i < 3; i++)
+		if (w[i] > 0.0)
+			r += w[i] * outerProduct(v[i], v[i]);
+	return r;
+}
+uniform sampler2D x_tex, start_tex, y_tex, pin_tex;		// the iterate, x_t, y, the pins and masses
+uniform sampler2D contact0_tex, contact1_tex, contact2_tex;	// vbd/contacts.frag's
+uniform sampler2D tri0_tex, tri1_tex, area_tex;			// each quad's triangles' Dm^-1 and areas, at its first corner
+uniform vec3 rest;				// the springs' rest lengths: structural, shear, bending
+uniform vec3 spring_ks;			// their stiffness (N/m; 0: none)
+uniform vec3 spring_beta;		// their Rayleigh damping (s)
+uniform bool triangles;			// the StVK membrane
+uniform float triangle_beta;	// its damping (s)
+uniform float h, contact_k, friction_eps;
+uniform vec2 mouse;				// the mouse spring's ks and max_force
+uniform int colour;
+uniform bool last;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
+uniform mat4 ellipsoid, ellipsoid_inverse;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+)glsl"
+R"glsl(	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
+layout(location = 0) out vec4 frag;
+// the spring term's clamped Hessian (DistanceHessian): k (n n^T + max(0, 1 - rest/l)(I - n n^T))
+mat3 distance_hessian(vec3 u, float r, float k) {
+	float l = length(u);
+	if (l < 1e-6)
+		return mat3(0.0);
+	vec3 n = u / l;
+	mat3 nn = outerProduct(n, n);
+	return k * (nn + max(1.0 - r / l, 0.0) * (mat3(1.0) - nn));
+}
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec4 here = texelFetch(x_tex, c, 0);
+	vec3 x = here.xyz;
+	vec2 pin = texelFetch(pin_tex, c, 0).rg;
+	ivec2 rows = layer_rows(c);
+	if (pin.r < 0.5 && (c.x + 2 * (c.y - rows.x)) % 5 == colour) {
+		vec3 dx = x - texelFetch(start_tex, c, 0).xyz;
+		float inertia = pin.g / (h * h);
+		vec3 f = -inertia * (x - texelFetch(y_tex, c, 0).xyz);
+		mat3 H = mat3(inertia);
+		for (int k = 0; k < 12; k++) {		// the springs
+			ivec2 n2 = c + kNeighbours[k].xy;
+			int kind = kNeighbours[k].z;
+			float ks = spring_ks[kind];
+			if (!(ks > 0.0) || off_layer(rows, n2))
+				continue;
+			vec3 xo = texelFetch(x_tex, n2, 0).xyz, u = x - xo;
+			float l = length(u);
+			if (!(l > 1e-12))
+				continue;
+			vec3 n = u / l;
+			f -= (ks * (l - rest[kind])) * n;
+			H += distance_hessian(u, rest[kind], ks);
+			float beta = spring_beta[kind];
+			if (beta > 0.0) {		// along the spring: beta ks n n^T on the ends' relative displacement
+				mat3 damp = ks * outerProduct(n, n);
+				f -= (beta / h) * (damp * (dx - (xo - texelFetch(start_tex, n2, 0).xyz)));
+				H += (beta / h) * damp;
+			}
+		}
+		if (triangles)
+			for (int g = 0; g < 8; g++) {		// the triangles holding c: one in each group
+				ivec2 q[3], first;
+				int t = g % 2;
+				if (!group_triangle(c, rows, ivec2((g / 2) % 2, g / 4), t, q, first))
+					continue;
+				float area = t == 0 ? texelFetch(area_tex, first, 0).x : texelFetch(area_tex, first, 0).y;
+				if (!(area > 0.0))
+					continue;
+				vec4 dm = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
+				vec3 xs[3], ds[3], g3, damp_dx;
+				mat3 he, damp;
+				for (int m = 0; m < 3; m++) { xs[m] = texelFetch(x_tex, q[m], 0).xyz; ds[m] = xs[m] - texelFetch(start_tex, q[m], 0).xyz; }
+				int o = q[0] == c ? 0 : q[1] == c ? 1 : 2;
+				bool damped = triangle_beta > 0.0;
+				stvk_vertex(dm, area, xs, ds, o, damped, g3, he, damp_dx, damp);
+				f -= g3;
+				H += project_psd(he);
+				if (damped) {
+					f -= (triangle_beta / h) * damp_dx;
+					H += (triangle_beta / h) * damp;
+				}
+			}
+		if (c == drag_texel) {		// the mouse: a zero-length spring, its force at most max_force
+			vec3 d = x - drag_target;
+			float len = length(d);
+			if (mouse.x * len <= mouse.y) {
+				f -= mouse.x * d;
+				H += mat3(mouse.x);
+			} else {
+				vec3 nrm = d / len;
+				f -= mouse.y * nrm;
+				H += (mouse.y / len) * (mat3(1.0) - outerProduct(nrm, nrm));
+			}
+		}
+		vec4 c0 = texelFetch(contact0_tex, c, 0);
+		if (c0.w > 0.5) {		// the contact: a penalty energy with friction
+			vec4 c1 = texelFetch(contact1_tex, c, 0);
+			vec3 n = c1.xyz;
+			float depth = dot(n, c0.xyz - x);
+			if (depth > 0.0) {
+				float lambda = contact_k * depth;
+				mat3 nn = outerProduct(n, n), tangent = mat3(1.0) - nn;
+				f += lambda * n;
+				H += contact_k * nn;
+				if (c1.w > 0.0) {
+					vec3 u = tangent * (dx - h * texelFetch(contact2_tex, c, 0).xyz);
+					float ul = length(u), eps = friction_eps * h;
+					float k = c1.w * lambda * (ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps));
+					f -= k * u;
+					H += k * tangent;
+				}
+			}
+		}
+		float det = determinant(H);
+		if (abs(det) > 1e-20 * inertia * inertia * inertia)
+			x += inverse(H) * f;
+	}
+	if (last) {		// the obstacles (gpu_obstacles.h)
+		float mu;
+		vec3 surface;
+		x = push_out(x, surface, mu);
+	}
+	frag = vec4(x, 0.0);
+}
+)glsl";
+
+// shaders/vbd/stvk.glsl
+const char* const kVbdStvk =
+R"glsl(// Last modified: 24 December 2026
+// shaders/vbd/stvk.glsl: GPU VBD's StVK membrane (opencloth/energy.h's
+// StvkVertex and ProjectPositiveSemidefinite, operation for operation),
+// included by vbd/solve.frag:
+//   - stvk_vertex: a triangle's gradient on one corner, its own Hessian block,
+//     and with the corners' displacements the damping's (the material part of
+//     the Hessian: its row times the displacements, and its own block)
+//   - project_psd: a 3 x 3 block made positive semidefinite (symmetrised;
+//     kept if positive definite, else its negative eigenvalues dropped, by
+//     cyclic Jacobi rotations as SymmetricEigen)
+// A triangle is its rest Dm^-1 (dm: [0][0], [0][1], [1][0], [1][1]) and area;
+// F = Ds Dm^-1, the Green strain G = (F^T F - I) / 2, the second Piola-Kirchhoff
+// stress S = 2 mu G + lambda tr(G) I, the gradient A P Dm^-T with P = F S.
+uniform vec2 lame;			// mu, lambda (N/m)
+float dinv(vec4 dm, int i, int j) { return i == 0 ? (j == 0 ? dm.x : dm.y) : (j == 0 ? dm.z : dm.w); }
+// the stress of a strain g (g00, g01, g10, g11), as the same layout
+vec4 stress(vec4 g) {
+	float tr = g.x + g.w;
+	return vec4(2.0 * lame.x * g.x + lame.y * tr, 2.0 * lame.x * g.y, 2.0 * lame.x * g.z, 2.0 * lame.x * g.w + lame.y * tr);
+}
+float entry(vec4 m, int i, int j) { return i == 0 ? (j == 0 ? m.x : m.y) : (j == 0 ? m.z : m.w); }
+// corner v's gradient from P's columns (p0, p1): A (P Dm^-T), corner 0 minus the others
+vec3 vertex_gradient(vec4 dm, float area, vec3 p0, vec3 p1, int v) {
+	vec3 o1 = area * (vec3(0.0) + p0 * dinv(dm, 0, 0) + p1 * dinv(dm, 0, 1));
+	vec3 o2 = area * (vec3(0.0) + p0 * dinv(dm, 1, 0) + p1 * dinv(dm, 1, 1));
+	return v == 1 ? o1 : v == 2 ? o2 : vec3(0.0) - o1 - o2;
+}
+// (a00 . b0 + ..): the strain change 0.5 (df_i . f_j + f_i . df_j)
+vec4 strain_change(vec3 df0, vec3 df1, vec3 f0, vec3 f1) {
+	return 0.5 * vec4(dot(df0, f0) + dot(f0, df0), dot(df0, f1) + dot(f0, df1), dot(df1, f0) + dot(f1, df0), dot(df1, f1) + dot(f1, df1));
+}
+void stvk_vertex(vec4 dm, float area, vec3 xs[3], vec3 ds[3], int v, bool damped, out vec3 g, out mat3 he, out vec3 damp_dx, out mat3 damp) {
+	vec3 e1 = xs[1] - xs[0], e2 = xs[2] - xs[0];
+	vec3 f0 = vec3(0.0) + e1 * dinv(dm, 0, 0) + e2 * dinv(dm, 1, 0);
+	vec3 f1 = vec3(0.0) + e1 * dinv(dm, 0, 1) + e2 * dinv(dm, 1, 1);
+	vec4 gr = 0.5 * vec4(dot(f0, f0) - 1.0, dot(f0, f1), dot(f1, f0), dot(f1, f1) - 1.0);
+	vec4 s = stress(gr);
+	vec3 p0 = vec3(0.0) + f0 * s.x + f1 * s.z, p1 = vec3(0.0) + f0 * s.y + f1 * s.w;		// P = F S
+	g = vertex_gradient(dm, area, p0, p1, v);
+	// moving corner v along axis c changes F by dF = e_c r^T
+	vec2 r = v > 0 ? vec2(dinv(dm, v - 1, 0), dinv(dm, v - 1, 1)) : vec2(0.0 - dinv(dm, 0, 0) - dinv(dm, 1, 0), 0.0 - dinv(dm, 0, 1) - dinv(dm, 1, 1));
+	for (int c = 0; c < 3; c++) {
+		vec3 axis = vec3(c == 0 ? 1.0 : 0.0, c == 1 ? 1.0 : 0.0, c == 2 ? 1.0 : 0.0);
+		vec3 df0 = axis * r.x, df1 = axis * r.y;
+		vec4 dsg = stress(strain_change(df0, df1, f0, f1));
+		vec3 fds0 = vec3(0.0) + f0 * dsg.x + f1 * dsg.z, fds1 = vec3(0.0) + f0 * dsg.y + f1 * dsg.w;
+		vec3 dp0 = vec3(0.0) + (df0 * s.x + f0 * dsg.x) + (df1 * s.z + f1 * dsg.z);
+		vec3 dp1 = vec3(0.0) + (df0 * s.y + f0 * dsg.y) + (df1 * s.w + f1 * dsg.w);
+		he[c] = vertex_gradient(dm, area, dp0, dp1, v);
+		vec3 m0 = vec3(0.0) + (df0 * 0.0 + f0 * dsg.x) + (df1 * 0.0 + f1 * dsg.z);		// S = 0: the material part
+		vec3 m1 = vec3(0.0) + (df0 * 0.0 + f0 * dsg.y) + (df1 * 0.0 + f1 * dsg.w);
+		damp[c] = vertex_gradient(dm, area, m0, m1, v);
+	}
+	damp_dx = vec3(0.0);
+	if (!damped)
+		return;
+	vec3 d1 = ds[1] - ds[0], d2 = ds[2] - ds[0];
+	vec3 df0 = vec3(0.0) + d1 * dinv(dm, 0, 0) + d2 * dinv(dm, 1, 0);
+	vec3 df1 = vec3(0.0) + d1 * dinv(dm, 0, 1) + d2 * dinv(dm, 1, 1);
+	vec4 dsg = stress(strain_change(df0, df1, f0, f1));
+	damp_dx = vertex_gradient(dm, area, vec3(0.0) + f0 * dsg.x + f1 * dsg.z, vec3(0.0) + f0 * dsg.y + f1 * dsg.w, v);
+}
+
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
+mat3 project_psd(mat3 h) {
+	mat3 sym = 0.5 * (h + transpose(h));
+	float m1 = sym[0][0], m2 = sym[0][0] * sym[1][1] - sym[1][0] * sym[0][1];
+	if (m1 > 0.0 && m2 > 0.0 && determinant(sym) > 0.0)
+		return sym;
+	vec3 w;
+	mat3 v, r = mat3(0.0);
+	symmetric_eigen(sym, w, v);
+	for (int i = 0; i < 3; i++)
+		if (w[i] > 0.0)
+			r += w[i] * outerProduct(v[i], v[i]);
+	return r;
+}
+)glsl";
+
 // shaders/xpbd/group.frag
 const char* const kXpbdGroup =
 R"glsl(#version 330 core

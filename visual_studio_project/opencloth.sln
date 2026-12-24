@@ -51,6 +51,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SBD_GLSL(GPGPU)",
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PD_GLSL(GPGPU)", "..\demos\pd_glsl\OpenCloth_PD_GLSL(GPGPU).vcxproj", "{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_VBD_GLSL(GPGPU)", "..\demos\vbd_glsl\OpenCloth_VBD_GLSL(GPGPU).vcxproj", "{EA67878D-81D6-583A-9F2A-93D108251E7C}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_ExplicitEuler_GLSL(GPGPU).vcxproj", "{65CA44E0-C42C-5436-A817-B1952E6D4879}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SemiImplicit_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_SemiImplicit_GLSL(GPGPU).vcxproj", "{C2A327AD-6742-53E7-9B28-81E18A6E1DF5}"
@@ -175,6 +177,10 @@ Global
 		{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}.Debug|x64.Build.0 = Debug|x64
 		{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}.Release|x64.ActiveCfg = Release|x64
 		{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}.Release|x64.Build.0 = Release|x64
+		{EA67878D-81D6-583A-9F2A-93D108251E7C}.Debug|x64.ActiveCfg = Debug|x64
+		{EA67878D-81D6-583A-9F2A-93D108251E7C}.Debug|x64.Build.0 = Debug|x64
+		{EA67878D-81D6-583A-9F2A-93D108251E7C}.Release|x64.ActiveCfg = Release|x64
+		{EA67878D-81D6-583A-9F2A-93D108251E7C}.Release|x64.Build.0 = Release|x64
 		{65CA44E0-C42C-5436-A817-B1952E6D4879}.Debug|x64.ActiveCfg = Debug|x64
 		{65CA44E0-C42C-5436-A817-B1952E6D4879}.Debug|x64.Build.0 = Debug|x64
 		{65CA44E0-C42C-5436-A817-B1952E6D4879}.Release|x64.ActiveCfg = Release|x64

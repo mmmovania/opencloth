@@ -2554,6 +2554,76 @@ export class GpuPdReference extends ClothMethod {
 	}
 }
 
+// The CPU version of the GPU VBD method (gpu_method.js, #79): vertex block
+// descent with the particles in five colours, as fragment shaders compute it
+// (core.GridVbd). VBD's energies: the springs (500, 500, 600 N/m, kd -0.25),
+// or StVK triangles (Young's modulus 1000 N/m, Poisson's ratio 0.3, beta
+// 0.0005 s) with the bending springs; penalty contacts; 10 substeps of 2
+// iterations.
+export class GpuVbdReference extends ClothMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor() {
+		super();
+		this.solver = new core.GridVbd();
+		this.substeps = 10;
+		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
+		this.strain = { young: 1000, poisson: 0.3 };
+	}
+	get name() { return 'GPU VBD (CPU reference)'; }
+	get description() {
+		return 'Vertex block descent (Chen et al. 2024), the particles in five colours, each a Newton step on its 3 x 3 block, as fragment shaders compute it.';
+	}
+	initSolver() {
+		const s = this.inContactScene() ? this.contactScene : null;
+		const columns = s ? s.columns : ClothMethod.scene.quads + 1, rows = s ? s.rows : ClothMethod.scene.quads + 1;
+		this.solver.init(this.particles, columns, rows, this.particles.n / (columns * rows), this.spacing());
+	}
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	// the springs (softer in a contact scene) and the StVK membrane, for one step
+	syncSolver() {
+		const k = this.sceneSprings(this.stiffness), sv = this.solver;
+		sv.ks = [k.ksStruct, k.ksShear, sv.material === 1 ? this.sceneBending(this.stiffness.ksBend) : k.ksBend];
+		sv.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		sv.lame = core.lameFromYoung(this.strain.young, this.strain.poisson, true);
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		const sv = this.solver;
+		folder.add(sv, 'material', { 'mass-spring (the springs)': 0, 'StVK (triangles)': 1 });
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(sv, 'iterations', 1, 100, 1).name('iterations (per substep)');
+		folder.add(sv, 'projectHessians').name('Hessian blocks made positive semidefinite');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural');
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear');
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend');
+		f.add(k, 'kdStruct', -5, 0, 0.01).name('kd structural');
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear');
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend');
+		const m = folder.addFolder('StVK');
+		m.add(this.strain, 'young', 10, 1e5, 1).name("Young's modulus × thickness (N/m)");
+		m.add(this.strain, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
+		m.add(sv, 'triangleBeta', 0, 0.05, 0.0001).name('Rayleigh damping beta (s)');
+		folder.add(sv, 'contactStiffness', 1e3, 1e7, 1).name('contact stiffness (N/m)');
+		folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction eps_v (m/s)');
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(sv.mouse, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(sv.mouse, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'Starts from y (the CPU VBD: adaptive); no Chebyshev. Contacts found at y, penalties with friction in the solve, then pushed out.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
 }

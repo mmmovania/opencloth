@@ -118,6 +118,9 @@
     <ClInclude Include="..\demos\common\gpu_shaders.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_vbd.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_explicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -331,6 +334,15 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\sbd\triangles.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\vbd\contacts.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\vbd\solve.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\vbd\stvk.glsl">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\xpbd\group.frag">

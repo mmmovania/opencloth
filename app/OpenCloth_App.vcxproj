@@ -113,6 +113,7 @@
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
     <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
+    <ClInclude Include="..\demos\common\gpu_vbd.h" />
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
     <ClInclude Include="..\demos\common\gpu_imex.h" />
@@ -199,6 +200,9 @@
     <None Include="..\shaders\sbd\jacobi.frag" />
     <None Include="..\shaders\sbd\strain.glsl" />
     <None Include="..\shaders\sbd\triangles.frag" />
+    <None Include="..\shaders\vbd\contacts.frag" />
+    <None Include="..\shaders\vbd\solve.frag" />
+    <None Include="..\shaders\vbd\stvk.glsl" />
     <None Include="..\shaders\xpbd\group.frag" />
     <None Include="..\shaders\xpbd\jacobi.frag" />
     <None Include="..\shaders\xpbd\spring.glsl" />
