@@ -27,7 +27,7 @@ hands the core's numbers to OpenGL converts them to `float` itself.
 
 `#include "opencloth/cloth.h"`, everything in namespace `opencloth`:
 
-| | |
+| Item | Details |
 |---|---|
 | `Vec3Array` | Three float arrays `x, y, z` for other per-particle vectors a solver keeps: forces, predicted positions, saved states. |
 | `ParticleData` | Structure of arrays: `x, y, z` positions, `vx, vy, vz` velocities, `mass` and `inv_mass`, one `std::vector<float>` each. `inv_mass` 0 means the solver must not move the particle. |
