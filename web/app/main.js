@@ -470,7 +470,7 @@ function takeView() {
 // a GPU method's shaders compiled before its first steps (precompile()), with
 // a notice while they compile; the steps wait
 async function prepareShaders(m) {
-	if (!m.precompile || m.compiled) return;
+	if (!m.precompile || m.compiled) { compilingNotice(null); return; }		// (the page's notice from its first paint too)
 	app.waiting = true;
 	compilingNotice(`Compiling shaders for ${m.name}…`);
 	const start = performance.now();

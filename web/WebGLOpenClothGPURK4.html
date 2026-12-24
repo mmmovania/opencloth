@@ -13,6 +13,9 @@
 				padding: 4px 0; pointer-events: none; font-size: 13px;
 			}
 			.lil-gui .note { padding: 4px 8px 6px; color: #999; line-height: 1.45; }
+			/* shown from the first paint until the method's shaders are compiled (gpu_method.js compilingNotice()) */
+			#compiling { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 16px;
+				background: rgba(20, 22, 28, 0.85); color: #ddd; font: 14px system-ui, sans-serif; border-radius: 6px; pointer-events: none; z-index: 10; }
 		</style>
 		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
 		<script type="importmap">
@@ -25,6 +28,7 @@
 		</script>
 	</head>
 	<body>
+		<div id="compiling">Loading and compiling shaders…</div>
 		<div class="info">GPU RK4: mass-spring cloth, classic Runge-Kutta (RK4) in GLSL fragment shaders, one pass a stage, the 0.1 demo OpenCloth_ExplicitEuler's RK4 on the GPU ·
 			drag the cloth with the left mouse button, drag empty space to rotate, right button to pan, wheel to zoom · Space pauses, R resets</div>
 		<script type="module" src="./WebGLOpenClothGPU.js?rk4"></script>

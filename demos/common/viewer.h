@@ -259,13 +259,17 @@ public:
 	// the camera: it looks at 'target' from 'distance' metres, turned by yaw
 	// and pitch (degrees)
 	void SetTitle(const char* title) { glfwSetWindowTitle(window_, title); }
-	// "compiling shaders" in the title over a cleared window, shown before the
-	// GPU demos create their passes and compile them (gpu_precompile.h's
-	// WarmUpNewPrograms()); EndNotice() puts the title back
-	void ShowNotice(const char* text = "compiling shaders...") {
-		glfwSetWindowTitle(window_, (title_ + " - " + text).c_str());
+	// "Compiling shaders..." in the middle of the window (and in its title),
+	// shown before the GPU demos create their passes and compile them
+	// (gpu_precompile.h's WarmUpNewPrograms()); EndNotice() puts the title back
+	void ShowNotice() {
+		glfwSetWindowTitle(window_, (title_ + " - compiling shaders...").c_str());
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		glViewport(0, 0, w, h);
 		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		DrawText("Compiling shaders...", w, h);
 		glfwSwapBuffers(window_);
 		glfwPollEvents();
 	}
@@ -324,6 +328,53 @@ private:
 	void Line(const opencloth::Vec3& a, const opencloth::Vec3& b) {
 		// the core computes in double; OpenGL draws floats
 		lines_.insert(lines_.end(), { float(a.x), float(a.y), float(a.z), float(b.x), float(b.y), float(b.z) });
+	}
+
+	// 'text' in a 5 x 8 pixel font, 3 screen pixels a font pixel, centred in a
+	// w x h window (the font 5 x 8 with a descender): the letters of "Compiling shaders..." only (others are
+	// left blank)
+	void DrawText(const char* text, int w, int h) {
+		struct Glyph { char c; const char* rows[8]; };		// 7 rows above the baseline, 1 below
+		static const Glyph kGlyphs[] = {
+			{ 'C', { "01110", "10001", "10000", "10000", "10000", "10001", "01110", "00000" } },
+			{ 'o', { "00000", "00000", "01110", "10001", "10001", "10001", "01110", "00000" } },
+			{ 'm', { "00000", "00000", "11010", "10101", "10101", "10101", "10101", "00000" } },
+			{ 'p', { "00000", "00000", "11110", "10001", "10001", "11110", "10000", "10000" } },
+			{ 'i', { "00100", "00000", "01100", "00100", "00100", "00100", "01110", "00000" } },
+			{ 'l', { "01100", "00100", "00100", "00100", "00100", "00100", "01110", "00000" } },
+			{ 'n', { "00000", "00000", "10110", "11001", "10001", "10001", "10001", "00000" } },
+			{ 'g', { "00000", "00000", "01111", "10001", "10001", "01111", "00001", "01110" } },
+			{ 's', { "00000", "00000", "01111", "10000", "01110", "00001", "11110", "00000" } },
+			{ 'h', { "10000", "10000", "10110", "11001", "10001", "10001", "10001", "00000" } },
+			{ 'a', { "00000", "00000", "01110", "00001", "01111", "10001", "01111", "00000" } },
+			{ 'd', { "00001", "00001", "01101", "10011", "10001", "10001", "01111", "00000" } },
+			{ 'e', { "00000", "00000", "01110", "10001", "11111", "10000", "01110", "00000" } },
+			{ 'r', { "00000", "00000", "10110", "11001", "10000", "10000", "10000", "00000" } },
+			{ '.', { "00000", "00000", "00000", "00000", "00000", "01100", "01100", "00000" } },
+		};
+		const int scale = 3, n = int(std::strlen(text));
+		const float px = 2.0f * scale / float(w > 0 ? w : 1), py = 2.0f * scale / float(h > 0 ? h : 1);
+		const float x0 = -0.5f * float(6 * n - 1) * px, y0 = 4.0f * py;		// the top left corner
+		std::vector<float> quads;
+		for (int k = 0; k < n; k++)
+			for (const Glyph& g : kGlyphs) {
+				if (g.c != text[k]) continue;
+				for (int row = 0; row < 8; row++)
+					for (int col = 0; col < 5; col++) {
+						if (g.rows[row][col] != '1') continue;
+						const float x = x0 + float(6 * k + col) * px, y = y0 - float(row) * py;
+						quads.insert(quads.end(), { x, y, 0, x + px, y, 0, x + px, y - py, 0, x, y, 0, x + px, y - py, 0, x, y - py, 0 });
+					}
+			}
+		static const float kIdentity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+		glDisable(GL_DEPTH_TEST);
+		glUseProgram(program_);
+		glUniformMatrix4fv(mvp_, 1, GL_FALSE, kIdentity);		// SetCamera() sets the camera's again
+		glUniform3f(color_, 0.85f, 0.85f, 0.85f);
+		glBindVertexArray(vao_);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+		glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(quads.size() * sizeof(float)), quads.data(), GL_STREAM_DRAW);
+		glDrawArrays(GL_TRIANGLES, 0, GLsizei(quads.size() / 3));
 	}
 
 	void DrawLines(float r, float g, float b) {

@@ -2078,6 +2078,7 @@ export class GpuAvbd extends GpuVbd {
 // compilingNotice('...') shows it, compilingNotice(null) hides it
 let noticeBox = null;
 export function compilingNotice(text) {
+	if (!noticeBox) noticeBox = document.getElementById('compiling');		// the page's own, shown from its first paint
 	if (!noticeBox) {
 		noticeBox = document.createElement('div');
 		Object.assign(noticeBox.style, { position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', padding: '10px 16px',

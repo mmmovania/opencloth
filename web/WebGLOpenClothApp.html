@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 20 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
@@ -46,6 +46,9 @@
 			#circle { width: 330px; height: 330px; flex: none; } #regions { flex: 1; min-width: 0; height: 330px; }
 			@media (max-width: 900px) { #timing { width: calc(100vw - 36px); } #timing-plot { height: 110px; } #timing-bars { height: 220px; }
 				#plots { width: calc(100vw - 36px); } #plots .maps canvas { width: calc(50vw - 30px); height: calc(45vw - 30px); } #plots .stability-plots { flex-direction: column; } #circle, #regions { width: 100%; height: 280px; } }
+			/* shown from the first paint until the method's shaders are compiled (gpu_method.js compilingNotice()) */
+			#compiling { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 16px;
+				background: rgba(20, 22, 28, 0.85); color: #ddd; font: 14px system-ui, sans-serif; border-radius: 6px; pointer-events: none; z-index: 10; }
 		</style>
 		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
 		<script type="importmap">
@@ -58,6 +61,7 @@
 		</script>
 	</head>
 	<body>
+		<div id="compiling">Loading and compiling shaders…</div>
 		<div id="timing">
 			<h3 role="button" tabindex="0" aria-expanded="true" title="Show or hide the timing plots">Timing</h3>
 			<div class="body">

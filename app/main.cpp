@@ -434,6 +434,32 @@ int main(int argc, char** argv) {
 	ImGui_ImplGlfw_InitForOpenGL(window, true);
 	ImGui_ImplOpenGL3_Init("#version 330 core");
 
+	// "Compiling shaders" over a cleared window for one frame: at the start
+	// (the window is otherwise blank until the first frame), and before a GPU
+	// method's Init() compiles its shaders (App::NeedsNotice())
+	auto notice_frame = [&](const char* name) {
+		int w = 0, h = 0;
+		glfwGetFramebufferSize(window, &w, &h);
+		ImGui_ImplOpenGL3_NewFrame();
+		ImGui_ImplGlfw_NewFrame();
+		ImGui::NewFrame();
+		// drawn straight into the foreground (a new ImGui window is hidden for its first frame)
+		const std::string text = name ? std::string("Compiling shaders for ") + name + "..." : std::string("Compiling shaders...");
+		const ImGuiViewport* vp = ImGui::GetMainViewport();
+		const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+		const ImVec2 at(vp->WorkPos.x + 0.5f * (vp->WorkSize.x - size.x), vp->WorkPos.y + 0.5f * (vp->WorkSize.y - size.y));
+		ImDrawList* draw = ImGui::GetForegroundDrawList();
+		draw->AddRectFilled(ImVec2(at.x - 14, at.y - 10), ImVec2(at.x + size.x + 14, at.y + size.y + 10), IM_COL32(20, 22, 28, 220), 6.0f);
+		draw->AddText(at, IM_COL32(221, 221, 221, 255), text.c_str());
+		ImGui::Render();
+		glViewport(0, 0, w, h);
+		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		glfwSwapBuffers(window);
+	};
+	notice_frame(nullptr);
+
 	Renderer renderer;
 	if (!renderer.Init())
 		return 1;
@@ -444,27 +470,6 @@ int main(int argc, char** argv) {
 	// --compare N: every method runs N frames in turn (filling the timing
 	// plots), then the start method; the frames count from there
 	int compare_total = compare_frames > 0 ? compare_frames * int(app.methods.size()) : 0;
-	// "compiling shaders" over a cleared window for one frame, before a GPU
-	// method's Init() compiles its shaders (App::NeedsNotice())
-	auto notice_frame = [&](const char* name) {
-		int w = 0, h = 0;
-		glfwGetFramebufferSize(window, &w, &h);
-		ImGui_ImplOpenGL3_NewFrame();
-		ImGui_ImplGlfw_NewFrame();
-		ImGui::NewFrame();
-		const ImGuiViewport* vp = ImGui::GetMainViewport();
-		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-		ImGui::Begin("##compiling", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-		                                     ImGuiWindowFlags_NoSavedSettings);
-		ImGui::Text("Compiling shaders for %s...", name);
-		ImGui::End();
-		ImGui::Render();
-		glViewport(0, 0, w, h);
-		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-		glfwSwapBuffers(window);
-	};
 	app.current = compare_total ? 0 : start_method;
 	if (!compare_total && !bench && app.NeedsNotice(app.current))
 		notice_frame(app.method().Name());
