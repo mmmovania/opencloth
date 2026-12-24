@@ -66,7 +66,7 @@ for (size_t i = 0; i < p.size(); i++)
 More headers, also without OpenGL. The demos still turn the mouse position into a point in
 the world (that needs the camera and the depth buffer); from there on it is all in the core.
 
-| | |
+| Header | Details |
 |---|---|
 | `opencloth/vec3.h` | `Vec3` (`+ - * /`, `Dot`, `Length`) and `Mat4` (column major, `Transform(v, w)`), computed in the same order as GLM. |
 | `opencloth/interaction.h` | `PickParticle(particles, point, radius)`: the particle nearest to a point, within a radius, or -1. An overload takes positions stored together (`stride` 4 for a GPU buffer of x, y, z, w). `PickParticleOnRay(particles, origin, direction, radius)`: the particle nearest to the camera within a radius of the mouse ray, for applications that do not read the depth buffer. |
@@ -191,7 +191,7 @@ from the demos).
 
 `#include "opencloth/mass_spring.h"`: the mass-spring cloth.
 
-| | |
+| Function | Details |
 |---|---|
 | `Spring`, `MakeSprings(cloth, SpringStiffness)` | One spring per edge (structural or shear stiffness), then one between the ends of each bending triple, as the demos build them. |
 | `ComputeForces()` | Gravity on the particles that can move, air drag (`ForceParams::damping`, per kg), damped springs and the mouse spring (`MouseDrag`). Takes the particles' velocities, or an array of them for Verlet. |
@@ -400,7 +400,7 @@ The demos in `demos/` use the core's solvers, each in one short file.
 energy, its gradient dE/dx_i per particle (the force is minus that), its Hessian as 3x3 blocks
 d2E/dx_i dx_j, and a constraint form C(x) with dC/dx_i for position based solvers.
 
-| | |
+| Function | Details |
 |---|---|
 | `DistanceHessian()`, `EvalDistance()` | The distance energy E = k/2 (l - rest)^2, l the length of a combination u of particles: its 3x3 Hessian with respect to u, exact or clamped (the part across u dropped under compression, so that it stays positive definite), and C = l - rest with n = u/l. |
 | `SpringEnergy()`, `SpringGradient()`, `SpringHessian()` | A spring, u = x_a - x_b. Implicit Euler's df/dx is minus the clamped Hessian, and PBD's distance constraint is this C and n. |
@@ -608,4 +608,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 23 December 2026_
+_Last modified: 24 December 2026_
