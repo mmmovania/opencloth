@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 17 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <!-- The settings the projects of opencloth.sln share (the app, demos\ and the libraries in
      this folder): GLEW and GLM from dep\ and the core's headers. The core, GLFW and ImGui are
      static library projects here (opencloth_core, glfw, imgui), built once and linked by the
@@ -13,7 +13,9 @@
   <!-- executables go to <root>\bin, next to the 64-bit DLLs -->
   <PropertyGroup Condition="'$(ConfigurationType)'=='Application'">
     <OutDir>$(OpenClothRoot)bin\</OutDir>
-    <IntDir>$(Platform)\$(Configuration)\</IntDir>
+    <!-- a folder per project: demos\explicit_glsl holds four projects of one main.cpp, which
+         built in parallel into one folder would share its object file and vc142.pdb (C1041) -->
+    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
     <!-- run inside bin\ from Visual Studio too, so it behaves the same as double-clicking the exe -->
     <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
   </PropertyGroup>
