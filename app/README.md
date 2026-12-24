@@ -11,8 +11,8 @@ with the core ported to JavaScript (`web/app/core.js`), the same methods and def
 in `app/methods.js`, three.js for drawing and lil-gui for the panel. `?method=N` starts it with
 method N. Its methods include the GPU methods (`web/app/gpu_method.js`), as in the C++ app;
 each also has a page of its own: `web/WebGLOpenClothGPU.html`, `web/WebGLOpenClothGPUMassSpring.html`,
-`web/WebGLOpenClothGPUImplicit.html`, `web/WebGLOpenClothGPUExplicit.html` and
-`web/WebGLOpenClothGPUSemiImplicit.html`.
+`web/WebGLOpenClothGPUImplicit.html`, `web/WebGLOpenClothGPUExplicit.html`,
+`web/WebGLOpenClothGPUSemiImplicit.html`, `web/WebGLOpenClothGPUMidpoint.html` and `web/WebGLOpenClothGPURK4.html`.
 
 The methods are the four solvers of the core library and the GPU methods in
 GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
@@ -43,6 +43,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | GPU Mass Spring Verlet (GLSL) | mass-spring forces on the grid's structural, shear and bending neighbours and position Verlet in GLSL fragment shaders, after the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`: one pass for the forces and Verlet, one for strain limiting and contact (two render targets), drawn from the GPU's textures | as Verlet: 24 substeps (more if needed), kd -0.25, air drag -1.25 /s |
 | GPU Implicit Euler (GLSL) | backward Euler for the grid's springs in GLSL fragment shaders, with the GPU conjugate gradients of Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU simulation using FEM" (VRIPHYS 2006): per iteration one pass for A p (the matrix never stored), one reduction of r.r, p.u, r.u and u.u together (two passes), one update of x, r and p into three textures; then contact and 4 Jacobi passes of strain limiting | as implicit Euler: 2 substeps of 50 iterations (16 substeps of 25 in a contact scene, where 25 reach the tolerance), kd -2, no air drag |
 | GPU Explicit Euler (GLSL), GPU Semi-implicit Euler (GLSL) | the mass-spring cloth of the 0.1 demos `OpenCloth_ExplicitEuler` and `OpenCloth_SemiImplicit` in GLSL fragment shaders (#77): per substep one pass for each particle's force (its 12 springs, gravity, air drag, the mouse: `shaders/mass_spring/forces.glsl`), its velocity and position (x + h v, or x + h v' for semi-implicit Euler) and the obstacles, then Jacobi strain limiting (`opencloth::GridExplicitEuler` on the CPU) | as explicit Euler (48 substeps, kd -1) or semi-implicit Euler (24 substeps, kd -0.25), air drag -1.25 /s, auto substeps, one strain pass |
+| GPU Midpoint (GLSL), GPU RK4 (GLSL) | the 0.1 demo `OpenCloth_ExplicitEuler`'s midpoint (RK2) and Runge-Kutta (RK4) in GLSL fragment shaders (#77): per substep one pass a stage (`shaders/explicit_euler/stage.frag`: each particle's slope (v, f/m) at the state being evaluated, into the next state and the running sum, four render targets), the last into the new state and through the obstacles, then Jacobi strain limiting (`opencloth::GridExplicitEuler` on the CPU) | as explicit Euler: 48 substeps, kd -1, air drag -1.25 /s, auto substeps, one strain pass |
 
 ## Using it
 
@@ -234,4 +235,4 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
 `OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
-_Last modified: 23 December 2026_
+_Last modified: 24 December 2026_

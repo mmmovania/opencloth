@@ -5,10 +5,11 @@
 //    Tricks", NVIDIA, Game Developers Conference 2003, which runs Thomas
 //    Jakobsen's position-based Verlet ("Advanced Character Physics", GDC 2001)
 //    on the GPU. CPU version: core.JacobiVerlet.
-//  - GpuExplicitEuler, GpuSemiImplicitEuler, "GPU Explicit Euler (GLSL)" and
-//    "GPU Semi-implicit Euler (GLSL)" (#77): the mass-spring cloth with
-//    explicit or semi-implicit Euler, one pass a substep. CPU version:
-//    core.GridExplicitEuler.
+//  - GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, "GPU
+//    Explicit Euler (GLSL)", "GPU Semi-implicit Euler (GLSL)", "GPU Midpoint
+//    (GLSL)" and "GPU RK4 (GLSL)" (#77): the mass-spring cloth with explicit
+//    or semi-implicit Euler, one pass a substep, or midpoint or RK4, one pass
+//    a stage. CPU version: core.GridExplicitEuler.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -40,7 +41,8 @@
 // draw the mouse spring while dragging. core.JacobiVerlet computes the same on
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
-import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference } from './methods.js';
+import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
+	GpuRK4Reference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
@@ -628,38 +630,53 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 	}
 }
 
-// ---------------------------------------------------------------- GPU Explicit and Semi-implicit Euler
+// ---------------------------------------------------------------- GPU Explicit and Semi-implicit Euler, Midpoint, RK4
 // The mass-spring cloth with explicit (forward) or semi-implicit (symplectic)
-// Euler (#77), as demos/common/gpu_explicit.h: per substep one pass for the
-// forces, the velocities, the positions and the obstacles
-// (shaders/explicit_euler/step.frag), then the strain-limiting passes of GPU
-// Implicit Euler; the state (positions, velocities) two textures of a target.
-// core.GridExplicitEuler computes the same on the CPU.
+// Euler, midpoint (RK2) or Runge-Kutta (RK4) (#77), as
+// demos/common/gpu_explicit.h: per substep one pass for the forces, the
+// velocities, the positions and the obstacles
+// (shaders/explicit_euler/step.frag; midpoint and RK4: one pass of
+// explicit_euler/stage.frag a stage, into the next state to evaluate and the
+// running sum, the last into the new state), then the strain-limiting passes
+// of GPU Implicit Euler; the state (positions, velocities) two textures of a
+// target. core.GridExplicitEuler computes the same on the CPU.
 const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 	constructor(renderer) {
 		super(renderer);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
+		const springs = () => ({ x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(),
+			gravity: V3(), damping: u(0), h: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
 		this.passes = {
-			step: this.pass(S.EXPLICIT_EULER_STEP, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(),
-				gravity: V3(), damping: u(0), h: u(0), semi_implicit: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			step: this.pass(S.EXPLICIT_EULER_STEP, { ...springs(), semi_implicit: u(0) }),
+			stage: this.pass(S.EXPLICIT_EULER_STAGE, { ...springs(), x0_tex: u(null), v0_tex: u(null), sx_tex: u(null), sv_tex: u(null),
+				ch: u(0), w: u(0), read_sum: u(0), last: u(0) }),
 			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
 	}
-	get name() { return this.solver.semiImplicit ? 'GPU Semi-implicit Euler (GLSL)' : 'GPU Explicit Euler (GLSL)'; }
+	get name() { return `GPU ${this.integratorName} (GLSL)`; }
 	get description() {
-		return `Mass-spring cloth, ${this.solver.semiImplicit ? 'semi-implicit (symplectic)' : 'explicit (forward)'} Euler in GLSL fragment shaders: ` +
+		const i = this.solver.integrator;
+		if (i === 'midpoint' || i === 'rk4')
+			return `Mass-spring cloth, ${i === 'rk4' ? 'classic Runge-Kutta (RK4)' : 'midpoint (RK2)'} in GLSL fragment shaders: ` +
+				`one pass for each of its ${i === 'rk4' ? 4 : 2} stages, one for strain limiting.`;
+		return `Mass-spring cloth, ${i === 'semi' ? 'semi-implicit (symplectic)' : 'explicit (forward)'} Euler in GLSL fragment shaders: ` +
 			'one pass for the forces, the velocities and the positions, one for strain limiting, each writing two textures.';
 	}
 
 	solverTextures() { return [this.shownTexture('velocities', this.state, 1, 3, 'v (m/s) at the end of the last substep')]; }
 
-	// two render targets of two textures each (positions, velocities from 0)
+	// two render targets of two textures each (positions, velocities from 0);
+	// midpoint: one more for the state its second stage evaluates; RK4: two
+	// of four (that state and the running sum), ping-pong
 	createState(start) {
 		this.targets = [this.target(2), this.target(2)];
 		[this.state, this.spare] = this.targets;
+		const i = this.solver.integrator;
+		this.stages = i === 'rk4' ? [this.target(4), this.target(4)] : i === 'midpoint' ? [this.target(2)] : [];
+		this.targets.push(...this.stages);
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -667,7 +684,8 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.dragTexel(drag);
-		const V = this.passes.step.uniforms, L = this.passes.strain.uniforms;
+		const staged = j.integrator === 'midpoint' || j.integrator === 'rk4', rk4 = j.integrator === 'rk4';
+		const V = (staged ? this.passes.stage : this.passes.step).uniforms, L = this.passes.strain.uniforms;
 		V.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		V.grid.value = L.grid.value = [this.width, this.rows];
 		V.rest.value.fromArray(j.rest);
@@ -677,7 +695,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 		V.gravity.value.fromArray(j.gravity);
 		V.damping.value = j.damping;
 		V.h.value = L.h.value = h;
-		V.semi_implicit.value = j.semiImplicit ? 1 : 0;
+		if (!staged) V.semi_implicit.value = j.integrator === 'semi' ? 1 : 0;
 		V.mouse.value.set(j.mouse.ks, j.mouse.kd, j.mouse.maxForce);
 		V.drag_texel.value.set(texel[0], texel[1]);
 		V.drag_target.value.fromArray(drag.target);
@@ -685,10 +703,29 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 		const o = this.sceneObstacles(dt, j.friction);
 		setObstacles(V, o);
 		V.held_tex.value = this.heldTexture;
+		// the stages (stage.frag): the next state at x0 + ch k, the sum + w k
+		// (RK4) or the new state x0 + w k (midpoint's second stage)
+		const count = rk4 ? 4 : 2, ch = [h / 2, h / 2, h, 0], w = rk4 ? [h / 6, h / 3, h / 3, h / 6] : [0, h];
 		for (let s = 0; s < substeps; s++) {
 			V.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
-			V.x_tex.value = this.state.textures[0]; V.v_tex.value = this.state.textures[1];
-			this.run(this.passes.step, this.spare);
+			if (!staged) {
+				V.x_tex.value = this.state.textures[0]; V.v_tex.value = this.state.textures[1];
+				this.run(this.passes.step, this.spare);
+			} else {
+				const [x0, v0] = this.state.textures;
+				V.x0_tex.value = x0; V.v0_tex.value = v0;
+				for (let k = 0; k < count; k++) {
+					const last = k === count - 1, input = this.stages[(k + 1) % this.stages.length];		// what the last stage wrote
+					V.x_tex.value = k === 0 ? x0 : input.textures[0];
+					V.v_tex.value = k === 0 ? v0 : input.textures[1];
+					V.sx_tex.value = rk4 && k > 0 ? input.textures[2] : this.pinTexture;		// unread without a sum
+					V.sv_tex.value = rk4 && k > 0 ? input.textures[3] : this.pinTexture;
+					V.ch.value = ch[k]; V.w.value = w[k];
+					V.read_sum.value = rk4 && k > 0 ? 1 : 0;
+					V.last.value = last ? 1 : 0;
+					this.run(this.passes.stage, last ? this.spare : this.stages[k % this.stages.length]);
+				}
+			}
 			[this.state, this.spare] = [this.spare, this.state];
 			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
 				L.x_tex.value = this.state.textures[0]; L.v_tex.value = this.state.textures[1];
@@ -700,7 +737,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 	}
 
 	makeReference() {
-		const ref = new (this.solver.semiImplicit ? GpuSemiImplicitReference : GpuExplicitReference)();
+		const ref = new GpuExplicitReference(this.solver.integrator);
 		for (const key of ['substeps', 'autoSubsteps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
 		ref.solver.strainPasses = this.solver.strainPasses;
 		Object.assign(ref.stiffness, this.stiffness);
@@ -711,6 +748,8 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 };
 export class GpuExplicitEuler extends gpuExplicit(GpuExplicitReference) {}
 export class GpuSemiImplicitEuler extends gpuExplicit(GpuSemiImplicitReference) {}
+export class GpuMidpoint extends gpuExplicit(GpuMidpointReference) {}
+export class GpuRK4 extends gpuExplicit(GpuRK4Reference) {}
 
 // ---------------------------------------------------------------- GPU Implicit Euler
 export class GpuImplicit extends gpuMethod(GpuImplicitReference) {

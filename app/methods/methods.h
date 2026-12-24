@@ -27,3 +27,5 @@ std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), t
 std::unique_ptr<Method> MakeGpuImplicit();	// GPU Implicit Euler (GLSL), after Rodriguez-Navarro and Susin, VRIPHYS 2006
 std::unique_ptr<Method> MakeGpuExplicitEuler();		// GPU Explicit Euler (GLSL), the 0.1 demo ExplicitEuler on the GPU (#77)
 std::unique_ptr<Method> MakeGpuSemiImplicitEuler();	// GPU Semi-implicit Euler (GLSL), the 0.1 demo SemiImplicit on the GPU (#77)
+std::unique_ptr<Method> MakeGpuMidpoint();			// GPU Midpoint (GLSL), the 0.1 demo ExplicitEuler's midpoint on the GPU (#77)
+std::unique_ptr<Method> MakeGpuRK4();				// GPU RK4 (GLSL), the 0.1 demo ExplicitEuler's RK4 on the GPU (#77)

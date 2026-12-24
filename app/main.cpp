@@ -77,6 +77,8 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeGpuImplicit());
 	m.push_back(MakeGpuExplicitEuler());
 	m.push_back(MakeGpuSemiImplicitEuler());
+	m.push_back(MakeGpuMidpoint());
+	m.push_back(MakeGpuRK4());
 	return m;
 }
 

@@ -1013,15 +1013,16 @@ export function gridEndStep(p, side, rest, h, collide, friction, strainLimit, ma
 }
 
 // ---------------------------------------------------------------- explicit Euler on the grid (GPU)
-// The mass-spring cloth with explicit (forward) or semi-implicit Euler as
-// fragment shaders compute it: the CPU version of gpu_method.js's
-// GpuExplicitEuler and GpuSemiImplicitEuler, operation for operation
-// (opencloth::GridExplicitEuler in C++, whose header has the steps): each
-// particle's force (gravity, air drag, its 12 springs, the mouse) from the
-// positions and velocities before the substep, v' = v + h f / m,
-// x' = x + h v (explicit) or x + h v' (semiImplicit); a pinned particle stops
-// or follows the mouse; then gridEndStep. The velocities are the particles'
-// own (p.vx, ...).
+// The mass-spring cloth with explicit (forward) Euler, semi-implicit Euler,
+// midpoint or RK4 as fragment shaders compute it: the CPU version of
+// gpu_method.js's GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint and
+// GpuRK4, operation for operation (opencloth::GridExplicitEuler in C++, whose
+// header has the steps): each particle's force (gravity, air drag, its 12
+// springs, the mouse) from the positions and velocities before the substep,
+// v' = v + h f / m, x' = x + h v ('explicit') or x + h v' ('semi'); or the
+// stages of integrateMidpoint ('midpoint') or integrateRK4 ('rk4') with those
+// forces. A pinned particle stops or follows the mouse; then gridEndStep. The
+// velocities are the particles' own (p.vx, ...).
 export class GridExplicitEuler {
 	constructor() {
 		this.ks = [500, 500, 600];
@@ -1029,7 +1030,7 @@ export class GridExplicitEuler {
 		this.gravity = [0, -9.81, 0];
 		this.damping = -1.25;
 		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
-		this.semiImplicit = false;
+		this.integrator = 'explicit';		// 'semi', 'midpoint', 'rk4'
 		this.strainLimit = true;
 		this.maxStretch = 1.1;
 		this.strainPasses = 1;
@@ -1040,43 +1041,70 @@ export class GridExplicitEuler {
 		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
 		const v = () => new Float64Array(3 * p.n);
 		this.next = v(); this.vel = v(); this.a = v(); this.b = v();
+		this.f = { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) };
+	}
+	// the force on free particle i at the positions and velocities of p, into out[k]
+	force(p, i, drag, out, k) {
+		const side = this.side, g = this.gravity, m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+		let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
+		const ci = i % side, cj = Math.floor(i / side);
+		for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+			const ni = ci + di, nj = cj + dj;
+			if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+			const j = nj * side + ni;
+			const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
+			if (l === 0) continue;
+			const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * (((vx - p.vx[j]) * dx + (vy - p.vy[j]) * dy + (vz - p.vz[j]) * dz) / l);
+			fx += (s / l) * dx; fy += (s / l) * dy; fz += (s / l) * dz;
+		}
+		if (i === drag.index) {
+			const f = { x: [0], y: [0], z: [0] };
+			addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+			fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+		}
+		out.x[k] = fx; out.y[k] = fy; out.z[k] = fz;
 	}
 	// one step of h seconds. drag: { index, target } or index -1; collide(x)
 	// pushes positions x = { x, y, z } out of the colliders
 	step(p, h, drag, collide) {
-		const n = p.n, side = this.side, { next, vel } = this, g = this.gravity;
-		for (let i = 0; i < n; i++) {
-			const k3 = 3 * i;
-			if (p.invMass[i] === 0) {
-				if (i === drag.index) [next[k3], next[k3 + 1], next[k3 + 2]] = drag.target;
-				else { next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i]; }
-				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
-				continue;
+		const n = p.n, { next, vel } = this;
+		if (this.integrator === 'midpoint' || this.integrator === 'rk4') {
+			// the stages with the grid's forces; a pinned particle's force is 0
+			// and it is at rest, so it stays where it was, then follows the mouse
+			const f = this.f;
+			for (let i = 0; i < n; i++) if (p.invMass[i] === 0) p.vx[i] = p.vy[i] = p.vz[i] = 0;
+			const computeForces = () => {
+				for (let i = 0; i < n; i++) {
+					if (p.invMass[i] === 0) f.x[i] = f.y[i] = f.z[i] = 0;
+					else this.force(p, i, drag, f, i);
+				}
+			};
+			computeForces();
+			(this.integrator === 'midpoint' ? integrateMidpoint : integrateRK4)(p, f, h, computeForces);
+			for (let i = 0; i < n; i++) {
+				if (i === drag.index && p.invMass[i] === 0) [p.x[i], p.y[i], p.z[i]] = drag.target;
+				vel[3 * i] = p.vx[i]; vel[3 * i + 1] = p.vy[i]; vel[3 * i + 2] = p.vz[i];
 			}
-			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
-			let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
-			const ci = i % side, cj = Math.floor(i / side);
-			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
-				const ni = ci + di, nj = cj + dj;
-				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
-				const j = nj * side + ni;
-				const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
-				if (l === 0) continue;
-				const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * (((vx - p.vx[j]) * dx + (vy - p.vy[j]) * dy + (vz - p.vz[j]) * dz) / l);
-				fx += (s / l) * dx; fy += (s / l) * dy; fz += (s / l) * dz;
+		} else {
+			const semi = this.integrator === 'semi', f = { x: [0], y: [0], z: [0] };
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i;
+				if (p.invMass[i] === 0) {
+					if (i === drag.index) [next[k3], next[k3 + 1], next[k3 + 2]] = drag.target;
+					else { next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i]; }
+					vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+					continue;
+				}
+				this.force(p, i, drag, f, 0);
+				const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+				const nvx = vx + f.x[0] * (h / m), nvy = vy + f.y[0] * (h / m), nvz = vz + f.z[0] * (h / m);
+				const ux = semi ? nvx : vx, uy = semi ? nvy : vy, uz = semi ? nvz : vz;
+				next[k3] = p.x[i] + h * ux; next[k3 + 1] = p.y[i] + h * uy; next[k3 + 2] = p.z[i] + h * uz;
+				vel[k3] = nvx; vel[k3 + 1] = nvy; vel[k3 + 2] = nvz;
 			}
-			if (i === drag.index) {
-				const f = { x: [0], y: [0], z: [0] };
-				addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
-				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
-			}
-			const nvx = vx + fx * (h / m), nvy = vy + fy * (h / m), nvz = vz + fz * (h / m);
-			const ux = this.semiImplicit ? nvx : vx, uy = this.semiImplicit ? nvy : vy, uz = this.semiImplicit ? nvz : vz;
-			next[k3] = p.x[i] + h * ux; next[k3 + 1] = p.y[i] + h * uy; next[k3 + 2] = p.z[i] + h * uz;
-			vel[k3] = nvx; vel[k3 + 1] = nvy; vel[k3 + 2] = nvz;
+			for (let i = 0; i < n; i++) { p.x[i] = next[3 * i]; p.y[i] = next[3 * i + 1]; p.z[i] = next[3 * i + 2]; }
 		}
-		for (let i = 0; i < n; i++) { p.x[i] = next[3 * i]; p.y[i] = next[3 * i + 1]; p.z[i] = next[3 * i + 2]; }
-		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, this.a, this.b);
+		gridEndStep(p, this.side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, this.a, this.b);
 		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 }

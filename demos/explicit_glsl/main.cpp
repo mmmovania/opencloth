@@ -2,19 +2,23 @@
 // demos/explicit_glsl: the mass-spring cloth with explicit (forward) Euler
 // (OpenCloth_ExplicitEuler_GLSL(GPGPU)) or, built with
 // OPENCLOTH_SEMI_IMPLICIT, semi-implicit (symplectic) Euler
-// (OpenCloth_SemiImplicit_GLSL(GPGPU)), simulated in GLSL fragment shaders:
-// the 0.1 demos OpenCloth_ExplicitEuler and OpenCloth_SemiImplicit on the GPU.
+// (OpenCloth_SemiImplicit_GLSL(GPGPU)), with OPENCLOTH_MIDPOINT midpoint
+// (RK2, OpenCloth_Midpoint_GLSL(GPGPU)) and with OPENCLOTH_RK4 classic
+// Runge-Kutta (OpenCloth_RK4_GLSL(GPGPU)), simulated in GLSL fragment
+// shaders: the 0.1 demos OpenCloth_ExplicitEuler (with its three integrators)
+// and OpenCloth_SemiImplicit on the GPU.
 // Every particle sums the forces of its own 12 springs (the point-centric
 // layout of Georgii and Westermann, "Mass-Spring Systems on the GPU", 2005) and moves on its
 // own. The cloth hangs from two corners and falls onto an ellipsoid; drag it
 // with the left mouse button.
 //
 // Each substep is one pass for the forces, the velocities, the positions and
-// the obstacles, and a pass of strain limiting (Provot 1995): explicit Euler
-// takes 48 substeps a 1/60 s step with the 0.1 demo's springs (kd -1 N s/m),
+// the obstacles (midpoint: 2 passes, one a stage; RK4: 4), and a pass of
+// strain limiting (Provot 1995): explicit Euler, midpoint and RK4 take 48
+// substeps a 1/60 s step with the 0.1 demo's springs (kd -1 N s/m),
 // semi-implicit Euler 24 (kd -0.25). The passes and their shaders are in
 // ../common/gpu_explicit.h, shared with the OpenCloth app's GPU Explicit
-// Euler and GPU Semi-implicit Euler; opencloth::GridExplicitEuler (core) is
+// Euler, GPU Semi-implicit Euler, GPU Midpoint and GPU Runge-Kutta; opencloth::GridExplicitEuler (core) is
 // the same on the CPU, and the web app has it too (web/app/gpu_method.js).
 //
 // Command line: --check N runs N steps on the GPU and on the CPU and prints
@@ -31,13 +35,20 @@
 
 using namespace opencloth;
 
-#ifdef OPENCLOTH_SEMI_IMPLICIT
-static const bool kSemiImplicit = true;
+#if defined(OPENCLOTH_SEMI_IMPLICIT)
+static const GridExplicitEuler::Integrator kIntegrator = GridExplicitEuler::kSemiImplicitEuler;
 static const char* const kTitle = "OpenCloth demo: semi-implicit Euler in GLSL fragment shaders";
+#elif defined(OPENCLOTH_MIDPOINT)
+static const GridExplicitEuler::Integrator kIntegrator = GridExplicitEuler::kMidpoint;
+static const char* const kTitle = "OpenCloth demo: midpoint (RK2) in GLSL fragment shaders";
+#elif defined(OPENCLOTH_RK4)
+static const GridExplicitEuler::Integrator kIntegrator = GridExplicitEuler::kRK4;
+static const char* const kTitle = "OpenCloth demo: Runge-Kutta (RK4) in GLSL fragment shaders";
 #else
-static const bool kSemiImplicit = false;
+static const GridExplicitEuler::Integrator kIntegrator = GridExplicitEuler::kExplicitEuler;
 static const char* const kTitle = "OpenCloth demo: explicit Euler in GLSL fragment shaders";
 #endif
+static const bool kSemiImplicit = kIntegrator == GridExplicitEuler::kSemiImplicitEuler;
 
 int main(int argc, char** argv) {
 	int check = 0;
@@ -53,10 +64,10 @@ int main(int argc, char** argv) {
 	const Ground ground;
 	ParticleData& p = cloth.particles;
 
-	// the 0.1 demos' springs: ks 500/500/600 N/m, kd -1 N s/m (explicit) or
+	// the 0.1 demos' springs: ks 500/500/600 N/m, kd -1 N s/m (explicit, midpoint, RK4) or
 	// -0.25 (semi-implicit), air drag -1.25 /s, strain limiting at 110 %
 	GridExplicitEuler params;
-	params.semi_implicit = kSemiImplicit;
+	params.integrator = kIntegrator;
 	if (kSemiImplicit)
 		params.stiffness.kd_struct = params.stiffness.kd_shear = params.stiffness.kd_bend = -Real(0.25);
 	params.Init(p, 20, Real(4.0) / 20);

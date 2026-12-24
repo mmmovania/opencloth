@@ -9,7 +9,7 @@ The GLSL of the GPU methods, written once for both apps: the C++ app and demos (
 | `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints, Coulomb friction with the obstacles | GPU PBD |
 | `mass_spring/` | the mass-spring force on one particle (`forces.glsl`, as `opencloth::ComputeForces`); GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): Verlet, strain limiting and contact | GPU Mass Spring Verlet, and the mass-spring methods of 0.6 (#77) |
 | `implicit_euler/` | GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the springs' 3 x 3 blocks, b, A w, the positions and contact, strain limiting with the velocities | GPU Implicit Euler; its strain limiting also GPU Explicit and Semi-implicit Euler |
-| `explicit_euler/` | GPU Explicit Euler and GPU Semi-implicit Euler (the 0.1 demos `OpenCloth_ExplicitEuler` and `OpenCloth_SemiImplicit`): the force, the velocity and the position of each particle, and the obstacles, in one pass | GPU Explicit Euler, GPU Semi-implicit Euler (#77) |
+| `explicit_euler/` | GPU Explicit Euler and GPU Semi-implicit Euler (the 0.1 demos `OpenCloth_ExplicitEuler` and `OpenCloth_SemiImplicit`): the force, the velocity and the position of each particle, and the obstacles, in one pass (`step.frag`); midpoint and RK4: one pass a stage (`stage.frag`) | GPU Explicit Euler, GPU Semi-implicit Euler, GPU Midpoint, GPU RK4 (#77) |
 | `collision/` | what the methods collide with: the obstacles, a distance field in a 3D texture, a moved particle's response with its velocity (`respond.glsl`); the spatial hash (cells hashed to slots, the pairs sorted, each slot's first); the self-collision as the CPU's (`proximity.glsl` from `proximity.cpp`, the contacts of one particle, the pushes apart and the friction between the layers) | the obstacles of 0.6 (#75); the self-collision (#76) |
 | `blocks/` | the building blocks of 0.6 (#74): scatter-add (by blending, or by sorting and gathering), the bitonic sort, its lower bounds | the self-collision of 0.6 (#76) |
 | `debug/` | the GPU textures window's colouring; the checks of `demos/gpu_checks` and `web/test_gpu_blocks.html` | |
@@ -39,4 +39,4 @@ python3 tools/embed_shaders.py
 - Uniforms in snake_case, as the apps set them (`x_tex`, `drag_texel`).
 - What is particular to one app stays there: the full-screen pass's vertex shader (the C++ app draws one triangle from `gl_VertexID`, three.js a quad) and the cloth's drawing (the C++ renderer, three.js's materials).
 
-_Last modified: 23 December 2026_
+_Last modified: 24 December 2026_

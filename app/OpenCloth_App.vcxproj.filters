@@ -201,6 +201,9 @@
     <None Include="..\shaders\debug\texture_view.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\explicit_euler\stage.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\explicit_euler\step.frag">
       <Filter>Shaders</Filter>
     </None>

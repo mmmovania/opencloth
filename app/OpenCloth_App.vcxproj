@@ -155,6 +155,7 @@
     <None Include="..\shaders\debug\check_field.frag" />
     <None Include="..\shaders\debug\check_hash.frag" />
     <None Include="..\shaders\debug\texture_view.frag" />
+    <None Include="..\shaders\explicit_euler\stage.frag" />
     <None Include="..\shaders\explicit_euler\step.frag" />
     <None Include="..\shaders\implicit_euler\b.frag" />
     <None Include="..\shaders\implicit_euler\init.frag" />

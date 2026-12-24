@@ -525,26 +525,38 @@ private:
 	bool scene_substeps_ = false;
 };
 
-// The GPU's explicit and semi-implicit Euler (#77): per substep one pass for
-// the forces, the velocities, the positions and the obstacles, then strain
-// limiting; the CPU methods' settings (explicit_euler_method.cpp), with
-// auto substeps from the same stable steps.
+// The GPU's explicit and semi-implicit Euler, midpoint and RK4 (#77): per
+// substep one pass for the forces, the velocities, the positions and the
+// obstacles (midpoint 2, RK4 4: one a stage), then strain limiting; the CPU
+// methods' settings (explicit_euler_method.cpp: midpoint and RK4 are its
+// explicit Euler's other integrators), with auto substeps from the same
+// stable steps.
 class GpuExplicitMethod : public GpuMethod {
 public:
-	explicit GpuExplicitMethod(bool semi_implicit) {
-		solver_.semi_implicit = semi_implicit;
-		if (semi_implicit) {		// OpenCloth_SemiImplicit's: 24 substeps, kd -0.25
+	explicit GpuExplicitMethod(opencloth::GridExplicitEuler::Integrator integrator) {
+		solver_.integrator = integrator;
+		if (Semi()) {		// OpenCloth_SemiImplicit's: 24 substeps, kd -0.25
 			substeps_ = 24;
 			solver_.stiffness.kd_struct = solver_.stiffness.kd_shear = solver_.stiffness.kd_bend = -opencloth::Real(0.25);
 		}
 	}
-	const char* Name() const override { return solver_.semi_implicit ? "GPU Semi-implicit Euler (GLSL)" : "GPU Explicit Euler (GLSL)"; }
+	const char* Name() const override {
+		static const char* const names[] = { "GPU Explicit Euler (GLSL)", "GPU Semi-implicit Euler (GLSL)", "GPU Midpoint (GLSL)",
+		                                     "GPU RK4 (GLSL)" };
+		return names[solver_.integrator];
+	}
 	const char* Description() const override {
-		return solver_.semi_implicit
-		           ? "Mass-spring cloth, semi-implicit (symplectic) Euler in GLSL fragment shaders: one pass for the forces, the "
-		             "velocities and the positions, one for strain limiting."
-		           : "Mass-spring cloth, explicit (forward) Euler in GLSL fragment shaders: one pass for the forces, the velocities "
-		             "and the positions, one for strain limiting.";
+		static const char* const text[] = {
+			"Mass-spring cloth, explicit (forward) Euler in GLSL fragment shaders: one pass for the forces, the velocities "
+			"and the positions, one for strain limiting.",
+			"Mass-spring cloth, semi-implicit (symplectic) Euler in GLSL fragment shaders: one pass for the forces, the "
+			"velocities and the positions, one for strain limiting.",
+			"Mass-spring cloth, midpoint (RK2) in GLSL fragment shaders: one pass for each of its 2 stages, one for strain "
+			"limiting.",
+			"Mass-spring cloth, classic Runge-Kutta (RK4) in GLSL fragment shaders: one pass for each of its 4 stages, one for "
+			"strain limiting.",
+		};
+		return text[solver_.integrator];
 	}
 
 protected:
@@ -576,8 +588,9 @@ protected:
 	// substeps the method needs for them, as the CPU method's
 	void UpdateRates() {
 		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness)));
-		required_ = RequiredSubsteps(double(solver_.semi_implicit ? opencloth::SemiImplicitStableStep(r) : opencloth::ExplicitStableStep(r)));
+		required_ = RequiredSubsteps(double(Semi() ? opencloth::SemiImplicitStableStep(r) : opencloth::ExplicitStableStep(r)));
 	}
+	bool Semi() const { return solver_.integrator == opencloth::GridExplicitEuler::kSemiImplicitEuler; }
 	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
 
 	void DrawSolverUI() override {
@@ -599,15 +612,17 @@ protected:
 private:
 	opencloth::GridExplicitEuler solver_;		// the parameters (and the rest lengths)
 	gpu_cloth::GpuExplicit explicit_;
-	int substeps_ = 48;		// OpenCloth_ExplicitEuler's
+	int substeps_ = 48;		// OpenCloth_ExplicitEuler's (for all three of its integrators)
 	bool auto_substeps_ = true;
 	int required_ = 1;
 };
 
 }	// namespace
 
-std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(false)); }
-std::unique_ptr<Method> MakeGpuSemiImplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(true)); }
+std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kExplicitEuler)); }
+std::unique_ptr<Method> MakeGpuSemiImplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kSemiImplicitEuler)); }
+std::unique_ptr<Method> MakeGpuMidpoint() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kMidpoint)); }
+std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kRK4)); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

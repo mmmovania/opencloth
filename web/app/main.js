@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4 } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -428,7 +428,8 @@ class Timing {
 Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
-	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer), new GpuImplicit(renderer), new GpuExplicitEuler(renderer), new GpuSemiImplicitEuler(renderer)],
+	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer), new GpuImplicit(renderer), new GpuExplicitEuler(renderer), new GpuSemiImplicitEuler(renderer),
+		new GpuMidpoint(renderer), new GpuRK4(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -1178,11 +1179,13 @@ renderer.setAnimationLoop((timestamp) => {
 
 // for testing: the app's state, and the GPU methods against their CPU versions:
 // checkGpu(steps) for GPU PBD, checkGpu(steps, 'springs') for GPU Mass Spring
-// Verlet, checkGpu(steps, 'implicit') for GPU Implicit Euler, 'explicit' and
-// 'semi' for GPU Explicit and Semi-implicit Euler
+// Verlet, checkGpu(steps, 'implicit') for GPU Implicit Euler, 'explicit',
+// 'semi', 'midpoint' and 'rk4' for GPU Explicit Euler, Semi-implicit Euler,
+// Midpoint and RK4
 window.openclothApp = app;
 app.checkGpu = (steps, which = 'pbd') => {
-	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler }[which] || GpuPbd));
+	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler,
+		midpoint: GpuMidpoint, rk4: GpuRK4 }[which] || GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);
 };

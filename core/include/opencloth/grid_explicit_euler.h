@@ -1,17 +1,19 @@
 // Last modified: 24 December 2026
 // opencloth/grid_explicit_euler.h: the mass-spring cloth with explicit
-// (forward) or semi-implicit (symplectic) Euler as fragment shaders compute
-// it: every particle sums the forces of its own springs (the point-centric
+// (forward) Euler, semi-implicit (symplectic) Euler, midpoint (RK2) or
+// Runge-Kutta (RK4) as fragment shaders compute it: every particle sums the forces of its own springs (the point-centric
 // layout of Georgii and Westermann, "Mass-Spring Systems on the GPU",
 // Simulation Modelling Practice and Theory, 2005) and moves on its own, since a
 // fragment can only write its own texel. This is the CPU version of the demos
-// demos/explicit_glsl (OpenCloth_ExplicitEuler_GLSL(GPGPU) and
-// OpenCloth_SemiImplicit_GLSL(GPGPU)) and of the apps' GPU Explicit Euler and
-// GPU Semi-implicit Euler (demos/common/gpu_explicit.h,
-// web/app/gpu_method.js), operation for operation, to check the GPU
-// against; web/app/core.js has it in JavaScript. The CPU methods are
-// app/methods/explicit_euler_method.cpp (opencloth::ComputeForces,
-// IntegrateExplicitEuler, IntegrateSemiImplicitEuler, LimitStrain).
+// demos/explicit_glsl (OpenCloth_ExplicitEuler_GLSL(GPGPU),
+// OpenCloth_SemiImplicit_GLSL(GPGPU), OpenCloth_Midpoint_GLSL(GPGPU) and
+// OpenCloth_RK4_GLSL(GPGPU)) and of the apps' GPU Explicit Euler, GPU
+// Semi-implicit Euler, GPU Midpoint and GPU Runge-Kutta
+// (demos/common/gpu_explicit.h, web/app/gpu_method.js), operation for
+// operation, to check the GPU against; web/app/core.js has it in
+// JavaScript. The CPU methods are app/methods/explicit_euler_method.cpp
+// (opencloth::ComputeForces, IntegrateExplicitEuler,
+// IntegrateSemiImplicitEuler, IntegrateMidpoint, IntegrateRK4, LimitStrain).
 //
 // The cloth is a grid of side x side particles (MakeGrid). A step of h
 // seconds:
@@ -19,7 +21,10 @@
 //      springs to the structural, shear and bending neighbours on the grid
 //      (ks (N/m), kd (N s/m, negative = damping)) + the mouse spring; then
 //      v' = v + h f / m, and x' = x + h v (explicit) or x + h v'
-//      (semi-implicit). A pinned particle stops, or follows the mouse.
+//      (semi-implicit). Midpoint and RK4 evaluate the forces 2 and 4 times,
+//      at the states opencloth::IntegrateMidpoint and IntegrateRK4 take (the
+//      GPU: one pass a stage, shaders/explicit_euler/stage.frag). A pinned
+//      particle stops, or follows the mouse.
 //   2. the colliders (pushed out, the velocity loses its part into the
 //      surface and 'friction' of the rest), then 'strain_passes' Jacobi passes
 //      of strain limiting (Provot 1995), the velocity changed by the
@@ -59,7 +64,13 @@ public:
 	SpringStiffness stiffness;			// 500/-1, 500/-1, 600/-1
 	ForceParams forces = { Vec3(0, -Real(9.81), 0), -Real(1.25) };
 	MouseSpring mouse;
-	bool semi_implicit = false;			// x' = x + h v' (else x + h v)
+	enum Integrator {
+		kExplicitEuler,		// x' = x + h v, v' = v + h f / m
+		kSemiImplicitEuler,	// v' = v + h f / m, x' = x + h v'
+		kMidpoint,			// RK2: 2 force evaluations a step
+		kRK4				// classic Runge-Kutta: 4
+	};
+	Integrator integrator = kExplicitEuler;
 	bool strain_limit = true;
 	Real max_stretch = Real(1.1);
 	int strain_passes = 1;				// Jacobi passes of strain limiting
@@ -75,11 +86,15 @@ public:
 	const Real* rest() const { return rest_; }		// structural, shear, bending
 	Real ks(int kind) const { return kind == 0 ? stiffness.ks_struct : kind == 1 ? stiffness.ks_shear : stiffness.ks_bend; }
 	Real kd(int kind) const { return kind == 0 ? stiffness.kd_struct : kind == 1 ? stiffness.kd_shear : stiffness.kd_bend; }
+	// the force on free particle i at the positions and velocities of p
+	// (mass_spring/forces.glsl); drag as Step's
+	Vec3 Force(const ParticleData& p, std::size_t i, int drag, const Vec3& target) const;
 
 private:
 	int side_ = 0;
 	Real rest_[3] = { 0, 0, 0 };
 	std::vector<Vec3> next_, vel_, a_, b_;
+	Vec3Array f_;		// midpoint, RK4: the forces
 };
 
 }	// namespace opencloth

@@ -233,4 +233,9 @@ if(OPENCLOTH_DEMOS)
 	# OpenCloth_SemiImplicit_GLSL(GPGPU): demos/explicit_glsl with semi-implicit Euler
 	opencloth_demo(OpenCloth_SemiImplicit_GLSL_GPGPU explicit_glsl)
 	target_compile_definitions(OpenCloth_SemiImplicit_GLSL_GPGPU PRIVATE OPENCLOTH_SEMI_IMPLICIT)
+	# OpenCloth_Midpoint_GLSL(GPGPU), OpenCloth_RK4_GLSL(GPGPU): the same with midpoint (RK2) and RK4
+	opencloth_demo(OpenCloth_Midpoint_GLSL_GPGPU explicit_glsl)
+	target_compile_definitions(OpenCloth_Midpoint_GLSL_GPGPU PRIVATE OPENCLOTH_MIDPOINT)
+	opencloth_demo(OpenCloth_RK4_GLSL_GPGPU explicit_glsl)
+	target_compile_definitions(OpenCloth_RK4_GLSL_GPGPU PRIVATE OPENCLOTH_RK4)
 endif()
