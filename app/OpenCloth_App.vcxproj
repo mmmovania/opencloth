@@ -178,6 +178,9 @@
     <None Include="..\shaders\imex\moments.frag" />
     <None Include="..\shaders\imex\multiply.frag" />
     <None Include="..\shaders\imex\rotation.frag" />
+    <None Include="..\shaders\common\rotation.glsl" />
+    <None Include="..\shaders\fem\membrane.glsl" />
+    <None Include="..\shaders\fem\rotation.frag" />
     <None Include="..\shaders\implicit_euler\b.frag" />
     <None Include="..\shaders\implicit_euler\init.frag" />
     <None Include="..\shaders\implicit_euler\integrate.frag" />

@@ -1453,6 +1453,24 @@ export function gridGroupTriangle(columns, rows, i, j, layer, pi, pj, t) {
 	const me = (layer * rows + j) * columns + i;
 	return [c.includes(me), c];
 }
+// each quad's two triangles' rest shape (stvkRest, from the positions), at
+// the quad's first corner k: tri[8 k + 4 t ..] its triangle t's Dm^-1 ([0][0],
+// [0][1], [1][0], [1][1]), area[2 k + t] its area; 0 where there is none
+// (opencloth::GridTriangleRests): GPU PD's, VBD's and Corotated FEM's textures
+export function gridTriangleRests(p, columns, rows, layers) {
+	const tri = new Float64Array(8 * p.n), area = new Float64Array(2 * p.n), P = (i) => [p.x[i], p.y[i], p.z[i]];
+	for (let layer = 0; layer < layers; layer++)
+		for (let j = 0; j + 1 < rows; j++)
+			for (let i = 0; i + 1 < columns; i++)
+				for (let t = 0; t < 2; t++) {
+					const c = gridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t)[1], r = stvkRest(c.map(P));
+					if (!r) continue;
+					const k = (layer * rows + j) * columns + i;
+					tri.set([r.dinv[0][0], r.dinv[0][1], r.dinv[1][0], r.dinv[1][1]], 8 * k + 4 * t);
+					area[2 * k + t] = r.size;
+				}
+	return { tri, area };
+}
 
 // ---------------------------------------------------------------- projective dynamics on the grid (GPU)
 // Projective dynamics (Liu et al. 2013; Bouaziz et al. 2014) as fragment
@@ -1488,22 +1506,9 @@ export class GridPd {
 		Object.assign(this, { columns, rows, layers });
 		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
 		const n = p.n;
-		this.tri = new Float64Array(8 * n);
-		this.area = new Float64Array(2 * n);
+		({ tri: this.tri, area: this.area } = gridTriangleRests(p, columns, rows, layers));
 		this.start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
 		this.lastH = 0;
-		const P = (i) => [p.x[i], p.y[i], p.z[i]];
-		for (let layer = 0; layer < layers; layer++)
-			for (let j = 0; j + 1 < rows; j++)
-				for (let i = 0; i + 1 < columns; i++)
-					for (let t = 0; t < 2; t++) {
-						const c = gridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t)[1];
-						const r = stvkRest(c.map(P));
-						if (!r) continue;
-						const k = (layer * rows + j) * columns + i;
-						this.tri.set([r.dinv[0][0], r.dinv[0][1], r.dinv[1][0], r.dinv[1][1]], 8 * k + 4 * t);
-						this.area[2 * k + t] = r.size;
-					}
 	}
 	// go on from the particles' positions and velocities, the last step h long
 	restart(p, h) {
@@ -1682,19 +1687,7 @@ export class GridVbd {
 		this.contactState = Array.from({ length: n }, () => ({ kn: 0, ln: 0, kt: 0, c0: 0, lt: [0, 0, 0] }));
 		this.lastH = 0;
 		// each quad's triangles' rest shape, as core.GridPd's (and GPU PD's textures)
-		this.tri = new Float64Array(8 * n);
-		this.area = new Float64Array(2 * n);
-		const P = (i) => [p.x[i], p.y[i], p.z[i]];
-		for (let layer = 0; layer < layers; layer++)
-			for (let j = 0; j + 1 < rows; j++)
-				for (let i = 0; i + 1 < columns; i++)
-					for (let t = 0; t < 2; t++) {
-						const c = gridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t)[1], r = stvkRest(c.map(P));
-						if (!r) continue;
-						const k = (layer * rows + j) * columns + i;
-						this.tri.set([r.dinv[0][0], r.dinv[0][1], r.dinv[1][0], r.dinv[1][1]], 8 * k + 4 * t);
-						this.area[2 * k + t] = r.size;
-					}
+		({ tri: this.tri, area: this.area } = gridTriangleRests(p, columns, rows, layers));
 	}
 	// particle (ci, cj) of grid 'layer' moved by its Newton step (vbd/solve.frag)
 	update(p, x, ci, cj, layer, h, drag) {
@@ -2176,12 +2169,56 @@ export class GridImplicitEuler {
 		this.maxStretch = 1.1;
 		this.strainPasses = 4;
 		this.friction = 0.2;
+		// GPU Corotated FEM (#52): the triangles corotated membranes, the bending springs alone (opencloth::GridImplicitEuler's 'fem')
+		this.fem = false;
+		this.young = 1000; this.poisson = 0.3;		// Young's modulus x thickness (N/m), Poisson's ratio
+		this.massDamping = 0.5; this.stiffnessDamping = 0;		// alpha (1/s), beta (s)
 	}
+	// a kind of spring's stiffness and damping (with 'fem', the bending springs alone)
+	ksOf(kind) { return this.fem && kind < 2 ? 0 : this.ks[kind]; }
+	kdOf(kind) { return this.fem && kind < 2 ? 0 : this.kd[kind]; }
 	init(p, quads, spacing) {
 		this.side = quads + 1;
 		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
 		const v = () => new Float64Array(3 * p.n);
 		this.b = v(); this.x = v(); this.r = v(); this.p = v(); this.u = v(); this.next = v(); this.vel = v();
+		({ tri: this.tri, area: this.area } = gridTriangleRests(p, this.side, this.side, 1));
+		this.rot = Array.from({ length: 4 * p.n }, () => [0, 0, 0]);
+	}
+	// 'fem': particle i's membrane force (w null), or the membrane part of
+	// (A w)_i without its factor h beta + h^2 (fem/membrane.glsl)
+	membranes(p, i, w) {
+		const { mu, lambda } = lameFromYoung(this.young, this.poisson, true), side = this.side;
+		const ci = i % side, cj = Math.floor(i / side);
+		let sum = [0, 0, 0];
+		for (let g = 0; g < 8; g++) {
+			const t = g % 2, [holds, c] = gridGroupTriangle(side, side, ci, cj, 0, (g >> 1) % 2, g >> 2, t);
+			if (!holds) continue;
+			const qi = ci % 2 === (g >> 1) % 2 ? ci : ci - 1, qj = cj % 2 === g >> 2 ? cj : cj - 1, k = qj * side + qi;
+			const area = this.area[2 * k + t];
+			if (!(area > 0)) continue;
+			const d = this.tri.subarray(8 * k + 4 * t, 8 * k + 4 * t + 4);
+			const bx = [-(d[0] + d[2]), d[0], d[2]], by = [-(d[1] + d[3]), d[1], d[3]], det = d[0] * d[3] - d[1] * d[2];
+			const xx = [0, d[3] / det, -d[1] / det], xy = [0, -d[2] / det, d[0] / det];
+			const r0 = this.rot[4 * k + 2 * t], r1 = this.rot[4 * k + 2 * t + 1], o = c.indexOf(i);
+			const x0 = [p.x[c[0]], p.y[c[0]], p.z[c[0]]];
+			let sx = 0, sy = 0;
+			for (let j = 0; j < 3; j++) {
+				let ux, uy;
+				if (w) {
+					const wj = [w[3 * c[j]], w[3 * c[j] + 1], w[3 * c[j] + 2]];
+					ux = v3.dot(r0, wj); uy = v3.dot(r1, wj);
+				} else {
+					const dj = v3.sub([p.x[c[j]], p.y[c[j]], p.z[c[j]]], x0);
+					ux = v3.dot(r0, dj) - xx[j]; uy = v3.dot(r1, dj) - xy[j];
+				}
+				const bju = bx[j] * ux + by[j] * uy, bou = bx[o] * ux + by[o] * uy, bob = bx[o] * bx[j] + by[o] * by[j];
+				sx += area * (lambda * bx[o] * bju + mu * bx[j] * bou + mu * bob * ux);
+				sy += area * (lambda * by[o] * bju + mu * by[j] * bou + mu * bob * uy);
+			}
+			sum = v3.add(sum, v3.add(v3.scale(r0, sx), v3.scale(r1, sy)));
+		}
+		return w ? sum : v3.scale(sum, -1);
 	}
 	// y = A w (3n arrays), from the positions of p
 	multiplyA(p, h, drag, w, y) {
@@ -2189,14 +2226,18 @@ export class GridImplicitEuler {
 		for (let i = 0; i < p.n; i++) {
 			const k3 = 3 * i;
 			if (p.invMass[i] === 0) { y[k3] = y[k3 + 1] = y[k3 + 2] = 0; continue; }
-			const m = p.mass[i];
+			const m = this.fem ? p.mass[i] * (1 + h * this.massDamping) : p.mass[i];
 			let sx = m * w[k3], sy = m * w[k3 + 1], sz = m * w[k3 + 2];
+			if (this.fem) {
+				const k = h * this.stiffnessDamping + h * h, mw = this.membranes(p, i, w);
+				sx += k * mw[0]; sy += k * mw[1]; sz += k * mw[2];
+			}
 			const ci = i % side, cj = Math.floor(i / side);
 			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
 				const ni = ci + di, nj = cj + dj;
-				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side || (this.ksOf(kind) === 0 && this.kdOf(kind) === 0)) continue;
 				const j = nj * side + ni, j3 = 3 * j;
-				blockTimes(p.x[i] - p.x[j], p.y[i] - p.y[j], p.z[i] - p.z[j], this.rest[kind], this.ks[kind], this.kd[kind], h,
+				blockTimes(p.x[i] - p.x[j], p.y[i] - p.y[j], p.z[i] - p.z[j], this.rest[kind], this.ksOf(kind), this.kdOf(kind), h,
 					w[k3] - w[j3], w[k3 + 1] - w[j3 + 1], w[k3 + 2] - w[j3 + 2], o);
 				sx -= o[0]; sy -= o[1]; sz -= o[2];
 			}
@@ -2211,6 +2252,16 @@ export class GridImplicitEuler {
 	// pushes positions x = { x, y, z } out of the colliders
 	step(p, h, drag, collide) {
 		const n = p.n, side = this.side, { b, x, r, u, next, vel } = this, pv = this.p, g = this.gravity;
+		// 'fem': each triangle's rotation, from the positions now (fem/rotation.frag)
+		if (this.fem)
+			for (let j = 0; j + 1 < side; j++)
+				for (let i = 0; i + 1 < side; i++)
+					for (let t = 0; t < 2; t++) {
+						const k = j * side + i, c = gridGroupTriangle(side, side, i, j, 0, i % 2, j % 2, t)[1], d = this.tri.subarray(8 * k + 4 * t);
+						const P = (q) => [p.x[q], p.y[q], p.z[q]], d1 = v3.sub(P(c[1]), P(c[0])), d2 = v3.sub(P(c[2]), P(c[0]));
+						[this.rot[4 * k + 2 * t], this.rot[4 * k + 2 * t + 1]] = polarRotation2(v3.add(v3.scale(d1, d[0]), v3.scale(d2, d[2])),
+							v3.add(v3.scale(d1, d[1]), v3.scale(d2, d[3])));
+					}
 		// b = M v + h f - h (df/dv) v
 		for (let i = 0; i < n; i++) {
 			const k3 = 3 * i;
@@ -2220,16 +2271,20 @@ export class GridImplicitEuler {
 			let dvx = 0, dvy = 0, dvz = 0;
 			const ci = i % side, cj = Math.floor(i / side);
 			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
-				const ni = ci + di, nj = cj + dj;
-				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const ni = ci + di, nj = cj + dj, ks = this.ksOf(kind), kd = this.kdOf(kind);
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side || (ks === 0 && kd === 0)) continue;
 				const j = nj * side + ni;
 				const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
 				if (l < 1e-6) continue;
 				const nx = dx / l, ny = dy / l, nz = dz / l;
 				const wn = (vx - p.vx[j]) * nx + (vy - p.vy[j]) * ny + (vz - p.vz[j]) * nz;
-				const s = -this.ks[kind] * (l - this.rest[kind]) + this.kd[kind] * wn;
+				const s = -ks * (l - this.rest[kind]) + kd * wn;
 				fx += s * nx; fy += s * ny; fz += s * nz;
-				dvx += this.kd[kind] * wn * nx; dvy += this.kd[kind] * wn * ny; dvz += this.kd[kind] * wn * nz;
+				dvx += kd * wn * nx; dvy += kd * wn * ny; dvz += kd * wn * nz;
+			}
+			if (this.fem) {
+				const fm = this.membranes(p, i, null);
+				fx += fm[0]; fy += fm[1]; fz += fm[2];
 			}
 			if (i === drag.index) {
 				const f = { x: [0], y: [0], z: [0] };
@@ -2273,7 +2328,7 @@ export class GridImplicitEuler {
 			next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i];
 		}
 		// the colliders and strain limiting (gridEndStep; next and b its scratch)
-		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, next, b);
+		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit && !this.fem, this.maxStretch, this.strainPasses, vel, next, b);
 		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 }

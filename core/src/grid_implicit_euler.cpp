@@ -4,6 +4,7 @@
 #include "opencloth/grid_explicit_euler.h"		// GridEndStep
 
 #include "opencloth/colliders.h"
+#include "opencloth/grid_triangles.h"
 #include "opencloth/jacobi_verlet.h"		// kGridNeighbours
 
 #include <cmath>
@@ -46,6 +47,54 @@ void GridImplicitEuler::Init(const ParticleData& p, int quads, Real spacing) {
 	const std::size_t n = p.size();
 	for (auto* v : { &b_, &x_, &r_, &p_, &u_, &next_, &vel_ })
 		v->assign(n, Vec3(0, 0, 0));
+	GridTriangleRests(p, side_, side_, 1, tri_, area_);
+	rot_.assign(4 * n, Vec3(0, 0, 0));
+}
+
+// particle i's membrane force (w null), or the membrane part of (A w)_i
+// without its factor h beta + h^2: one triangle of each of the 8 groups
+// (shaders/fem/membrane.glsl)
+Vec3 GridImplicitEuler::Membranes(const ParticleData& p, std::size_t i, const std::vector<Vec3>* w) const {
+	const Lame m = lame();
+	const int ci = int(i) % side_, cj = int(i) / side_;
+	Vec3 sum(0, 0, 0);
+	for (int g = 0; g < 8; g++) {
+		const int t = g % 2;
+		int c[3], first = 0;
+		if (!GridGroupTriangle(side_, side_, ci, cj, 0, (g / 2) % 2, g / 4, t, c, &first))
+			continue;
+		const std::size_t k = std::size_t(first);
+		const Real area = Area(k, t);
+		if (!(area > 0))
+			continue;
+		const Real* d = Triangle(k, t);
+		// b_m (the shape functions' gradients) and xr_m (the rest corners) in the triangle's frame
+		const Real bx[3] = { -(d[0] + d[2]), d[0], d[2] }, by[3] = { -(d[1] + d[3]), d[1], d[3] };
+		const Real det = d[0] * d[3] - d[1] * d[2];
+		const Real xx[3] = { 0, d[3] / det, -d[1] / det }, xy[3] = { 0, -d[2] / det, d[0] / det };
+		const Vec3 r0 = rot_[4 * k + 2 * std::size_t(t)], r1 = rot_[4 * k + 2 * std::size_t(t) + 1];
+		const int o = std::size_t(c[0]) == i ? 0 : std::size_t(c[1]) == i ? 1 : 2;
+		const Vec3 x0(p.x[std::size_t(c[0])], p.y[std::size_t(c[0])], p.z[std::size_t(c[0])]);
+		Real sx = 0, sy = 0;		// sum_j K_oj u_j
+		for (int j = 0; j < 3; j++) {
+			const std::size_t cj3 = std::size_t(c[j]);
+			Real ux, uy;
+			if (w) {
+				ux = Dot(r0, (*w)[cj3]);
+				uy = Dot(r1, (*w)[cj3]);
+			} else {
+				const Vec3 dj = Vec3(p.x[cj3], p.y[cj3], p.z[cj3]) - x0;
+				ux = Dot(r0, dj) - xx[j];
+				uy = Dot(r1, dj) - xy[j];
+			}
+			// K_oj u = area (lambda b_o (b_j . u) + mu b_j (b_o . u) + mu (b_o . b_j) u)
+			const Real bju = bx[j] * ux + by[j] * uy, bou = bx[o] * ux + by[o] * uy, bob = bx[o] * bx[j] + by[o] * by[j];
+			sx += area * (m.lambda * bx[o] * bju + m.mu * bx[j] * bou + m.mu * bob * ux);
+			sy += area * (m.lambda * by[o] * bju + m.mu * by[j] * bou + m.mu * bob * uy);
+		}
+		sum += sx * r0 + sy * r1;
+	}
+	return w ? sum : -sum;
 }
 
 void GridImplicitEuler::MultiplyA(const ParticleData& p, Real h, int drag, const Vec3& target,
@@ -57,12 +106,16 @@ void GridImplicitEuler::MultiplyA(const ParticleData& p, Real h, int drag, const
 			continue;
 		}
 		const Vec3 xi(p.x[i], p.y[i], p.z[i]);
-		Vec3 sum = p.mass[i] * w[i];
+		Vec3 sum = (fem ? p.mass[i] * (1 + h * mass_damping) : p.mass[i]) * w[i];
+		if (fem)
+			sum += (h * stiffness_damping + h * h) * Membranes(p, i, &w);
 		const int ci = int(i) % side_, cj = int(i) / side_;
 		for (const auto& nb : kGridNeighbours) {
 			const int ni = ci + nb[0], nj = cj + nb[1], kind = nb[2];
 			if (ni < 0 || nj < 0 || ni >= side_ || nj >= side_)
 				continue;
+			if (ks(kind) == 0 && kd(kind) == 0)
+				continue;		// ('fem': the bending springs alone)
 			const std::size_t j = std::size_t(nj) * side_ + ni;
 			const Vec3 d = xi - Vec3(p.x[j], p.y[j], p.z[j]);
 			sum -= BlockTimes(d, rest_[kind], ks(kind), kd(kind), h, w[i] - w[j]);
@@ -77,6 +130,19 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 	const std::size_t n = p.size();
 	auto pos = [&](std::size_t i) { return Vec3(p.x[i], p.y[i], p.z[i]); };
 	auto vel = [&](std::size_t i) { return Vec3(p.vx[i], p.vy[i], p.vz[i]); };
+	// 'fem': each triangle's rotation, from the positions now (shaders/fem/rotation.frag)
+	if (fem)
+		for (int j = 0; j + 1 < side_; j++)
+			for (int i = 0; i + 1 < side_; i++)
+				for (int t = 0; t < 2; t++) {
+					const std::size_t k = std::size_t(j * side_ + i);
+					int c[3];
+					GridGroupTriangle(side_, side_, i, j, 0, i % 2, j % 2, t, c);		// the quad's triangle t
+					const Real* d = Triangle(k, t);
+					const Vec3 d1 = pos(std::size_t(c[1])) - pos(std::size_t(c[0])), d2 = pos(std::size_t(c[2])) - pos(std::size_t(c[0]));
+					const Vec3 f[2] = { d1 * d[0] + d2 * d[2], d1 * d[1] + d2 * d[3] };		// F = Ds Dm^-1
+					PolarRotation(f, &rot_[4 * k + 2 * std::size_t(t)]);
+				}
 
 	// b = M v + h f - h (df/dv) v, 0 for a pinned particle
 	for (std::size_t i = 0; i < n; i++) {
@@ -92,6 +158,8 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 			const int ni = ci + nb[0], nj = cj + nb[1], kind = nb[2];
 			if (ni < 0 || nj < 0 || ni >= side_ || nj >= side_)
 				continue;
+			if (ks(kind) == 0 && kd(kind) == 0)
+				continue;		// ('fem': the bending springs alone)
 			const std::size_t j = std::size_t(nj) * side_ + ni;
 			const Vec3 d = xi - pos(j), w = vi - vel(j);
 			const Real l = Length(d);
@@ -101,6 +169,8 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 			f += (-ks(kind) * (l - rest_[kind]) + kd(kind) * Dot(w, nrm)) * nrm;
 			dv += (kd(kind) * Dot(nrm, w)) * nrm;		// (df/dv) v of this spring
 		}
+		if (fem)
+			f += Membranes(p, i, nullptr);
 		if ((int)i == drag) {
 			f += mouse.Force(xi, vi, target);
 			const Vec3 dm = xi - target;
@@ -157,7 +227,7 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 	}
 	for (std::size_t i = 0; i < n; i++) { p.x[i] = next_[i].x; p.y[i] = next_[i].y; p.z[i] = next_[i].z; }
 	// the colliders and strain limiting (GridEndStep; next_ and b_ its scratch)
-	GridEndStep(p, side_, rest_, h, collide, friction, strain_limit, max_stretch, strain_passes, vel_, next_, b_);
+	GridEndStep(p, side_, rest_, h, collide, friction, strain_limit && !fem, max_stretch, strain_passes, vel_, next_, b_);
 	for (std::size_t i = 0; i < n; i++) { p.vx[i] = vel_[i].x; p.vy[i] = vel_[i].y; p.vz[i] = vel_[i].z; }
 }
 

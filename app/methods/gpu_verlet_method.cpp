@@ -867,10 +867,18 @@ private:
 // The GPU's implicit Euler: one pass for b, then per conjugate gradient
 // iteration a product A p, one reduction of four dot products and one update
 // pass; always all the iterations (no read back), each a no-op once converged.
+// GPU Corotated FEM (#52, 'fem'): the same solver with the triangles as
+// corotated linear membranes (the CPU Corotated FEM's cloth: 1000 N/m,
+// Poisson's ratio 0.3, mass damping 0.5 /s, the bending springs; 4 substeps),
+// each triangle's rotation found once a step (gpu_implicit.h).
 class GpuImplicitMethod : public GpuMethod {
 public:
-	const char* Name() const override { return "GPU Implicit Euler (GLSL)"; }
+	explicit GpuImplicitMethod(bool fem = false) : substeps_(fem ? 4 : 2) { solver_.fem = fem; }
+	const char* Name() const override { return solver_.fem ? "GPU Corotated FEM (GLSL)" : "GPU Implicit Euler (GLSL)"; }
 	const char* Description() const override {
+		if (solver_.fem)
+			return "Corotated linear finite elements for cloth (Etzmuss et al. 2003) in GLSL fragment shaders, on the GPU implicit Euler "
+			       "of Rodriguez-Navarro and Susin (VRIPHYS 2006): each triangle's rotation once a step, conjugate gradients on the GPU.";
 		return "Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro "
 		       "and Susin, VRIPHYS 2006): per iteration one pass for A p, one reduction, one update.";
 	}
@@ -880,6 +888,10 @@ protected:
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
 		opencloth::GridImplicitEuler g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		if (g.fem) {		// the CPU Corotated FEM's bending springs (corotated_fem_method.cpp)
+			g.stiffness.ks_bend = SceneBending(solver_.stiffness.ks_bend);
+			g.stiffness.kd_bend = SceneBending(solver_.stiffness.kd_bend);
+		}
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
 		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare));
@@ -893,7 +905,7 @@ protected:
 	// iterations are most of the time.
 	void InitSolver() override {
 		const bool was = scene_substeps_;
-		SceneSubsteps(substeps_, scene_substeps_, 16, 2);
+		SceneSubsteps(substeps_, scene_substeps_, 16, solver_.fem ? 4 : 2);
 		if (was != scene_substeps_) solver_.iterations = scene_substeps_ ? 25 : 50;
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
@@ -914,16 +926,27 @@ protected:
 			implicit_.Release();
 		GpuMethod::CreateGpu();
 		implicit_.Create(gpu_);
+		if (solver_.fem) implicit_.CreateFem(cloth_.particles);		// the rest shape: the cloth as it is made
 	}
 
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 20);
 		ImGui::SliderInt("CG iterations", &solver_.iterations, 1, 200);
 		SliderReal("CG tolerance", &solver_.tolerance, 1e-5, 0.1, "%.5f", ImGuiSliderFlags_Logarithmic);
-		SpringSliders(solver_.stiffness);
-		ForceSliders(solver_.forces);
-		ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
-		if (solver_.strain_limit) {
+		if (solver_.fem) {
+			SliderReal("Young's modulus x thickness (N/m)", &solver_.young, 10.0, 1e5, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("Poisson's ratio", &solver_.poisson, 0.0, 0.49, "%.2f");
+			SliderReal("mass damping (1/s)", &solver_.mass_damping, 0.0, 10.0, "%.2f");
+			SliderReal("stiffness damping (s)", &solver_.stiffness_damping, 0.0, 0.1, "%.4f");
+			SliderReal("ks bend (N/m)", &solver_.stiffness.ks_bend, 0.0, 5000.0, "%.0f");
+			SliderReal("kd bend (N s/m)", &solver_.stiffness.kd_bend, -5.0, 0.0, "%.2f");
+			SliderReal("gravity (m/s^2)", &solver_.forces.gravity.y, -20.0, 0.0, "%.2f");
+		} else {
+			SpringSliders(solver_.stiffness);
+			ForceSliders(solver_.forces);
+		}
+		if (!solver_.fem) ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit && !solver_.fem) {
 			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
 			ImGui::SliderInt("strain passes", &solver_.strain_passes, 1, 10);
 		}
@@ -937,7 +960,7 @@ protected:
 private:
 	opencloth::GridImplicitEuler solver_;		// the parameters (and the rest lengths)
 	gpu_cloth::GpuImplicit implicit_;
-	int substeps_ = 2;
+	int substeps_;
 	bool scene_substeps_ = false;
 };
 
@@ -1133,6 +1156,7 @@ std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuIm
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
+std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
 
 namespace {
 gpu_cloth::Precompiler& ThePrecompiler() {

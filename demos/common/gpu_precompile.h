@@ -8,7 +8,8 @@
 //    window says "compiling shaders" (the demos after creating their passes,
 //    the app after a method's Init()).
 //  - Precompiler (the app): Start() links every pass's program ahead of time
-//    (gpu_shaders::kPassFragments with kPassVertex, GPU AVBD's solve, the
+//    (gpu_shaders::kPassFragments with kPassVertex, GPU AVBD's solve and GPU
+//    Corotated FEM's b and product (compiled with a define), the
 //    cloth's drawing, the blocks' scatter), with the driver's own threads
 //    where it has them (KHR_parallel_shader_compile; without them Step()
 //    links one at a time within its budget); Step(), a few each frame,
@@ -163,6 +164,8 @@ public:
 		for (int k = 0; k < gpu_shaders::kPassFragmentCount; k++)
 			add(kPassVertex, gpu_shaders::kPassFragments[k]);
 		add(kPassVertex, WithDefine(gpu_shaders::kVbdSolve, "AVBD"));		// GPU AVBD's solve (gpu_vbd.h)
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "FEM"));		// GPU Corotated FEM's (gpu_implicit.h)
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "FEM"));
 		add(kClothVertex, kClothFragment);
 		add(gpu_shaders::kBlocksScatterVertex, gpu_shaders::kBlocksScatterFragment);
 		parallel_ = GLEW_KHR_parallel_shader_compile != 0;

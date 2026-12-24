@@ -1,12 +1,19 @@
 // Last modified: 24 December 2026
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
+// Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
+// membranes' forces (fem/membrane.glsl); the springs with ks and kd 0 (all
+// but the bending ones) are skipped.
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, v_tex, pin_tex;
 #include "common/grid.glsl"
 uniform vec3 rest, ks, kd, gravity, mouse;
 uniform float damping, h;
 #include "common/drag.glsl"
+#ifdef FEM
+#include "common/triangles.glsl"
+#include "fem/membrane.glsl"
+#endif
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -19,7 +26,7 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_layer(rows, n))
+		if (off_layer(rows, n) || (ks[kind] == 0.0 && kd[kind] == 0.0))
 			continue;
 		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);
@@ -29,6 +36,9 @@ void main() {
 		f += (-ks[kind] * (l - rest[kind]) + kd[kind] * dot(w, nrm)) * nrm;
 		dv += (kd[kind] * dot(nrm, w)) * nrm;
 	}
+#ifdef FEM
+	f += membranes(c, rows, x_tex, x_tex, false);
+#endif
 	if (c == drag_texel) {
 		vec3 d = x - drag_target;
 		float len = length(d);

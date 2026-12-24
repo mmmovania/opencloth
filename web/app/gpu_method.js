@@ -62,7 +62,7 @@ import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
 	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference } from './methods.js';
 import * as S from './gpu_shaders.js';
-import { GRID_SPRING_DIRECTIONS, GridPd } from './core.js';
+import { GRID_SPRING_DIRECTIONS, GridPd, gridTriangleRests, lameFromYoung } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
@@ -1017,9 +1017,16 @@ export class GpuMidpoint extends gpuExplicit(GpuMidpointReference) {}
 export class GpuRK4 extends gpuExplicit(GpuRK4Reference) {}
 
 // ---------------------------------------------------------------- GPU Implicit Euler
+// With 'fem' (GpuCorotatedFem, #52), GPU Corotated FEM as
+// demos/common/gpu_implicit.h: fem/rotation.frag finds each triangle's
+// rotation once a substep (one render target of four textures), and b.frag
+// and multiply.frag compiled with FEM add the corotated membranes
+// (fem/membrane.glsl) from the rest shape's textures (core.gridTriangleRests);
+// the bending springs alone, no strain limiting.
 export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
-	constructor(renderer) {
+	constructor(renderer, fem = false) {
 		super(renderer);
+		this.useFem(fem);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
 		const springs = () => ({ grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(), mouse: V3(), h: u(0),
@@ -1035,10 +1042,21 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
+		if (fem) {		// the membranes' textures and Lame parameters; the product's damping (alpha, beta)
+			const membranes = () => ({ tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), rot00_tex: u(null), rot01_tex: u(null),
+				rot10_tex: u(null), rot11_tex: u(null), lame: u(new THREE.Vector2()) });
+			const P = this.passes;
+			P.b = this.pass('#define FEM\n' + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...membranes() });
+			P.multiply = this.pass('#define FEM\n' + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), ...membranes(), damping: u(new THREE.Vector2()) });
+			P.rotation = this.pass(S.FEM_ROTATION, { x_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), grid: u([1, 1]) });
+		}
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
-	get name() { return 'GPU Implicit Euler (GLSL)'; }
+	get name() { return this.solver.fem ? 'GPU Corotated FEM (GLSL)' : 'GPU Implicit Euler (GLSL)'; }
 	get description() {
+		if (this.solver.fem)
+			return 'Corotated linear finite elements for cloth (Etzmuss et al. 2003) in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro ' +
+				'and Susin (VRIPHYS 2006): each triangle\'s rotation once a step, conjugate gradients on the GPU.';
 		return 'Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro and Susin, VRIPHYS 2006): ' +
 			'per iteration one pass for A p, one reduction of four dot products, one update into three textures.';
 	}
@@ -1064,6 +1082,22 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.norms = this.target(1, 1, 1);
 		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, this.norms, ...this.makeReduction()];
 		this.targets.push(...this.vself.create());
+		if (this.solver.fem) {		// the rest shape (the cloth as it is made) and the rotations
+			const n = this.width * this.height, layers = this.rows > 0 ? this.height / this.rows : 1;
+			const g = gridTriangleRests(this.particles, this.width, this.rows, layers), t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), a = new Float32Array(4 * n);
+			for (let k = 0; k < n && k < this.particles.n; k++) {
+				for (let c = 0; c < 4; c++) { t0[4 * k + c] = g.tri[8 * k + c]; t1[4 * k + c] = g.tri[8 * k + 4 + c]; }
+				a[4 * k] = g.area[2 * k]; a[4 * k + 1] = g.area[2 * k + 1];
+			}
+			for (const t of this.restTextures || []) t.dispose();
+			this.restTextures = [t0, t1, a].map((arr) => {
+				const t = new THREE.DataTexture(arr, this.width, this.height, THREE.RGBAFormat, THREE.FloatType);
+				t.needsUpdate = true;
+				return t;
+			});
+			this.rot = this.target(4);
+			this.targets.push(this.rot);
+		}
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
@@ -1084,6 +1118,21 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		}
 		P.b.uniforms.gravity.value.fromArray(j.gravity);
 		P.b.uniforms.damping.value = j.damping;
+		const fem = j.fem;
+		if (fem) {
+			const lame = lameFromYoung(j.young, j.poisson, true);
+			for (const U of [P.b.uniforms, P.multiply.uniforms]) {
+				U.ks.value.set(j.ksOf(0), j.ksOf(1), j.ksOf(2));
+				U.kd.value.set(j.kdOf(0), j.kdOf(1), j.kdOf(2));
+				U.lame.value.set(lame.mu, lame.lambda);
+				[U.tri0_tex.value, U.tri1_tex.value, U.area_tex.value] = this.restTextures;
+				[U.rot00_tex.value, U.rot01_tex.value, U.rot10_tex.value, U.rot11_tex.value] = this.rot.textures;
+			}
+			P.multiply.uniforms.damping.value.set(j.massDamping, j.stiffnessDamping);
+			const R = P.rotation.uniforms;
+			R.grid.value = [this.width, this.rows];
+			[R.tri0_tex.value, R.tri1_tex.value] = this.restTextures;
+		}
 		P.start.uniforms.pin_tex.value = this.pinTexture;
 		P.update.uniforms.tol2.value = j.tolerance * j.tolerance;
 		P.update.uniforms.norms.value = this.norms.texture;
@@ -1104,6 +1153,10 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		for (let s = 0; s < this.substeps; s++) {
 			vs?.begin();
 			const x = this.state.textures[0], v = this.state.textures[1];
+			if (fem) {		// the triangles' rotations
+				P.rotation.uniforms.x_tex.value = x;
+				this.run(P.rotation, this.rot);
+			}
 			P.b.uniforms.x_tex.value = x; P.b.uniforms.v_tex.value = v;
 			this.run(P.b, this.b);
 			const M = P.multiply.uniforms;
@@ -1127,7 +1180,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			I.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
 			this.run(P.integrate, this.spare);
 			[this.state, this.spare] = [this.spare, this.state];
-			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
+			for (let pass = 0; j.strainLimit && !fem && pass < j.strainPasses; pass++) {
 				S.x_tex.value = this.state.textures[0]; S.v_tex.value = this.state.textures[1];
 				this.run(P.strain, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
@@ -1139,13 +1192,19 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 
 	makeReference() {
 		const ref = new GpuImplicitReference();
+		ref.useFem(this.solver.fem);
 		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
-		for (const key of ['iterations', 'tolerance', 'strainPasses']) ref.solver[key] = this.solver[key];
+		for (const key of ['iterations', 'tolerance', 'strainPasses', 'young', 'poisson', 'massDamping', 'stiffnessDamping']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);
 		return ref;
 	}
+}
+
+// GPU Corotated FEM (#52): GpuImplicit with 'fem'
+export class GpuCorotatedFem extends GpuImplicit {
+	constructor(renderer) { super(renderer, true); }
 }
 
 // ---------------------------------------------------------------- GPU IMEX

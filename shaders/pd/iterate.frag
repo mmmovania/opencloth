@@ -13,6 +13,7 @@
 // positions out of the obstacles, w their push (for the friction).
 #include "common/grid.glsl"
 #include "common/triangles.glsl"
+#include "common/rotation.glsl"
 uniform sampler2D x_tex, before_tex, y_tex, pin_tex;
 uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
 uniform vec3 rest;			// the springs' rest lengths: structural, shear, bending
@@ -22,23 +23,6 @@ uniform float h, omega;
 uniform bool last;
 #include "collision/obstacles.glsl"
 layout(location = 0) out vec4 frag;
-// a unit vector perpendicular to u
-vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
-// the 3 x 2 F's nearest rotation (opencloth::PolarRotation: F^T F's
-// eigenvectors in closed form)
-void polar_rotation(vec3 f[2], out vec3 r[2]) {
-	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
-	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
-	float c = cos(angle), s = sin(angle);
-	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
-	float l0 = length(u0);
-	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
-	u1 = u1 - dot(u1, u0) * u0;
-	float l1 = length(u1);
-	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
-	r[0] = c * u0 - s * u1;
-	r[1] = s * u0 + c * u1;
-}
 bool free_particle(ivec2 t) { return texelFetch(pin_tex, t, 0).r < 0.5; }
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);

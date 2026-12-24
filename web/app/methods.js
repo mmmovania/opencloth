@@ -2310,6 +2310,9 @@ export class GpuImexReference extends MassSpringMethod {
 // Rodriguez-Navarro and Susin, VRIPHYS 2006: implicit Euler for the springs of
 // the grid, matrix-free, with the paper's conjugate gradients
 // (core.GridImplicitEuler). The springs and defaults of implicit Euler.
+// With useFem(true), the GPU Corotated FEM method's (#52): the triangles
+// corotated linear membranes, the CPU Corotated FEM cloth's (1000 N/m,
+// Poisson's ratio 0.3, mass damping 0.5 /s, the bending springs; 4 substeps).
 export class GpuImplicitReference extends MassSpringMethod {
 	canRunContactScenes() { return false; }		// the 0.1 scene only
 	canCollide() { return false; }
@@ -2319,8 +2322,14 @@ export class GpuImplicitReference extends MassSpringMethod {
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.GridImplicitEuler();
 	}
-	get name() { return 'GPU Implicit Euler (CPU reference)'; }
+	// GPU Corotated FEM (or GPU Implicit Euler)
+	useFem(on) {
+		this.solver.fem = on;
+		this.substeps = on ? 4 : 2;
+	}
+	get name() { return this.solver.fem ? 'GPU Corotated FEM (CPU reference)' : 'GPU Implicit Euler (CPU reference)'; }
 	get description() {
+		if (this.solver.fem) return 'Corotated linear membranes on the grid\'s triangles with implicit Euler and the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 		return 'Implicit Euler for the grid\'s springs, matrix-free, with the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 	}
 	// 16 substeps in a contact scene, and 25 conjugate gradient iterations
@@ -2328,7 +2337,7 @@ export class GpuImplicitReference extends MassSpringMethod {
 	// reach the tolerance in at most 25 in every scene (gpu_verlet_method.cpp)
 	initSolver() {
 		const was = !!this.substepsInScene;
-		this.sceneSubsteps(this, 'substeps', 16, 2);
+		this.sceneSubsteps(this, 'substeps', 16, this.solver.fem ? 4 : 2);
 		if (was !== !!this.substepsInScene) this.solver.iterations = this.substepsInScene ? 25 : 50;
 		super.initSolver();
 		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
@@ -2339,6 +2348,10 @@ export class GpuImplicitReference extends MassSpringMethod {
 		const j = this.solver, k = this.sceneSprings(this.stiffness), sc = ClothMethod.scene;		// softer in a contact scene
 		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
 		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		if (j.fem) {		// the CPU Corotated FEM's bending springs
+			j.ks[2] = this.sceneBending(this.stiffness.ksBend);
+			j.kd[2] = this.sceneBending(this.stiffness.kdBend);
+		}
 		j.gravity = this.forces.gravity;
 		j.damping = this.forces.damping;
 		j.mouse = this.mouseSpring;
@@ -2355,8 +2368,18 @@ export class GpuImplicitReference extends MassSpringMethod {
 		folder.add(this, 'substeps', 1, 20, 1);
 		folder.add(this.solver, 'iterations', 1, 200, 1).name('CG iterations');
 		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
-		folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
-		this.springUI(folder);
+		if (this.solver.fem) {
+			const j = this.solver, f = folder.addFolder('Membranes');
+			f.add(j, 'young', 10, 1e5, 1).name("Young's modulus × thickness (N/m)");
+			f.add(j, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
+			f.add(j, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
+			f.add(j, 'stiffnessDamping', 0, 0.1, 0.0001).name('stiffness damping (s)');
+			f.add(this.stiffness, 'ksBend', 0, 5000, 1).name('ks bend (N/m)');
+			f.add(this.stiffness, 'kdBend', -5, 0, 0.01).name('kd bend (N s/m)');
+		} else {
+			folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
+			this.springUI(folder);
+		}
 		const note = document.createElement('div');
 		note.className = 'note';
 		note.textContent = 'All iterations always run (nothing is read back); once converged they change nothing.';

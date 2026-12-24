@@ -18,6 +18,13 @@
 // Euler method; opencloth::GridImplicitEuler (core) is the same on the CPU,
 // and the web app has it too (web/app/gpu_method.js).
 //
+// Built with OPENCLOTH_FEM (OpenCloth_CorotatedFEM_GLSL(GPGPU)), or with
+// --fem, the cloth is corotated linear finite elements instead (#52), the
+// paper's own: each triangle a membrane of Young's modulus x thickness
+// 1000 N/m and Poisson's ratio 0.3 (Etzmuss, Keckeisen and Strasser 2003),
+// its rotation found once a step, with the bending springs; mass damping
+// 0.5 /s, 4 substeps of 50 iterations, as the CPU Corotated FEM's cloth.
+//
 // Command line: --check N runs N steps on the GPU and on the CPU and prints
 // the largest distance between them (exit code 1 above 10 cm). The GPU computes
 // in float, the CPU in double: 1 um after a step, 0.08 mm after 30, about 4 mm
@@ -39,11 +46,19 @@ using namespace opencloth;
 
 int main(int argc, char** argv) {
 	int check = 0;
-	for (int i = 1; i + 1 < argc; i++)
-		if (!std::strcmp(argv[i], "--check")) check = std::atoi(argv[i + 1]);
+#ifdef OPENCLOTH_FEM
+	bool fem = true;
+#else
+	bool fem = false;
+#endif
+	for (int i = 1; i < argc; i++) {
+		if (!std::strcmp(argv[i], "--check") && i + 1 < argc) check = std::atoi(argv[i + 1]);
+		if (!std::strcmp(argv[i], "--fem")) fem = true;
+	}
 
 	Viewer viewer;
-	if (!viewer.Open("OpenCloth demo: implicit Euler in GLSL fragment shaders (VRIPHYS 2006)", argc, argv))
+	if (!viewer.Open(fem ? "OpenCloth demo: corotated FEM cloth in GLSL fragment shaders (VRIPHYS 2006)"
+	                     : "OpenCloth demo: implicit Euler in GLSL fragment shaders (VRIPHYS 2006)", argc, argv))
 		return 1;
 	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
@@ -54,13 +69,16 @@ int main(int argc, char** argv) {
 
 	// the implicit Euler demo's springs: ks 500/500/600 N/m, kd -2 N s/m, no
 	// air drag, strain limiting at 110 %; 2 substeps of 50 iterations
+	// (GPU Corotated FEM: the CPU Corotated FEM's cloth, 4 substeps)
 	GridImplicitEuler params;
+	params.fem = fem;
 	params.Init(p, 20, Real(4.0) / 20);
-	const int substeps = 2;
+	const int substeps = fem ? 4 : 2;
 	gpu_cloth::GpuCloth gpu;
 	gpu.Create(cloth, params.side(), params.side());
 	gpu_cloth::GpuImplicit implicit;
 	implicit.Create(gpu);
+	if (fem) implicit.CreateFem(p);
 
 	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
 	viewer.EndNotice();
@@ -83,7 +101,7 @@ int main(int argc, char** argv) {
 		const ParticleData& q = ref.particles;
 		for (std::size_t i = 0; i < p.size(); i++)
 			worst = std::max(worst, Length(Vec3(p.x[i] - q.x[i], p.y[i] - q.y[i], p.z[i] - q.z[i])));
-		std::printf("%d steps: GPU and CPU at most %.6f m apart\n", check, double(worst));
+		std::printf("%d steps%s: GPU and CPU at most %.6f m apart\n", check, fem ? " (corotated FEM)" : "", double(worst));
 		return worst < Real(0.1) ? 0 : 1;
 	}
 

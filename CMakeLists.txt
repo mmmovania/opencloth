@@ -238,6 +238,9 @@ if(OPENCLOTH_DEMOS)
 	target_compile_definitions(OpenCloth_Midpoint_GLSL_GPGPU PRIVATE OPENCLOTH_MIDPOINT)
 	opencloth_demo(OpenCloth_RK4_GLSL_GPGPU explicit_glsl)
 	target_compile_definitions(OpenCloth_RK4_GLSL_GPGPU PRIVATE OPENCLOTH_RK4)
+	# OpenCloth_CorotatedFEM_GLSL(GPGPU): demos/implicit_glsl with corotated finite elements
+	opencloth_demo(OpenCloth_CorotatedFEM_GLSL_GPGPU implicit_glsl)
+	target_compile_definitions(OpenCloth_CorotatedFEM_GLSL_GPGPU PRIVATE OPENCLOTH_FEM)
 	# OpenCloth_AVBD_GLSL(GPGPU): demos/vbd_glsl with augmented VBD
 	opencloth_demo(OpenCloth_AVBD_GLSL_GPGPU vbd_glsl)
 	target_compile_definitions(OpenCloth_AVBD_GLSL_GPGPU PRIVATE OPENCLOTH_AVBD)

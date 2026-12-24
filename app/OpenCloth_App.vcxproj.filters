@@ -252,6 +252,15 @@
     <None Include="..\shaders\explicit_euler\step.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\common\rotation.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\fem\membrane.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\fem\rotation.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\implicit_euler\b.frag">
       <Filter>Shaders</Filter>
     </None>

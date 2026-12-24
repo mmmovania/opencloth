@@ -1,4 +1,4 @@
-// Last modified: 16 December 2026
+// Last modified: 24 December 2026
 // opencloth/grid_implicit_euler.h: implicit (backward) Euler for the
 // mass-spring cloth as fragment shaders compute it, after J. Rodriguez-Navarro
 // and A. Susin, "Non structured meshes for Cloth GPU simulation using FEM",
@@ -36,9 +36,27 @@
 // ellipsoid; one Jacobi pass leaves the springs stretched by it and gained the
 // cloth 5 J in the stability test, 4 passes about 1 J, like the Gauss-Seidel
 // sweep of the CPU implicit Euler.
+//
+// With 'fem', GPU Corotated FEM (#52): the cloth's triangles (MakeGrid's
+// alternating diagonals) are corotated linear membranes as
+// opencloth::CorotatedFem's (Etzmuss, Keckeisen and Strasser, Pacific
+// Graphics 2003; on the GPU as Rodriguez-Navarro and Susin 2006), and of the
+// springs only the bending ones remain. Each triangle's rotation R (3 x 2,
+// the polar decomposition of F, opencloth::PolarRotation) is found once a
+// step from the positions at its start, at the quad's first corner; then
+// with K_ij = area (lambda b_i b_j^T + mu b_j b_i^T + mu (b_i . b_j) I) (2 x 2,
+// b the shape functions' gradients from Dm^-1, xr the rest corners in the
+// triangle's own frame) a particle o gets from each of its triangles
+//   f_o   = -R sum_j K_oj (R^T (x_j - x_0) - xr_j)
+//   (A w)_o += (h beta + h^2) R sum_j K_oj R^T w_j
+// and A's diagonal M (1 + h alpha) (alpha 'mass_damping', beta
+// 'stiffness_damping'), as CorotatedFem's step; no strain limiting. The
+// solver is the plain conjugate gradients above (CorotatedFem's are
+// preconditioned).
 #pragma once
 
 #include "opencloth/cloth.h"
+#include "opencloth/energy.h"
 #include "opencloth/interaction.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/vec3.h"
@@ -59,6 +77,10 @@ public:
 	Real max_stretch = Real(1.1);
 	int strain_passes = 4;				// Jacobi passes of strain limiting
 	Real friction = Real(0.2);
+	// GPU Corotated FEM (#52): the triangles corotated membranes, the bending springs alone
+	bool fem = false;
+	Real young = Real(1000), poisson = Real(0.3);		// Young's modulus x thickness (N/m), Poisson's ratio (plane stress)
+	Real mass_damping = Real(0.5), stiffness_damping = Real(0);		// alpha (1/s), beta (s)
 
 	// a cloth of (quads + 1)^2 particles at rest, spacing metres apart
 	void Init(const ParticleData& p, int quads, Real spacing);
@@ -69,8 +91,14 @@ public:
 
 	int side() const { return side_; }
 	const Real* rest() const { return rest_; }
-	Real ks(int kind) const { return kind == 0 ? stiffness.ks_struct : kind == 1 ? stiffness.ks_shear : stiffness.ks_bend; }
-	Real kd(int kind) const { return kind == 0 ? stiffness.kd_struct : kind == 1 ? stiffness.kd_shear : stiffness.kd_bend; }
+	// a kind of spring's stiffness and damping (with 'fem', the bending springs alone)
+	Real ks(int kind) const { return fem && kind < 2 ? Real(0) : kind == 0 ? stiffness.ks_struct : kind == 1 ? stiffness.ks_shear : stiffness.ks_bend; }
+	Real kd(int kind) const { return fem && kind < 2 ? Real(0) : kind == 0 ? stiffness.kd_struct : kind == 1 ? stiffness.kd_shear : stiffness.kd_bend; }
+	// 'fem': the membranes' Lame parameters (MembraneLameFromYoung), and what
+	// the GPU's textures hold (as GridPd's: opencloth/grid_triangles.h)
+	Lame lame() const { return MembraneLameFromYoung(young, poisson); }
+	const Real* Triangle(std::size_t k, int t) const { return &tri_[8 * k + 4 * std::size_t(t)]; }
+	Real Area(std::size_t k, int t) const { return area_[2 * k + std::size_t(t)]; }
 	// the residual |r| / |b| after the last step's iterations
 	Real residual() const { return residual_; }
 
@@ -79,6 +107,12 @@ private:
 	Real rest_[3] = { 0, 0, 0 };
 	Real residual_ = 0;
 	std::vector<Vec3> b_, x_, r_, p_, u_, next_, vel_;
+	// 'fem': each quad's triangles' rest shape, and their rotations this step (2 columns each)
+	std::vector<Real> tri_, area_;
+	std::vector<Vec3> rot_;		// rot_[4 k + 2 t + c]: column c of triangle t of the quad at first corner k
+	// 'fem': particle i's membrane force (wanted 0: the product (A w)_i's
+	// membrane part, of w)
+	Vec3 Membranes(const ParticleData& p, std::size_t i, const std::vector<Vec3>* w) const;
 	// y = A w, from the positions of p and the step h
 	void MultiplyA(const ParticleData& p, Real h, int drag, const Vec3& target, const std::vector<Vec3>& w,
 	               std::vector<Vec3>& y) const;

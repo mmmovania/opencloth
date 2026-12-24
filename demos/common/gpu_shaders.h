@@ -3561,6 +3561,33 @@ void main() {
 }
 )glsl";
 
+// shaders/common/rotation.glsl
+const char* const kCommonRotation =
+R"glsl(// Last modified: 24 December 2026
+// shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
+// of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
+// eigenvectors in closed form), as its two columns; included by GPU PD's
+// iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
+// (fem/rotation.frag).
+
+// a unit vector perpendicular to u
+vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
+// the 3 x 2 F's nearest rotation
+void polar_rotation(vec3 f[2], out vec3 r[2]) {
+	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
+	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
+	float c = cos(angle), s = sin(angle);
+	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
+	r[0] = c * u0 - s * u1;
+	r[1] = s * u0 + c * u1;
+}
+)glsl";
+
 // shaders/common/triangles.glsl
 const char* const kCommonTriangles =
 R"glsl(// Last modified: 24 December 2026
@@ -4364,6 +4391,177 @@ void main() {
 }
 )glsl";
 
+// shaders/fem/membrane.glsl
+const char* const kFemMembrane =
+R"glsl(// Last modified: 24 December 2026
+// shaders/fem/membrane.glsl: GPU Corotated FEM (#52), a particle's corotated
+// linear membranes (Etzmuss, Keckeisen and Strasser 2003, on the GPU as
+// Rodriguez-Navarro and Susin 2006), included by implicit_euler/b.frag and
+// multiply.frag compiled with FEM, as opencloth::GridImplicitEuler::
+// Membranes: one triangle of each of the 8 groups holding it
+// (common/triangles.glsl), with its rotation R (fem/rotation.frag) and
+// K_oj = area (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (2 x 2,
+// b the shape functions' gradients from Dm^-1, xr the rest corners in the
+// triangle's frame):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - xr_j)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/triangles.glsl first.
+uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
+uniform sampler2D rot00_tex, rot01_tex, rot10_tex, rot11_tex;	// their rotations' columns (fem/rotation.frag)
+uniform vec2 lame;		// the membranes' (mu, lambda), N/m
+// particle c's membrane force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 membranes(ivec2 c, ivec2 rows, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	for (int g = 0; g < 8; g++) {
+		ivec2 q[3], first;
+		int t = g % 2;
+		if (!group_triangle(c, rows, ivec2((g / 2) % 2, g / 4), t, q, first))
+			continue;
+		float area = t == 0 ? texelFetch(area_tex, first, 0).x : texelFetch(area_tex, first, 0).y;
+		if (!(area > 0.0))
+			continue;
+		vec4 d = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
+		vec2 b[3], xr[3];
+		b[0] = vec2(-(d.x + d.z), -(d.y + d.w));
+		b[1] = d.xy;
+		b[2] = d.zw;
+		float det = d.x * d.w - d.y * d.z;
+		xr[0] = vec2(0.0);
+		xr[1] = vec2(d.w, -d.z) / det;		// the columns of Dm
+		xr[2] = vec2(-d.y, d.x) / det;
+		vec3 r0 = t == 0 ? texelFetch(rot00_tex, first, 0).xyz : texelFetch(rot10_tex, first, 0).xyz;
+		vec3 r1 = t == 0 ? texelFetch(rot01_tex, first, 0).xyz : texelFetch(rot11_tex, first, 0).xyz;
+		int o = q[0] == c ? 0 : q[1] == c ? 1 : 2;
+		vec3 x0 = texelFetch(x_tex, q[0], 0).xyz;
+		vec2 s = vec2(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 3; j++) {
+			vec2 u;
+			if (product) {
+				vec3 w = texelFetch(w_tex, q[j], 0).xyz;
+				u = vec2(dot(r0, w), dot(r1, w));
+			} else {
+				vec3 dj = texelFetch(x_tex, q[j], 0).xyz - x0;
+				u = vec2(dot(r0, dj), dot(r1, dj)) - xr[j];
+			}
+			s += area * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += s.x * r0 + s.y * r1;
+	}
+	return product ? sum : -sum;
+}
+)glsl";
+
+// shaders/fem/rotation.frag
+const char* const kFemRotation =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/fem/rotation.frag: GPU Corotated FEM (#52), once a step: the
+// rotation R of each of the quad's two triangles (the quad at this texel,
+// its first corner; MakeGrid's alternating diagonals, common/triangles.glsl),
+// the nearest rotation of F = Ds Dm^-1 (common/rotation.glsl), from the
+// positions at the step's start, as opencloth::GridImplicitEuler with 'fem'.
+// Four outputs: triangle 0's columns, triangle 1's (0 where there is none).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 24 December 2026
+// shaders/common/triangles.glsl: the grid's triangles (MakeGrid's alternating
+// diagonals, as collision/cloth_mesh.glsl's quad()) found from a particle and
+// a group, included (after common/grid.glsl) by GPU SBD's and GPU PD's passes;
+// opencloth::GridGroupTriangle (core) and gridGroupTriangle (web/app/core.js)
+// are the same on the CPU.
+
+// the quad of particle c whose first corner has column and row parities p,
+// and its triangle t's corners (MakeGrid's order): false if there is none or
+// it lacks c; 'first' the quad's first corner (where a method keeps the
+// quad's data, as GPU SBD's Q^-1)
+bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ivec2 first) {
+	int local = c.y - rows.x;
+	int qi = c.x % 2 == p.x ? c.x : c.x - 1, qj = local % 2 == p.y ? local : local - 1;
+	first = ivec2(qi, rows.x + qj);
+	q[0] = q[1] = q[2] = ivec2(-1);
+	if (qi < 0 || qj < 0 || qi + 1 >= grid.x || qj + 1 >= grid.y)
+		return false;
+	ivec2 i0 = first, i1 = first + ivec2(1, 0), i2 = first + ivec2(0, 1), i3 = first + ivec2(1, 1);
+	if ((qi + qj) % 2 != 0) {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i1; } else { q[0] = i1; q[1] = i2; q[2] = i3; }
+	} else {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i3; } else { q[0] = i0; q[1] = i3; q[2] = i1; }
+	}
+	return q[0] == c || q[1] == c || q[2] == c;
+}
+// Last modified: 24 December 2026
+// shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
+// of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
+// eigenvectors in closed form), as its two columns; included by GPU PD's
+// iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
+// (fem/rotation.frag).
+
+// a unit vector perpendicular to u
+vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
+// the 3 x 2 F's nearest rotation
+void polar_rotation(vec3 f[2], out vec3 r[2]) {
+	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
+	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
+	float c = cos(angle), s = sin(angle);
+	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
+	r[0] = c * u0 - s * u1;
+	r[1] = s * u0 + c * u1;
+}
+uniform sampler2D x_tex, tri0_tex, tri1_tex;		// the positions; each quad's triangles' Dm^-1
+layout(location = 0) out vec4 r00;		// triangle 0, column 0
+layout(location = 1) out vec4 r01;		// triangle 0, column 1
+layout(location = 2) out vec4 r10;		// triangle 1, column 0
+layout(location = 3) out vec4 r11;		// triangle 1, column 1
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c);
+	vec3 r[4];		// triangle t's columns at 2 t, 2 t + 1 (GLSL ES 3.0 has no arrays of arrays)
+	for (int t = 0; t < 2; t++) {
+		r[2 * t] = r[2 * t + 1] = vec3(0.0);
+		ivec2 q[3], first;
+		group_triangle(c, rows, ivec2(c.x % 2, (c.y - rows.x) % 2), t, q, first);		// the quad at c, its triangle t
+		if (q[0].x < 0)
+			continue;
+		vec4 dm = t == 0 ? texelFetch(tri0_tex, c, 0) : texelFetch(tri1_tex, c, 0);
+		vec3 x0 = texelFetch(x_tex, q[0], 0).xyz, d1 = texelFetch(x_tex, q[1], 0).xyz - x0, d2 = texelFetch(x_tex, q[2], 0).xyz - x0;
+		vec3 f[2], rr[2];
+		f[0] = d1 * dm.x + d2 * dm.z;		// F = Ds Dm^-1
+		f[1] = d1 * dm.y + d2 * dm.w;
+		polar_rotation(f, rr);
+		r[2 * t] = rr[0];
+		r[2 * t + 1] = rr[1];
+	}
+	r00 = vec4(r[0], 0.0);
+	r01 = vec4(r[1], 0.0);
+	r10 = vec4(r[2], 0.0);
+	r11 = vec4(r[3], 0.0);
+}
+)glsl";
+
 // shaders/imex/damping.frag
 const char* const kImexDamping =
 R"glsl(#version 330 core
@@ -4854,6 +5052,9 @@ R"glsl(#version 330 core
 // Last modified: 24 December 2026
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
+// Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
+// membranes' forces (fem/membrane.glsl); the springs with ks and kd 0 (all
+// but the bending ones) are skipped.
 // Last modified: 24 December 2026
 // shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the
 // springs' 3x3 blocks times a vector, included by b.frag and multiply.frag (the springs: common/grid.glsl)
@@ -4909,6 +5110,90 @@ uniform float damping, h;
 // where to, for the passes that move it or pull it
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+#ifdef FEM
+// Last modified: 24 December 2026
+// shaders/common/triangles.glsl: the grid's triangles (MakeGrid's alternating
+// diagonals, as collision/cloth_mesh.glsl's quad()) found from a particle and
+// a group, included (after common/grid.glsl) by GPU SBD's and GPU PD's passes;
+// opencloth::GridGroupTriangle (core) and gridGroupTriangle (web/app/core.js)
+// are the same on the CPU.
+
+// the quad of particle c whose first corner has column and row parities p,
+// and its triangle t's corners (MakeGrid's order): false if there is none or
+// it lacks c; 'first' the quad's first corner (where a method keeps the
+// quad's data, as GPU SBD's Q^-1)
+bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ivec2 first) {
+	int local = c.y - rows.x;
+	int qi = c.x % 2 == p.x ? c.x : c.x - 1, qj = local % 2 == p.y ? local : local - 1;
+	first = ivec2(qi, rows.x + qj);
+	q[0] = q[1] = q[2] = ivec2(-1);
+	if (qi < 0 || qj < 0 || qi + 1 >= grid.x || qj + 1 >= grid.y)
+		return false;
+	ivec2 i0 = first, i1 = first + ivec2(1, 0), i2 = first + ivec2(0, 1), i3 = first + ivec2(1, 1);
+	if ((qi + qj) % 2 != 0) {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i1; } else { q[0] = i1; q[1] = i2; q[2] = i3; }
+	} else {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i3; } else { q[0] = i0; q[1] = i3; q[2] = i1; }
+	}
+	return q[0] == c || q[1] == c || q[2] == c;
+}
+// Last modified: 24 December 2026
+// shaders/fem/membrane.glsl: GPU Corotated FEM (#52), a particle's corotated
+// linear membranes (Etzmuss, Keckeisen and Strasser 2003, on the GPU as
+// Rodriguez-Navarro and Susin 2006), included by implicit_euler/b.frag and
+// multiply.frag compiled with FEM, as opencloth::GridImplicitEuler::
+// Membranes: one triangle of each of the 8 groups holding it
+// (common/triangles.glsl), with its rotation R (fem/rotation.frag) and
+// K_oj = area (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (2 x 2,
+// b the shape functions' gradients from Dm^-1, xr the rest corners in the
+// triangle's frame):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - xr_j)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/triangles.glsl first.
+uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
+uniform sampler2D rot00_tex, rot01_tex, rot10_tex, rot11_tex;	// their rotations' columns (fem/rotation.frag)
+uniform vec2 lame;		// the membranes' (mu, lambda), N/m
+// particle c's membrane force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 membranes(ivec2 c, ivec2 rows, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	for (int g = 0; g < 8; g++) {
+		ivec2 q[3], first;
+		int t = g % 2;
+		if (!group_triangle(c, rows, ivec2((g / 2) % 2, g / 4), t, q, first))
+			continue;
+		float area = t == 0 ? texelFetch(area_tex, first, 0).x : texelFetch(area_tex, first, 0).y;
+		if (!(area > 0.0))
+			continue;
+		vec4 d = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
+		vec2 b[3], xr[3];
+		b[0] = vec2(-(d.x + d.z), -(d.y + d.w));
+		b[1] = d.xy;
+		b[2] = d.zw;
+		float det = d.x * d.w - d.y * d.z;
+		xr[0] = vec2(0.0);
+		xr[1] = vec2(d.w, -d.z) / det;		// the columns of Dm
+		xr[2] = vec2(-d.y, d.x) / det;
+		vec3 r0 = t == 0 ? texelFetch(rot00_tex, first, 0).xyz : texelFetch(rot10_tex, first, 0).xyz;
+		vec3 r1 = t == 0 ? texelFetch(rot01_tex, first, 0).xyz : texelFetch(rot11_tex, first, 0).xyz;
+		int o = q[0] == c ? 0 : q[1] == c ? 1 : 2;
+		vec3 x0 = texelFetch(x_tex, q[0], 0).xyz;
+		vec2 s = vec2(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 3; j++) {
+			vec2 u;
+			if (product) {
+				vec3 w = texelFetch(w_tex, q[j], 0).xyz;
+				u = vec2(dot(r0, w), dot(r1, w));
+			} else {
+				vec3 dj = texelFetch(x_tex, q[j], 0).xyz - x0;
+				u = vec2(dot(r0, dj), dot(r1, dj)) - xr[j];
+			}
+			s += area * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += s.x * r0 + s.y * r1;
+	}
+	return product ? sum : -sum;
+}
+#endif
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -4921,9 +5206,10 @@ void main() {
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_layer(rows, n))
+		if (off_layer(rows, n) || (ks[kind] == 0.0 && kd[kind] == 0.0))
 			continue;
-		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
+)glsl"
+R"glsl(		vec3 d = x - texelFetch(x_tex, n, 0).xyz, w = v - texelFetch(v_tex, n, 0).xyz;
 		float l = length(d);
 		if (l < 1e-6)
 			continue;
@@ -4931,6 +5217,9 @@ void main() {
 		f += (-ks[kind] * (l - rest[kind]) + kd[kind] * dot(w, nrm)) * nrm;
 		dv += (kd[kind] * dot(nrm, w)) * nrm;
 	}
+#ifdef FEM
+	f += membranes(c, rows, x_tex, x_tex, false);
+#endif
 	if (c == drag_texel) {
 		vec3 d = x - drag_target;
 		float len = length(d);
@@ -5167,6 +5456,9 @@ R"glsl(#version 330 core
 // Last modified: 24 December 2026
 // shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
 // u = A w: M w minus the springs' blocks times the differences
+// Compiled with FEM, GPU Corotated FEM's (#52): M (1 + h alpha) w plus
+// (h beta + h^2) times the corotated membranes' K' w (fem/membrane.glsl); the
+// springs with ks and kd 0 (all but the bending ones) are skipped.
 // Last modified: 24 December 2026
 // shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the
 // springs' 3x3 blocks times a vector, included by b.frag and multiply.frag (the springs: common/grid.glsl)
@@ -5222,6 +5514,91 @@ uniform float h;
 // where to, for the passes that move it or pull it
 uniform ivec2 drag_texel;
 uniform vec3 drag_target;
+#ifdef FEM
+// Last modified: 24 December 2026
+// shaders/common/triangles.glsl: the grid's triangles (MakeGrid's alternating
+// diagonals, as collision/cloth_mesh.glsl's quad()) found from a particle and
+// a group, included (after common/grid.glsl) by GPU SBD's and GPU PD's passes;
+// opencloth::GridGroupTriangle (core) and gridGroupTriangle (web/app/core.js)
+// are the same on the CPU.
+
+// the quad of particle c whose first corner has column and row parities p,
+// and its triangle t's corners (MakeGrid's order): false if there is none or
+// it lacks c; 'first' the quad's first corner (where a method keeps the
+// quad's data, as GPU SBD's Q^-1)
+bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ivec2 first) {
+	int local = c.y - rows.x;
+	int qi = c.x % 2 == p.x ? c.x : c.x - 1, qj = local % 2 == p.y ? local : local - 1;
+	first = ivec2(qi, rows.x + qj);
+	q[0] = q[1] = q[2] = ivec2(-1);
+	if (qi < 0 || qj < 0 || qi + 1 >= grid.x || qj + 1 >= grid.y)
+		return false;
+	ivec2 i0 = first, i1 = first + ivec2(1, 0), i2 = first + ivec2(0, 1), i3 = first + ivec2(1, 1);
+	if ((qi + qj) % 2 != 0) {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i1; } else { q[0] = i1; q[1] = i2; q[2] = i3; }
+	} else {
+		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i3; } else { q[0] = i0; q[1] = i3; q[2] = i1; }
+	}
+	return q[0] == c || q[1] == c || q[2] == c;
+}
+// Last modified: 24 December 2026
+// shaders/fem/membrane.glsl: GPU Corotated FEM (#52), a particle's corotated
+// linear membranes (Etzmuss, Keckeisen and Strasser 2003, on the GPU as
+// Rodriguez-Navarro and Susin 2006), included by implicit_euler/b.frag and
+// multiply.frag compiled with FEM, as opencloth::GridImplicitEuler::
+// Membranes: one triangle of each of the 8 groups holding it
+// (common/triangles.glsl), with its rotation R (fem/rotation.frag) and
+// K_oj = area (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (2 x 2,
+// b the shape functions' gradients from Dm^-1, xr the rest corners in the
+// triangle's frame):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - xr_j)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/triangles.glsl first.
+uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
+uniform sampler2D rot00_tex, rot01_tex, rot10_tex, rot11_tex;	// their rotations' columns (fem/rotation.frag)
+uniform vec2 lame;		// the membranes' (mu, lambda), N/m
+// particle c's membrane force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 membranes(ivec2 c, ivec2 rows, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	for (int g = 0; g < 8; g++) {
+		ivec2 q[3], first;
+		int t = g % 2;
+		if (!group_triangle(c, rows, ivec2((g / 2) % 2, g / 4), t, q, first))
+			continue;
+		float area = t == 0 ? texelFetch(area_tex, first, 0).x : texelFetch(area_tex, first, 0).y;
+		if (!(area > 0.0))
+			continue;
+		vec4 d = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
+		vec2 b[3], xr[3];
+		b[0] = vec2(-(d.x + d.z), -(d.y + d.w));
+		b[1] = d.xy;
+		b[2] = d.zw;
+		float det = d.x * d.w - d.y * d.z;
+		xr[0] = vec2(0.0);
+		xr[1] = vec2(d.w, -d.z) / det;		// the columns of Dm
+		xr[2] = vec2(-d.y, d.x) / det;
+		vec3 r0 = t == 0 ? texelFetch(rot00_tex, first, 0).xyz : texelFetch(rot10_tex, first, 0).xyz;
+		vec3 r1 = t == 0 ? texelFetch(rot01_tex, first, 0).xyz : texelFetch(rot11_tex, first, 0).xyz;
+		int o = q[0] == c ? 0 : q[1] == c ? 1 : 2;
+		vec3 x0 = texelFetch(x_tex, q[0], 0).xyz;
+		vec2 s = vec2(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 3; j++) {
+			vec2 u;
+			if (product) {
+				vec3 w = texelFetch(w_tex, q[j], 0).xyz;
+				u = vec2(dot(r0, w), dot(r1, w));
+			} else {
+				vec3 dj = texelFetch(x_tex, q[j], 0).xyz - x0;
+				u = vec2(dot(r0, dj), dot(r1, dj)) - xr[j];
+			}
+			s += area * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += s.x * r0 + s.y * r1;
+	}
+	return product ? sum : -sum;
+}
+uniform vec2 damping;		// alpha (1/s), beta (s)
+#endif
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -5229,11 +5606,16 @@ void main() {
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
 	if (pin.r > 0.5) { frag = vec4(0.0); return; }
 	vec3 x = texelFetch(x_tex, c, 0).xyz, w = texelFetch(w_tex, c, 0).xyz;
+#ifdef FEM
+	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * membranes(c, rows, x_tex, w_tex, true);
+#else
 	vec3 sum = pin.g * w;
-	for (int k = 0; k < 12; k++) {
+#endif
+)glsl"
+R"glsl(	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
-		if (off_layer(rows, n))
+		if (off_layer(rows, n) || (ks[kind] == 0.0 && kd[kind] == 0.0))
 			continue;
 		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
 	}
@@ -6376,6 +6758,29 @@ bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ive
 	}
 	return q[0] == c || q[1] == c || q[2] == c;
 }
+// Last modified: 24 December 2026
+// shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
+// of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
+// eigenvectors in closed form), as its two columns; included by GPU PD's
+// iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
+// (fem/rotation.frag).
+
+// a unit vector perpendicular to u
+vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
+// the 3 x 2 F's nearest rotation
+void polar_rotation(vec3 f[2], out vec3 r[2]) {
+	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
+	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
+	float c = cos(angle), s = sin(angle);
+	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
+	r[0] = c * u0 - s * u1;
+	r[1] = s * u0 + c * u1;
+}
 uniform sampler2D x_tex, before_tex, y_tex, pin_tex;
 uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
 uniform vec3 rest;			// the springs' rest lengths: structural, shear, bending
@@ -6425,7 +6830,8 @@ float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
 // trilinear between the samples; outside the grid, the distance to the grid
 // plus its nearest sample (as opencloth::SdfCollider::Distance)
 float field(vec3 p) {
-	vec3 g = (p - field_origin) / field_cell;
+)glsl"
+R"glsl(	vec3 g = (p - field_origin) / field_cell;
 	vec3 hi = vec3(field_dims - 1);
 	vec3 c = clamp(g, vec3(0.0), hi);
 	float away = field_cell * length(g - c);
@@ -6447,8 +6853,7 @@ vec3 field_gradient(vec3 p) {
 	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
 }
 // the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
-)glsl"
-R"glsl(vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
 vec3 push_out(vec3 x, out vec3 surface, out float mu) {
 	surface = vec3(0.0);
 	mu = friction;
@@ -6503,23 +6908,6 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	return touch;
 }
 layout(location = 0) out vec4 frag;
-// a unit vector perpendicular to u
-vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
-// the 3 x 2 F's nearest rotation (opencloth::PolarRotation: F^T F's
-// eigenvectors in closed form)
-void polar_rotation(vec3 f[2], out vec3 r[2]) {
-	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
-	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
-	float c = cos(angle), s = sin(angle);
-	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
-	float l0 = length(u0);
-	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
-	u1 = u1 - dot(u1, u0) * u0;
-	float l1 = length(u1);
-	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
-	r[0] = c * u0 - s * u1;
-	r[1] = s * u0 + c * u1;
-}
 bool free_particle(ivec2 t) { return texelFetch(pin_tex, t, 0).r < 0.5; }
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -9510,6 +9898,7 @@ const char* const kPassFragments[] = {
 	kDebugTextureView,
 	kExplicitEulerStage,
 	kExplicitEulerStep,
+	kFemRotation,
 	kImexDamping,
 	kImexForces,
 	kImexIntegrate,
@@ -9543,6 +9932,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 50;
+const int kPassFragmentCount = 51;
 
 }	// namespace gpu_shaders
