@@ -171,10 +171,12 @@ function checkSelfCollision(gl, b) {
 	lists.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
 	gl.drawBuffers([0, 1, 2, 3].map((k) => gl.COLOR_ATTACHMENT0 + k));
 	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	// its positions on units 0 and 1: the samplers it does not use read unit 0,
+	// which must not hold a texture it writes (WebGL refuses the draw)
 	gl.useProgram(search);
-	bind(gl, search, 'gather_tex', 2, now.texture);
-	bind(gl, search, 'start_tex', 3, start.texture);
-	hash.use(search, 4, 3, 2, thickness);
+	bind(gl, search, 'gather_tex', 0, now.texture);
+	bind(gl, search, 'start_tex', 1, start.texture);
+	hash.use(search, 4, 1, 0, thickness);
 	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
 	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
 	gl.uniform1f(gl.getUniformLocation(search, 'reach'), thickness);

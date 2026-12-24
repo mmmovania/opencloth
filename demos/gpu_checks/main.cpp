@@ -294,10 +294,12 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	};
 	// the search, into the four lists at once
 	auto gather = [&]() {
+		// its positions on units 0 and 1: the samplers it does not use read unit
+		// 0, which must not hold a texture it writes
 		glUseProgram(search);
-		gpu_blocks::Bind(search, "gather_tex", 2, now.texture);
-		gpu_blocks::Bind(search, "start_tex", 3, start.texture);
-		hash.Use(search, 4, 3, 2, thickness);
+		gpu_blocks::Bind(search, "gather_tex", 0, now.texture);
+		gpu_blocks::Bind(search, "start_tex", 1, start.texture);
+		hash.Use(search, 4, 1, 0, thickness);
 		glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(search, "reach"), thickness);
