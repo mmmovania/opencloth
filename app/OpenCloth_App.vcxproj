@@ -139,6 +139,10 @@
     <None Include="..\shaders\blocks\lower_bound.frag" />
     <None Include="..\shaders\blocks\scatter.frag" />
     <None Include="..\shaders\blocks\scatter.vert" />
+    <None Include="..\shaders\collision\box_hash.glsl" />
+    <None Include="..\shaders\collision\box_keys.frag" />
+    <None Include="..\shaders\collision\boxes.glsl" />
+    <None Include="..\shaders\collision\cloth_mesh.glsl" />
     <None Include="..\shaders\collision\field3d.glsl" />
     <None Include="..\shaders\collision\hash.glsl" />
     <None Include="..\shaders\collision\hash_keys.frag" />

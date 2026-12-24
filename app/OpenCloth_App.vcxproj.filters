@@ -153,6 +153,18 @@
     <None Include="..\shaders\blocks\scatter.vert">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\collision\box_hash.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\box_keys.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\boxes.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\cloth_mesh.glsl">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\collision\field3d.glsl">
       <Filter>Shaders</Filter>
     </None>

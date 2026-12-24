@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -11,7 +11,8 @@
 //      against all pairs on the CPU
 //   4. the self-collision (#76, shaders/collision/self_push.frag and
 //      self_friction.frag): contact scene 5's three layers shaken so that
-//      they come close, one push apart and the friction through the hash,
+//      they come close, one push apart and the friction through the box
+//      hash (BoxHash, the broad phase),
 //      against opencloth::SelfCollision in Jacobi form on the CPU
 //   5. the funnel of contact scene 4 as a distance field (the unsigned distance
 //      to its open surface) in a 3D texture, against SdfCollider on the CPU
@@ -256,10 +257,12 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	pt.Create(w, h, 4, pins.data());
 	pushed.Create(w, h, 4, nullptr);
 	rubbed.Create(w, h, 4, nullptr);
-	gpu_blocks::SpatialHash hash;
+	// the box hash of the boxes from x0 to x1 grown by the thickness, as the
+	// CPU's Gather makes them (its cells as wide as a triangle's box)
+	gpu_blocks::BoxHash hash;
 	hash.Create(n);
-	const float cell = float(2.4 * std::sqrt(2.0)) * spacing + thickness + 2 * motion;	// as gpu_self_collision.h
-	hash.Build(b, start.texture, cell);
+	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * thickness + 2 * motion;
+	hash.Build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
 	const GLuint push = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfPush);
 	const GLuint rub = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfFriction);
 	auto run = [&](GLuint program, const Texture& x, Texture& out) {
@@ -268,7 +271,7 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 		gpu_blocks::Bind(program, "pin_tex", 1, pt.texture);
 		gpu_blocks::Bind(program, "gather_tex", 2, now.texture);
 		gpu_blocks::Bind(program, "start_tex", 3, start.texture);
-		hash.Use(program, 4, start.texture);
+		hash.Use(program, 4, 3, 2, thickness);		// the boxes from start_tex (3) to gather_tex (2)
 		glUniform2i(glGetUniformLocation(program, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(program, "max_correction"), max_correction);

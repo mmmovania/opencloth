@@ -1,10 +1,12 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
-//   - once a frame: the positions copied and put into the spatial hash
-//     (gpu_blocks.h; shaders/collision/hash.glsl), in which each particle
-//     finds the others near it
+//   - once a frame: the positions copied, and the cloth's vertices, triangles
+//     and edges put into the box hash (gpu_blocks.h BoxHash;
+//     shaders/collision/box_hash.glsl), opencloth::HashBroadPhase's broad
+//     phase: each particle finds the primitives whose boxes overlap its own
+//     and its triangles' and edges'
 //   - in each substep, after the solver: the positions where the pairs are
 //     gathered copied (gather), then 'iterations' pushes apart
 //     (shaders/collision/self_push.frag: SelfCollision::ApplyGathered, the
@@ -18,10 +20,11 @@
 // and demos/gpu_checks checks the two against each other. The web app has
 // the same in web/app/gpu_method.js.
 //
-// The hash is built once a frame, so its cells are as wide as a contact can
-// reach: two quads' diagonals (an edge against an edge, stretched up to
-// 20 %), the thickness, and how far two particles may each move in a frame
-// ('motion', 0.3 of the spacing: 3 cm in the contact scenes, 1.8 m/s).
+// The hash is built once a frame, so a particle's box is its position grown
+// by the thickness and how far it may move in a frame ('motion', 0.3 of the
+// spacing: 3 cm in the contact scenes, 1.8 m/s); its cells are as wide as
+// the widest box, a triangle's (a quad's diagonal, stretched up to 50 %, and
+// those margins).
 #pragma once
 
 #include "gpu_blocks.h"
@@ -40,10 +43,10 @@ struct GpuSelfCollision {
 	int columns = 0, rows = 0;
 	float spacing = 0.1f;
 	gpu_blocks::Blocks blocks;
-	gpu_blocks::SpatialHash hash;
+	gpu_blocks::BoxHash hash;
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
 	GLuint push = 0, rub = 0, copy = 0;
-	float cell = 1;
+	float cell = 1, margin = 0;
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
 
 	// for 'gpu' (created), its grids 'columns' x 'rows', particles 'spacing' apart
@@ -77,8 +80,9 @@ struct GpuSelfCollision {
 	void BeginFrame(GpuCloth& gpu) {
 		gpu.Forget();
 		gpu.Pass(copy, hash_x, { { "src", gpu.cur.texture } });
-		cell = float(2.4 * std::sqrt(2.0)) * spacing + Thickness() + 2 * 0.3f * spacing;
-		passes = 1 + hash.Build(blocks, hash_x.texture, cell);
+		margin = Thickness() + 0.3f * spacing;
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * margin;
+		passes = 1 + hash.Build(blocks, hash_x.texture, hash_x.texture, columns, rows, margin, cell);
 		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 	}
 
@@ -89,7 +93,8 @@ struct GpuSelfCollision {
 		gpu.Pass(copy, gather, { { "src", gpu.cur.texture } });
 		for (GLuint p : { push, rub }) {
 			gpu.Use(p);
-			hash.Use(p, 4, hash_x.texture);		// units 4 to 6; the passes bind 0 to 3, the field 7
+			hash.Use(p, 4, 6, 6, margin);		// units 4, 5; the boxes about hash_x on 6; the passes bind 0 to 3, the field 7
+			gpu_blocks::Bind(p, "box_a", 6, hash_x.texture);
 			glUniform2i(loc(p, "grid"), columns, rows);
 			glUniform1f(loc(p, "thickness"), Thickness());
 		}

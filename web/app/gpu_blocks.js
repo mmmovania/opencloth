@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // web/app/gpu_blocks.js: the building blocks of the GPU collision and solvers
 // of 0.6 (#74) in WebGL2, as demos/common/gpu_blocks.h in OpenGL 3.3:
 //   - scatterAdd: contributions added into the texels they name, drawn as
@@ -7,6 +7,9 @@
 //     gather: sorted by their texel, each texel summing its run
 //   - sort: a bitonic sort of (key, value) pairs (Batcher 1968), and
 //     lowerBound: for each texel k of a table, the first pair with key >= k
+//   - BoxHash (#76): the self-collision's broad phase (HashBroadPhase on the
+//     GPU): the cloth's vertices, triangles and edges in the cells their
+//     boxes overlap (shaders/collision/box_hash.glsl, box_keys.frag).
 //   - SpatialHash (#76): the particles in cubic cells, hashed to slots, sorted
 //     by slot with each slot's first: for each particle the others near it, in
 //     the 27 cells around it (shaders/collision/hash.glsl)
@@ -238,6 +241,60 @@ export class SpatialHash {
 		bind(this.gl, prog, 'hash_pairs', unit, this.pairs.texture);
 		bind(this.gl, prog, 'hash_starts', unit + 1, this.starts.texture);
 		if (x) bind(this.gl, prog, 'hash_x', unit + 2, x);
+		this.uniforms(prog);
+	}
+	uniforms(prog) {
+		this.gl.uniform1f(this.gl.getUniformLocation(prog, 'hash_cell'), this.cell);
+		this.gl.uniform1i(this.gl.getUniformLocation(prog, 'hash_size'), this.slots);
+	}
+	release() {
+		this.pairs.release();
+		this.starts.release();
+		this.gl.deleteProgram(this.keys);
+	}
+}
+
+// The self-collision's broad phase (#76; gpu_blocks.h BoxHash): the
+// particles' boxes (spanning their positions in two textures, grown by a
+// margin), the triangles' and the edges', each entered into the at most
+// 2 x 2 x 2 cells of side 'cell' it overlaps, 48 entries a particle
+export class BoxHash {
+	constructor(gl, particles) {
+		const side = sideFor(48 * particles), slots = side * side, table = sideFor(3 * slots + 1);	// key slot * 3 + kind
+		Object.assign(this, { gl, particles, slots, cell: 1 });
+		this.pairs = new Texture(gl, side, side, 2);
+		this.starts = new Texture(gl, table, table, 1);
+		this.keys = program(gl, PASS_VERTEX, HEADER + S.COLLISION_BOX_KEYS);
+	}
+	// the boxes of the positions in textures a and b (b may be a) grown by
+	// 'margin', of the cloth's grids of columns x rows; returns the passes
+	build(blocks, a, b, columns, rows, margin, cell) {
+		const gl = this.gl, p = this.keys;
+		this.cell = cell;
+		gl.useProgram(p);
+		bind(gl, p, 'box_a', 0, a);
+		bind(gl, p, 'box_b', 1, b);
+		gl.uniform1f(gl.getUniformLocation(p, 'box_margin'), margin);
+		gl.uniform2i(gl.getUniformLocation(p, 'grid'), columns, rows);
+		gl.uniform1i(gl.getUniformLocation(p, 'particles'), this.particles);
+		gl.uniform1i(gl.getUniformLocation(p, 'pairs_w'), this.pairs.w);
+		this.uniforms(p);
+		blocks.pass(p, this.pairs);
+		const { sorted, passes } = blocks.sort(this.pairs);
+		this.pairs = sorted;
+		blocks.lowerBound(this.starts, this.pairs, this.slots);
+		return passes + 2;
+	}
+	// its uniforms in 'prog' (in use): its textures on units 'unit' and
+	// 'unit' + 1, the boxes' textures on units unitA and unitB (bound by the
+	// caller), their margin
+	use(prog, unit, unitA, unitB, margin) {
+		const gl = this.gl;
+		bind(gl, prog, 'hash_pairs', unit, this.pairs.texture);
+		bind(gl, prog, 'hash_starts', unit + 1, this.starts.texture);
+		gl.uniform1i(gl.getUniformLocation(prog, 'box_a'), unitA);
+		gl.uniform1i(gl.getUniformLocation(prog, 'box_b'), unitB);
+		gl.uniform1f(gl.getUniformLocation(prog, 'box_margin'), margin);
 		this.uniforms(prog);
 	}
 	uniforms(prog) {

@@ -50,8 +50,9 @@ import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
-// the uniforms of shaders/collision/hash.glsl
-const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null } });
+// the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
+const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null },
+	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 } });
 // those of shaders/collision/self_contacts.glsl's passes
 const selfUniforms = () => ({ ...hashUniforms(), x_tex: { value: null }, pin_tex: { value: null }, gather_tex: { value: null }, start_tex: { value: null },
 	thickness: { value: 0.01 }, grid: { value: [1, 1] } });
@@ -427,10 +428,10 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
-			// the self-collision (#76), as gpu_self_collision.h: the spatial hash
-			// (its pairs, sorted, each slot's first), the pushes apart and the
+			// the self-collision (#76), as gpu_self_collision.h: the box hash
+			// (its pairs, sorted, each key's first), the pushes apart and the
 			// friction between the layers
-			hashKeys: this.pass(S.COLLISION_HASH_KEYS, { ...hashUniforms(), x_tex: u(null), count: u(0), pairs_w: u(1) }),
+			boxKeys: this.pass(S.COLLISION_BOX_KEYS, { ...hashUniforms(), grid: u([1, 1]), particles: u(0), pairs_w: u(1) }),
 			bitonic: this.pass(S.BLOCKS_BITONIC, { pairs: u(null), k: u(0), j: u(0) }),
 			lowerBound: this.pass(S.BLOCKS_LOWER_BOUND, { sorted: u(null), count: u(0), table_w: u(1) }),
 			selfPush: this.pass(S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
@@ -463,11 +464,11 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		this.run(this.passes.copy, this.prev);
 		this.run(this.passes.copy, this.cur);
 		this.current = { target: this.cur, index: 0 };
-		// the self-collision: the positions the hash is built from, its pairs
-		// (twice, for the sort) and each slot's first, and the positions
-		// where the pairs are gathered
+		// the self-collision: the positions the box hash is built from, its
+		// pairs (twice, for the sort; 48 a particle) and each key's first, and
+		// the positions where the pairs are gathered
 		const sideFor = (n) => { let k = 1; while (k * k < n) k <<= 1; return k; };
-		const side = sideFor(this.width * this.height), table = sideFor(side * side + 1);
+		const side = sideFor(48 * this.width * this.height), table = sideFor(3 * side * side + 1);
 		this.hashX = this.target();
 		this.pairs = [this.target(1, side, side), this.target(1, side, side)];
 		this.starts = this.target(1, table, table);
@@ -479,17 +480,19 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 
 	// the thickness used: at most 0.2 of the spacing (CollisionPass.thickness's cap)
 	selfThickness() { return Math.min(ClothMethod.collision.thickness, 0.2 * this.selfSpacing); }
-	// at the frame's start: the positions, and their spatial hash (cells as
-	// wide as a contact can reach: two quads' diagonals, stretched up to 20 %,
-	// the thickness, and the particles moving up to 0.3 of the spacing a frame)
+	// at the frame's start: the positions, and the box hash of the cloth's
+	// vertices, triangles and edges (a particle's box: its position grown by
+	// the thickness and up to 0.3 of the spacing it may move in a frame; the
+	// cells as wide as a triangle's box, a quad's diagonal stretched up to 50 %)
 	selfBegin() {
 		const P = this.passes, n = this.width * this.height, side = this.pairs[0].width, slots = side * side;
-		const cell = 2.4 * Math.SQRT2 * this.selfSpacing + this.selfThickness() + 2 * 0.3 * this.selfSpacing;
+		const margin = this.selfThickness() + 0.3 * this.selfSpacing, cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * margin;
 		P.copy.uniforms.src.value = this.cur.texture;
 		this.run(P.copy, this.hashX);
-		const K = P.hashKeys.uniforms;
-		Object.assign(K, { x_tex: { value: this.hashX.texture }, count: { value: n }, pairs_w: { value: side }, hash_cell: { value: cell }, hash_size: { value: slots } });
-		this.run(P.hashKeys, this.pairs[0]);
+		const K = P.boxKeys.uniforms;
+		Object.assign(K, { box_a: { value: this.hashX.texture }, box_b: { value: this.hashX.texture }, box_margin: { value: margin }, grid: { value: [this.width, this.rows] },
+			particles: { value: n }, pairs_w: { value: side }, hash_cell: { value: cell }, hash_size: { value: slots } });
+		this.run(P.boxKeys, this.pairs[0]);
 		const B = P.bitonic.uniforms;
 		let passes = 2;
 		for (let k = 2; k <= slots; k <<= 1)
@@ -503,7 +506,8 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		this.run(P.lowerBound, this.starts);
 		const c = ClothMethod.collision;
 		for (const U of [P.selfPush.uniforms, P.selfFriction.uniforms])
-			Object.assign(U, { hash_pairs: { value: this.pairs[0].texture }, hash_starts: { value: this.starts.texture }, hash_x: { value: this.hashX.texture },
+			Object.assign(U, { hash_pairs: { value: this.pairs[0].texture }, hash_starts: { value: this.starts.texture }, box_a: { value: this.hashX.texture },
+				box_b: { value: this.hashX.texture }, box_margin: { value: margin },
 				hash_cell: { value: cell }, hash_size: { value: slots }, gather_tex: { value: this.gather.texture }, pin_tex: { value: this.pinTexture },
 				thickness: { value: this.selfThickness() }, grid: { value: [this.width, this.rows] } });
 		P.selfFriction.uniforms.friction.value = c.selfFriction;

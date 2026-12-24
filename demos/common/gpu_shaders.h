@@ -113,6 +113,317 @@ void main() {
 }
 )glsl";
 
+// shaders/collision/box_hash.glsl
+const char* const kCollisionBoxHash =
+R"glsl(// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
+)glsl";
+
+// shaders/collision/box_keys.frag
+const char* const kCollisionBoxKeys =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/collision/box_keys.frag: the box hash's pairs (#76,
+// box_hash.glsl): texel e of the pairs texture ('pairs_w' wide) is corner
+// e % 8 of primitive q = e / 8, the vertices first (q < n), then the
+// triangles (2 a particle: n <= q < 3n), then the edges (3 a particle:
+// 3n <= q < 6n), n = 'particles'. A corner past the box's last cell on some
+// axis, a triangle or an edge that does not exist (a grid's last column or
+// row) and the texels past 48 n get a key above every real one, so that the
+// sort puts them last.
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+)glsl"
+R"glsl(int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
+uniform int particles, pairs_w;
+layout(location = 0) out vec4 frag;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	int e = c.y * pairs_w + c.x, q = e / 8, corner = e % 8, n = particles;
+	int kind = 0, prim = q;
+	bool ok = true;
+	Box b = Box(vec3(0.0), vec3(0.0));
+	if (q < n) {
+		b = particle_box(q);
+	} else if (q < 3 * n) {
+		kind = 1; prim = q - n;
+		ivec3 t;
+		ok = triangle_of(prim, t);
+		if (ok) b = triangle_box(t);
+	} else if (q < 6 * n) {
+		kind = 2; prim = q - 3 * n;
+		ivec2 edge;
+		ok = edge_of(prim, edge);
+		if (ok) b = edge_box(edge);
+	} else {
+		ok = false;
+	}
+	ivec3 cell = hash_cell_of(b.lo) + box_corner(corner);
+	if (!ok || any(greaterThan(cell, hash_cell_of(b.hi)))) {
+		frag = vec4(1e30, float(e), 0.0, 0.0);
+		return;
+	}
+	frag = vec4(float(box_key(cell, kind)), float(prim * 8 + corner), 0.0, 0.0);
+}
+)glsl";
+
+// shaders/collision/boxes.glsl
+const char* const kCollisionBoxes =
+R"glsl(// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+)glsl";
+
+// shaders/collision/cloth_mesh.glsl
+const char* const kCollisionClothMesh =
+R"glsl(// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+)glsl";
+
 // shaders/collision/field3d.glsl
 const char* const kCollisionField3d =
 R"glsl(// Last modified: 23 December 2026
@@ -634,7 +945,7 @@ void respond(inout vec3 x, inout vec3 v, float h) {
 
 // shaders/collision/self_contacts.glsl
 const char* const kCollisionSelfContacts =
-R"glsl(// Last modified: 23 December 2026
+R"glsl(// Last modified: 24 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -648,11 +959,11 @@ R"glsl(// Last modified: 23 December 2026
 // the pair was on at the step's start, start_tex) is a vertex closer than
 // 'thickness' to a triangle not its own, or an edge to an edge sharing no
 // particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles of the
-// quads whose first corner is near), as a triangle's corner (the vertices
-// near its own triangles) and as an edge's end (the edges near its own
-// edges, each owned by its first particle), the others found through the
-// spatial hash (collision/hash.glsl) in the 27 cells round it.
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -662,6 +973,13 @@ R"glsl(// Last modified: 23 December 2026
 uniform sampler2D gather_tex, start_tex;
 uniform float thickness;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
 // Last modified: 24 December 2026
 // shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
 // by the passes that read a particle's neighbours. Particle j * columns + i is
@@ -684,12 +1002,75 @@ ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(fi
 bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
 // texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
 ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
 // Last modified: 23 December 2026
 // shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
 // the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
 // side 'hash_cell', each cell hashed to one of 'hash_size' slots.
 // hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
-// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+)glsl"
+R"glsl(// sort orders the pairs by slot, and LowerBound gives each slot's first pair
 // (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
 // hash_start(s + 1) - 1. A slot can hold particles of several cells (the
 // hash's collisions): a query keeps only those whose own cell is the one it
@@ -712,6 +1093,14 @@ int hash_particle(int k) {		// the particle of sorted pair k
 	int w = textureSize(hash_pairs, 0).x;
 	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
 }
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
 // Last modified: 23 December 2026
 // shaders/collision/proximity.glsl: the narrow phase of self-collision,
 // line for line opencloth's core/src/proximity.cpp (#27; Ericson,
@@ -782,8 +1171,7 @@ bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, 
                      out vec4 w, out vec3 n, out float distance) {
 	vec3 bc = closest_on_triangle(p, a, b, c);
 	vec3 q = bc.x * a + bc.y * b + bc.z * c;
-)glsl"
-R"glsl(	w = vec4(1.0, -bc);
+	w = vec4(1.0, -bc);
 	n = vec3(0.0);
 	distance = length(p - q);
 	if (!(distance < thickness)) return false;
@@ -805,31 +1193,6 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 	distance = dot(n, Q - P);
 	return true;
 }
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
-}
-// the edges particle k owns (each edge by its first particle): along its
-// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
-
 void vt(int v, ivec3 t, int p) {
 	vec4 w;
 	vec3 n;
@@ -875,32 +1238,60 @@ void contacts(int p) {
 			for (int m = 0; m < 3; m++)
 				if (e[m].x == p || e[m].y == p) edge[edges++] = e[m];
 		}
-	ivec3 home = hash_cell_of(particle(hash_x, p));
-	for (int dz = -1; dz <= 1; dz++)
-		for (int dy = -1; dy <= 1; dy++)
-			for (int dx = -1; dx <= 1; dx++) {
-				ivec3 cell = home + ivec3(dx, dy, dz);
-				int slot = hash_slot(cell), last = hash_start(slot + 1);
-				for (int s = hash_start(slot); s < last; s++) {
-					int r = hash_particle(s);
-					if (hash_cell_of(particle(hash_x, r)) != cell) continue;	// another cell in the slot
-					// 1. p, the vertex, against the triangles of r's quad
-					ivec3 t0, t1;
-					if (quad(r, t0, t1)) {
-						if (!in3(t0, p)) vt(p, t0, p);
-						if (!in3(t1, p)) vt(p, t1, p);
-					}
-					// 2. r, the vertex, against p's own triangles
-					for (int m = 0; m < triangles; m++)
-						if (!in3(tri[m], r)) vt(r, tri[m], p);
-					// 3. p's own edges against the edges r owns
-					ivec2 e[3];
-					owned_edges(r, e);
-					for (int a = 0; a < edges; a++)
-						for (int b = 0; b < 3; b++)
-							if (e[b].x >= 0 && !shares(edge[a], e[b])) ee(edge[a], e[b], p);
+	// 1. p, the vertex, against the triangles whose boxes overlap its own
+	Box bp = particle_box(p);
+	ivec3 lo = hash_cell_of(bp.lo), hi = hash_cell_of(bp.hi);
+)glsl"
+R"glsl(	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s);
+					ivec3 t;
+					triangle_of(v / 8, t);
+					if (in3(t, p)) continue;
+					Box bt = triangle_box(t);
+					if (box_entry(bt, v % 8, cell) && box_pair(bp, bt, cell)) vt(p, t, p);
 				}
 			}
+	// 2. p's own triangles against the vertices whose boxes overlap theirs
+	for (int m = 0; m < triangles; m++) {
+		Box bt = triangle_box(tri[m]);
+		lo = hash_cell_of(bt.lo); hi = hash_cell_of(bt.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 0);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), r = v / 8;
+						if (in3(tri[m], r)) continue;
+						Box br = particle_box(r);
+						if (box_entry(br, v % 8, cell) && box_pair(bt, br, cell)) vt(r, tri[m], p);
+					}
+				}
+	}
+	// 3. p's own edges against the edges whose boxes overlap theirs
+	for (int a = 0; a < edges; a++) {
+		Box ba = edge_box(edge[a]);
+		lo = hash_cell_of(ba.lo); hi = hash_cell_of(ba.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 2);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s);
+						ivec2 b;
+						edge_of(v / 8, b);
+						if (shares(edge[a], b)) continue;
+						Box bb = edge_box(b);
+						if (box_entry(bb, v % 8, cell) && box_pair(ba, bb, cell)) ee(edge[a], b, p);
+					}
+				}
+	}
 }
 )glsl";
 
@@ -919,7 +1310,7 @@ R"glsl(#version 330 core
 // proportion to w[k] / m[k]; the particle takes the mean.
 uniform sampler2D x_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float friction;
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -933,11 +1324,11 @@ uniform float friction;
 // the pair was on at the step's start, start_tex) is a vertex closer than
 // 'thickness' to a triangle not its own, or an edge to an edge sharing no
 // particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles of the
-// quads whose first corner is near), as a triangle's corner (the vertices
-// near its own triangles) and as an edge's end (the edges near its own
-// edges, each owned by its first particle), the others found through the
-// spatial hash (collision/hash.glsl) in the 27 cells round it.
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -947,6 +1338,13 @@ uniform float friction;
 uniform sampler2D gather_tex, start_tex;
 uniform float thickness;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
 // Last modified: 24 December 2026
 // shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
 // by the passes that read a particle's neighbours. Particle j * columns + i is
@@ -969,6 +1367,69 @@ ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(fi
 bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
 // texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
 ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+)glsl"
+R"glsl(// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
 // Last modified: 23 December 2026
 // shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
 // the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
@@ -997,6 +1458,14 @@ int hash_particle(int k) {		// the particle of sorted pair k
 	int w = textureSize(hash_pairs, 0).x;
 	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
 }
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
 // Last modified: 23 December 2026
 // shaders/collision/proximity.glsl: the narrow phase of self-collision,
 // line for line opencloth's core/src/proximity.cpp (#27; Ericson,
@@ -1051,8 +1520,7 @@ vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
 }
 
 // the normal from a direction between the sides, or 'fallback' when they
-)glsl"
-R"glsl(// (nearly) touch and the direction is rounding; turned to the side the pair
+// (nearly) touch and the direction is rounding; turned to the side the pair
 // started on: s0 = sum w[k] start[k]
 vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
 	float len = length(direction);
@@ -1090,31 +1558,6 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 	distance = dot(n, Q - P);
 	return true;
 }
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
-}
-// the edges particle k owns (each edge by its first particle): along its
-// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
-
 void vt(int v, ivec3 t, int p) {
 	vec4 w;
 	vec3 n;
@@ -1140,7 +1583,8 @@ void ee(ivec2 a, ivec2 b, int p) {
 // every contact particle p is in
 void contacts(int p) {
 	// its own triangles and edges: those of the quads round it (whose first
-	// corners are it and the three before it) that have it
+)glsl"
+R"glsl(	// corners are it and the three before it) that have it
 	ivec3 tri[8];
 	ivec2 edge[8];
 	int triangles = 0, edges = 0;
@@ -1160,32 +1604,59 @@ void contacts(int p) {
 			for (int m = 0; m < 3; m++)
 				if (e[m].x == p || e[m].y == p) edge[edges++] = e[m];
 		}
-	ivec3 home = hash_cell_of(particle(hash_x, p));
-	for (int dz = -1; dz <= 1; dz++)
-		for (int dy = -1; dy <= 1; dy++)
-			for (int dx = -1; dx <= 1; dx++) {
-				ivec3 cell = home + ivec3(dx, dy, dz);
-				int slot = hash_slot(cell), last = hash_start(slot + 1);
-				for (int s = hash_start(slot); s < last; s++) {
-					int r = hash_particle(s);
-					if (hash_cell_of(particle(hash_x, r)) != cell) continue;	// another cell in the slot
-					// 1. p, the vertex, against the triangles of r's quad
-					ivec3 t0, t1;
-					if (quad(r, t0, t1)) {
-						if (!in3(t0, p)) vt(p, t0, p);
-						if (!in3(t1, p)) vt(p, t1, p);
-					}
-					// 2. r, the vertex, against p's own triangles
-					for (int m = 0; m < triangles; m++)
-						if (!in3(tri[m], r)) vt(r, tri[m], p);
-					// 3. p's own edges against the edges r owns
-					ivec2 e[3];
-					owned_edges(r, e);
-					for (int a = 0; a < edges; a++)
-						for (int b = 0; b < 3; b++)
-							if (e[b].x >= 0 && !shares(edge[a], e[b])) ee(edge[a], e[b], p);
+	// 1. p, the vertex, against the triangles whose boxes overlap its own
+	Box bp = particle_box(p);
+	ivec3 lo = hash_cell_of(bp.lo), hi = hash_cell_of(bp.hi);
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s);
+					ivec3 t;
+					triangle_of(v / 8, t);
+					if (in3(t, p)) continue;
+					Box bt = triangle_box(t);
+					if (box_entry(bt, v % 8, cell) && box_pair(bp, bt, cell)) vt(p, t, p);
 				}
 			}
+	// 2. p's own triangles against the vertices whose boxes overlap theirs
+	for (int m = 0; m < triangles; m++) {
+		Box bt = triangle_box(tri[m]);
+		lo = hash_cell_of(bt.lo); hi = hash_cell_of(bt.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 0);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), r = v / 8;
+						if (in3(tri[m], r)) continue;
+						Box br = particle_box(r);
+						if (box_entry(br, v % 8, cell) && box_pair(bt, br, cell)) vt(r, tri[m], p);
+					}
+				}
+	}
+	// 3. p's own edges against the edges whose boxes overlap theirs
+	for (int a = 0; a < edges; a++) {
+		Box ba = edge_box(edge[a]);
+		lo = hash_cell_of(ba.lo); hi = hash_cell_of(ba.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 2);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s);
+						ivec2 b;
+						edge_of(v / 8, b);
+						if (shares(edge[a], b)) continue;
+						Box bb = edge_box(b);
+						if (box_entry(bb, v % 8, cell) && box_pair(ba, bb, cell)) ee(edge[a], b, p);
+					}
+				}
+	}
 }
 layout(location = 0) out vec4 frag;
 
@@ -1363,7 +1834,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (touch) n = normalize(n);
 	return touch;
 }
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -1377,11 +1848,11 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 // the pair was on at the step's start, start_tex) is a vertex closer than
 // 'thickness' to a triangle not its own, or an edge to an edge sharing no
 // particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles of the
-// quads whose first corner is near), as a triangle's corner (the vertices
-// near its own triangles) and as an edge's end (the edges near its own
-// edges, each owned by its first particle), the others found through the
-// spatial hash (collision/hash.glsl) in the 27 cells round it.
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -1392,6 +1863,13 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 R"glsl(uniform sampler2D gather_tex, start_tex;
 uniform float thickness;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
 // Last modified: 24 December 2026
 // shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
 // by the passes that read a particle's neighbours. Particle j * columns + i is
@@ -1414,6 +1892,68 @@ ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(fi
 bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
 // texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
 ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
 // Last modified: 23 December 2026
 // shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
 // the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
@@ -1442,6 +1982,15 @@ int hash_particle(int k) {		// the particle of sorted pair k
 	int w = textureSize(hash_pairs, 0).x;
 	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
 }
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+)glsl"
+R"glsl(bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
 // Last modified: 23 December 2026
 // shaders/collision/proximity.glsl: the narrow phase of self-collision,
 // line for line opencloth's core/src/proximity.cpp (#27; Ericson,
@@ -1534,32 +2083,6 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 	distance = dot(n, Q - P);
 	return true;
 }
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
-}
-// the edges particle k owns (each edge by its first particle): along its
-)glsl"
-R"glsl(// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
-
 void vt(int v, ivec3 t, int p) {
 	vec4 w;
 	vec3 n;
@@ -1605,32 +2128,60 @@ void contacts(int p) {
 			for (int m = 0; m < 3; m++)
 				if (e[m].x == p || e[m].y == p) edge[edges++] = e[m];
 		}
-	ivec3 home = hash_cell_of(particle(hash_x, p));
-	for (int dz = -1; dz <= 1; dz++)
-		for (int dy = -1; dy <= 1; dy++)
-			for (int dx = -1; dx <= 1; dx++) {
-				ivec3 cell = home + ivec3(dx, dy, dz);
-				int slot = hash_slot(cell), last = hash_start(slot + 1);
-				for (int s = hash_start(slot); s < last; s++) {
-					int r = hash_particle(s);
-					if (hash_cell_of(particle(hash_x, r)) != cell) continue;	// another cell in the slot
-					// 1. p, the vertex, against the triangles of r's quad
-					ivec3 t0, t1;
-					if (quad(r, t0, t1)) {
-						if (!in3(t0, p)) vt(p, t0, p);
-						if (!in3(t1, p)) vt(p, t1, p);
-					}
-					// 2. r, the vertex, against p's own triangles
-					for (int m = 0; m < triangles; m++)
-						if (!in3(tri[m], r)) vt(r, tri[m], p);
-					// 3. p's own edges against the edges r owns
-					ivec2 e[3];
-					owned_edges(r, e);
-					for (int a = 0; a < edges; a++)
-						for (int b = 0; b < 3; b++)
-							if (e[b].x >= 0 && !shares(edge[a], e[b])) ee(edge[a], e[b], p);
+	// 1. p, the vertex, against the triangles whose boxes overlap its own
+	Box bp = particle_box(p);
+	ivec3 lo = hash_cell_of(bp.lo), hi = hash_cell_of(bp.hi);
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s);
+					ivec3 t;
+					triangle_of(v / 8, t);
+					if (in3(t, p)) continue;
+					Box bt = triangle_box(t);
+					if (box_entry(bt, v % 8, cell) && box_pair(bp, bt, cell)) vt(p, t, p);
 				}
 			}
+	// 2. p's own triangles against the vertices whose boxes overlap theirs
+	for (int m = 0; m < triangles; m++) {
+		Box bt = triangle_box(tri[m]);
+		lo = hash_cell_of(bt.lo); hi = hash_cell_of(bt.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 0);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), r = v / 8;
+						if (in3(tri[m], r)) continue;
+						Box br = particle_box(r);
+						if (box_entry(br, v % 8, cell) && box_pair(bt, br, cell)) vt(r, tri[m], p);
+					}
+				}
+	}
+	// 3. p's own edges against the edges whose boxes overlap theirs
+	for (int a = 0; a < edges; a++) {
+		Box ba = edge_box(edge[a]);
+		lo = hash_cell_of(ba.lo); hi = hash_cell_of(ba.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 2);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s);
+						ivec2 b;
+						edge_of(v / 8, b);
+)glsl"
+R"glsl(						if (shares(edge[a], b)) continue;
+						Box bb = edge_box(b);
+						if (box_entry(bb, v % 8, cell) && box_pair(ba, bb, cell)) ee(edge[a], b, p);
+					}
+				}
+	}
 }
 layout(location = 0) out vec4 frag;
 

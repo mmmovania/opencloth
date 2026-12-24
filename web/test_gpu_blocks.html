@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 23 December 2026 -->
+<!-- Last modified: 24 December 2026 -->
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
@@ -17,7 +17,7 @@
 <body>
 <pre id="out"></pre>
 <script type="module">
-import { Blocks, Texture, Field3D, SpatialHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
+import { Blocks, Texture, Field3D, SpatialHash, BoxHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, closestPointOnTriangle } from './app/collision.js';
@@ -160,9 +160,10 @@ function checkSelfCollision(gl, b) {
 		invMass[k] = pinned ? 0 : 1 / Math.fround(p.mass[k]);
 	}
 	const start = new Texture(gl, w, h, 4, x0), now = new Texture(gl, w, h, 4, x1), pt = new Texture(gl, w, h, 4, pins);
-	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = new SpatialHash(gl, n);
-	const cell = 2.4 * Math.SQRT2 * spacing + thickness + 2 * motion;		// as gpu_self_collision.h
-	hash.build(b, start.texture, cell);
+	// the box hash of the boxes from x0 to x1 grown by the thickness, as the CPU's gather makes them
+	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = new BoxHash(gl, n);
+	const cell = 1.5 * Math.SQRT2 * spacing + 2 * thickness + 2 * motion;
+	hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
 	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_FRICTION);
 	const run = (prog, x, out) => {
 		gl.useProgram(prog);
@@ -170,7 +171,7 @@ function checkSelfCollision(gl, b) {
 		bind(gl, prog, 'pin_tex', 1, pt.texture);
 		bind(gl, prog, 'gather_tex', 2, now.texture);
 		bind(gl, prog, 'start_tex', 3, start.texture);
-		hash.use(prog, 4, start.texture);
+		hash.use(prog, 4, 3, 2, thickness);		// the boxes from start_tex (3) to gather_tex (2)
 		gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
 		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 		gl.uniform1f(gl.getUniformLocation(prog, 'max_correction'), maxCorrection);

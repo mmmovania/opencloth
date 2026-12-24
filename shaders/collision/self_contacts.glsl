@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -12,11 +12,11 @@
 // the pair was on at the step's start, start_tex) is a vertex closer than
 // 'thickness' to a triangle not its own, or an edge to an edge sharing no
 // particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles of the
-// quads whose first corner is near), as a triangle's corner (the vertices
-// near its own triangles) and as an edge's end (the edges near its own
-// edges, each owned by its first particle), the others found through the
-// spatial hash (collision/hash.glsl) in the 27 cells round it.
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -26,34 +26,10 @@
 uniform sampler2D gather_tex, start_tex;
 uniform float thickness;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
-#include "common/grid.glsl"
-#include "collision/hash.glsl"
+#include "collision/cloth_mesh.glsl"
+#include "collision/boxes.glsl"
+#include "collision/box_hash.glsl"
 #include "collision/proximity.glsl"
-
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
-}
-// the edges particle k owns (each edge by its first particle): along its
-// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
 
 void vt(int v, ivec3 t, int p) {
 	vec4 w;
@@ -100,30 +76,57 @@ void contacts(int p) {
 			for (int m = 0; m < 3; m++)
 				if (e[m].x == p || e[m].y == p) edge[edges++] = e[m];
 		}
-	ivec3 home = hash_cell_of(particle(hash_x, p));
-	for (int dz = -1; dz <= 1; dz++)
-		for (int dy = -1; dy <= 1; dy++)
-			for (int dx = -1; dx <= 1; dx++) {
-				ivec3 cell = home + ivec3(dx, dy, dz);
-				int slot = hash_slot(cell), last = hash_start(slot + 1);
-				for (int s = hash_start(slot); s < last; s++) {
-					int r = hash_particle(s);
-					if (hash_cell_of(particle(hash_x, r)) != cell) continue;	// another cell in the slot
-					// 1. p, the vertex, against the triangles of r's quad
-					ivec3 t0, t1;
-					if (quad(r, t0, t1)) {
-						if (!in3(t0, p)) vt(p, t0, p);
-						if (!in3(t1, p)) vt(p, t1, p);
-					}
-					// 2. r, the vertex, against p's own triangles
-					for (int m = 0; m < triangles; m++)
-						if (!in3(tri[m], r)) vt(r, tri[m], p);
-					// 3. p's own edges against the edges r owns
-					ivec2 e[3];
-					owned_edges(r, e);
-					for (int a = 0; a < edges; a++)
-						for (int b = 0; b < 3; b++)
-							if (e[b].x >= 0 && !shares(edge[a], e[b])) ee(edge[a], e[b], p);
+	// 1. p, the vertex, against the triangles whose boxes overlap its own
+	Box bp = particle_box(p);
+	ivec3 lo = hash_cell_of(bp.lo), hi = hash_cell_of(bp.hi);
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s);
+					ivec3 t;
+					triangle_of(v / 8, t);
+					if (in3(t, p)) continue;
+					Box bt = triangle_box(t);
+					if (box_entry(bt, v % 8, cell) && box_pair(bp, bt, cell)) vt(p, t, p);
 				}
 			}
+	// 2. p's own triangles against the vertices whose boxes overlap theirs
+	for (int m = 0; m < triangles; m++) {
+		Box bt = triangle_box(tri[m]);
+		lo = hash_cell_of(bt.lo); hi = hash_cell_of(bt.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 0);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), r = v / 8;
+						if (in3(tri[m], r)) continue;
+						Box br = particle_box(r);
+						if (box_entry(br, v % 8, cell) && box_pair(bt, br, cell)) vt(r, tri[m], p);
+					}
+				}
+	}
+	// 3. p's own edges against the edges whose boxes overlap theirs
+	for (int a = 0; a < edges; a++) {
+		Box ba = edge_box(edge[a]);
+		lo = hash_cell_of(ba.lo); hi = hash_cell_of(ba.hi);
+		for (int z = lo.z; z <= hi.z; z++)
+			for (int y = lo.y; y <= hi.y; y++)
+				for (int x = lo.x; x <= hi.x; x++) {
+					ivec3 cell = ivec3(x, y, z);
+					ivec2 run = box_run(cell, 2);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s);
+						ivec2 b;
+						edge_of(v / 8, b);
+						if (shares(edge[a], b)) continue;
+						Box bb = edge_box(b);
+						if (box_entry(bb, v % 8, cell) && box_pair(ba, bb, cell)) ee(edge[a], b, p);
+					}
+				}
+	}
 }

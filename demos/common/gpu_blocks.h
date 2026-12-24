@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/common/gpu_blocks.h: the building blocks of the GPU collision and
 // solvers of 0.6 (#74), in GLSL fragment shaders (OpenGL 3.3 core, GLEW). A
 // fragment shader writes only its own texel and reads any; these give it what
@@ -15,7 +15,12 @@
 //   - SpatialHash (#76): the particles in cubic cells, hashed to slots, sorted
 //     by slot (BitonicSort) with each slot's first (LowerBound): for each
 //     particle the others near it, in the 27 cells around it
-//     (shaders/collision/hash.glsl); built once a frame for the self-collision.
+//     (shaders/collision/hash.glsl).
+//   - BoxHash (#76): the self-collision's broad phase, opencloth::HashBroadPhase
+//     on the GPU: the cloth's vertices, triangles and edges in the cells their
+//     bounding boxes overlap, with the same hash, sort and lower bound
+//     (shaders/collision/box_hash.glsl, box_keys.frag); for each particle the
+//     primitives whose boxes overlap its own and its triangles' and edges'.
 //   - Field3D: a grid of samples (opencloth::SdfCollider's) in a 3D texture,
 //     interpolated by hand from texelFetch (shaders/collision/field3d.glsl), since float
 //     textures are not filtered everywhere; the gradient by central differences.
@@ -235,6 +240,74 @@ struct SpatialHash {
 		Bind(program, "hash_pairs", unit, pairs.texture);
 		Bind(program, "hash_starts", unit + 1, starts.texture);
 		if (x) Bind(program, "hash_x", unit + 2, x);
+		Uniforms(program);
+	}
+
+private:
+	void Uniforms(GLuint program) const {
+		glUniform1f(glGetUniformLocation(program, "hash_cell"), cell);
+		glUniform1i(glGetUniformLocation(program, "hash_size"), slots);
+	}
+};
+
+// ---------------------------------------------------------------- the box hash
+// The self-collision's broad phase (#76; shaders/collision/box_hash.glsl):
+// the 'particles' particles' boxes (spanning their positions in two textures,
+// grown by a margin), the triangles' and the edges' (their particles'
+// joined), each entered into the at most 2 x 2 x 2 cells of side 'cell' it
+// overlaps: 48 entries a particle (8 cells of its box, its 2 triangles' and
+// its 3 edges'), unused ones last. The cell must be at least as wide as the
+// widest box, or a box's cells past the second on an axis are left out.
+struct BoxHash {
+	Texture pairs, starts;
+	GLuint keys = 0;
+	int particles = 0, slots = 0;
+	float cell = 1;
+
+	void Create(int particles_) {
+		particles = particles_;
+		const int side = SideFor(48 * particles);
+		slots = side * side;
+		pairs.Create(side, side, 2, nullptr);
+		const int table = SideFor(3 * slots + 1);		// key slot * 3 + kind; key k's run ends at k + 1's start
+		starts.Create(table, table, 1, nullptr);
+		keys = Program(kPassVertex, gpu_shaders::kCollisionBoxKeys);
+	}
+	void Release() {
+		pairs.Release();
+		starts.Release();
+		glDeleteProgram(keys);
+		*this = BoxHash();
+	}
+
+	// the boxes of the particles' positions in a and b (a texture with a texel
+	// a particle; b may be a) grown by 'margin', of the cloth's grids of
+	// columns x rows; returns the passes it took
+	int Build(Blocks& blk, GLuint a, GLuint b, int columns, int rows, float margin, float cell_) {
+		cell = cell_;
+		glUseProgram(keys);
+		Bind(keys, "box_a", 0, a);
+		Bind(keys, "box_b", 1, b);
+		glUniform1f(glGetUniformLocation(keys, "box_margin"), margin);
+		glUniform2i(glGetUniformLocation(keys, "grid"), columns, rows);
+		glUniform1i(glGetUniformLocation(keys, "particles"), particles);
+		glUniform1i(glGetUniformLocation(keys, "pairs_w"), pairs.w);
+		Uniforms(keys);
+		Pass(keys, blk.vao, pairs);
+		const int passes = blk.Sort(pairs);
+		blk.LowerBound(starts, pairs, slots);
+		return passes + 2;
+	}
+
+	// the hash's uniforms in 'program' (in use): its two textures on texture
+	// units 'unit' and 'unit' + 1, the boxes' textures (a, b) on 'unit_a' and
+	// 'unit_b' (units the caller binds), their margin
+	void Use(GLuint program, int unit, int unit_a, int unit_b, float margin) {
+		Bind(program, "hash_pairs", unit, pairs.texture);
+		Bind(program, "hash_starts", unit + 1, starts.texture);
+		glUniform1i(glGetUniformLocation(program, "box_a"), unit_a);
+		glUniform1i(glGetUniformLocation(program, "box_b"), unit_b);
+		glUniform1f(glGetUniformLocation(program, "box_margin"), margin);
 		Uniforms(program);
 	}
 
