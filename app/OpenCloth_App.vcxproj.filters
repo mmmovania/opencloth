@@ -133,6 +133,9 @@
     <ClInclude Include="..\demos\common\gpu_reduce.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_sbd.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_self_collision.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -307,6 +310,18 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\sbd\bending.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\sbd\jacobi.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\sbd\strain.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\sbd\triangles.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\xpbd\group.frag">

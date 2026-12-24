@@ -13,7 +13,7 @@ method N. Its methods include the GPU methods (`web/app/gpu_method.js`), as in t
 each also has a page of its own: `web/WebGLOpenClothGPU.html`, `web/WebGLOpenClothGPUMassSpring.html`,
 `web/WebGLOpenClothGPUImplicit.html`, `web/WebGLOpenClothGPUExplicit.html`,
 `web/WebGLOpenClothGPUSemiImplicit.html`, `web/WebGLOpenClothGPUMidpoint.html`, `web/WebGLOpenClothGPURK4.html`,
-`web/WebGLOpenClothGPUIMEX.html` and `web/WebGLOpenClothGPUXPBD.html`.
+`web/WebGLOpenClothGPUIMEX.html`, `web/WebGLOpenClothGPUXPBD.html` and `web/WebGLOpenClothGPUSBD.html`.
 
 The methods are the four solvers of the core library and the GPU methods in
 GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
@@ -47,6 +47,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | GPU Midpoint (GLSL), GPU RK4 (GLSL) | the 0.1 demo `OpenCloth_ExplicitEuler`'s midpoint (RK2) and Runge-Kutta (RK4) in GLSL fragment shaders (#77): per substep one pass a stage (`shaders/explicit_euler/stage.frag`: each particle's slope (v, f/m) at the state being evaluated, into the next state and the running sum, four render targets), the last into the new state and through the obstacles, then Jacobi strain limiting (`opencloth::GridExplicitEuler` on the CPU) | as explicit Euler: 48 substeps, kd -1, air drag -1.25 /s, auto substeps, one strain pass |
 | GPU IMEX (GLSL) | the 0.1 demo `OpenCloth_IMEX` (Desbrun, Schröder and Barr, GI 1999) in GLSL fragment shaders (#77): the forces, the springs' damping exactly in 12 passes (groups of springs that share no particle), the filter M + h² L solved by conjugate gradients from the last substep's solution (the CPU factors it once), the corrector's rotation from reductions, then the positions, contact and strain limiting (`opencloth::GridImex` on the CPU) | as IMEX: 8 substeps (16 in a contact scene), kd -2, the corrector in the 0.1 scene only, 20 CG iterations |
 | GPU XPBD (GLSL) | extended position based dynamics (Macklin, Müller and Chentanez, MIG 2016) on the grid's springs in GLSL fragment shaders (#78): the prediction (GPU PBD's Verlet pass), then each iteration either the springs in 12 groups that share no particle, one pass a group (Gauss-Seidel, the CPU XPBD's sweep in another order), or all at once in one pass (Jacobi, under-relaxed), the multipliers in two textures; the mouse a constraint, then the obstacles; GPU PBD's self-collision on the positions and its friction (`opencloth::GridXpbd` on the CPU) | as XPBD: 10 substeps of 2 iterations, ks 500/500/600 N/m, kd -0.25 |
+| GPU SBD (GLSL) | strain based dynamics (Müller, Chentanez, Kim and Macklin, SCA 2014) on the grid's triangles in GLSL fragment shaders (#78): the prediction (GPU PBD's Verlet pass with PBD's velocity damping), then each iteration either the triangles' strain constraints (stretch along the warp and the weft, shear, area) in 8 groups of triangles that share no particle and PBD's triangle bending in 6 groups of triples, one pass a group (Gauss-Seidel, the CPU SBD's sweep in another order), or all at once in one pass (Jacobi, the corrections averaged); the mouse, then the obstacles; GPU PBD's self-collision on the positions and its friction (`opencloth::GridSbd` on the CPU) | as SBD: one step of 10 iterations (10 substeps in the contact scenes), stretch 1, 1, shear 1, area 0, bending 0.5 a step |
 
 ## Using it
 

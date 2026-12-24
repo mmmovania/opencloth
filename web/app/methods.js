@@ -2421,6 +2421,71 @@ export class GpuXpbdReference extends ClothMethod {
 	}
 }
 
+// The CPU version of the GPU SBD method (gpu_method.js, #78): strain based
+// dynamics on the grid's triangles, 8 groups of triangles and 6 of bending
+// triples that share no particle (or Jacobi), as fragment shaders compute it
+// (core.GridSbd). The settings of SBD (one step of 10 iterations; stretch 1,
+// 1, shear 1, area 0, bending 0.5 a step; velocity damping 0.98).
+export class GpuSbdReference extends ClothMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor() {
+		super();
+		this.solver = new core.GridSbd();
+		this.substeps = 1;
+	}
+	get name() { return 'GPU SBD (CPU reference)'; }
+	get description() {
+		return 'Strain based dynamics (Mueller et al. 2014) on the grid\'s triangles, 8 groups of triangles and 6 of bending triples that share no particle (or Jacobi), as fragment shaders compute it.';
+	}
+	// the grids: the 0.1 scene's, or the contact scene's (columns x rows, layers of them)
+	initSolver() {
+		const s = this.inContactScene() ? this.contactScene : null;
+		const columns = s ? s.columns : ClothMethod.scene.quads + 1, rows = s ? s.rows : ClothMethod.scene.quads + 1;
+		const was = !!this.substepsInScene;
+		this.sceneSubsteps(this, 'substeps');		// ten substeps and no velocity damping in the contact scenes (#38), as SBD
+		if (was !== this.substepsInScene) this.solver.velocityDamping = this.sceneVelocityDamping();
+		this.solver.init(this.particles, columns, rows, this.particles.n / (columns * rows));
+	}
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	// the stiffness, the shear and the bending softened in a contact scene, for one step
+	syncSolver() {
+		this.k = this.k || { ...this.solver.k };
+		this.solver.k = { ...this.k, shearUV: this.sceneShear(this.k.shearUV), bend: this.sceneBending(this.k.bend) };
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		const sv = this.solver;
+		this.k = this.k || { ...sv.k };
+		const k = this.k;
+		folder.add(this, 'substeps', 1, 20, 1);
+		folder.add(sv, 'iterations', 1, 100, 1);
+		folder.add(sv, 'jacobi').name('Jacobi (all constraints at once)');
+		folder.add(sv, 'relaxation', 0.5, 2, 0.01).name('Jacobi relaxation');
+		folder.add(k, 'stretchU', 0, 1, 0.001).name('stretch u (warp)');
+		folder.add(k, 'stretchV', 0, 1, 0.001).name('stretch v (weft)');
+		folder.add(k, 'shearUV', 0, 1, 0.001).name('shear uv');
+		folder.add(k, 'area', 0, 1, 0.001).name('area');
+		folder.add(k, 'bend', 0, 1, 0.001).name('bending');
+		folder.add(sv, 'modifiedStretch').name('stretch |f_i| − 1 (else S_ii − 1)');
+		folder.add(sv, 'normalizedShear').name('shear normalised (else S_ij)');
+		folder.add(sv, 'velocityDamping', 0.9, 1, 0.001).name('velocity damping');
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(sv, 'mouseStiffness', 0, 1, 0.01).name('mouse stiffness');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'Stiffness per step (0..1); u is the warp (x), v the weft (z). No rigid-motion damping (the CPU SBD\'s pull towards the cloth\'s rigid motion). No friction in the 0.1 scene; in a contact scene Coulomb\'s.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
 }

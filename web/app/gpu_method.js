@@ -17,6 +17,10 @@
 //    (Macklin, Mueller and Chentanez, MIG 2016) on the grid's springs, the
 //    springs in 12 groups that share no particle (or Jacobi). CPU version:
 //    core.GridXpbd. At the end.
+//  - GpuSbd, "GPU SBD (GLSL)" (#78): strain based dynamics (Mueller et
+//    al. 2014) on the grid's triangles, 8 groups of triangles and 6 of
+//    bending triples that share no particle (or Jacobi). CPU version:
+//    core.GridSbd. At the end.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -49,7 +53,7 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference, GpuImexReference, GpuXpbdReference } from './methods.js';
+	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
@@ -1481,6 +1485,172 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 		Object.assign(ref.stiffness, this.stiffness);
 		Object.assign(ref.mouseSpring, this.mouseSpring);
 		for (const key of ['iterations', 'jacobi', 'relaxation']) ref.solver[key] = this.solver[key];
+		ref.solver.gravity = this.solver.gravity.slice();
+		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- GPU SBD
+// Strain based dynamics (Mueller, Chentanez, Kim and Macklin, SCA 2014) on
+// the grid's triangles (#78), as demos/common/gpu_sbd.h: pbd/integrate.frag
+// predicts (PBD's velocity damping times h / hLast), then 'iterations' times
+// 8 passes of sbd/triangles.frag (one group of triangles that share no
+// particle a pass) and 6 of sbd/bending.frag (one group of bending triples),
+// or one of sbd/jacobi.frag, the last of an iteration adding the mouse and
+// the obstacles; GPU PBD's self-collision and friction after. Every pass
+// writes the positions alone, so the targets are GPU PBD's three. The rest
+// shape (each quad's triangles' Q^-1, each triple's rest distance) is three
+// data textures from core.GridSbd, the CPU version.
+export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		const strain = () => ({ x_tex: u(null), pin_tex: u(null), grid: u([1, 1]), k_stretch: u(new THREE.Vector2()), k_shear: u(0), k_area: u(0),
+			k_bend: u(0), mouse_stiffness: u(0), modified_stretch: u(true), normalized_shear: u(true), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
+		this.passes = {
+			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
+				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			triangles: this.pass(S.SBD_TRIANGLES, { ...strain(), tri_tex: u(null), parity: u([0, 0]), t: u(0) }),
+			bending: this.pass(S.SBD_BENDING, { ...strain(), rest_tex: u(null), axis: u(0), phase: u(0), last: u(false) }),
+			jacobi: this.pass(S.SBD_JACOBI, { ...strain(), tri0_tex: u(null), tri1_tex: u(null), rest_tex: u(null), relaxation: u(1) }),
+			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
+			...this.selfPassesOf(),
+		};
+		this.passCount = 0;
+	}
+	get name() { return 'GPU SBD (GLSL)'; }
+	get description() {
+		return 'Strain based dynamics (Mueller et al. 2014) in GLSL fragment shaders: each triangle\'s stretch along the warp and the weft, shear and area, ' +
+			'8 groups of triangles that share no particle a pass each, PBD\'s bending in 6 (or Jacobi).';
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		folder.add(this, 'passCount').name('passes a step').listen().disable();
+	}
+
+	solverTextures() {
+		const data = (name, t, channels, note) => ({ name, w: this.width, h: this.height, channels, note, read: () => Float32Array.from(t.image.data) });
+		return [
+			this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) at the substep\'s start (Verlet\'s velocity)'),
+			data('triangle 0', this.restTextures[0], 4, 'Q^-1 of the quad\'s first triangle at its first corner: c0.x, c0.y, c1.x, c1.y'),
+			data('triangle 1', this.restTextures[1], 4, 'the same for its second triangle'),
+			data('bending rest', this.restTextures[2], 2, 'a triple\'s rest distance at its start: x along a row, y along a column'),
+		];
+	}
+
+	// GPU PBD's three position targets; the rest shape's data textures; the self-collision's
+	createState(start) {
+		this.targets = [this.target(), this.target(), this.target()];
+		[this.prev, this.cur, this.spare] = this.targets;
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.prev);
+		this.run(this.passes.copy, this.cur);
+		this.current = { target: this.cur, index: 0 };
+		const n = this.width * this.height, g = this.solver, t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), r = new Float32Array(4 * n);
+		for (let k = 0; k < n; k++) {
+			for (let c = 0; c < 4; c++) { t0[4 * k + c] = g.tri[8 * k + c]; t1[4 * k + c] = g.tri[8 * k + 4 + c]; }
+			r[4 * k] = g.bendRest[2 * k];
+			r[4 * k + 1] = g.bendRest[2 * k + 1];
+		}
+		for (const t of this.restTextures || []) t.dispose();
+		this.restTextures = [t0, t1, r].map((a) => {
+			const t = new THREE.DataTexture(a, this.width, this.height, THREE.RGBAFormat, THREE.FloatType);
+			t.needsUpdate = true;
+			return t;
+		});
+		this.lastH = 0;
+		this.targets.push(...this.makeSelf());
+	}
+
+	gpuStep(dt) {
+		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		const I = P.integrate.uniforms, F = P.friction.uniforms;
+		const o = this.sceneObstacles(dt);
+		I.gravity.value.fromArray(g.gravity);
+		I.damping.value = Math.pow(g.velocityDamping, h / g.dampingStep) * (this.lastH > 0 ? h / this.lastH : 1);
+		I.h.value = h;
+		I.pin_tex.value = F.pin_tex.value = this.pinTexture;
+		I.drag_texel.value.set(texel[0], texel[1]);
+		I.drag_target.value.fromArray(drag.target);
+		setObstacles(I, o);
+		I.held_tex.value = this.heldTexture;
+		const [tri0, tri1, rest] = this.restTextures;
+		for (const U of g.jacobi ? [P.jacobi.uniforms] : [P.triangles.uniforms, P.bending.uniforms]) {
+			U.pin_tex.value = this.pinTexture;
+			U.grid.value = [this.width, this.rows];
+			U.k_stretch.value.set(g.kStretch(0), g.kStretch(1));
+			U.k_shear.value = g.kShear();
+			U.k_area.value = g.kArea();
+			U.k_bend.value = g.kBend();
+			U.mouse_stiffness.value = g.kMouse();
+			U.modified_stretch.value = g.modifiedStretch;
+			U.normalized_shear.value = g.normalizedShear;
+			U.drag_texel.value.set(texel[0], texel[1]);
+			U.drag_target.value.fromArray(drag.target);
+			setObstacles(U, o);
+		}
+		Object.assign(P.jacobi.uniforms, { tri0_tex: { value: tri0 }, tri1_tex: { value: tri1 }, rest_tex: { value: rest }, relaxation: { value: g.relaxation } });
+		P.bending.uniforms.rest_tex.value = rest;
+		const rub = o.coulomb && o.friction > 0;
+		if (rub) {
+			setObstacles(F, o);
+			F.h.value = h;
+			F.slack.value = 1e-4 + 0.05 * o.offset;
+		}
+		const firstBending = g.kBend() > 0 ? 0 : 5;		// the last always: the mouse and the obstacles
+		const step = (material) => {
+			material.uniforms.x_tex.value = this.cur.texture;
+			this.run(material, this.spare);
+			[this.cur, this.spare] = [this.spare, this.cur];
+			this.passCount++;
+		};
+		if (ClothMethod.collision.self) this.selfBegin();
+		this.passCount = 0;
+		for (let s = 0; s < this.substeps; s++) {
+			// 1. the prediction; the current positions become the previous
+			I.held_time.value = (o.time || 0) + (s + 1) * h;
+			I.x_tex.value = this.cur.texture;
+			I.prev_tex.value = this.prev.texture;
+			this.run(P.integrate, this.spare);
+			[this.prev, this.cur, this.spare] = [this.cur, this.spare, this.prev];
+			this.passCount++;
+			// 2. the iterations
+			for (let it = 0; it < g.iterations; it++) {
+				if (g.jacobi) { step(P.jacobi); continue; }
+				const T = P.triangles.uniforms, B = P.bending.uniforms;
+				for (let k = 0; k < 8; k++) {
+					T.parity.value = [(k >> 1) % 2, k >> 2];
+					T.t.value = k % 2;
+					T.tri_tex.value = k % 2 === 0 ? tri0 : tri1;
+					step(P.triangles);
+				}
+				for (let k = firstBending; k < 6; k++) {
+					B.axis.value = k < 3 ? 1 : 0;		// along the columns first, as MakeGrid's triples
+					B.phase.value = k % 3;
+					B.last.value = k === 5;
+					step(P.bending);
+				}
+			}
+			// 3. the self-collision, then the friction
+			if (ClothMethod.collision.self) this.selfSubstep(o);
+			if (rub) {
+				F.prev_tex.value = this.prev.texture;
+				step(P.friction);
+			}
+		}
+		this.lastH = h;
+		this.current = { target: this.cur, index: 0 };
+	}
+
+	makeReference() {
+		const ref = new GpuSbdReference();
+		ref.substeps = this.substeps;
+		ref.k = { ...(this.k || this.solver.k) };
+		for (const key of ['iterations', 'jacobi', 'relaxation', 'velocityDamping', 'mouseStiffness', 'modifiedStretch', 'normalizedShear'])
+			ref.solver[key] = this.solver[key];
 		ref.solver.gravity = this.solver.gravity.slice();
 		return ref;
 	}

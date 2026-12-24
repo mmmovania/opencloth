@@ -27,6 +27,10 @@
 //    Chentanez, MIG 2016) on the grid's springs, the multipliers in textures,
 //    12 groups of springs that share no particle (or Jacobi). Demo
 //    OpenCloth_XPBD_GLSL(GPGPU); opencloth::GridXpbd on the CPU.
+//  - GPU SBD (#78): strain based dynamics (Mueller, Chentanez, Kim and
+//    Macklin, SCA 2014) on the grid's triangles, 8 groups of triangles that
+//    share no particle and 6 of bending triples (or Jacobi). Demo
+//    OpenCloth_SBD_GLSL(GPGPU); opencloth::GridSbd on the CPU.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -39,6 +43,7 @@
 #include "../../demos/common/gpu_implicit.h"
 #include "../../demos/common/gpu_self_collision.h"
 #include "../../demos/common/gpu_imex.h"
+#include "../../demos/common/gpu_sbd.h"
 #include "../../demos/common/gpu_xpbd.h"
 
 #include "opencloth/grid_spring_verlet.h"
@@ -539,6 +544,81 @@ private:
 	int substeps_ = 10;					// the CPU XPBD's
 };
 
+// GPU SBD (#78): the CPU SBD's constraints and settings (sbd_method.cpp: one
+// step of 10 iterations, 10 substeps in a contact scene; stretch 1, 1, shear
+// 1, area 0, bending 0.5 a step; velocity damping 0.98, none in a contact
+// scene) on the grid's triangles, group by group (or Jacobi)
+// (opencloth::GridSbd on the CPU, demos/common/gpu_sbd.h); GPU PBD's
+// self-collision on the positions.
+class GpuSbdMethod : public GpuPositionMethod {
+public:
+	const char* Name() const override { return "GPU SBD (GLSL)"; }
+	const char* Description() const override {
+		return "Strain based dynamics (Mueller et al. 2014) in GLSL fragment shaders: each triangle's stretch along the warp and the "
+		       "weft, shear and area, 8 groups of triangles that share no particle a pass each, PBD's bending in 6 (or Jacobi).";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		// softer in a contact scene (the stiffness only for this step: solver_
+		// also holds the rest shape, not copied every step)
+		const opencloth::SbdStiffness k = solver_.stiffness;
+		solver_.stiffness.shear_uv = SceneShear(k.shear_uv);
+		solver_.stiffness.bend = SceneBending(k.bend);
+		sbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		solver_.stiffness = k;
+	}
+	void InitSolver() override {
+		// the contact scenes: ten substeps and no velocity damping (#38), as SBD
+		const bool was = scene_substeps_;
+		SceneSubsteps(substeps_, scene_substeps_);
+		if (was != scene_substeps_) solver_.velocity_damping = SceneVelocityDamping();
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		if (sbd_.width)
+			sbd_.Release();
+		GpuPositionMethod::CreateGpu();
+		solver_.Init(cloth_.particles, gpu_.width, gpu_.rows, gpu_.rows > 0 ? gpu_.height / gpu_.rows : 1);
+		sbd_.Create(gpu_, solver_);
+	}
+
+	void DrawSolverUI() override {
+		opencloth::SbdStiffness& k = solver_.stiffness;
+		ImGui::SliderInt("substeps", &substeps_, 1, 20);
+		ImGui::SliderInt("iterations", &solver_.iterations, 1, 100);
+		ImGui::Checkbox("Jacobi (all constraints at once)", &solver_.jacobi);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("One pass an iteration instead of 14, each constraint from the iteration's start, a particle moved by "
+			                  "the mean of its corrections; converges more slowly per iteration.");
+		if (solver_.jacobi)
+			SliderReal("relaxation", &solver_.relaxation, 0.5, 2.0, "%.2f");
+		ImGui::TextUnformatted("Stiffness per step (0..1): u the warp (x), v the weft (z)");
+		SliderReal("stretch u (warp)", &k.stretch_u, 0.0, 1.0, "%.3f");
+		SliderReal("stretch v (weft)", &k.stretch_v, 0.0, 1.0, "%.3f");
+		SliderReal("shear uv", &k.shear_uv, 0.0, 1.0, "%.3f");
+		SliderReal("area", &k.area, 0.0, 1.0, "%.3f");
+		SliderReal("bending", &k.bend, 0.0, 1.0, "%.3f");
+		ImGui::Checkbox("stretch |f_i| - 1 (else S_ii - 1)", &solver_.modified_stretch);
+		ImGui::Checkbox("shear normalised (else S_ij)", &solver_.normalized_shear);
+		SliderReal("velocity damping", &solver_.velocity_damping, 0.9, 1.0, "%.3f");
+		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0, 0.0, "%.2f");
+		SliderReal("mouse stiffness", &solver_.mouse_stiffness, 0.0, 1.0, "%.2f");
+		ImGui::TextDisabled("No rigid-motion damping (the CPU SBD's pull");
+		ImGui::TextDisabled("towards the cloth's rigid motion). In the 0.1");
+		ImGui::TextDisabled("scene no friction; in a contact scene Coulomb's.");
+		PositionSelfUI();
+		ImGui::Text("%d passes a step", sbd_.passes);
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridSbd solver_;			// the parameters and the rest shape
+	gpu_cloth::GpuSbd sbd_;
+	int substeps_ = 1;					// the CPU SBD's
+	bool scene_substeps_ = false;
+};
+
 // The springs need small steps on the light particles of a fine grid (see
 // explicit_euler_method.cpp): "auto substeps" raises the substeps to
 // opencloth::VerletStableStep of the springs' largest rates, with a 5 % margin.
@@ -872,6 +952,7 @@ std::unique_ptr<Method> MakeGpuMidpoint() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kRK4)); }
 std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuImexMethod()); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
+std::unique_ptr<Method> MakeGpuSbd() { return std::unique_ptr<Method>(new GpuSbdMethod()); }
 std::unique_ptr<Method> MakeGpuXpbd() { return std::unique_ptr<Method>(new GpuXpbdMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

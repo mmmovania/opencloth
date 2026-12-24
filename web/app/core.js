@@ -1438,6 +1438,227 @@ export class GridXpbd {
 	}
 }
 
+// ---------------------------------------------------------------- SBD on the grid (GPU)
+// Strain based dynamics (Mueller, Chentanez, Kim and Macklin, SCA 2014) on
+// the grid's triangles as fragment shaders compute it: the CPU version of
+// gpu_method.js's GpuSbd, operation for operation (opencloth::GridSbd in C++,
+// whose header has the steps): Verlet's prediction with PBD's velocity
+// damping, then 'iterations' times the triangles' strain constraints in 8
+// groups that share no particle and PBD's triangle bending on the triples in
+// 6 (or all at once, 'jacobi', each particle moved by the mean of its
+// corrections), the mouse (a fraction of the way) and the colliders. The
+// grids are 'columns' x 'rows' particles, 'layers' of them, each quad split
+// along alternating diagonals (MakeGrid's triangles).
+export class GridSbd {
+	constructor() {
+		this.k = { stretchU: 1, stretchV: 1, shearUV: 1, area: 0, bend: 0.5 };		// per step (0..1), SBD's
+		this.gravity = [0, -9.81, 0];
+		this.velocityDamping = 0.98;
+		this.dampingStep = 1 / 60;
+		this.mouseStiffness = 0.5;
+		this.iterations = 10;
+		this.modifiedStretch = true;
+		this.normalizedShear = true;
+		this.jacobi = false;
+		this.relaxation = 1;
+	}
+	kStretch(axis) { return iterationStiffness(axis === 0 ? this.k.stretchU : this.k.stretchV, this.iterations); }
+	kShear() { return iterationStiffness(this.k.shearUV, this.iterations); }
+	kArea() { return iterationStiffness(this.k.area, this.iterations); }
+	kBend() { return iterationStiffness(this.k.bend, this.iterations); }
+	kMouse() { return iterationStiffness(this.mouseStiffness, this.iterations); }
+	// the quad of particle (i, j) (j within its grid) whose first corner has
+	// parities (pi, pj), its triangle t's corners; [ok, corners]
+	groupTriangle(i, j, layer, pi, pj, t) {
+		const C = this.columns, R = this.rows;
+		const qi = i % 2 === pi ? i : i - 1, qj = j % 2 === pj ? j : j - 1;
+		if (qi < 0 || qj < 0 || qi + 1 >= C || qj + 1 >= R) return [false, null];
+		const k = (layer * R + qj) * C + qi, i0 = k, i1 = k + 1, i2 = k + C, i3 = i2 + 1;
+		const c = (qi + qj) % 2 !== 0 ? (t === 0 ? [i0, i2, i1] : [i1, i2, i3]) : (t === 0 ? [i0, i2, i3] : [i0, i3, i1]);
+		const me = (layer * R + j) * C + i;
+		return [c.includes(me), c];
+	}
+	// the triple along 'axis' (0 a row, 1 a column) of phase f holding (i, j): [start, end, middle] or null
+	groupTriple(i, j, layer, axis, f) {
+		const C = this.columns, R = this.rows, c = axis === 0 ? i : j, extent = axis === 0 ? C : R;
+		const s = c - (c + 3 - f) % 3;
+		if (s < 0 || s + 2 >= extent) return null;
+		const index = (at) => (axis === 0 ? (layer * R + j) * C + at : (layer * R + at) * C + i);
+		return [index(s), index(s + 2), index(s + 1)];
+	}
+	init(p, columns, rows, layers = 1, warp = [1, 0, 0]) {
+		Object.assign(this, { columns, rows, layers });
+		const n = p.n;
+		this.tri = new Float64Array(8 * n);
+		this.bendRest = new Float64Array(2 * n);
+		this.start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		this.sum = new Float64Array(3 * n);
+		this.count = new Float64Array(n);
+		this.lastH = 0;
+		const P = (i) => [p.x[i], p.y[i], p.z[i]];
+		for (let layer = 0; layer < layers; layer++)
+			for (let j = 0; j < rows; j++)
+				for (let i = 0; i < columns; i++) {
+					const k = (layer * rows + j) * columns + i;
+					for (let t = 0; t < 2 && i + 1 < columns && j + 1 < rows; t++) {
+						const c = this.groupTriangle(i, j, layer, i % 2, j % 2, t)[1];
+						const p0 = P(c[0]), e1 = v3.sub(P(c[1]), p0), e2 = v3.sub(P(c[2]), p0), m = v3.cross(e1, e2);
+						if (!(v3.len(m) > 1e-12)) continue;
+						const nrm = v3.scale(m, 1 / v3.len(m));
+						let u = v3.sub(warp, v3.scale(nrm, v3.dot(warp, nrm)));
+						if (!(v3.len(u) > 1e-6)) u = e1;
+						u = v3.scale(u, 1 / v3.len(u));
+						const v = v3.cross(nrm, u);
+						const a = v3.dot(e1, u), b = v3.dot(e2, u), cc = v3.dot(e1, v), d = v3.dot(e2, v), det = a * d - b * cc;
+						if (!(Math.abs(det) > 1e-12)) continue;
+						this.tri.set([d / det, -cc / det, -b / det, a / det], 8 * k + 4 * t);
+					}
+					for (let axis = 0; axis < 2; axis++) {
+						const tr = this.groupTriple(i, j, layer, axis, axis === 0 ? i % 3 : j % 3);
+						if (!tr || tr[0] !== k) continue;
+						const centre = v3.scale(v3.add(v3.add(P(tr[0]), P(tr[1])), P(tr[2])), 1 / 3);
+						this.bendRest[2 * k + axis] = v3.len(v3.sub(P(tr[2]), centre));
+					}
+				}
+	}
+	// one triangle's constraints on its corners q (three [x, y, z]), inverse
+	// masses w, Q^-1's columns c (4 numbers): as SbdSolver.projectElement
+	projectTriangle(q, w, c) {
+		let g = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+		const gradient = (a, ga, b, gb) => {
+			g[1] = v3.add(v3.scale(ga, c[2 * a]), v3.scale(gb, c[2 * b]));
+			g[2] = v3.add(v3.scale(ga, c[2 * a + 1]), v3.scale(gb, c[2 * b + 1]));
+			g[0] = v3.sub(v3.sub([0, 0, 0], g[1]), g[2]);
+		};
+		const solve = (C, k) => {
+			if (k <= 0) return;
+			const sum = w[0] * v3.dot(g[0], g[0]) + w[1] * v3.dot(g[1], g[1]) + w[2] * v3.dot(g[2], g[2]);
+			if (!(sum > 1e-12)) return;
+			const s = -k * C / sum;
+			for (let j = 0; j < 3; j++) q[j] = v3.add(q[j], v3.scale(g[j], s * w[j]));
+		};
+		const columns = () => {
+			const e1 = v3.sub(q[1], q[0]), e2 = v3.sub(q[2], q[0]);
+			return [v3.add(v3.scale(e1, c[0]), v3.scale(e2, c[1])), v3.add(v3.scale(e1, c[2]), v3.scale(e2, c[3]))];
+		};
+		for (let i = 0; i < 2; i++) {		// stretch along each material axis
+			const f = columns(), l = v3.len(f[i]);
+			if (!(l > 1e-12)) continue;
+			if (this.modifiedStretch) { gradient(i, v3.scale(f[i], 1 / l), i, [0, 0, 0]); solve(l - 1, this.kStretch(i)); }
+			else { gradient(i, v3.scale(f[i], 2), i, [0, 0, 0]); solve(l * l - 1, this.kStretch(i)); }
+		}
+		{		// shear
+			const f = columns(), sab = v3.dot(f[0], f[1]);
+			if (this.normalizedShear) {
+				const la = v3.len(f[0]), lb = v3.len(f[1]);
+				if (la > 1e-12 && lb > 1e-12) {
+					const C = sab / (la * lb);
+					gradient(0, v3.sub(v3.scale(f[1], 1 / (la * lb)), v3.scale(f[0], C / (la * la))), 1, v3.sub(v3.scale(f[0], 1 / (la * lb)), v3.scale(f[1], C / (lb * lb))));
+					solve(C, this.kShear());
+				}
+			} else { gradient(0, f[1], 1, f[0]); solve(sab, this.kShear()); }
+		}
+		if (this.kArea() > 0) {		// area
+			const f = columns(), m = v3.cross(f[0], f[1]), l = v3.len(m);
+			if (l > 1e-12) {
+				const nrm = v3.scale(m, 1 / l);
+				gradient(0, v3.cross(f[1], nrm), 1, v3.cross(nrm, f[0]));
+				solve(l - 1, this.kArea());
+			}
+		}
+	}
+	// a triple's bending (PbdSolver.projectBending): the moves of start, end, middle
+	bend(q, w, rest) {
+		const k = this.kBend(), W = w[0] + w[1] + 2 * w[2];
+		const dir = v3.sub(q[2], v3.scale(v3.add(v3.add(q[0], q[1]), q[2]), 1 / 3)), dist = v3.len(dir);
+		if (dist < 1e-7 || !(W > 0)) return [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+		const force = v3.scale(dir, 1 - rest / dist);
+		return [v3.scale(force, k * (2 * w[0] / W)), v3.scale(force, k * (2 * w[1] / W)), v3.scale(force, -k * (4 * w[2] / W))];
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x) pushes x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, st = this.start, g = this.gravity, C = this.columns, R = this.rows, L = this.layers;
+		const ratio = this.lastH > 0 ? h / this.lastH : 1, damping = Math.pow(this.velocityDamping, h / this.dampingStep) * ratio;
+		for (let i = 0; i < n; i++) {
+			const x = p.x[i], y = p.y[i], z = p.z[i];
+			if (p.invMass[i] !== 0) {
+				p.x[i] = x + damping * (x - st.x[i]) + g[0] * (h * h);
+				p.y[i] = y + damping * (y - st.y[i]) + g[1] * (h * h);
+				p.z[i] = z + damping * (z - st.z[i]) + g[2] * (h * h);
+			} else if (i === drag.index) {
+				[p.x[i], p.y[i], p.z[i]] = drag.target;
+			}
+			st.x[i] = x; st.y[i] = y; st.z[i] = z;
+		}
+		this.lastH = h;
+		const get = (c) => [c.map((i) => [p.x[i], p.y[i], p.z[i]]), c.map((i) => p.invMass[i])];
+		const put = (i, v) => { p.x[i] = v[0]; p.y[i] = v[1]; p.z[i] = v[2]; };
+		const triAt = (layer, qj, qi, t) => this.tri.subarray(8 * ((layer * R + qj) * C + qi) + 4 * t, 8 * ((layer * R + qj) * C + qi) + 4 * t + 4);
+		for (let it = 0; it < this.iterations; it++) {
+			if (!this.jacobi) {
+				for (let gr = 0; gr < 8; gr++) {
+					const pi = (gr >> 1) % 2, pj = gr >> 2, t = gr % 2;
+					for (let layer = 0; layer < L; layer++)
+						for (let qj = pj; qj + 1 < R; qj += 2)
+							for (let qi = pi; qi + 1 < C; qi += 2) {
+								const c = this.groupTriangle(qi, qj, layer, pi, pj, t)[1], [q, w] = get(c);
+								this.projectTriangle(q, w, triAt(layer, qj, qi, t));
+								c.forEach((i, m) => put(i, q[m]));
+							}
+				}
+				for (let gr = 0; gr < 6; gr++) {
+					const axis = gr < 3 ? 1 : 0, f = gr % 3;		// along the columns first, as MakeGrid's triples
+					for (let layer = 0; layer < L; layer++)
+						for (let j = 0; j < R; j++)
+							for (let i = 0; i < C; i++) {
+								if ((axis === 0 ? i : j) % 3 !== f) continue;
+								const c = this.groupTriple(i, j, layer, axis, f);
+								if (!c) continue;
+								const [q, w] = get(c), d = this.bend(q, w, this.bendRest[2 * c[0] + axis]);
+								c.forEach((i2, m) => put(i2, v3.add(q[m], d[m])));
+							}
+				}
+			} else {
+				const sum = this.sum, count = this.count;
+				sum.fill(0); count.fill(0);
+				const gather = (c, d) => c.forEach((i, m) => { sum[3 * i] += d[m][0]; sum[3 * i + 1] += d[m][1]; sum[3 * i + 2] += d[m][2]; count[i] += 1; });
+				for (let layer = 0; layer < L; layer++)
+					for (let qj = 0; qj + 1 < R; qj++)
+						for (let qi = 0; qi + 1 < C; qi++)
+							for (let t = 0; t < 2; t++) {
+								const c = this.groupTriangle(qi, qj, layer, qi % 2, qj % 2, t)[1], [q, w] = get(c), q0 = q.map((v) => v.slice());
+								this.projectTriangle(q, w, triAt(layer, qj, qi, t));
+								gather(c, q.map((v, m) => v3.sub(v, q0[m])));
+							}
+				for (let layer = 0; layer < L; layer++)
+					for (let j = 0; j < R; j++)
+						for (let i = 0; i < C; i++)
+							for (let axis = 0; axis < 2; axis++) {
+								const c = this.groupTriple(i, j, layer, axis, axis === 0 ? i % 3 : j % 3);
+								if (!c || c[0] !== (layer * R + j) * C + i) continue;
+								const [q, w] = get(c);
+								gather(c, this.bend(q, w, this.bendRest[2 * c[0] + axis]));
+							}
+				for (let i = 0; i < n; i++)
+					if (count[i] > 0 && p.invMass[i] !== 0) {
+						const r = this.relaxation / count[i];
+						p.x[i] += r * sum[3 * i]; p.y[i] += r * sum[3 * i + 1]; p.z[i] += r * sum[3 * i + 2];
+					}
+			}
+			// the mouse (PBD's): a fraction of the way to the target
+			const m = drag.index;
+			if (m >= 0 && m < n && p.invMass[m] > 0) {
+				const t = drag.target, d = [p.x[m] - t[0], p.y[m] - t[1], p.z[m] - t[2]], l = v3.len(d);
+				if (l > 1e-7) put(m, v3.sub([p.x[m], p.y[m], p.z[m]], v3.scale(v3.scale(d, 1 / l), l * this.kMouse())));
+			}
+			collide(p);
+		}
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = (p.x[i] - st.x[i]) / h; p.vy[i] = (p.y[i] - st.y[i]) / h; p.vz[i] = (p.z[i] - st.z[i]) / h;
+		}
+	}
+}
+
 // ---------------------------------------------------------------- implicit Euler on the grid (GPU)
 // Implicit Euler for the mass-spring cloth as fragment shaders compute it,
 // after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
