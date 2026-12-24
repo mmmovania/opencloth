@@ -282,6 +282,7 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 		hash.Use(program, 4, 3, 2, thickness);		// the boxes from start_tex (3) to gather_tex (2)
 		glUniform2i(glGetUniformLocation(program, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(program, "reach"), thickness);		// a contact: within the thickness
 		glUniform1f(glGetUniformLocation(program, "max_correction"), max_correction);
 		glUniform1f(glGetUniformLocation(program, "friction"), friction);
 		glUniform1i(glGetUniformLocation(program, "field_tex"), gpu_obstacles::kFieldUnit);	// a 3D sampler on a unit of its own, though unused
@@ -299,6 +300,7 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 		hash.Use(search, 4, 3, 2, thickness);
 		glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(search, "reach"), thickness);
 		glBindFramebuffer(GL_FRAMEBUFFER, lists[0].framebuffer);
 		for (int k = 1; k < 4; k++)
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, lists[k].texture, 0);
@@ -464,10 +466,10 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	gpu_blocks::Bind(sweep, "from_tex", 2, start.texture);
 	gpu_blocks::Bind(sweep, "pin_tex", 3, pt.texture);
 	static const char* const names[4] = { "list0", "list1", "list2", "list3" };
-	for (int k = 0; k < 4; k++) gpu_blocks::Bind(sweep, names[k], 8 + k, lists[k].texture);
+	for (int k = 0; k < 4; k++) gpu_blocks::Bind(sweep, names[k], 4 + k, lists[k].texture);		// units as gpu_self_collision.h's
+	gpu_blocks::Bind(sweep, "prev_tex", 8, start.texture);
 	gpu_blocks::Bind(sweep, "start_tex", 9, start.texture);
 	gpu_blocks::Bind(sweep, "gather_tex", 10, gather.texture);
-	gpu_blocks::Bind(sweep, "prev_tex", 11, start.texture);
 	hash.Use(sweep, 12, 9, 10, reach);
 	glUniform2i(glGetUniformLocation(sweep, "grid"), scene.columns, scene.rows);
 	glUniform1f(glGetUniformLocation(sweep, "thickness"), thickness);

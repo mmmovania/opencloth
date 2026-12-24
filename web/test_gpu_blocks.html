@@ -177,6 +177,7 @@ function checkSelfCollision(gl, b) {
 	hash.use(search, 4, 3, 2, thickness);
 	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
 	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
+	gl.uniform1f(gl.getUniformLocation(search, 'reach'), thickness);
 	b.pass(search, { framebuffer: listsFb, w, h });
 	let most = 0;
 	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
@@ -190,6 +191,7 @@ function checkSelfCollision(gl, b) {
 		hash.use(prog, 4, 3, 2, thickness);		// the boxes from start_tex (3) to gather_tex (2)
 		gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
 		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+		gl.uniform1f(gl.getUniformLocation(prog, 'reach'), thickness);		// a contact: within the thickness
 		gl.uniform1f(gl.getUniformLocation(prog, 'max_correction'), maxCorrection);
 		gl.uniform1f(gl.getUniformLocation(prog, 'friction'), friction);
 		gl.uniform1i(gl.getUniformLocation(prog, 'field_tex'), 15);		// a 3D sampler on a unit of its own, though unused
@@ -285,10 +287,10 @@ function checkVelocitySelfCollision(gl, b) {
 	gl.useProgram(sweep);
 	bind(gl, sweep, 'from_tex', 2, start.texture);
 	bind(gl, sweep, 'pin_tex', 3, pt.texture);
-	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 8 + k, t.texture));
+	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 4 + k, t.texture));		// units as gpu_self_collision.h's
+	bind(gl, sweep, 'prev_tex', 8, start.texture);
 	bind(gl, sweep, 'start_tex', 9, start.texture);
 	bind(gl, sweep, 'gather_tex', 10, gather.texture);
-	bind(gl, sweep, 'prev_tex', 11, start.texture);
 	hash.use(sweep, 12, 9, 10, reach);
 	gl.uniform2i(gl.getUniformLocation(sweep, 'grid'), scene.columns, scene.rows);
 	for (const [name, value] of [['thickness', thickness], ['reach', reach], ['h', step], ['friction', friction], ['separation_time', separationTime]])
