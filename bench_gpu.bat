@@ -5,14 +5,15 @@ rem
 rem   bench_gpu.bat            every GPU method in every contact scene
 rem   bench_gpu.bat 15         GPU PBD only (16 Mass Spring, 17 Implicit Euler, 18 Explicit Euler, 19 Semi-implicit Euler, 20 Midpoint, 21 RK4, 22 IMEX)
 rem   bench_gpu.bat 15 5       GPU PBD in scene 5 only
+rem   bench_gpu.bat "16 17 18" "3 5"   several methods and scenes: each list in quotes
 rem
 rem Writes everything to gpu_bench.md (and shows it as it goes).
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 set OUT=gpu_bench.md
-set METHODS=%1
+set METHODS=%~1
 if "%METHODS%"=="" set METHODS=15 16 17 18 19 20 21 22
-set SCENES=%2
+set SCENES=%~2
 if "%SCENES%"=="" set SCENES=1 2 3 4 5
 
 echo # GPU checks and benchmarks> %OUT%
