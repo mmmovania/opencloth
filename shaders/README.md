@@ -4,12 +4,12 @@ The GLSL of the GPU methods, written once for both apps: the C++ app and demos (
 
 | Folder | What | Used by |
 |---|---|---|
-| `common/` | the normals for drawing; copying textures | every GPU method |
+| `common/` | how the cloth lies in its textures and its springs (`grid.glsl`), the dragged particle (`drag.glsl`); the normals for drawing; copying textures | every GPU method |
 | `linear_algebra/` | conjugate gradients (start, update) and the dot products' reduction, 2 x 2 texels a pass | GPU Implicit Euler; later IMEX, projective dynamics and FEM |
 | `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints, Coulomb friction with the obstacles | GPU PBD |
-| `mass_spring/` | GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): forces and Verlet, strain limiting and contact | GPU Mass Spring Verlet |
+| `mass_spring/` | the mass-spring force on one particle (`forces.glsl`, as `opencloth::ComputeForces`); GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): Verlet, strain limiting and contact | GPU Mass Spring Verlet, and the mass-spring methods of 0.6 (#77) |
 | `implicit_euler/` | GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the springs' 3 x 3 blocks, b, A w, the positions and contact, strain limiting | GPU Implicit Euler |
-| `collision/` | what the methods collide with: the obstacles, a distance field in a 3D texture; the spatial hash (cells hashed to slots, the pairs sorted, each slot's first); the self-collision as the CPU's (`proximity.glsl` from `proximity.cpp`, the contacts of one particle, the pushes apart and the friction between the layers) | the obstacles of 0.6 (#75); the self-collision (#76) |
+| `collision/` | what the methods collide with: the obstacles, a distance field in a 3D texture, a moved particle's response with its velocity (`respond.glsl`); the spatial hash (cells hashed to slots, the pairs sorted, each slot's first); the self-collision as the CPU's (`proximity.glsl` from `proximity.cpp`, the contacts of one particle, the pushes apart and the friction between the layers) | the obstacles of 0.6 (#75); the self-collision (#76) |
 | `blocks/` | the building blocks of 0.6 (#74): scatter-add (by blending, or by sorting and gathering), the bitonic sort, its lower bounds | the self-collision of 0.6 (#76) |
 | `debug/` | the GPU textures window's colouring; the checks of `demos/gpu_checks` and `web/test_gpu_blocks.html` | |
 
@@ -33,7 +33,7 @@ python3 tools/embed_shaders.py
 ## Writing a shader here
 
 - No `#version` or `precision` lines: the apps add their own.
-- `#include "collision/field3d.glsl"` puts a file in, named from this folder; the script resolves it.
+- `#include "collision/field3d.glsl"` puts a file in, named from this folder; the script resolves it, once per shader (a file two includes include goes in the first time).
 - GLSL that both OpenGL 3.3 and GLSL ES 3.0 accept: explicit conversions (`float(i)`, not `i` where a float is meant), `layout(location = N) out vec4 ...` for every output, `texelFetch` on float textures (WebGL2 does not filter them everywhere).
 - Uniforms in snake_case, as the apps set them (`x_tex`, `drag_texel`).
 - What is particular to one app stays there: the full-screen pass's vertex shader (the C++ app draws one triangle from `gl_VertexID`, three.js a quad) and the cloth's drawing (the C++ renderer, three.js's materials).

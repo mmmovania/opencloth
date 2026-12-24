@@ -1,12 +1,11 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/pbd/integrate.frag: GPU PBD (Green, GDC 2003), pass 1: Verlet integration
 // 1. integrate; w counts the pushes out of the obstacles over this substep
 // (the friction's normal force), from 0
 uniform sampler2D x_tex, prev_tex, pin_tex;
 uniform vec3 gravity;
 uniform float damping, h;
-uniform ivec2 drag_texel;		// the dragged particle, or (-1, -1)
-uniform vec3 drag_target;
+#include "common/drag.glsl"
 #include "collision/held.glsl"
 layout(location = 0) out vec4 frag;
 void main() {

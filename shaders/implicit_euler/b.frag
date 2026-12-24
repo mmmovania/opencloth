@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 #include "implicit_euler/springs.glsl"
@@ -6,8 +6,7 @@ uniform sampler2D x_tex, v_tex, pin_tex;
 #include "common/grid.glsl"
 uniform vec3 rest, ks, kd, gravity, mouse;
 uniform float damping, h;
-uniform ivec2 drag_texel;
-uniform vec3 drag_target;
+#include "common/drag.glsl"
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);

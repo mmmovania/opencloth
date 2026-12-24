@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/implicit_euler/strain_limit.frag: GPU Implicit Euler, a pass of strain limiting
 // 6. one pass of strain limiting; the velocity changes by the correction / h
 uniform sampler2D x_tex, v_tex, pin_tex;
@@ -7,9 +7,6 @@ uniform vec3 rest;
 uniform float max_stretch, h;
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
-const ivec3 kNeighbours[8] = ivec3[8](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
 	ivec2 rows = layer_rows(c);		// c's layer

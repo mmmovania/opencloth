@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/pbd/constraints.frag: GPU PBD, pass 2: one Jacobi pass of the distance constraints, then the
 // obstacles (collision/obstacles.glsl)
 // 2. one constraint pass (Jacobi), then the colliders
@@ -8,15 +8,10 @@ uniform vec3 rest;				// rest lengths: structural, shear, bending
 uniform vec3 stiffness;
 uniform vec3 enabled;			// 1: on
 uniform float relaxation, mouse_stiffness;
-uniform ivec2 drag_texel;
-uniform vec3 drag_target;
+#include "common/drag.glsl"
 #include "collision/obstacles.glsl"
 layout(location = 0) out vec4 frag;
 // neighbours on the grid: (di, dj, kind); kind 0 structural, 1 shear, 2 bending
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
 	ivec2 rows = layer_rows(c);		// c's layer

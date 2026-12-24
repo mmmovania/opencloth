@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/mass_spring/strain_limit.frag: GPU Mass Spring Verlet, pass 2: strain limiting and the
 // obstacles (collision/obstacles.glsl)
 // mass-spring 2. strain limiting (x_prev moves with x), then the obstacles:
@@ -13,9 +13,6 @@ uniform float h;
 #include "collision/obstacles.glsl"
 layout(location = 0) out vec4 frag;
 layout(location = 1) out vec4 frag_prev;
-const ivec3 kNeighbours[8] = ivec3[8](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1));
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
 	ivec2 rows = layer_rows(c);		// c's layer

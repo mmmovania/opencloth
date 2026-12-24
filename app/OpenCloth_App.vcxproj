@@ -139,9 +139,17 @@
     <None Include="..\shaders\collision\field3d.glsl" />
     <None Include="..\shaders\collision\hash.glsl" />
     <None Include="..\shaders\collision\hash_keys.frag" />
+    <None Include="..\shaders\collision\held.glsl" />
     <None Include="..\shaders\collision\obstacles.glsl" />
+    <None Include="..\shaders\collision\proximity.glsl" />
+    <None Include="..\shaders\collision\respond.glsl" />
+    <None Include="..\shaders\collision\self_contacts.glsl" />
+    <None Include="..\shaders\collision\self_friction.frag" />
+    <None Include="..\shaders\collision\self_push.frag" />
     <None Include="..\shaders\common\copy.frag" />
     <None Include="..\shaders\common\copy2.frag" />
+    <None Include="..\shaders\common\drag.glsl" />
+    <None Include="..\shaders\common\grid.glsl" />
     <None Include="..\shaders\common\normals.frag" />
     <None Include="..\shaders\debug\check_field.frag" />
     <None Include="..\shaders\debug\check_hash.frag" />
@@ -158,14 +166,11 @@
     <None Include="..\shaders\linear_algebra\reduce_first.frag" />
     <None Include="..\shaders\linear_algebra\reduce_rows.frag" />
     <None Include="..\shaders\linear_algebra\sum_rows.frag" />
+    <None Include="..\shaders\mass_spring\forces.glsl" />
     <None Include="..\shaders\mass_spring\strain_limit.frag" />
     <None Include="..\shaders\mass_spring\verlet.frag" />
     <None Include="..\shaders\pbd\constraints.frag" />
     <None Include="..\shaders\pbd\friction.frag" />
-    <None Include="..\shaders\collision\proximity.glsl" />
-    <None Include="..\shaders\collision\self_contacts.glsl" />
-    <None Include="..\shaders\collision\self_push.frag" />
-    <None Include="..\shaders\collision\self_friction.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

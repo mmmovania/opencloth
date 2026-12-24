@@ -153,13 +153,37 @@
     <None Include="..\shaders\collision\hash_keys.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\collision\held.glsl">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\collision\obstacles.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\proximity.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\respond.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_contacts.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_friction.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\collision\self_push.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\common\copy.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\common\copy2.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\common\drag.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\common\grid.glsl">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\common\normals.frag">
@@ -210,6 +234,9 @@
     <None Include="..\shaders\linear_algebra\sum_rows.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\mass_spring\forces.glsl">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\mass_spring\strain_limit.frag">
       <Filter>Shaders</Filter>
     </None>
@@ -220,18 +247,6 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\friction.frag">
-      <Filter>Shaders</Filter>
-    </None>
-    <None Include="..\shaders\collision\proximity.glsl">
-      <Filter>Shaders</Filter>
-    </None>
-    <None Include="..\shaders\collision\self_contacts.glsl">
-      <Filter>Shaders</Filter>
-    </None>
-    <None Include="..\shaders\collision\self_push.frag">
-      <Filter>Shaders</Filter>
-    </None>
-    <None Include="..\shaders\collision\self_friction.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">

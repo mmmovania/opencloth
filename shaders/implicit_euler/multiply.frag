@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
 // u = A w: M w minus the springs' blocks times the differences
 #include "implicit_euler/springs.glsl"
@@ -6,8 +6,7 @@ uniform sampler2D x_tex, w_tex, pin_tex;
 #include "common/grid.glsl"
 uniform vec3 rest, ks, kd, mouse;
 uniform float h;
-uniform ivec2 drag_texel;
-uniform vec3 drag_target;
+#include "common/drag.glsl"
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);

@@ -1,4 +1,4 @@
-# Last modified: 23 December 2026
+# Last modified: 24 December 2026
 # tools/embed_shaders.py: the GPU methods' GLSL is written once, in shaders/,
 # and used by both apps: this turns the folder into
 #   demos/common/gpu_shaders.h   C++ strings for OpenGL 3.3 (#version 330 core first)
@@ -12,7 +12,9 @@
 # (tools/check.sh runs the check). The shaders are in a folder per technique
 # (pbd/, implicit_euler/, ...) and for what several share (common/,
 # linear_algebra/, collision/, blocks/); an include names its file from
-# shaders/ ('#include "collision/field3d.glsl"'). Names come from the path:
+# shaders/ ('#include "collision/field3d.glsl"'), and a file several of a
+# shader's includes include is put in once, the first time (as #pragma once:
+# common/grid.glsl, common/drag.glsl). Names come from the path:
 # shaders/pbd/integrate.frag is gpu_shaders::kPbdIntegrate and PBD_INTEGRATE;
 # a name with both a .vert and a .frag gets Vertex and Fragment after it
 # (kBlocksScatterVertex, BLOCKS_SCATTER_FRAGMENT).
@@ -24,16 +26,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHADERS = os.path.join(ROOT, 'shaders')
 CPP = os.path.join(ROOT, 'demos', 'common', 'gpu_shaders.h')
 JS = os.path.join(ROOT, 'web', 'app', 'gpu_shaders.js')
-DATE = '23 December 2026'
+DATE = '24 December 2026'
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"\s*$', re.M)
 
 
-def read(name, seen=()):
+def read(name, seen=(), done=None):
     if name in seen:
         sys.exit(f'shaders/{name}: includes itself')
+    done = set() if done is None else done		# the files this shader has already
+    done.add(name)
     with open(os.path.join(SHADERS, name), encoding='utf-8') as f:
         text = f.read().replace('\r\n', '\n')
-    return INCLUDE.sub(lambda m: read(m.group(1), seen + (name,)).rstrip('\n'), text)
+    return INCLUDE.sub(lambda m: '' if m.group(1) in done else read(m.group(1), seen + (name,), done).rstrip('\n'), text)
 
 
 def names():

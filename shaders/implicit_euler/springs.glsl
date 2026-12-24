@@ -1,10 +1,6 @@
-// Last modified: 23 December 2026
-// shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the grid and
-// the springs' 3x3 blocks times a vector, included by implicit_b and implicit_multiply
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// Last modified: 24 December 2026
+// shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the
+// springs' 3x3 blocks times a vector, included by b.frag and multiply.frag (the springs: common/grid.glsl)
 // (h df/dv + h^2 df/dx) w of a spring along d: df/dx = -ks (n n^T + t (I - n n^T)),
 // t = max(0, 1 - rest / l), df/dv = kd n n^T
 vec3 BlockTimes(vec3 d, float rest, float ks, float kd, float h, vec3 w) {
