@@ -84,6 +84,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeGpuSbd());
 	m.push_back(MakeGpuPd());
 	m.push_back(MakeGpuVbd());
+	m.push_back(MakeGpuAvbd());
 	return m;
 }
 

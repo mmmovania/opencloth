@@ -2559,7 +2559,9 @@ export class GpuPdReference extends ClothMethod {
 // (core.GridVbd). VBD's energies: the springs (500, 500, 600 N/m, kd -0.25),
 // or StVK triangles (Young's modulus 1000 N/m, Poisson's ratio 0.3, beta
 // 0.0005 s) with the bending springs; penalty contacts; 10 substeps of 2
-// iterations.
+// iterations. With 'augmented', the GPU AVBD method's (#79): AVBD's
+// (Giles, Diaz and Yuksel 2025) hard structural and shear springs, ramped
+// bending springs, hard contacts with the friction cone; 20 substeps.
 export class GpuVbdReference extends ClothMethod {
 	canRunContactScenes() { return false; }		// the 0.1 scene only
 	canCollide() { return false; }
@@ -2572,8 +2574,14 @@ export class GpuVbdReference extends ClothMethod {
 		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
 		this.strain = { young: 1000, poisson: 0.3 };
 	}
-	get name() { return 'GPU VBD (CPU reference)'; }
+	// AVBD (the GPU AVBD method) or VBD
+	useAugmented(on) {
+		this.solver.augmented = on;
+		this.substeps = on ? 20 : 10;
+	}
+	get name() { return this.solver.augmented ? 'GPU AVBD (CPU reference)' : 'GPU VBD (CPU reference)'; }
 	get description() {
+		if (this.solver.augmented) return 'Augmented vertex block descent (Giles et al. 2025) as fragment shaders compute it: VBD\'s five colours, hard springs and contacts, each constraint\'s penalty and multiplier kept.';
 		return 'Vertex block descent (Chen et al. 2024), the particles in five colours, each a Newton step on its 3 x 3 block, as fragment shaders compute it.';
 	}
 	initSolver() {
@@ -2601,6 +2609,14 @@ export class GpuVbdReference extends ClothMethod {
 		folder.add(this, 'substeps', 1, 50, 1);
 		folder.add(sv, 'iterations', 1, 100, 1).name('iterations (per substep)');
 		folder.add(sv, 'projectHessians').name('Hessian blocks made positive semidefinite');
+		if (sv.augmented) {
+			folder.add(sv, 'hard').name('inextensible (hard structural and shear springs)');
+			const a = folder.addFolder('AVBD');
+			a.add(sv.avbd, 'alpha', 0, 1, 0.01).name('alpha (error left)');
+			a.add(sv.avbd, 'beta', 1, 1e6, 1).name('beta (k ramp, N/m per m)');
+			a.add(sv.avbd, 'gamma', 0.5, 1, 0.001).name('gamma (warm start)');
+			a.add(sv.avbd, 'kStart', 0.01, 100, 0.01).name('k start (x m/h²)');
+		}
 		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
 		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural');
 		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear');
@@ -2612,14 +2628,17 @@ export class GpuVbdReference extends ClothMethod {
 		m.add(this.strain, 'young', 10, 1e5, 1).name("Young's modulus × thickness (N/m)");
 		m.add(this.strain, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
 		m.add(sv, 'triangleBeta', 0, 0.05, 0.0001).name('Rayleigh damping beta (s)');
-		folder.add(sv, 'contactStiffness', 1e3, 1e7, 1).name('contact stiffness (N/m)');
-		folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction eps_v (m/s)');
+		if (!sv.augmented) {		// AVBD's contacts are hard
+			folder.add(sv, 'contactStiffness', 1e3, 1e7, 1).name('contact stiffness (N/m)');
+			folder.add(sv, 'frictionEpsilon', 0.001, 1, 0.001).name('friction eps_v (m/s)');
+		}
 		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
 		folder.add(sv.mouse, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
 		folder.add(sv.mouse, 'maxForce', 1, 500, 1).name('mouse max force (N)');
 		const note = document.createElement('div');
 		note.className = 'note';
-		note.textContent = 'Starts from y (the CPU VBD: adaptive); no Chebyshev. Contacts found at y, penalties with friction in the solve, then pushed out.';
+		note.textContent = sv.augmented ? 'Starts from y (the CPU AVBD: adaptive). Contacts found at y, hard with the friction cone in the solve, then pushed out.'
+			: 'Starts from y (the CPU VBD: adaptive); no Chebyshev. Contacts found at y, penalties with friction in the solve, then pushed out.';
 		folder.$children.appendChild(note);
 	}
 }

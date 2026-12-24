@@ -200,6 +200,9 @@
     <None Include="..\shaders\sbd\jacobi.frag" />
     <None Include="..\shaders\sbd\strain.glsl" />
     <None Include="..\shaders\sbd\triangles.frag" />
+    <None Include="..\shaders\vbd\avbd.glsl" />
+    <None Include="..\shaders\vbd\avbd_contacts.frag" />
+    <None Include="..\shaders\vbd\avbd_springs.frag" />
     <None Include="..\shaders\vbd\contacts.frag" />
     <None Include="..\shaders\vbd\solve.frag" />
     <None Include="..\shaders\vbd\stvk.glsl" />

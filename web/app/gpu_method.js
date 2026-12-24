@@ -1832,29 +1832,50 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 // a Newton step on its 3 x 3 block, the very last pass pushing every particle
 // out; GPU PBD's self-collision after (the friction was the solve's). The
 // StVK membrane's rest shape is three data textures from core.GridVbd, the
-// CPU version.
+// CPU version. With 'augmented' (GpuAvbd), GPU AVBD (Giles, Diaz and Yuksel
+// 2025): vbd/avbd.glsl's state in two sets of render targets that take turns
+// (the springs' four textures, the contacts' two), warm started after the
+// contacts and updated after each iteration by vbd/avbd_springs.frag and
+// avbd_contacts.frag; the solve is vbd/solve.frag compiled with AVBD, and the
+// push out a pass of its own after the iterations (the VBD solve of no
+// colour), as demos/common/gpu_vbd.h.
 export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
-	constructor(renderer) {
+	constructor(renderer, augmented = false) {
 		super(renderer);
+		this.useAugmented(augmented);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
+		const solveUniforms = () => ({ x_tex: u(null), start_tex: u(null), y_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
+			contact1_tex: u(null), contact2_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(),
+			spring_ks: V3(), spring_beta: V3(), triangles: u(false), triangle_beta: u(0), lame: u(new THREE.Vector2()), h: u(0),
+			contact_k: u(0), friction_eps: u(0), mouse: u(new THREE.Vector2()), colour: u(0), last: u(false),
+			drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
 		this.passes = {
 			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
 				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), mouse_spring: V3() }),
 			contacts: this.pass(S.VBD_CONTACTS, { y_tex: u(null) }),
-			solve: this.pass(S.VBD_SOLVE, { x_tex: u(null), start_tex: u(null), y_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
-				contact1_tex: u(null), contact2_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(),
-				spring_ks: V3(), spring_beta: V3(), triangles: u(false), triangle_beta: u(0), lame: u(new THREE.Vector2()), h: u(0),
-				contact_k: u(0), friction_eps: u(0), mouse: u(new THREE.Vector2()), colour: u(0), last: u(false),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			solve: this.pass(S.VBD_SOLVE, solveUniforms()),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
 			...this.selfPassesOf(),
 		};
+		if (augmented) {		// AVBD's: its solve (16 textures, no obstacles) and its state's two passes
+			const P = this.passes;
+			const avbd = () => ({ avbd: u(new THREE.Vector4()), k_max: u(0), h: u(0) });
+			const state = { spring0_tex: u(null), spring1_tex: u(null), spring2_tex: u(null), spring3_tex: u(null), state0_tex: u(null), state1_tex: u(null) };
+			P.solveAvbd = this.pass('#define AVBD\n' + S.VBD_SOLVE, { ...solveUniforms(), ...avbd(), hard: u(true), ...state });
+			P.avbdSprings = this.pass(S.VBD_AVBD_SPRINGS, { x_tex: u(null), pin_tex: u(null), spring0_tex: u(null), spring1_tex: u(null),
+				spring2_tex: u(null), spring3_tex: u(null), grid: u([1, 1]), rest: V3(), spring_ks: V3(), hard: u(true), warm: u(false), ...avbd() });
+			P.avbdContacts = this.pass(S.VBD_AVBD_CONTACTS, { x_tex: u(null), start_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
+				contact1_tex: u(null), contact2_tex: u(null), state0_tex: u(null), state1_tex: u(null), warm: u(false), ...avbd() });
+		}
 		this.passCount = 0;
 	}
-	get name() { return 'GPU VBD (GLSL)'; }
+	get name() { return this.solver.augmented ? 'GPU AVBD (GLSL)' : 'GPU VBD (GLSL)'; }
 	get description() {
+		if (this.solver.augmented)
+			return 'Augmented vertex block descent (Giles et al. 2025) in GLSL fragment shaders: VBD\'s five colours with an augmented Lagrangian, hard ' +
+				'(inextensible) springs, ramped stiffness and hard contacts with Coulomb friction, its state in textures.';
 		return 'Vertex block descent (Chen et al. 2024) in GLSL fragment shaders: each particle a Newton step on its 3 x 3 block, the particles in five colours ' +
 			'(i + 2j mod 5), one pass a colour; penalty contacts with friction.';
 	}
@@ -1897,6 +1918,11 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			return t;
 		});
 		this.lastH = 0;
+		if (this.solver.augmented) {		// AVBD's state, two sets in turn (WebGL clears new targets to 0)
+			this.springState = [this.target(4), this.target(4)];
+			this.contactState = [this.target(2), this.target(2)];
+			this.targets.push(...this.springState, ...this.contactState);
+		}
 		this.targets.push(...this.makeSelf());
 	}
 
@@ -1932,7 +1958,34 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		V.drag_texel.value.set(texel[0], texel[1]);
 		V.drag_target.value.fromArray(drag.target);
 		setObstacles(V, o);
-		const iterations = Math.max(1, g.iterations);
+		const iterations = Math.max(1, g.iterations), aug = g.augmented;
+		let state = 0;		// AVBD: the state set now
+		if (aug) {
+			const A = P.solveAvbd.uniforms, Sp = P.avbdSprings.uniforms, Ct = P.avbdContacts.uniforms, a = g.avbd;
+			for (const key of Object.keys(A)) if (key in V && !key.endsWith('_tex')) A[key].value = V[key].value;
+			for (const U of [A, Sp, Ct]) { U.avbd.value.set(a.alpha, a.beta, a.gamma, a.kStart); U.k_max.value = a.kMax; U.h.value = h; }
+			A.hard.value = Sp.hard.value = g.hard;
+			A.tri0_tex.value = V.tri0_tex.value; A.tri1_tex.value = V.tri1_tex.value; A.area_tex.value = V.area_tex.value;
+			A.y_tex.value = V.y_tex.value; A.pin_tex.value = Sp.pin_tex.value = Ct.pin_tex.value = this.pinTexture;
+			[A.contact0_tex.value, A.contact1_tex.value, A.contact2_tex.value] = this.contactTarget.textures;
+			[Ct.contact0_tex.value, Ct.contact1_tex.value, Ct.contact2_tex.value] = this.contactTarget.textures;
+			Sp.grid.value = V.grid.value;
+			Sp.rest.value.copy(V.rest.value);
+			Sp.spring_ks.value.copy(V.spring_ks.value);
+		}
+		// AVBD: the state's warm start (warm) or dual step, from the positions x
+		const statePasses = (warm, x) => {
+			const Sp = P.avbdSprings.uniforms, Ct = P.avbdContacts.uniforms, sp = this.springState[state].textures, cs = this.contactState[state].textures;
+			Sp.warm.value = Ct.warm.value = warm;
+			Sp.x_tex.value = Ct.x_tex.value = x;
+			[Sp.spring0_tex.value, Sp.spring1_tex.value, Sp.spring2_tex.value, Sp.spring3_tex.value] = sp;
+			[Ct.state0_tex.value, Ct.state1_tex.value] = cs;
+			Ct.start_tex.value = this.prev.texture;
+			this.run(P.avbdSprings, this.springState[1 - state]);
+			this.run(P.avbdContacts, this.contactState[1 - state]);
+			state = 1 - state;
+			this.passCount += 2;
+		};
 		if (ClothMethod.collision.self) this.selfBegin();
 		this.passCount = 0;
 		for (let s = 0; s < this.substeps; s++) {
@@ -1945,20 +1998,29 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			// 2. the contacts at y
 			this.run(P.contacts, this.contactTarget);
 			this.passCount += 2;
+			if (aug) statePasses(true, this.prev.texture);		// AVBD's warm start, at x_t
 			// 3. the colours: the first pass from y into cur, then cur and spare in turn
-			V.start_tex.value = this.prev.texture;
 			let now = this.yTarget.texture;
-			for (let it = 0; it < iterations; it++)
-				for (let colour = 0; colour < 5; colour++) {
-					const first = it === 0 && colour === 0;
-					V.x_tex.value = now;
-					V.colour.value = colour;
-					V.last.value = it + 1 === iterations && colour === 4;
-					this.run(P.solve, first ? this.cur : this.spare);
-					if (!first) [this.cur, this.spare] = [this.spare, this.cur];
-					now = this.cur.texture;
-					this.passCount++;
-				}
+			// a solve pass of 'colour' (5: none, the push out alone, AVBD's after its iterations)
+			const solvePass = (colour, last, first) => {
+				const avbdPass = aug && colour < 5, M = avbdPass ? P.solveAvbd : P.solve, U = M.uniforms;
+				U.x_tex.value = now;
+				U.start_tex.value = this.prev.texture;
+				U.colour.value = colour;
+				if (avbdPass) {
+					[U.spring0_tex.value, U.spring1_tex.value, U.spring2_tex.value, U.spring3_tex.value] = this.springState[state].textures;
+					[U.state0_tex.value, U.state1_tex.value] = this.contactState[state].textures;
+				} else U.last.value = last;
+				this.run(M, first ? this.cur : this.spare);
+				if (!first) [this.cur, this.spare] = [this.spare, this.cur];
+				now = this.cur.texture;
+				this.passCount++;
+			};
+			for (let it = 0; it < iterations; it++) {
+				for (let colour = 0; colour < 5; colour++) solvePass(colour, !aug && it + 1 === iterations && colour === 4, it === 0 && colour === 0);
+				if (aug) statePasses(false, now);		// AVBD's dual step
+			}
+			if (aug) solvePass(5, true, false);		// the push out
 			// 4. the self-collision
 			if (ClothMethod.collision.self) this.selfSubstep(o);
 		}
@@ -1968,7 +2030,10 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 
 	makeReference() {
 		const ref = new GpuVbdReference();
+		ref.useAugmented(this.solver.augmented);
 		ref.substeps = this.substeps;
+		ref.solver.hard = this.solver.hard;
+		Object.assign(ref.solver.avbd, this.solver.avbd);
 		Object.assign(ref.stiffness, this.stiffness);
 		Object.assign(ref.strain, this.strain);
 		Object.assign(ref.solver.mouse, this.solver.mouse);
@@ -1976,4 +2041,9 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		ref.solver.gravity = this.solver.gravity.slice();
 		return ref;
 	}
+}
+
+// GPU AVBD (#79): GpuVbd with 'augmented' (Giles, Diaz and Yuksel 2025)
+export class GpuAvbd extends GpuVbd {
+	constructor(renderer) { super(renderer, true); }
 }

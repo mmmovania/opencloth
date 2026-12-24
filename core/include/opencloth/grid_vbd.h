@@ -35,6 +35,19 @@
 //        x_i += H_i^-1 f_i  (skipped when det H_i is about 0)
 //   4. the colliders
 // The velocity is (x - x_prev) / h.
+//
+// With 'augmented', AVBD (Giles, Diaz and Yuksel, "Augmented Vertex Block
+// Descent", SIGGRAPH 2025), as VbdSolver's: each spring belongs to the
+// particle at its start (slots: to (1,0), (0,1), (1,1), (1,-1), (2,0), (0,2)),
+// with a penalty k and, the structural and shear ones when 'hard', a
+// multiplier lambda and its error at the step's start; each particle's
+// contact a hard inequality with k_n, lambda_n, the friction's k_t and
+// lambda_t in the cone, and its error at the start. After 2., the warm start
+// (shaders/vbd/avbd_springs.frag and avbd_contacts.frag with 'warm'); in 3.,
+// the springs' stiffness the ramped k, a hard spring pulling with
+// k C + lambda (no damping), the contact as VbdSolver's; after each
+// iteration the dual step (the same shaders); and the push out of 4. after
+// the last.
 #pragma once
 
 #include "opencloth/cloth.h"
@@ -42,6 +55,7 @@
 #include "opencloth/grid_explicit_euler.h"		// GridCollide
 #include "opencloth/interaction.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/vbd.h"		// AvbdParams
 #include "opencloth/vec3.h"
 
 #include <vector>
@@ -62,6 +76,10 @@ public:
 	Real friction_epsilon = Real(0.01);	// eps_v (m/s)
 	Real friction = 0;					// the contacts' (2.)
 	bool project_hessians = true;		// StVK's blocks made positive semidefinite
+	bool augmented = false;				// AVBD
+	bool hard = true;					// AVBD: the structural and shear springs hard (an inextensible cloth)
+	AvbdParams avbd;
+	static const int kSlots = 6;		// AVBD: the springs a particle owns
 
 	GridVbd();
 	// the grids at rest (columns x rows a grid, 'layers' grids), spacing
@@ -92,6 +110,14 @@ private:
 	std::vector<Vec3> start_, y_, x_;
 	struct Contact { bool on = false; Vec3 target, n; };
 	std::vector<Contact> contacts_;
+	// AVBD's state: per particle and slot, k, lambda, the error at the start;
+	// per particle, its contact's (k_n, lambda_n, k_t, error at the start) and lambda_t
+	std::vector<Real> spring_k_, spring_lambda_, spring_c0_;
+	struct ContactState { Real k_n = 0, lambda_n = 0, k_t = 0, c0 = 0; Vec3 lambda_t; };
+	std::vector<ContactState> contact_state_;
+	// AVBD: the warm start (warm) or the dual step, as avbd_springs.frag and avbd_contacts.frag
+	void SpringState(const ParticleData& p, const std::vector<Vec3>& x, Real h, bool warm);
+	void ContactStates(const ParticleData& p, Real h, bool warm);
 	// particle (ci, cj) of grid 'layer' moved by its Newton step (vbd/solve.frag)
 	void Update(const ParticleData& p, int ci, int cj, int layer, Real h, int drag, const Vec3& target);
 };

@@ -18,12 +18,20 @@
 // opencloth::GridVbd (core) is the same on the CPU, and the web app has it
 // too (web/app/gpu_method.js).
 //
+// Built with OPENCLOTH_AVBD (OpenCloth_AVBD_GLSL(GPGPU)), or with --avbd, it
+// is augmented VBD (Giles, Diaz and Yuksel, "Augmented Vertex Block Descent",
+// SIGGRAPH 2025) as the CPU AVBD: the structural and shear springs hard (an
+// inextensible cloth), the bending springs ramped, the contacts hard with the
+// friction cone, each constraint's stiffness and multiplier in textures; 20
+// substeps of 2 iterations.
+//
 // Keys: Up and Down change the iterations per substep, Left and Right the
 // substeps, M the material (the title shows them).
 //
 // Command line: --check N runs N steps on the GPU and on the CPU and prints
 // the largest distance between them (exit code 1 above 10 cm); --stvk starts
-// with the StVK triangles. The GPU computes in float, the CPU in double.
+// with the StVK triangles; --soft (AVBD) the structural and shear springs
+// ramped springs, not hard. The GPU computes in float, the CPU in double.
 #include "../common/viewer.h"
 #include "../common/gpu_vbd.h"
 
@@ -39,14 +47,23 @@ using namespace opencloth;
 
 int main(int argc, char** argv) {
 	int check = 0;
-	bool stvk = false;
+	bool stvk = false, soft = false;
+#ifdef OPENCLOTH_AVBD
+	bool augmented = true;
+#else
+	bool augmented = false;
+#endif
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--check") && i + 1 < argc) check = std::atoi(argv[i + 1]);
 		if (!std::strcmp(argv[i], "--stvk")) stvk = true;
+		if (!std::strcmp(argv[i], "--avbd")) augmented = true;
+		if (!std::strcmp(argv[i], "--soft")) soft = true;
 	}
+	const char* name = augmented ? "AVBD" : "VBD";
 
 	Viewer viewer;
-	if (!viewer.Open("OpenCloth demo: vertex block descent in GLSL fragment shaders", argc, argv))
+	if (!viewer.Open(augmented ? "OpenCloth demo: augmented vertex block descent in GLSL fragment shaders"
+	                           : "OpenCloth demo: vertex block descent in GLSL fragment shaders", argc, argv))
 		return 1;
 
 	Cloth cloth = DemoCloth();
@@ -54,11 +71,13 @@ int main(int argc, char** argv) {
 	const Ground ground;
 	ParticleData& p = cloth.particles;
 
-	// the CPU VBD's: 10 substeps of 2 iterations
+	// the CPU VBD's: 10 substeps of 2 iterations (AVBD's: 20)
 	GridVbd params;
 	params.material = stvk ? 1 : 0;
+	params.augmented = augmented;
+	params.hard = !soft;
 	params.Init(p, 21, 21, 1, Real(4.0) / 20);
-	int substeps = 10;
+	int substeps = augmented ? 20 : 10;
 	gpu_cloth::GpuCloth gpu;
 	gpu.Create(cloth, params.columns(), params.rows());
 	gpu_cloth::GpuVbd vbd;
@@ -84,7 +103,8 @@ int main(int argc, char** argv) {
 		const ParticleData& q = ref.particles;
 		for (std::size_t i = 0; i < p.size(); i++)
 			worst = std::max(worst, Length(Vec3(p.x[i] - q.x[i], p.y[i] - q.y[i], p.z[i] - q.z[i])));
-		std::printf("%d steps (%s): GPU and CPU at most %.6f m apart\n", check, stvk ? "StVK" : "springs", double(worst));
+		std::printf("%d steps (%s, %s): GPU and CPU at most %.6f m apart\n", check, name, stvk ? "StVK" : augmented && !soft ? "hard springs" : "springs",
+		            double(worst));
 		return worst < Real(0.1) ? 0 : 1;
 	}
 
@@ -110,8 +130,8 @@ int main(int argc, char** argv) {
 		gpu.Draw(viewer.ViewProjection(), true, true, false);
 		if (drag.index != -1)
 			viewer.DrawMouseSpring(Vec3(p.x[drag.index], p.y[drag.index], p.z[drag.index]));
-		std::snprintf(title, sizeof(title), "OpenCloth demo: VBD in GLSL, %s, %d substeps of %d iterations, 5 colours, %d passes a step (arrows, M)",
-		              params.material ? "StVK" : "springs", substeps, params.iterations, vbd.passes);
+		std::snprintf(title, sizeof(title), "OpenCloth demo: %s in GLSL, %s, %d substeps of %d iterations, 5 colours, %d passes a step (arrows, M)",
+		              name, params.material ? "StVK" : augmented && params.hard ? "hard springs" : "springs", substeps, params.iterations, vbd.passes);
 		viewer.SetTitle(title);
 	}
 	return 0;

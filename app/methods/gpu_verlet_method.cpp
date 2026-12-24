@@ -707,10 +707,18 @@ private:
 // with the bending springs; penalty contacts with friction) on the grid's
 // particles in five colours, one pass a colour (opencloth::GridVbd on the CPU,
 // demos/common/gpu_vbd.h); GPU PBD's self-collision on the positions.
+// GPU AVBD (#79, 'augmented'): the CPU AVBD's (vbd_method.cpp: 20 substeps
+// of 2 iterations, the structural and shear springs hard, the bending ones
+// ramped, hard contacts with the friction cone), each constraint's penalty
+// and multiplier in textures, warm started and updated by passes of their own.
 class GpuVbdMethod : public GpuPositionMethod {
 public:
-	const char* Name() const override { return "GPU VBD (GLSL)"; }
+	explicit GpuVbdMethod(bool augmented = false) : substeps_(augmented ? 20 : 10) { solver_.augmented = augmented; }
+	const char* Name() const override { return solver_.augmented ? "GPU AVBD (GLSL)" : "GPU VBD (GLSL)"; }
 	const char* Description() const override {
+		if (solver_.augmented)
+			return "Augmented vertex block descent (Giles et al. 2025) in GLSL fragment shaders: VBD's five colours with an augmented "
+			       "Lagrangian, hard (inextensible) springs, ramped stiffness and hard contacts with Coulomb friction, its state in textures.";
 		return "Vertex block descent (Chen et al. 2024) in GLSL fragment shaders: each particle a Newton step on its 3 x 3 block, "
 		       "the particles in five colours (i + 2j mod 5), one pass a colour; penalty contacts with friction.";
 	}
@@ -742,6 +750,18 @@ protected:
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Per substep: sweeps over the five colours, one pass each. Cut short, a step is still stable.");
 		ImGui::Checkbox("Hessian blocks made positive semidefinite", &solver_.project_hessians);
+		if (solver_.augmented) {
+			if (solver_.material == 0) {
+				ImGui::Checkbox("inextensible (hard structural and shear springs)", &solver_.hard);
+				if (ImGui::IsItemHovered())
+					ImGui::SetTooltip("Each a hard constraint l <= rest: no stretch at all, whatever ks; the bending springs stay springs.");
+			}
+			SliderReal("alpha (error left)", &solver_.avbd.alpha, 0.0, 1.0, "%.2f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("The part of a hard constraint's error at the start of a step left for later.");
+			SliderReal("beta (k ramp, N/m per m)", &solver_.avbd.beta, 1.0, 1e6, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("gamma (warm start)", &solver_.avbd.gamma, 0.5, 1.0, "%.3f");
+			SliderReal("k start (x m/h^2)", &solver_.avbd.k_start, 0.01, 100.0, "%.3g", ImGuiSliderFlags_Logarithmic);
+		}
 		if (solver_.material == 0) {
 			SpringSliders(solver_.stiffness);
 			ImGui::TextDisabled("Rayleigh damping of each spring: beta = -kd/ks (s).");
@@ -751,13 +771,20 @@ protected:
 			SliderReal("Rayleigh damping beta (s)", &solver_.triangle_beta, 0.0, 0.05, "%.4f");
 			SliderReal("ks bend (N/m)", &solver_.stiffness.ks_bend, 10.0, 5000.0, "%.0f");
 		}
-		SliderReal("contact stiffness (N/m)", &solver_.contact_stiffness, 1e3, 1e7, "%.3g", ImGuiSliderFlags_Logarithmic);
-		SliderReal("friction eps_v (m/s)", &solver_.friction_epsilon, 0.001, 1.0, "%.3f", ImGuiSliderFlags_Logarithmic);
+		if (!solver_.augmented) {		// AVBD's contacts are hard
+			SliderReal("contact stiffness (N/m)", &solver_.contact_stiffness, 1e3, 1e7, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("friction eps_v (m/s)", &solver_.friction_epsilon, 0.001, 1.0, "%.3f", ImGuiSliderFlags_Logarithmic);
+		}
 		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0, 0.0, "%.2f");
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Starts from y (the CPU VBD: adaptive); no");
-		ImGui::TextDisabled("Chebyshev. Contacts found at y, penalties with");
-		ImGui::TextDisabled("friction in the solve, then pushed out.");
+		if (solver_.augmented) {
+			ImGui::TextDisabled("Chebyshev. Contacts found at y, hard with the");
+			ImGui::TextDisabled("friction cone in the solve, then pushed out.");
+		} else {
+			ImGui::TextDisabled("Chebyshev. Contacts found at y, penalties with");
+			ImGui::TextDisabled("friction in the solve, then pushed out.");
+		}
 		PositionSelfUI();
 		ImGui::Text("%d passes a step", vbd_.passes);
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
@@ -766,7 +793,7 @@ protected:
 private:
 	opencloth::GridVbd solver_;			// the parameters and the rest shape
 	gpu_cloth::GpuVbd vbd_;
-	int substeps_ = 10;
+	int substeps_;
 	float young_ = 1000.0f, poisson_ = 0.3f;		// StVK's, as VBD's
 };
 
@@ -1104,6 +1131,7 @@ std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExp
 std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuImexMethod()); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
+std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
 std::unique_ptr<Method> MakeGpuPd() { return std::unique_ptr<Method>(new GpuPdMethod()); }
 std::unique_ptr<Method> MakeGpuSbd() { return std::unique_ptr<Method>(new GpuSbdMethod()); }
 std::unique_ptr<Method> MakeGpuXpbd() { return std::unique_ptr<Method>(new GpuXpbdMethod()); }

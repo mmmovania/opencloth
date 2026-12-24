@@ -7688,6 +7688,214 @@ void main() {
 }
 `;
 
+// shaders/vbd/avbd.glsl
+export const VBD_AVBD = `// Last modified: 24 December 2026
+// shaders/vbd/avbd.glsl: GPU AVBD's state (Giles, Diaz and Yuksel 2025), as
+// opencloth::GridVbd keeps it with 'augmented'. Each spring belongs to the
+// particle at its start: slots 0 to 5 the springs to (1,0), (0,1) (structural),
+// (1,1), (1,-1) (shear), (2,0), (0,2) (bending). Four textures:
+//   spring0  lambda of slots 0 to 3 (N; a hard spring's, else 0)
+//   spring1  k of slots 0 to 3 (N/m)
+//   spring2  k of slots 4 and 5 (the bending springs: never hard), z w unused
+//   spring3  a hard spring's error at the step's start, slots 0 to 3 (m)
+// and each particle's contact two:
+//   state0   (k_n, lambda_n, k_t, error at the start); k_n 0: no contact
+//   state1   (lambda_t, 0)
+uniform vec4 avbd;			// alpha, beta, gamma, k_start
+uniform float k_max;
+const ivec3 kSlots[6] = ivec3[6](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(1, 1, 1), ivec3(1, -1, 1), ivec3(2, 0, 2), ivec3(0, 2, 2));
+// kNeighbours[k]'s slot, and whether the particle owns it (else the neighbour does)
+const int kSlotOf[12] = int[12](0, 1, 0, 1, 3, 2, 3, 2, 4, 5, 4, 5);
+const int kOwnedBy[12] = int[12](1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+// slot s's k from spring1 and spring2
+float slot_k(vec4 k03, vec4 k45, int s) { return s < 4 ? k03[s] : k45[s - 4]; }
+`;
+
+// shaders/vbd/avbd_contacts.frag
+export const VBD_AVBD_CONTACTS = `// Last modified: 24 December 2026
+// shaders/vbd/avbd_contacts.frag: GPU AVBD, each particle's contact state
+// (vbd/avbd.glsl), as opencloth::GridVbd (VbdSolver::Solve and DualUpdate):
+//   warm (once a substep, after vbd/contacts.frag): with a contact now, from
+//        the last substep's if it had one, lambda_n and lambda_t times gamma,
+//        k_n and k_t = max(gamma k, k_start m / h^2), else k_start m / h^2
+//        and no lambda; its error at the start min(0, n . (x_t - target))
+//   else (after each iteration, the dual step): the normal's
+//        lambda_n = min(0, k_n C + lambda_n), C = n . (x - target) - alpha C_start,
+//        k_n += beta |C| while it pushes; the friction's lambda_t = k_t u +
+//        lambda_t on the sliding u, onto the cone |lambda_t| <= mu |lambda_n|,
+//        k_t += beta |u| while it sticks (all k up to k_max)
+// Last modified: 24 December 2026
+// shaders/vbd/avbd.glsl: GPU AVBD's state (Giles, Diaz and Yuksel 2025), as
+// opencloth::GridVbd keeps it with 'augmented'. Each spring belongs to the
+// particle at its start: slots 0 to 5 the springs to (1,0), (0,1) (structural),
+// (1,1), (1,-1) (shear), (2,0), (0,2) (bending). Four textures:
+//   spring0  lambda of slots 0 to 3 (N; a hard spring's, else 0)
+//   spring1  k of slots 0 to 3 (N/m)
+//   spring2  k of slots 4 and 5 (the bending springs: never hard), z w unused
+//   spring3  a hard spring's error at the step's start, slots 0 to 3 (m)
+// and each particle's contact two:
+//   state0   (k_n, lambda_n, k_t, error at the start); k_n 0: no contact
+//   state1   (lambda_t, 0)
+uniform vec4 avbd;			// alpha, beta, gamma, k_start
+uniform float k_max;
+const ivec3 kSlots[6] = ivec3[6](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(1, 1, 1), ivec3(1, -1, 1), ivec3(2, 0, 2), ivec3(0, 2, 2));
+// kNeighbours[k]'s slot, and whether the particle owns it (else the neighbour does)
+const int kSlotOf[12] = int[12](0, 1, 0, 1, 3, 2, 3, 2, 4, 5, 4, 5);
+const int kOwnedBy[12] = int[12](1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+// slot s's k from spring1 and spring2
+float slot_k(vec4 k03, vec4 k45, int s) { return s < 4 ? k03[s] : k45[s - 4]; }
+uniform sampler2D x_tex, start_tex, pin_tex, contact0_tex, contact1_tex, contact2_tex, state0_tex, state1_tex;
+uniform bool warm;
+uniform float h;
+layout(location = 0) out vec4 state0_out;
+layout(location = 1) out vec4 state1_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec4 c0 = texelFetch(contact0_tex, c, 0), s0 = texelFetch(state0_tex, c, 0), s1 = texelFetch(state1_tex, c, 0);
+	vec4 c1 = texelFetch(contact1_tex, c, 0);
+	vec3 n = c1.xyz, xt = texelFetch(start_tex, c, 0).xyz;
+	if (warm) {
+		if (!(c0.w > 0.5)) {
+			state0_out = vec4(0.0);
+			state1_out = vec4(0.0);
+			return;
+		}
+		float k0 = avbd.w * texelFetch(pin_tex, c, 0).g / (h * h);
+		vec4 s = vec4(k0, 0.0, k0, 0.0);
+		vec3 lt = vec3(0.0);
+		if (s0.x > 0.0) {		// it had a contact: warm started (gamma alone, VbdSolver's)
+			s = vec4(max(avbd.z * s0.x, k0), avbd.z * s0.y, max(avbd.z * s0.z, k0), 0.0);
+			lt = avbd.z * s1.xyz;
+		}
+		s.w = min(0.0, dot(n, xt - c0.xyz));
+		state0_out = s;
+		state1_out = vec4(lt, 0.0);
+		return;
+	}
+	state0_out = s0;
+	state1_out = s1;
+	if (!(s0.x > 0.0))
+		return;
+	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	float cn = dot(n, x - c0.xyz) - avbd.x * s0.w, ln = s0.x * cn + s0.y;
+	state0_out.y = min(0.0, ln);
+	if (ln < 0.0) state0_out.x = min(k_max, s0.x + avbd.y * abs(cn));
+	if (!(c1.w > 0.0))
+		return;
+	vec3 u = (mat3(1.0) - outerProduct(n, n)) * (x - xt - h * texelFetch(contact2_tex, c, 0).xyz);
+	vec3 lt = s0.z * u + s1.xyz;
+	float bound = -c1.w * state0_out.y, l = length(lt);
+	if (l > bound)
+		lt = l > 0.0 ? (bound / l) * lt : vec3(0.0);		// sliding: on the cone
+	else
+		state0_out.z = min(k_max, s0.z + avbd.y * length(u));		// sticking
+	state1_out = vec4(lt, 0.0);
+}
+`;
+
+// shaders/vbd/avbd_springs.frag
+export const VBD_AVBD_SPRINGS = `// Last modified: 24 December 2026
+// shaders/vbd/avbd_springs.frag: GPU AVBD, the springs' state (vbd/avbd.glsl)
+// of each particle's own slots, as opencloth::GridVbd (VbdSolver::Predict and
+// DualUpdate):
+//   warm (once a substep, at x_t): a hard spring's lambda = alpha gamma lambda,
+//        k = min(k_max, max(gamma k, k_start m / h^2)) and its error now; a
+//        finite one's lambda = 0, k = min(ks, max(gamma k, k_start m / h^2))
+//        (m the ends' mean mass)
+//   else (after each iteration, the dual step): a hard spring's
+//        lambda = max(0, k C + lambda) with C = l - rest - alpha C_start, and
+//        k += beta |C| (up to k_max) while it pulls; a finite one's
+//        k += beta |l - rest| up to its ks
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 24 December 2026
+// shaders/vbd/avbd.glsl: GPU AVBD's state (Giles, Diaz and Yuksel 2025), as
+// opencloth::GridVbd keeps it with 'augmented'. Each spring belongs to the
+// particle at its start: slots 0 to 5 the springs to (1,0), (0,1) (structural),
+// (1,1), (1,-1) (shear), (2,0), (0,2) (bending). Four textures:
+//   spring0  lambda of slots 0 to 3 (N; a hard spring's, else 0)
+//   spring1  k of slots 0 to 3 (N/m)
+//   spring2  k of slots 4 and 5 (the bending springs: never hard), z w unused
+//   spring3  a hard spring's error at the step's start, slots 0 to 3 (m)
+// and each particle's contact two:
+//   state0   (k_n, lambda_n, k_t, error at the start); k_n 0: no contact
+//   state1   (lambda_t, 0)
+uniform vec4 avbd;			// alpha, beta, gamma, k_start
+uniform float k_max;
+const ivec3 kSlots[6] = ivec3[6](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(1, 1, 1), ivec3(1, -1, 1), ivec3(2, 0, 2), ivec3(0, 2, 2));
+// kNeighbours[k]'s slot, and whether the particle owns it (else the neighbour does)
+const int kSlotOf[12] = int[12](0, 1, 0, 1, 3, 2, 3, 2, 4, 5, 4, 5);
+const int kOwnedBy[12] = int[12](1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+// slot s's k from spring1 and spring2
+float slot_k(vec4 k03, vec4 k45, int s) { return s < 4 ? k03[s] : k45[s - 4]; }
+uniform sampler2D x_tex, pin_tex, spring0_tex, spring1_tex, spring2_tex, spring3_tex;
+uniform vec3 rest, spring_ks;
+uniform bool hard;		// the structural and shear springs hard
+uniform bool warm;
+uniform float h;
+layout(location = 0) out vec4 lambda_out;
+layout(location = 1) out vec4 k03_out;
+layout(location = 2) out vec4 k45_out;
+layout(location = 3) out vec4 c0_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c);
+	vec4 lam = texelFetch(spring0_tex, c, 0), k03 = texelFetch(spring1_tex, c, 0), k45 = texelFetch(spring2_tex, c, 0), c0 = texelFetch(spring3_tex, c, 0);
+	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	float m = texelFetch(pin_tex, c, 0).g;
+	vec4 lam2 = vec4(0.0), ka = vec4(0.0), kb = vec4(0.0), c02 = warm ? vec4(0.0) : c0;
+	for (int s = 0; s < 6; s++) {
+		ivec2 o = c + kSlots[s].xy;
+		int kind = kSlots[s].z;
+		float ks = spring_ks[kind];
+		if (!(ks > 0.0) || off_layer(rows, o))
+			continue;
+		float l = length(x - texelFetch(x_tex, o, 0).xyz), k = slot_k(k03, k45, s), lk = 0.0;
+		bool is_hard = hard && kind < 2;
+		if (warm) {
+			float k0 = avbd.w * 0.5 * (m + texelFetch(pin_tex, o, 0).g) / (h * h);
+			if (is_hard) {
+				lk = avbd.x * avbd.z * lam[s];
+				k = min(k_max, max(avbd.z * k, k0));
+				c02[s] = l - rest[kind];
+			} else {
+				k = min(ks, max(avbd.z * k, k0));
+			}
+		} else if (is_hard) {
+			float cc = l - rest[kind] - avbd.x * c0[s], lnew = k * cc + lam[s];
+			lk = max(0.0, lnew);
+			if (lnew > 0.0) k = min(k_max, k + avbd.y * abs(cc));
+		} else if (k < ks) {
+			k = min(ks, k + avbd.y * abs(l - rest[kind]));
+		}
+		if (s < 4) { lam2[s] = lk; ka[s] = k; } else kb[s - 4] = k;
+	}
+	lambda_out = lam2;
+	k03_out = ka;
+	k45_out = kb;
+	c0_out = c02;
+}
+`;
+
 // shaders/vbd/contacts.frag
 export const VBD_CONTACTS = `// Last modified: 24 December 2026
 // shaders/vbd/contacts.frag: GPU VBD, once a substep: each particle's contact
@@ -7841,6 +8049,13 @@ export const VBD_SOLVE = `// Last modified: 24 December 2026
 //   x += H^-1 f  (skipped when det H is about 0)
 // The others keep their positions. The last pass of a step ('last') then
 // pushes every particle out of the obstacles.
+// Compiled with AVBD defined, GPU AVBD's pass (Giles, Diaz and Yuksel 2025):
+// the springs' stiffness is their ramped k from vbd/avbd.glsl's state, the
+// structural and shear ones with 'hard' constraints l <= rest (energy
+// k/2 C^2 + lambda C, pulling only, eq. 17's diagonal Hessian), and the
+// contact a hard inequality with the friction cone (VbdSolver::UpdateVertex's
+// terms); it has no obstacles (16 textures, WebGL 2's least; the push out is
+// a pass of this shader without AVBD, of no colour).
 // Last modified: 24 December 2026
 // shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
 // by the passes that read a particle's neighbours. Particle j * columns + i is
@@ -8024,6 +8239,30 @@ uniform float triangle_beta;	// its damping (s)
 uniform float h, contact_k, friction_eps;
 uniform vec2 mouse;				// the mouse spring's ks and max_force
 uniform int colour;
+#ifdef AVBD
+// Last modified: 24 December 2026
+// shaders/vbd/avbd.glsl: GPU AVBD's state (Giles, Diaz and Yuksel 2025), as
+// opencloth::GridVbd keeps it with 'augmented'. Each spring belongs to the
+// particle at its start: slots 0 to 5 the springs to (1,0), (0,1) (structural),
+// (1,1), (1,-1) (shear), (2,0), (0,2) (bending). Four textures:
+//   spring0  lambda of slots 0 to 3 (N; a hard spring's, else 0)
+//   spring1  k of slots 0 to 3 (N/m)
+//   spring2  k of slots 4 and 5 (the bending springs: never hard), z w unused
+//   spring3  a hard spring's error at the step's start, slots 0 to 3 (m)
+// and each particle's contact two:
+//   state0   (k_n, lambda_n, k_t, error at the start); k_n 0: no contact
+//   state1   (lambda_t, 0)
+uniform vec4 avbd;			// alpha, beta, gamma, k_start
+uniform float k_max;
+const ivec3 kSlots[6] = ivec3[6](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(1, 1, 1), ivec3(1, -1, 1), ivec3(2, 0, 2), ivec3(0, 2, 2));
+// kNeighbours[k]'s slot, and whether the particle owns it (else the neighbour does)
+const int kSlotOf[12] = int[12](0, 1, 0, 1, 3, 2, 3, 2, 4, 5, 4, 5);
+const int kOwnedBy[12] = int[12](1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+// slot s's k from spring1 and spring2
+float slot_k(vec4 k03, vec4 k45, int s) { return s < 4 ? k03[s] : k45[s - 4]; }
+uniform bool hard;		// the structural and shear springs hard
+uniform sampler2D spring0_tex, spring1_tex, spring2_tex, spring3_tex, state0_tex, state1_tex;	// the state
+#else
 uniform bool last;
 // Last modified: 23 December 2026
 // shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
@@ -8143,6 +8382,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (touch) n = normalize(n);
 	return touch;
 }
+#endif
 layout(location = 0) out vec4 frag;
 // the spring term's clamped Hessian (DistanceHessian): k (n n^T + max(0, 1 - rest/l)(I - n n^T))
 mat3 distance_hessian(vec3 u, float r, float k) {
@@ -8175,8 +8415,31 @@ void main() {
 			if (!(l > 1e-12))
 				continue;
 			vec3 n = u / l;
-			f -= (ks * (l - rest[kind])) * n;
-			H += distance_hessian(u, rest[kind], ks);
+			float k_spring = ks;
+#ifdef AVBD
+			{		// the spring's state, in its owner's slot
+				ivec2 owner = kOwnedBy[k] == 1 ? c : n2;
+				int s = kSlotOf[k];
+				if (hard && kind < 2) {		// C = l - rest - alpha C_start, pulling only, no damping
+					if (!(l > 1e-9))
+						continue;
+					float kh = texelFetch(spring1_tex, owner, 0)[s];
+					float lam = kh * (l - rest[kind] - avbd.x * texelFetch(spring3_tex, owner, 0)[s]) + texelFetch(spring0_tex, owner, 0)[s];
+					if (!(lam > 0.0))
+						continue;
+					f -= lam * n;
+					H += kh * outerProduct(n, n);
+					float geo = abs(lam) / l;
+					H[0][0] += geo * sqrt(max(0.0, 1.0 - n.x * n.x));
+					H[1][1] += geo * sqrt(max(0.0, 1.0 - n.y * n.y));
+					H[2][2] += geo * sqrt(max(0.0, 1.0 - n.z * n.z));
+					continue;
+				}
+				k_spring = slot_k(texelFetch(spring1_tex, owner, 0), texelFetch(spring2_tex, owner, 0), s);		// ramped up to ks
+			}
+#endif
+			f -= (k_spring * (l - rest[kind])) * n;
+			H += distance_hessian(u, rest[kind], k_spring);
 			float beta = spring_beta[kind];
 			if (beta > 0.0) {		// along the spring: beta ks n n^T on the ends' relative displacement
 				mat3 damp = ks * outerProduct(n, n);
@@ -8220,6 +8483,31 @@ void main() {
 			}
 		}
 		vec4 c0 = texelFetch(contact0_tex, c, 0);
+#ifdef AVBD
+		vec4 st = texelFetch(state0_tex, c, 0);
+		if (st.x > 0.0) {		// a hard inequality C = n . (x - target) - alpha C_start >= 0
+			vec4 c1 = texelFetch(contact1_tex, c, 0);
+			vec3 n = c1.xyz;
+			float ln = st.x * (dot(n, x - c0.xyz) - avbd.x * st.w) + st.y;
+			if (ln < 0.0) {		// pushing
+				mat3 nn = outerProduct(n, n), tangent = mat3(1.0) - nn;
+				f -= ln * n;
+				H += st.x * nn;
+				if (c1.w > 0.0) {		// the friction: on the sliding, lambda_t in the cone
+					vec3 u = tangent * (dx - h * texelFetch(contact2_tex, c, 0).xyz);
+					vec3 lt = st.z * u + texelFetch(state1_tex, c, 0).xyz;
+					float bound = -c1.w * ln, l = length(lt), kt = st.z;
+					if (l > bound) {		// sliding: on the cone, the secant stiffness (eq. 14)
+						lt = (bound / l) * lt;
+						float ul = length(u);
+						kt = ul > 1e-12 ? min(st.z, bound / ul) : st.z;
+					}
+					f -= lt;
+					H += kt * tangent;
+				}
+			}
+		}
+#else
 		if (c0.w > 0.5) {		// the contact: a penalty energy with friction
 			vec4 c1 = texelFetch(contact1_tex, c, 0);
 			vec3 n = c1.xyz;
@@ -8238,15 +8526,18 @@ void main() {
 				}
 			}
 		}
+#endif
 		float det = determinant(H);
 		if (abs(det) > 1e-20 * inertia * inertia * inertia)
 			x += inverse(H) * f;
 	}
+#ifndef AVBD
 	if (last) {		// the obstacles (gpu_obstacles.h)
 		float mu;
 		vec3 surface;
 		x = push_out(x, surface, mu);
 	}
+#endif
 	frag = vec4(x, 0.0);
 }
 `;

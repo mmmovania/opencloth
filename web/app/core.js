@@ -1636,7 +1636,14 @@ export class GridPd {
 // block (VbdSolver.updateVertex's terms: the springs or the StVK triangles
 // with the bending springs, their damping, the mouse, a penalty contact found
 // at y with smoothed friction); y from Verlet's velocity and gravity, the
-// initial guess y; the colliders after the iterations.
+// initial guess y; the colliders after the iterations. With 'augmented', AVBD
+// (Giles, Diaz and Yuksel 2025) as GPU AVBD: each particle's 6 springs' (to
+// (1,0), (0,1), (1,1), (1,-1), (2,0), (0,2)) penalty k, multiplier and error at
+// the start, its contact's state; warm started after the contacts, the dual
+// step after each iteration (shaders/vbd/avbd_springs.frag, avbd_contacts.frag).
+const VBD_SLOTS = [[1, 0, 0], [0, 1, 0], [1, 1, 1], [1, -1, 1], [2, 0, 2], [0, 2, 2]];
+const VBD_SLOT_OF = [0, 1, 0, 1, 3, 2, 3, 2, 4, 5, 4, 5];
+const VBD_OWNED_BY = [true, false, false, true, true, false, false, true, true, false, false, true];
 export class GridVbd {
 	constructor() {
 		this.material = 0;
@@ -1651,6 +1658,9 @@ export class GridVbd {
 		this.frictionEpsilon = 0.01;
 		this.friction = 0;
 		this.projectHessians = true;
+		this.augmented = false;
+		this.hard = true;		// AVBD: the structural and shear springs hard
+		this.avbd = { alpha: 0.9, beta: 10, gamma: 0.99, kStart: 1, kMax: 1e9 };		// VbdSolver's
 	}
 	static colour(i, j) { return (i + 2 * j) % 5; }
 	springKs(kind) { return this.material === 1 && kind !== 2 ? 0 : Math.max(this.ks[kind], 0); }
@@ -1666,6 +1676,10 @@ export class GridVbd {
 		this.start = Array.from({ length: n }, (_, i) => [p.x[i], p.y[i], p.z[i]]);
 		this.y = this.start.map((v) => v.slice());
 		this.contacts = new Array(n).fill(null);
+		this.springK = new Float64Array(6 * n);
+		this.springLambda = new Float64Array(6 * n);
+		this.springC0 = new Float64Array(6 * n);
+		this.contactState = Array.from({ length: n }, () => ({ kn: 0, ln: 0, kt: 0, c0: 0, lt: [0, 0, 0] }));
 		this.lastH = 0;
 		// each quad's triangles' rest shape, as core.GridPd's (and GPU PD's textures)
 		this.tri = new Float64Array(8 * n);
@@ -1692,14 +1706,32 @@ export class GridVbd {
 		const outer = (a, b) => [a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1], a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]];
 		const mulv = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 		const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-		for (const [di, dj, kind] of GRID_NEIGHBOURS) {		// the springs
+		for (let k = 0; k < 12; k++) {		// the springs
+			const [di, dj, kind] = GRID_NEIGHBOURS[k];
 			const ni = ci + di, nj = cj + dj, ks = this.springKs(kind);
 			if (!(ks > 0) || ni < 0 || nj < 0 || ni >= C || nj >= R) continue;
 			const o = (layer * R + nj) * C + ni, u = v3.sub(xi, x[o]), l = v3.len(u);
 			if (!(l > 1e-12)) continue;
 			const n = v3.scale(u, 1 / l), nn = outer(n, n), rest = this.rest[kind];
-			f = v3.sub(f, v3.scale(n, ks * (l - rest)));
-			if (l >= 1e-6) { const t = Math.max(1 - rest / l, 0); for (let k = 0; k < 9; k++) H[k] += ks * (nn[k] + t * (I[k] - nn[k])); }
+			let kSpring = ks;
+			if (this.augmented) {		// AVBD: the spring's state, in its owner's slot
+				const slot = (VBD_OWNED_BY[k] ? i : o) * 6 + VBD_SLOT_OF[k];
+				if (this.hard && kind < 2) {		// C = l - rest - alpha C_start, pulling only, no damping
+					if (!(l > 1e-9)) continue;
+					const kh = this.springK[slot], lam = kh * (l - rest - this.avbd.alpha * this.springC0[slot]) + this.springLambda[slot];
+					if (!(lam > 0)) continue;
+					f = v3.sub(f, v3.scale(n, lam));
+					addH(nn, kh);
+					const geo = Math.abs(lam) / l;
+					H[0] += geo * Math.sqrt(Math.max(0, 1 - n[0] * n[0]));
+					H[4] += geo * Math.sqrt(Math.max(0, 1 - n[1] * n[1]));
+					H[8] += geo * Math.sqrt(Math.max(0, 1 - n[2] * n[2]));
+					continue;
+				}
+				kSpring = this.springK[slot];		// ramped up to ks
+			}
+			f = v3.sub(f, v3.scale(n, kSpring * (l - rest)));
+			if (l >= 1e-6) { const t = Math.max(1 - rest / l, 0); for (let q = 0; q < 9; q++) H[q] += kSpring * (nn[q] + t * (I[q] - nn[q])); }
 			const beta = this.springBeta(kind);
 			if (beta > 0) {
 				const damp = nn.map((v) => ks * v);
@@ -1728,8 +1760,29 @@ export class GridVbd {
 			if (m.ks * l <= m.maxForce) { f = v3.sub(f, v3.scale(d, m.ks)); addH(I, m.ks); }
 			else { const nrm = v3.scale(d, 1 / l); f = v3.sub(f, v3.scale(nrm, m.maxForce)); addH(I.map((v, k) => v - outer(nrm, nrm)[k]), m.maxForce / l); }
 		}
-		const ct = this.contacts[i];
-		if (ct) {		// its contact: a penalty energy with friction
+		const ct = this.contacts[i], cs = this.contactState[i];
+		if (this.augmented) {
+			if (cs.kn > 0) {		// AVBD: a hard inequality C = n . (x - target) - alpha C_start >= 0
+				const ln = cs.kn * (v3.dot(ct.n, v3.sub(xi, ct.target)) - this.avbd.alpha * cs.c0) + cs.ln;
+				if (ln < 0) {		// pushing
+					const nn = outer(ct.n, ct.n), tangent = I.map((v, q) => v - nn[q]);
+					f = v3.sub(f, v3.scale(ct.n, ln));
+					addH(nn, cs.kn);
+					if (this.friction > 0) {		// on the sliding, lambda_t in the cone
+						const u = mulv(tangent, dx);		// the surface still
+						let lt = v3.add(v3.scale(u, cs.kt), cs.lt), kt = cs.kt;
+						const bound = -this.friction * ln, l = v3.len(lt);
+						if (l > bound) {		// sliding: on the cone, the secant stiffness (eq. 14)
+							lt = v3.scale(lt, bound / l);
+							const ul = v3.len(u);
+							kt = ul > 1e-12 ? Math.min(cs.kt, bound / ul) : cs.kt;
+						}
+						f = v3.sub(f, lt);
+						addH(tangent, kt);
+					}
+				}
+			}
+		} else if (ct) {		// its contact: a penalty energy with friction
 			const depth = v3.dot(ct.n, v3.sub(ct.target, xi));
 			if (depth > 0) {
 				const lambda = this.contactStiffness * depth, nn = outer(ct.n, ct.n), tangent = I.map((v, k) => v - nn[k]);
@@ -1752,6 +1805,69 @@ export class GridVbd {
 			xi[2] + (c02 * f[0] + c12 * f[1] + c22 * f[2]) / det];
 	}
 	// one step of h seconds. drag: { index, target } or index -1; collide(x) pushes x = { x, y, z } out of the colliders
+	// AVBD: the springs' warm start (warm, at x_t) or dual step (vbd/avbd_springs.frag)
+	springState(p, x, h, warm) {
+		const C = this.columns, R = this.rows, a = this.avbd;
+		for (let layer = 0; layer < this.layers; layer++)
+			for (let cj = 0; cj < R; cj++)
+				for (let ci = 0; ci < C; ci++) {
+					const i = (layer * R + cj) * C + ci;
+					for (let s = 0; s < 6; s++) {
+						const slot = 6 * i + s, [di, dj, kind] = VBD_SLOTS[s], ni = ci + di, nj = cj + dj, ks = this.springKs(kind);
+						if (warm) this.springC0[slot] = 0;
+						if (!(ks > 0) || ni < 0 || nj < 0 || ni >= C || nj >= R) {
+							this.springK[slot] = this.springLambda[slot] = 0;
+							continue;
+						}
+						const o = (layer * R + nj) * C + ni, l = v3.len(v3.sub(x[i], x[o])), isHard = this.hard && kind < 2;
+						let k = this.springK[slot], lk = 0;
+						if (warm) {
+							const k0 = a.kStart * 0.5 * (p.mass[i] + p.mass[o]) / (h * h);
+							if (isHard) {
+								lk = a.alpha * a.gamma * this.springLambda[slot];
+								k = Math.min(a.kMax, Math.max(a.gamma * k, k0));
+								this.springC0[slot] = l - this.rest[kind];
+							} else {
+								k = Math.min(ks, Math.max(a.gamma * k, k0));
+							}
+						} else if (isHard) {
+							const c = l - this.rest[kind] - a.alpha * this.springC0[slot], lnew = k * c + this.springLambda[slot];
+							lk = Math.max(0, lnew);
+							if (lnew > 0) k = Math.min(a.kMax, k + a.beta * Math.abs(c));
+						} else if (k < ks) {
+							k = Math.min(ks, k + a.beta * Math.abs(l - this.rest[kind]));
+						}
+						this.springK[slot] = k;
+						this.springLambda[slot] = lk;
+					}
+				}
+	}
+	// AVBD: each particle's contact's warm start or dual step (vbd/avbd_contacts.frag)
+	contactStates(p, x, h, warm) {
+		const a = this.avbd;
+		for (let i = 0; i < p.n; i++) {
+			const cs = this.contactState[i], ct = this.contacts[i];
+			if (warm) {
+				if (!ct) { Object.assign(cs, { kn: 0, ln: 0, kt: 0, c0: 0, lt: [0, 0, 0] }); continue; }
+				const k0 = a.kStart * p.mass[i] / (h * h);
+				if (cs.kn > 0) Object.assign(cs, { kn: Math.max(a.gamma * cs.kn, k0), ln: a.gamma * cs.ln, kt: Math.max(a.gamma * cs.kt, k0), lt: v3.scale(cs.lt, a.gamma) });
+				else Object.assign(cs, { kn: k0, ln: 0, kt: k0, lt: [0, 0, 0] });
+				cs.c0 = Math.min(0, v3.dot(ct.n, v3.sub(this.start[i], ct.target)));
+				continue;
+			}
+			if (!(cs.kn > 0)) continue;
+			const cn = v3.dot(ct.n, v3.sub(x[i], ct.target)) - a.alpha * cs.c0, ln = cs.kn * cn + cs.ln;
+			cs.ln = Math.min(0, ln);
+			if (ln < 0) cs.kn = Math.min(a.kMax, cs.kn + a.beta * Math.abs(cn));
+			if (!(this.friction > 0)) continue;
+			const d = v3.sub(x[i], this.start[i]), u = v3.sub(d, v3.scale(ct.n, v3.dot(ct.n, d)));		// the surface still
+			let lt = v3.add(v3.scale(u, cs.kt), cs.lt);
+			const bound = -this.friction * cs.ln, l = v3.len(lt);
+			if (l > bound) lt = l > 0 ? v3.scale(lt, bound / l) : [0, 0, 0];		// sliding: on the cone
+			else cs.kt = Math.min(a.kMax, cs.kt + a.beta * v3.len(u));		// sticking
+			cs.lt = lt;
+		}
+	}
 	step(p, h, drag, collide) {
 		const n = p.n, st = this.start, g = this.gravity, ratio = this.lastH > 0 ? h / this.lastH : 1;
 		for (let i = 0; i < n; i++) {
@@ -1772,7 +1888,11 @@ export class GridVbd {
 			this.contacts[i] = l > 0 ? { target: [c.x[i], c.y[i], c.z[i]], n: v3.scale(d, 1 / l) } : null;
 		}
 		const x = this.y.map((v) => v.slice());
-		for (let it = 0; it < Math.max(1, this.iterations); it++)
+		if (this.augmented) {		// AVBD's warm start, at x_t
+			this.springState(p, st, h, true);
+			this.contactStates(p, x, h, true);
+		}
+		for (let it = 0; it < Math.max(1, this.iterations); it++) {
 			for (let colour = 0; colour < 5; colour++)
 				for (let layer = 0; layer < this.layers; layer++)
 					for (let cj = 0; cj < this.rows; cj++)
@@ -1780,6 +1900,11 @@ export class GridVbd {
 							const i = (layer * this.rows + cj) * this.columns + ci;
 							if (GridVbd.colour(ci, cj) === colour && p.invMass[i] > 0) this.update(p, x, ci, cj, layer, h, drag);
 						}
+			if (this.augmented) {		// AVBD's dual step
+				this.springState(p, x, h, false);
+				this.contactStates(p, x, h, false);
+			}
+		}
 		for (let i = 0; i < n; i++) [p.x[i], p.y[i], p.z[i]] = x[i];
 		collide(p);
 		for (let i = 0; i < n; i++) {

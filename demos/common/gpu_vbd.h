@@ -21,6 +21,15 @@
 //   4. 'self' if given (the self-collision on the positions,
 //      gpu_self_collision.h); the friction with the obstacles was the solve's
 // then, once a step, the normals. Nothing is read back.
+//
+// With g.augmented, GPU AVBD (Giles, Diaz and Yuksel 2025): the state of
+// shaders/vbd/avbd.glsl in two sets of textures that take turns (each
+// spring's lambda, k and error at the start, four textures; each particle's
+// contact's, two); after 2., vbd/avbd_springs.frag and avbd_contacts.frag
+// warm start it; in 3. vbd/solve.frag compiled with AVBD reads it, and after
+// each iteration the two shaders again make the dual step; the push out is a
+// pass of its own after the last (the VBD solve of no colour), so that the
+// dual step sees the positions before it, as VbdSolver's.
 #pragma once
 
 #include "gpu_cloth.h"
@@ -28,6 +37,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace gpu_cloth {
@@ -35,7 +45,9 @@ namespace gpu_cloth {
 struct GpuVbd {
 	Target y, contact[3];			// y; each particle's contact
 	Target tri[2], area;			// the StVK membrane's rest shape
-	GLuint contacts = 0, solve = 0;
+	Target spring[2][4], state[2][2];	// AVBD's state, two sets in turn
+	int now_state = 0;
+	GLuint contacts = 0, solve = 0, solve_avbd = 0, avbd_springs = 0, avbd_contacts = 0;
 	int width = 0, height = 0, rows = 0;
 	float last_h = 0;				// the last substep's (0: none yet, at rest)
 	int passes = 0;					// a step's, for the panel
@@ -60,17 +72,33 @@ struct GpuVbd {
 		area.Create(width, height, a.data());
 		y.Create(width, height, nullptr);
 		for (Target& t : contact) t.Create(width, height, nullptr);
+		const std::vector<float> zero(4 * n, 0.0f);
+		for (int k = 0; k < 2; k++) {
+			for (Target& t : spring[k]) t.Create(width, height, zero.data());
+			for (Target& t : state[k]) t.Create(width, height, zero.data());
+		}
+		now_state = 0;
 		contacts = Program(kPassVertex, gpu_shaders::kVbdContacts);
 		solve = Program(kPassVertex, gpu_shaders::kVbdSolve);
+		std::string avbd_source = gpu_shaders::kVbdSolve;		// "#version 330 core" first, then the define
+		avbd_source.insert(avbd_source.find('\n') + 1, "#define AVBD\n");
+		solve_avbd = Program(kPassVertex, avbd_source.c_str());
+		avbd_springs = Program(kPassVertex, gpu_shaders::kVbdAvbdSprings);
+		avbd_contacts = Program(kPassVertex, gpu_shaders::kVbdAvbdContacts);
 		last_h = 0;
 	}
 	void Release() {
-		for (Target* t : { &y, &contact[0], &contact[1], &contact[2], &tri[0], &tri[1], &area }) {
+		std::vector<Target*> all = { &y, &contact[0], &contact[1], &contact[2], &tri[0], &tri[1], &area };
+		for (int k = 0; k < 2; k++) {
+			for (Target& t : spring[k]) all.push_back(&t);
+			for (Target& t : state[k]) all.push_back(&t);
+		}
+		for (Target* t : all) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		glDeleteProgram(contacts);
-		glDeleteProgram(solve);
+		for (GLuint prog : { contacts, solve, solve_avbd, avbd_springs, avbd_contacts })
+			glDeleteProgram(prog);
 		*this = GpuVbd();
 	}
 
@@ -96,23 +124,64 @@ struct GpuVbd {
 		const GLint held_time = loc(integrate, "held_time");
 		gpu.Use(contacts);
 		o.Set(contacts, loc);
+		for (GLuint sp : { solve, solve_avbd }) {
+			gpu.Use(sp);
+			glUniform2i(loc(sp, "grid"), width, rows);
+			glUniform3f(loc(sp, "rest"), float(g.Rest()[0]), float(g.Rest()[1]), float(g.Rest()[2]));
+			glUniform3f(loc(sp, "spring_ks"), float(g.SpringKs(0)), float(g.SpringKs(1)), float(g.SpringKs(2)));
+			glUniform3f(loc(sp, "spring_beta"), float(g.SpringBeta(0)), float(g.SpringBeta(1)), float(g.SpringBeta(2)));
+			glUniform1i(loc(sp, "triangles"), g.material == 1 ? 1 : 0);
+			glUniform1f(loc(sp, "triangle_beta"), float(g.triangle_beta));
+			glUniform2f(loc(sp, "lame"), float(g.lame.mu), float(g.lame.lambda));
+			glUniform1f(loc(sp, "h"), h);
+			glUniform1f(loc(sp, "contact_k"), float(g.contact_stiffness));
+			glUniform1f(loc(sp, "friction_eps"), float(g.friction_epsilon));
+			glUniform2f(loc(sp, "mouse"), float(g.mouse.ks), float(g.mouse.max_force));
+			glUniform2i(loc(sp, "drag_texel"), ti, tj);
+			glUniform3f(loc(sp, "drag_target"), float(target.x), float(target.y), float(target.z));
+		}
 		gpu.Use(solve);
-		glUniform2i(loc(solve, "grid"), width, rows);
-		glUniform3f(loc(solve, "rest"), float(g.Rest()[0]), float(g.Rest()[1]), float(g.Rest()[2]));
-		glUniform3f(loc(solve, "spring_ks"), float(g.SpringKs(0)), float(g.SpringKs(1)), float(g.SpringKs(2)));
-		glUniform3f(loc(solve, "spring_beta"), float(g.SpringBeta(0)), float(g.SpringBeta(1)), float(g.SpringBeta(2)));
-		glUniform1i(loc(solve, "triangles"), g.material == 1 ? 1 : 0);
-		glUniform1f(loc(solve, "triangle_beta"), float(g.triangle_beta));
-		glUniform2f(loc(solve, "lame"), float(g.lame.mu), float(g.lame.lambda));
-		glUniform1f(loc(solve, "h"), h);
-		glUniform1f(loc(solve, "contact_k"), float(g.contact_stiffness));
-		glUniform1f(loc(solve, "friction_eps"), float(g.friction_epsilon));
-		glUniform2f(loc(solve, "mouse"), float(g.mouse.ks), float(g.mouse.max_force));
-		glUniform2i(loc(solve, "drag_texel"), ti, tj);
-		glUniform3f(loc(solve, "drag_target"), float(target.x), float(target.y), float(target.z));
-		o.Set(solve, loc);
-		const GLint colour_loc = loc(solve, "colour"), last_loc = loc(solve, "last");
+		o.Set(solve, loc);		// the push out (AVBD's solve has no obstacles)
+		const bool aug = g.augmented;
+		const opencloth::AvbdParams& a = g.avbd;
+		auto set_avbd = [&](GLuint prog) {
+			gpu.Use(prog);
+			glUniform4f(loc(prog, "avbd"), float(a.alpha), float(a.beta), float(a.gamma), float(a.k_start));
+			glUniform1f(loc(prog, "k_max"), float(a.k_max));
+			glUniform1f(loc(prog, "h"), h);
+		};
+		if (aug) {
+			set_avbd(solve_avbd);
+			glUniform1i(loc(solve_avbd, "hard"), g.hard ? 1 : 0);
+			set_avbd(avbd_springs);
+			glUniform2i(loc(avbd_springs, "grid"), width, rows);
+			glUniform3f(loc(avbd_springs, "rest"), float(g.Rest()[0]), float(g.Rest()[1]), float(g.Rest()[2]));
+			glUniform3f(loc(avbd_springs, "spring_ks"), float(g.SpringKs(0)), float(g.SpringKs(1)), float(g.SpringKs(2)));
+			glUniform1i(loc(avbd_springs, "hard"), g.hard ? 1 : 0);
+			set_avbd(avbd_contacts);
+		}
+		const GLint last_loc = loc(solve, "last");
 		const int iterations = std::max(1, g.iterations);
+		// AVBD: the state's warm start (warm) or dual step from the positions x
+		auto state_passes = [&](bool warm, GLuint x) {
+			Target* sp = spring[now_state];
+			Target* st = state[now_state];
+			Target* sq = spring[1 - now_state];
+			Target* sr = state[1 - now_state];
+			gpu.Use(avbd_springs);
+			glUniform1i(loc(avbd_springs, "warm"), warm ? 1 : 0);
+			gpu.PassN(avbd_springs, { &sq[0], &sq[1], &sq[2], &sq[3] },
+			          { { "x_tex", x }, { "pin_tex", gpu.pins.texture }, { "spring0_tex", sp[0].texture }, { "spring1_tex", sp[1].texture },
+			            { "spring2_tex", sp[2].texture }, { "spring3_tex", sp[3].texture } });
+			gpu.Use(avbd_contacts);
+			glUniform1i(loc(avbd_contacts, "warm"), warm ? 1 : 0);
+			gpu.PassN(avbd_contacts, { &sr[0], &sr[1] },
+			          { { "x_tex", x }, { "start_tex", gpu.prev.texture }, { "pin_tex", gpu.pins.texture }, { "contact0_tex", contact[0].texture },
+			            { "contact1_tex", contact[1].texture }, { "contact2_tex", contact[2].texture }, { "state0_tex", st[0].texture },
+			            { "state1_tex", st[1].texture } });
+			now_state = 1 - now_state;
+			passes += 2;
+		};
 
 		const GLuint pins = gpu.pins.texture;
 		passes = 0;
@@ -125,23 +194,39 @@ struct GpuVbd {
 			// 2. the contacts at y
 			gpu.PassN(contacts, { &contact[0], &contact[1], &contact[2] }, { { "y_tex", y.texture } });
 			passes += 2;
+			if (aug) state_passes(true, gpu.prev.texture);		// AVBD's warm start, at x_t
 			// 3. the colours: the first pass from y into cur, then cur and spare in turn
 			GLuint now = y.texture;
-			for (int it = 0; it < iterations; it++)
-				for (int colour = 0; colour < opencloth::GridVbd::kColours; colour++) {
-					const bool first = it == 0 && colour == 0;
-					gpu.Use(solve);
-					glUniform1i(colour_loc, colour);
-					glUniform1i(last_loc, it + 1 == iterations && colour + 1 == opencloth::GridVbd::kColours ? 1 : 0);
-					Target& out = first ? gpu.cur : gpu.spare;
-					gpu.Pass(solve, out, { { "x_tex", now }, { "start_tex", gpu.prev.texture }, { "y_tex", y.texture }, { "pin_tex", pins },
-					                       { "contact0_tex", contact[0].texture }, { "contact1_tex", contact[1].texture },
-					                       { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
-					                       { "area_tex", area.texture } });
-					if (!first) std::swap(gpu.cur, gpu.spare);
-					now = gpu.cur.texture;
-					passes++;
-				}
+			// a solve pass of 'colour' (kColours: none, the push out alone, AVBD's after its iterations)
+			auto solve_pass = [&](int colour, bool last_pass, bool first) {
+				const GLuint prog = aug && colour < opencloth::GridVbd::kColours ? solve_avbd : solve;
+				gpu.Use(prog);
+				glUniform1i(loc(prog, "colour"), colour);
+				if (prog == solve) glUniform1i(last_loc, last_pass ? 1 : 0);
+				Target& out = first ? gpu.cur : gpu.spare;
+				const Target* sp = spring[now_state];
+				const Target* st = state[now_state];
+				if (prog == solve)
+					gpu.Pass(prog, out, { { "x_tex", now }, { "start_tex", gpu.prev.texture }, { "y_tex", y.texture }, { "pin_tex", pins },
+					                      { "contact0_tex", contact[0].texture }, { "contact1_tex", contact[1].texture },
+					                      { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
+					                      { "area_tex", area.texture } });
+				else gpu.Pass(prog, out, { { "x_tex", now }, { "start_tex", gpu.prev.texture }, { "y_tex", y.texture }, { "pin_tex", pins },
+				                       { "contact0_tex", contact[0].texture }, { "contact1_tex", contact[1].texture },
+				                       { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
+				                       { "area_tex", area.texture }, { "spring0_tex", sp[0].texture }, { "spring1_tex", sp[1].texture },
+				                       { "spring2_tex", sp[2].texture }, { "spring3_tex", sp[3].texture }, { "state0_tex", st[0].texture },
+				                       { "state1_tex", st[1].texture } });
+				if (!first) std::swap(gpu.cur, gpu.spare);
+				now = gpu.cur.texture;
+				passes++;
+			};
+			for (int it = 0; it < iterations; it++) {
+				for (int colour = 0; colour < opencloth::GridVbd::kColours; colour++)
+					solve_pass(colour, !aug && it + 1 == iterations && colour + 1 == opencloth::GridVbd::kColours, it == 0 && colour == 0);
+				if (aug) state_passes(false, now);		// AVBD's dual step
+			}
+			if (aug) solve_pass(opencloth::GridVbd::kColours, true, false);		// the push out
 			// 4. the self-collision
 			if (self)
 				self();

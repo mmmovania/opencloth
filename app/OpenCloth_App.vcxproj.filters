@@ -336,6 +336,15 @@
     <None Include="..\shaders\sbd\triangles.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\vbd\avbd.glsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\vbd\avbd_contacts.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\vbd\avbd_springs.frag">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\vbd\contacts.frag">
       <Filter>Shaders</Filter>
     </None>

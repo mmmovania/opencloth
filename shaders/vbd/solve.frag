@@ -9,6 +9,13 @@
 //   x += H^-1 f  (skipped when det H is about 0)
 // The others keep their positions. The last pass of a step ('last') then
 // pushes every particle out of the obstacles.
+// Compiled with AVBD defined, GPU AVBD's pass (Giles, Diaz and Yuksel 2025):
+// the springs' stiffness is their ramped k from vbd/avbd.glsl's state, the
+// structural and shear ones with 'hard' constraints l <= rest (energy
+// k/2 C^2 + lambda C, pulling only, eq. 17's diagonal Hessian), and the
+// contact a hard inequality with the friction cone (VbdSolver::UpdateVertex's
+// terms); it has no obstacles (16 textures, WebGL 2's least; the push out is
+// a pass of this shader without AVBD, of no colour).
 #include "common/grid.glsl"
 #include "common/drag.glsl"
 #include "common/triangles.glsl"
@@ -24,8 +31,14 @@ uniform float triangle_beta;	// its damping (s)
 uniform float h, contact_k, friction_eps;
 uniform vec2 mouse;				// the mouse spring's ks and max_force
 uniform int colour;
+#ifdef AVBD
+#include "vbd/avbd.glsl"
+uniform bool hard;		// the structural and shear springs hard
+uniform sampler2D spring0_tex, spring1_tex, spring2_tex, spring3_tex, state0_tex, state1_tex;	// the state
+#else
 uniform bool last;
 #include "collision/obstacles.glsl"
+#endif
 layout(location = 0) out vec4 frag;
 // the spring term's clamped Hessian (DistanceHessian): k (n n^T + max(0, 1 - rest/l)(I - n n^T))
 mat3 distance_hessian(vec3 u, float r, float k) {
@@ -58,8 +71,31 @@ void main() {
 			if (!(l > 1e-12))
 				continue;
 			vec3 n = u / l;
-			f -= (ks * (l - rest[kind])) * n;
-			H += distance_hessian(u, rest[kind], ks);
+			float k_spring = ks;
+#ifdef AVBD
+			{		// the spring's state, in its owner's slot
+				ivec2 owner = kOwnedBy[k] == 1 ? c : n2;
+				int s = kSlotOf[k];
+				if (hard && kind < 2) {		// C = l - rest - alpha C_start, pulling only, no damping
+					if (!(l > 1e-9))
+						continue;
+					float kh = texelFetch(spring1_tex, owner, 0)[s];
+					float lam = kh * (l - rest[kind] - avbd.x * texelFetch(spring3_tex, owner, 0)[s]) + texelFetch(spring0_tex, owner, 0)[s];
+					if (!(lam > 0.0))
+						continue;
+					f -= lam * n;
+					H += kh * outerProduct(n, n);
+					float geo = abs(lam) / l;
+					H[0][0] += geo * sqrt(max(0.0, 1.0 - n.x * n.x));
+					H[1][1] += geo * sqrt(max(0.0, 1.0 - n.y * n.y));
+					H[2][2] += geo * sqrt(max(0.0, 1.0 - n.z * n.z));
+					continue;
+				}
+				k_spring = slot_k(texelFetch(spring1_tex, owner, 0), texelFetch(spring2_tex, owner, 0), s);		// ramped up to ks
+			}
+#endif
+			f -= (k_spring * (l - rest[kind])) * n;
+			H += distance_hessian(u, rest[kind], k_spring);
 			float beta = spring_beta[kind];
 			if (beta > 0.0) {		// along the spring: beta ks n n^T on the ends' relative displacement
 				mat3 damp = ks * outerProduct(n, n);
@@ -103,6 +139,31 @@ void main() {
 			}
 		}
 		vec4 c0 = texelFetch(contact0_tex, c, 0);
+#ifdef AVBD
+		vec4 st = texelFetch(state0_tex, c, 0);
+		if (st.x > 0.0) {		// a hard inequality C = n . (x - target) - alpha C_start >= 0
+			vec4 c1 = texelFetch(contact1_tex, c, 0);
+			vec3 n = c1.xyz;
+			float ln = st.x * (dot(n, x - c0.xyz) - avbd.x * st.w) + st.y;
+			if (ln < 0.0) {		// pushing
+				mat3 nn = outerProduct(n, n), tangent = mat3(1.0) - nn;
+				f -= ln * n;
+				H += st.x * nn;
+				if (c1.w > 0.0) {		// the friction: on the sliding, lambda_t in the cone
+					vec3 u = tangent * (dx - h * texelFetch(contact2_tex, c, 0).xyz);
+					vec3 lt = st.z * u + texelFetch(state1_tex, c, 0).xyz;
+					float bound = -c1.w * ln, l = length(lt), kt = st.z;
+					if (l > bound) {		// sliding: on the cone, the secant stiffness (eq. 14)
+						lt = (bound / l) * lt;
+						float ul = length(u);
+						kt = ul > 1e-12 ? min(st.z, bound / ul) : st.z;
+					}
+					f -= lt;
+					H += kt * tangent;
+				}
+			}
+		}
+#else
 		if (c0.w > 0.5) {		// the contact: a penalty energy with friction
 			vec4 c1 = texelFetch(contact1_tex, c, 0);
 			vec3 n = c1.xyz;
@@ -121,14 +182,17 @@ void main() {
 				}
 			}
 		}
+#endif
 		float det = determinant(H);
 		if (abs(det) > 1e-20 * inertia * inertia * inertia)
 			x += inverse(H) * f;
 	}
+#ifndef AVBD
 	if (last) {		// the obstacles (gpu_obstacles.h)
 		float mu;
 		vec3 surface;
 		x = push_out(x, surface, mu);
 	}
+#endif
 	frag = vec4(x, 0.0);
 }
