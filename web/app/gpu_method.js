@@ -132,6 +132,12 @@ const gpuMethod = (Reference) => class extends Reference {
 			depthBuffer: false, generateMipmaps: false, count });
 	}
 	positionTexture() { return this.current.target.textures[this.current.index]; }
+	// the current positions into this.particles (for the springs' rates, followRates)
+	readPositions() {
+		if (!this.current) return;
+		const x = this.readTarget(this.current.target, this.current.index), p = this.particles;
+		for (let i = 0; i < p.n; i++) { p.x[i] = x[4 * i]; p.y[i] = x[4 * i + 1]; p.z[i] = x[4 * i + 2]; }
+	}
 
 	// the textures window (gpu_debug.js): texture 'index' of render target
 	// 'target', read back as w * h RGBA floats
@@ -214,6 +220,7 @@ const gpuMethod = (Reference) => class extends Reference {
 
 	step(dt) {
 		if (this.inContactScene()) { this.sceneTime = this.nextTime; this.nextTime += dt; }
+		this.followRates?.();		// the springs' rates at the positions read back every few steps
 		this.syncSolver();
 		const query = this.beginTimer();
 		this.gpuStep(dt);

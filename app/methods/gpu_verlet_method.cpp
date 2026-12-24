@@ -408,6 +408,7 @@ public:
 
 protected:
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		FollowRates();
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
 		opencloth::GridSpringVerlet g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
@@ -421,10 +422,18 @@ protected:
 		CreateGpu();
 	}
 
-	// the springs' rates (on the CPU springs of the same grid) and the substeps they need
+	// the springs' rates (on the CPU springs of the same grid) and the
+	// substeps they need; followed as the cloth folds, from the positions read
+	// back every few steps (opencloth::SpringRateFollower)
 	void UpdateRates() {
-		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness)));
-		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(r)));
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness));
+		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(follower_.Start(cloth_.particles, springs_))));
+	}
+	void FollowRates() {
+		if (!follower_.Tick())
+			return;
+		gpu_.Read(cloth_.particles);
+		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(follower_.Update(cloth_.particles, springs_))));
 	}
 	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
 
@@ -444,6 +453,8 @@ protected:
 
 private:
 	opencloth::GridSpringVerlet solver_;	// the parameters (and the rest lengths)
+	std::vector<opencloth::Spring> springs_;	// the CPU springs of the grid, for the rates
+	opencloth::SpringRateFollower follower_;
 	int substeps_ = 24;
 	bool auto_substeps_ = true;
 	int required_ = 1;
@@ -561,6 +572,7 @@ public:
 
 protected:
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		FollowRates();
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
 		opencloth::GridExplicitEuler g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
@@ -585,9 +597,20 @@ protected:
 	}
 
 	// the springs' rates (on the CPU springs of the same grid) and the
-	// substeps the method needs for them, as the CPU method's
+	// substeps the method needs for them, as the CPU method's; followed as the
+	// cloth folds, from the positions read back every few steps
+	// (opencloth::SpringRateFollower)
 	void UpdateRates() {
-		const opencloth::SpringRates r = opencloth::MaxSpringRates(cloth_.particles, opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness)));
+		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness));
+		Required(follower_.Start(cloth_.particles, springs_));
+	}
+	void FollowRates() {
+		if (!follower_.Tick())
+			return;
+		gpu_.Read(cloth_.particles);
+		Required(follower_.Update(cloth_.particles, springs_));
+	}
+	void Required(const opencloth::SpringRates& r) {
 		required_ = RequiredSubsteps(double(Semi() ? opencloth::SemiImplicitStableStep(r) : opencloth::ExplicitStableStep(r)));
 	}
 	bool Semi() const { return solver_.integrator == opencloth::GridExplicitEuler::kSemiImplicitEuler; }
@@ -612,6 +635,8 @@ protected:
 private:
 	opencloth::GridExplicitEuler solver_;		// the parameters (and the rest lengths)
 	gpu_cloth::GpuExplicit explicit_;
+	std::vector<opencloth::Spring> springs_;		// the CPU springs of the grid, for the rates
+	opencloth::SpringRateFollower follower_;
 	int substeps_ = 48;		// OpenCloth_ExplicitEuler's (for all three of its integrators)
 	bool auto_substeps_ = true;
 	int required_ = 1;

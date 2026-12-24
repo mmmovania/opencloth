@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 24 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
@@ -348,41 +348,78 @@ void LimitStrainPositions(ParticleData& p, const std::vector<Spring>& springs, R
 
 // ---------------------------------------------------------------- stable explicit steps
 
-SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations) {
+namespace {
+// MaxSpringRates' fixed start, not orthogonal to the top mode
+Vec3 FixedStart(std::size_t i) {
+	return Vec3(Real((i * 7919) % 101) / 101 - Real(0.5), Real((i * 104729) % 97) / 97 - Real(0.5),
+	            Real((i * 1299709) % 89) / 89 - Real(0.5));
+}
+// 'iterations' power iterations on M^-1 D (which 0) or M^-1 K (which 1) from
+// v, which ends as the last unit vector; the last norm (0 if none)
+Real PowerIterate(const ParticleData& p, const std::vector<Spring>& springs, int which, std::vector<Vec3>& v, int iterations) {
 	const std::size_t n = p.size();
+	std::vector<Vec3> w(n);
+	Real lambda = 0;
+	for (int it = 0; it < iterations; it++) {
+		for (Vec3& x : w) x = Vec3();
+		for (const Spring& s : springs) {
+			Vec3 d = Pos(p, s.a) - Pos(p, s.b);
+			const Real l = Length(d);
+			if (l == 0) continue;
+			d = d / l;
+			const Real c = which == 0 ? std::fabs(s.kd) : s.ks;
+			const Vec3 f = (c * Dot(d, v[s.a] - v[s.b])) * d;
+			w[s.a] += f;
+			w[s.b] -= f;
+		}
+		Real norm = 0;
+		for (std::size_t i = 0; i < n; i++) {
+			w[i] = p.inv_mass[i] * w[i];
+			norm += Dot(w[i], w[i]);
+		}
+		norm = std::sqrt(norm);
+		if (norm == 0) break;
+		lambda = norm;
+		for (std::size_t i = 0; i < n; i++) v[i] = w[i] / norm;
+	}
+	return lambda;
+}
+}	// namespace
+
+SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations) {
 	SpringRates rates;
 	for (int which = 0; which < 2; which++) {		// 0 damping, 1 stiffness
-		// a fixed start that is not orthogonal to the top mode
-		std::vector<Vec3> v(n), w(n);
-		for (std::size_t i = 0; i < n; i++)
-			v[i] = Vec3(Real((i * 7919) % 101) / 101 - Real(0.5), Real((i * 104729) % 97) / 97 - Real(0.5),
-			            Real((i * 1299709) % 89) / 89 - Real(0.5));
-		Real lambda = 0;
-		for (int it = 0; it < iterations; it++) {
-			for (Vec3& x : w) x = Vec3();
-			for (const Spring& s : springs) {
-				Vec3 d = Pos(p, s.a) - Pos(p, s.b);
-				const Real l = Length(d);
-				if (l == 0) continue;
-				d = d / l;
-				const Real c = which == 0 ? std::fabs(s.kd) : s.ks;
-				const Vec3 f = (c * Dot(d, v[s.a] - v[s.b])) * d;
-				w[s.a] += f;
-				w[s.b] -= f;
-			}
-			Real norm = 0;
-			for (std::size_t i = 0; i < n; i++) {
-				w[i] = p.inv_mass[i] * w[i];
-				norm += Dot(w[i], w[i]);
-			}
-			norm = std::sqrt(norm);
-			if (norm == 0) break;
-			lambda = norm;
-			for (std::size_t i = 0; i < n; i++) v[i] = w[i] / norm;
-		}
-		(which == 0 ? rates.damping : rates.stiffness) = lambda;
+		std::vector<Vec3> v(p.size());
+		for (std::size_t i = 0; i < v.size(); i++) v[i] = FixedStart(i);
+		(which == 0 ? rates.damping : rates.stiffness) = PowerIterate(p, springs, which, v, iterations);
 	}
 	return rates;
+}
+
+const SpringRates& SpringRateFollower::Start(const ParticleData& p, const std::vector<Spring>& springs) {
+	steps_ = 0;
+	for (int which = 0; which < 2; which++) {
+		std::vector<Vec3>& v = mode_[which];
+		v.resize(p.size());
+		for (std::size_t i = 0; i < v.size(); i++) v[i] = FixedStart(i);
+		(which == 0 ? rates_.damping : rates_.stiffness) = PowerIterate(p, springs, which, v, 100);
+	}
+	return rates_;
+}
+
+const SpringRates& SpringRateFollower::Update(const ParticleData& p, const std::vector<Spring>& springs) {
+	if (mode_[0].size() != p.size())
+		return Start(p, springs);
+	for (int which = 0; which < 2; which++) {
+		// the last top mode (unit) and a tenth of the fixed start (scaled to unit)
+		std::vector<Vec3>& v = mode_[which];
+		Real fixed = 0;
+		for (std::size_t i = 0; i < v.size(); i++) fixed += Dot(FixedStart(i), FixedStart(i));
+		const Real scale = fixed > 0 ? Real(0.1) / std::sqrt(fixed) : 0;
+		for (std::size_t i = 0; i < v.size(); i++) v[i] += scale * FixedStart(i);
+		(which == 0 ? rates_.damping : rates_.stiffness) = PowerIterate(p, springs, which, v, iterations);
+	}
+	return rates_;
 }
 
 void StiffestMode(const SpringRates& r, Real& re0, Real& im0, Real& re1, Real& im1) {

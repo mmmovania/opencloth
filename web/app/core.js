@@ -144,41 +144,79 @@ export function makeSprings(cloth, k) {
 // opencloth::MaxSpringRates. kd is per spring, so as the particles get
 // lighter (more quads) the damping rate grows as quads^2: with 48 substeps
 // explicit Euler blows up at 37 quads. Returns { damping (1/s), stiffness (1/s^2) }.
-export function maxSpringRates(p, springs, iterations = 100) {
-	const n = p.n, rates = { damping: 0, stiffness: 0 };
-	for (const which of ['damping', 'stiffness']) {
-		// a fixed start that is not orthogonal to the top mode
-		let v = new Float64Array(3 * n), w = new Float64Array(3 * n);
-		for (let i = 0; i < n; i++) {
-			v[3 * i] = ((i * 7919) % 101) / 101 - 0.5;
-			v[3 * i + 1] = ((i * 104729) % 97) / 97 - 0.5;
-			v[3 * i + 2] = ((i * 1299709) % 89) / 89 - 0.5;
-		}
-		let lambda = 0;
-		for (let it = 0; it < iterations; it++) {
-			w.fill(0);
-			for (let s = 0; s < springs.count; s++) {
-				const a = springs.a[s], b = springs.b[s];
-				let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
-				const l = len3(dx, dy, dz);
-				if (l === 0) continue;
-				dx /= l; dy /= l; dz /= l;
-				const c = which === 'damping' ? Math.abs(springs.kd[s]) : springs.ks[s];
-				const t = c * (dx * (v[3 * a] - v[3 * b]) + dy * (v[3 * a + 1] - v[3 * b + 1]) + dz * (v[3 * a + 2] - v[3 * b + 2]));
-				w[3 * a] += t * dx; w[3 * a + 1] += t * dy; w[3 * a + 2] += t * dz;
-				w[3 * b] -= t * dx; w[3 * b + 1] -= t * dy; w[3 * b + 2] -= t * dz;
-			}
-			let norm = 0;
-			for (let i = 0; i < n; i++)
-				for (let c = 0; c < 3; c++) { w[3 * i + c] *= p.invMass[i]; norm += w[3 * i + c] ** 2; }
-			norm = Math.sqrt(norm);
-			if (norm === 0) break;
-			lambda = norm;
-			for (let i = 0; i < 3 * n; i++) v[i] = w[i] / norm;
-		}
-		rates[which] = lambda;
+// maxSpringRates' fixed start, not orthogonal to the top mode
+function fixedStart(n) {
+	const v = new Float64Array(3 * n);
+	for (let i = 0; i < n; i++) {
+		v[3 * i] = ((i * 7919) % 101) / 101 - 0.5;
+		v[3 * i + 1] = ((i * 104729) % 97) / 97 - 0.5;
+		v[3 * i + 2] = ((i * 1299709) % 89) / 89 - 0.5;
 	}
+	return v;
+}
+// 'iterations' power iterations on M^-1 C ('damping') or M^-1 K
+// ('stiffness') from v, which ends as the last unit vector; the last norm
+function powerIterate(p, springs, which, v, iterations) {
+	const n = p.n, w = new Float64Array(3 * n);
+	let lambda = 0;
+	for (let it = 0; it < iterations; it++) {
+		w.fill(0);
+		for (let s = 0; s < springs.count; s++) {
+			const a = springs.a[s], b = springs.b[s];
+			let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+			const l = len3(dx, dy, dz);
+			if (l === 0) continue;
+			dx /= l; dy /= l; dz /= l;
+			const c = which === 'damping' ? Math.abs(springs.kd[s]) : springs.ks[s];
+			const t = c * (dx * (v[3 * a] - v[3 * b]) + dy * (v[3 * a + 1] - v[3 * b + 1]) + dz * (v[3 * a + 2] - v[3 * b + 2]));
+			w[3 * a] += t * dx; w[3 * a + 1] += t * dy; w[3 * a + 2] += t * dz;
+			w[3 * b] -= t * dx; w[3 * b + 1] -= t * dy; w[3 * b + 2] -= t * dz;
+		}
+		let norm = 0;
+		for (let i = 0; i < n; i++)
+			for (let c = 0; c < 3; c++) { w[3 * i + c] *= p.invMass[i]; norm += w[3 * i + c] ** 2; }
+		norm = Math.sqrt(norm);
+		if (norm === 0) break;
+		lambda = norm;
+		for (let i = 0; i < 3 * n; i++) v[i] = w[i] / norm;
+	}
+	return lambda;
+}
+export function maxSpringRates(p, springs, iterations = 100) {
+	const rates = { damping: 0, stiffness: 0 };
+	for (const which of ['damping', 'stiffness']) rates[which] = powerIterate(p, springs, which, fixedStart(p.n), iterations);
 	return rates;
+}
+
+// The springs' largest rates followed as the cloth moves
+// (opencloth::SpringRateFollower): when the cloth folds, several springs of a
+// particle line up and their rates add along one direction, above what
+// maxSpringRates gave at the start. start() is maxSpringRates; tick() once a
+// step says when to update(): every 'every' steps, 'iterations' power
+// iterations at the current positions from the last top modes plus a tenth
+// of the fixed start.
+export class SpringRateFollower {
+	constructor() { this.every = 4; this.iterations = 10; this.steps = 0; this.modes = null; this.rates = { damping: 0, stiffness: 0 }; }
+	start(p, springs) {
+		this.steps = 0;
+		this.modes = { damping: fixedStart(p.n), stiffness: fixedStart(p.n) };
+		for (const which of ['damping', 'stiffness']) this.rates[which] = powerIterate(p, springs, which, this.modes[which], 100);
+		return this.rates;
+	}
+	tick() { return ++this.steps % this.every === 0; }
+	update(p, springs) {
+		if (!this.modes || this.modes.damping.length !== 3 * p.n) return this.start(p, springs);
+		const fixed = fixedStart(p.n);
+		let norm = 0;
+		for (const x of fixed) norm += x * x;
+		const scale = norm > 0 ? 0.1 / Math.sqrt(norm) : 0;
+		for (const which of ['damping', 'stiffness']) {
+			const v = this.modes[which];
+			for (let i = 0; i < v.length; i++) v[i] += scale * fixed[i];
+			this.rates[which] = powerIterate(p, springs, which, v, this.iterations);
+		}
+		return this.rates;
+	}
 }
 
 // The stiffest mode x'' = -d x' - w^2 x of those rates: lambda^2 + d lambda +

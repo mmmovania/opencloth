@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 24 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
 // OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
@@ -9,7 +9,9 @@
 // particles get lighter (as quads^2), and a strongly damped mode lambda needs
 // h |lambda| <= 2. With 48 substeps the cloth of 37 quads already blows up.
 // "auto substeps" (on by default) raises the substeps to the stable step from
-// opencloth::ExplicitStableStep, with a 5 % margin; the Stability window shows
+// opencloth::ExplicitStableStep, with a 5 % margin, for the springs' rates
+// followed as the cloth folds (opencloth::SpringRateFollower: every 4 steps
+// at the current positions); the Stability window shows
 // the cloth's stiffest mode against the method's region of stability.
 //
 // Semi-implicit Euler moves the particles with the new velocity instead of the
@@ -51,6 +53,10 @@ public:
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
+		if (follower_.Tick()) {		// the rates at the current positions
+			rates_ = follower_.Update(p, springs_);
+			UpdateRequired();
+		}
 		const int substeps = Substeps();
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		AdvanceWind(dt);
@@ -109,7 +115,10 @@ protected:
 
 	// the springs' rates and the substeps explicit Euler needs for them
 	void UpdateRates() {
-		rates_ = opencloth::MaxSpringRates(cloth_.particles, springs_);
+		rates_ = follower_.Start(cloth_.particles, springs_);
+		UpdateRequired();
+	}
+	void UpdateRequired() {
 		explicit_required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(rates_)));
 		required_ = semi_implicit_ ? RequiredSubsteps(double(opencloth::SemiImplicitStableStep(rates_))) : explicit_required_;
 	}
@@ -157,6 +166,7 @@ private:
 	// stability: the springs' largest rates, the substeps they need, the plots
 	bool auto_substeps_ = true;
 	opencloth::SpringRates rates_;
+	opencloth::SpringRateFollower follower_;
 	int required_ = 1;
 	int explicit_required_ = 1;		// what explicit Euler would need, for comparison
 	bool show_stability_ = false;

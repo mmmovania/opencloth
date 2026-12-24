@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 24 December 2026
 // app/methods/verlet_method.cpp: the mass-spring cloth with position Verlet
 // integration, as in the OpenCloth_Verlet demo. Verlet keeps the previous
 // positions instead of velocities: x_new = x + (x - x_last) + dt^2/m f.
@@ -28,6 +28,7 @@ public:
 		mouse.index = MouseIndex();
 		mouse.target = MouseTarget();
 		mouse.spring = mouse_spring_;
+		FollowRates();
 		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, required_);
 		AdvanceWind(dt);
 		const opencloth::Real h = dt / opencloth::Real(substeps);
@@ -82,10 +83,15 @@ protected:
 		MouseSliders(mouse_spring_);
 	}
 
-	// the springs, and the substeps they need
+	// the springs, and the substeps they need (their rates followed as the
+	// cloth folds: opencloth::SpringRateFollower)
 	void UpdateSprings() {
 		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
-		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(opencloth::MaxSpringRates(cloth_.particles, springs_))));
+		required_ = RequiredSubsteps(double(opencloth::VerletStableStep(follower_.Start(cloth_.particles, springs_))));
+	}
+	void FollowRates() {
+		if (follower_.Tick())
+			required_ = RequiredSubsteps(double(opencloth::VerletStableStep(follower_.Update(cloth_.particles, springs_))));
 	}
 
 private:
@@ -93,6 +99,7 @@ private:
 	int substeps_ = 24;
 	bool auto_substeps_ = true;
 	int required_ = 1;
+	opencloth::SpringRateFollower follower_;
 	opencloth::SpringStiffness stiffness_ = [] {
 		opencloth::SpringStiffness k;
 		k.kd_struct = k.kd_shear = k.kd_bend = -0.25f;

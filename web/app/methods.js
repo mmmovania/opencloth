@@ -556,6 +556,7 @@ class MassSpringMethod extends ClothMethod {
 		this.maxStretch = 1.1;
 		this.autoSubsteps = true;
 		this.required = 1;
+		this.rateFollower = new core.SpringRateFollower();
 	}
 	initSolver() {
 		this.springs = core.makeSprings(this.cloth, this.sceneSprings(this.stiffness));
@@ -568,7 +569,16 @@ class MassSpringMethod extends ClothMethod {
 	// get lighter (as quads^2), and the stiffest modes need ever smaller steps.
 	springsChanged() {
 		if (!this.stableStep) return;
-		this.rates = core.maxSpringRates(this.particles, this.springs);
+		this.rates = { ...this.rateFollower.start(this.particles, this.springs) };
+		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(this.rates))));
+		this.updateNote?.();
+	}
+	// once a step: the rates followed as the cloth folds (every few steps at
+	// the current positions; a GPU method reads them back first, readPositions)
+	followRates() {
+		if (!this.stableStep || !this.springs || !this.rateFollower.tick()) return;
+		this.readPositions?.();
+		this.rates = { ...this.rateFollower.update(this.particles, this.springs) };
 		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(this.rates))));
 		this.updateNote?.();
 	}
@@ -643,6 +653,7 @@ export class ExplicitEuler extends MassSpringMethod {
 	get description() { return 'Mass-spring cloth, explicit (forward) Euler, midpoint or RK4, in small substeps.'; }
 
 	stepSolver(dt) {
+		this.followRates();
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
@@ -687,6 +698,7 @@ export class SemiImplicitEuler extends ExplicitEuler {
 	get name() { return 'Semi-implicit Euler'; }
 	get description() { return 'Mass-spring cloth, semi-implicit (symplectic) Euler: the new velocity moves the particles.'; }
 	stepSolver(dt) {
+		this.followRates();
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
@@ -739,6 +751,7 @@ export class Verlet extends MassSpringMethod {
 		}
 	}
 	stepSolver(dt) {
+		this.followRates();
 		const substeps = this.effectiveSubsteps();
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps, xl = this.xLast;
 		this.lastH = h;
@@ -2161,6 +2174,7 @@ export class GpuSpringReference extends MassSpringMethod {
 	}
 	step(dt) {
 		this.syncSolver();
+		this.followRates();
 		const substeps = this.effectiveSubsteps(), h = dt / substeps, drag = this.dragState();
 		for (let s = 0; s < substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
 	}
@@ -2217,6 +2231,7 @@ export class GpuExplicitReference extends MassSpringMethod {
 	}
 	step(dt) {
 		this.syncSolver();
+		this.followRates();
 		const substeps = this.effectiveSubsteps(), h = dt / substeps, drag = this.dragState();
 		for (let s = 0; s < substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
 	}

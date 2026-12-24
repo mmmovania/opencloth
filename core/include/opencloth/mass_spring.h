@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 24 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler,
 // semi-implicit Euler, Verlet and implicit Euler demos. Springs along the cloth's
 // edges and bending triples, forces from gravity, air drag, the springs and the
@@ -142,6 +142,35 @@ struct SpringRates {
 	Real stiffness = 0;
 };
 SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations = 100);
+
+// The springs' largest rates followed as the cloth moves. The rates depend on
+// the springs' directions: when the cloth folds (a corner flat on the floor
+// under its neighbours, a pile in a funnel), several springs of a particle
+// line up and their rates add along one direction, above what MaxSpringRates
+// gave for the cloth at the start, and a step that was stable is not any
+// more. Start() is MaxSpringRates; then Tick() once a step says when to
+// Update(): every 'every' steps the rates are estimated again at the current
+// positions, by 'iterations' power iterations started from the last top
+// modes (with some of MaxSpringRates' fixed start, so that a mode growing
+// elsewhere, another corner folding, is found too). The methods with auto
+// substeps from the stable step follow them (the CPU's explicit Euler,
+// midpoint, RK4, semi-implicit Euler and Verlet; the GPU's, from positions
+// read back when it is time).
+class SpringRateFollower {
+public:
+	int every = 4;			// steps between estimates
+	int iterations = 10;	// power iterations an estimate
+
+	const SpringRates& Start(const ParticleData& p, const std::vector<Spring>& springs);
+	bool Tick() { return ++steps_ % every == 0; }
+	const SpringRates& Update(const ParticleData& p, const std::vector<Spring>& springs);
+	const SpringRates& rates() const { return rates_; }
+
+private:
+	SpringRates rates_;
+	std::vector<Vec3> mode_[2];		// the top modes of the damping and the stiffness
+	int steps_ = 0;
+};
 
 // The stiffest mode, the roots of lambda^2 + d lambda + w^2 = 0 for d and w^2
 // of MaxSpringRates (real when overdamped, else a complex pair), and the
