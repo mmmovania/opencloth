@@ -13,6 +13,10 @@
 //  - GpuImex, "GPU IMEX (GLSL)" (#77): implicit-explicit (Desbrun, Schröder
 //    and Barr, GI 1999), the filter by conjugate gradients. CPU version:
 //    core.GridImex. At the end.
+//  - GpuXpbd, "GPU XPBD (GLSL)" (#78): extended position based dynamics
+//    (Macklin, Mueller and Chentanez, MIG 2016) on the grid's springs, the
+//    springs in 12 groups that share no particle (or Jacobi). CPU version:
+//    core.GridXpbd. At the end.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -45,7 +49,7 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference, GpuImexReference } from './methods.js';
+	GpuRK4Reference, GpuImexReference, GpuXpbdReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
@@ -472,28 +476,23 @@ const gpuMethod = (Reference) => class extends Reference {
 	}
 };
 
-// ---------------------------------------------------------------- GPU PBD
-export class GpuPbd extends gpuMethod(GpuVerletReference) {
-	constructor(renderer) {
-		super(renderer);
+// ---------------------------------------------------------------- the self-collision on the positions
+// What GPU PBD and GPU XPBD share (#76; gpu_self_collision.h, the C++ app's
+// GpuPositionMethod): the self-collision as the CPU's position-based methods'
+// collision pass keeps the layers apart, after the solver in each substep,
+// with their settings (on in the contact scenes): the box hash once a frame,
+// then the pushes apart and the friction between the layers. A subclass has
+// this.prev (the substep's start), this.cur and this.spare, calls
+// selfPasses() in its constructor, makeSelf() in createState(), selfBegin()
+// at the step's start and selfSubstep(o) after its iterations.
+const positionSelf = (Base) => class extends Base {
+	selfPassesOf() {
 		const u = (value) => ({ value });
-		this.passes = {
-			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: u(new THREE.Vector3()),
-				damping: u(0), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
-			constraints: this.pass(S.PBD_CONSTRAINTS, { x_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: u(new THREE.Vector3()),
-				stiffness: u(new THREE.Vector3()), enabled: u(new THREE.Vector3()), relaxation: u(1), mouse_stiffness: u(0),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
-			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
-			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
-			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
-			// the self-collision (#76), as gpu_self_collision.h: the box hash
-			// (its pairs, sorted, each key's first), the pushes apart and the
-			// friction between the layers
+		return {
 			selfSearch: this.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
 			selfPush: this.pass(LIST_TEXTURES + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
 			selfFriction: this.pass(LIST_TEXTURES + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
 		};
-		this.selfPasses = 0;
 	}
 	// the self-collision's settings: the CPU methods' collision settings
 	drawUI(folder) {
@@ -504,31 +503,17 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
 	}
-	get name() { return 'GPU PBD (GLSL)'; }
-	get description() {
-		return 'Position-based Verlet in GLSL fragment shaders (Green, "Stupid OpenGL Shader Tricks", GDC 2003; after Jakobsen, GDC 2001): ' +
-			'float textures, one pass to integrate, one per constraint iteration.';
-	}
-
-	solverTextures() { return [this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) a substep ago (Verlet\'s velocity)')]; }
-
-	// three textures in turn: the previous, the current and the next positions
-	createState(start) {
-		this.targets = [this.target(), this.target(), this.target()];
-		[this.prev, this.cur, this.spare] = this.targets;
-		this.passes.copy.uniforms.src.value = start;
-		this.run(this.passes.copy, this.prev);
-		this.run(this.passes.copy, this.cur);
-		this.current = { target: this.cur, index: 0 };
-		// the self-collision: the positions the box hash is built from, its
-		// pairs (twice, for the sort; 48 a particle) and each key's first, and
-		// the positions where the pairs are gathered
+	// the positions the box hash is built from, its pairs (twice, for the
+	// sort; 48 a particle) and each key's first, the positions where the
+	// pairs are gathered and the search's lists; returns the targets
+	makeSelf() {
 		this.hashX = this.target();
 		this.gather = this.target();
 		this.lists = this.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
-		this.targets.push(this.hashX, this.gather, this.lists, ...this.makeBoxHash());
 		const p = this.particles;
 		this.selfSpacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);		// along a row
+		this.selfPasses = 0;
+		return [this.hashX, this.gather, this.lists, ...this.makeBoxHash()];
 	}
 
 	// the thickness used: at most 0.2 of the spacing (CollisionPass.thickness's cap)
@@ -576,7 +561,44 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 		}
 		this.selfPasses += 2 + c.iterations + (c.selfFriction > 0 ? 1 : 0);
 	}
+};
 
+// ---------------------------------------------------------------- GPU PBD
+export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		this.passes = {
+			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: u(new THREE.Vector3()),
+				damping: u(0), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
+			constraints: this.pass(S.PBD_CONSTRAINTS, { x_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: u(new THREE.Vector3()),
+				stiffness: u(new THREE.Vector3()), enabled: u(new THREE.Vector3()), relaxation: u(1), mouse_stiffness: u(0),
+				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
+			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
+			...this.selfPassesOf(),
+		};
+	}
+	get name() { return 'GPU PBD (GLSL)'; }
+	get description() {
+		return 'Position-based Verlet in GLSL fragment shaders (Green, "Stupid OpenGL Shader Tricks", GDC 2003; after Jakobsen, GDC 2001): ' +
+			'float textures, one pass to integrate, one per constraint iteration.';
+	}
+
+	solverTextures() { return [this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) a substep ago (Verlet\'s velocity)')]; }
+
+	// three textures in turn: the previous, the current and the next
+	// positions; the self-collision's
+	createState(start) {
+		this.targets = [this.target(), this.target(), this.target()];
+		[this.prev, this.cur, this.spare] = this.targets;
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.prev);
+		this.run(this.passes.copy, this.cur);
+		this.current = { target: this.cur, index: 0 };
+		this.targets.push(...this.makeSelf());
+	}
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag);
 		const I = this.passes.integrate.uniforms, C = this.passes.constraints.uniforms, F = this.passes.friction.uniforms;
@@ -1263,6 +1285,203 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);
+		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- GPU XPBD
+// Extended position based dynamics (Macklin, Mueller and Chentanez, MIG 2016;
+// "Small Steps", Macklin et al., SCA 2019) on the grid's springs (#78), as
+// demos/common/gpu_xpbd.h: pbd/integrate.frag predicts (damping h / hLast),
+// then 'iterations' times 12 passes of xpbd/group.frag (one group of springs
+// that share no particle a pass) or one of xpbd/jacobi.frag, the last of an
+// iteration adding the mouse and the obstacles; GPU PBD's self-collision and
+// friction after. A pass writes the positions and the multipliers it changes
+// in one render target, so here the positions move between the targets:
+// two of (positions, lambda 0), two of (positions, lambda 1), two of
+// (positions, lambda 0, lambda 1) for Jacobi, and plain ones for the
+// prediction, the substep's start and the self-collision (three.js draws a
+// pass into one render target's textures only, so the start is a copy, and
+// the positions are copied into a plain target before the self-collision or
+// the friction; the C++ app attaches any textures and copies nothing).
+// CPU version: core.GridXpbd.
+export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		const spring = () => ({ x_tex: u(null), start_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), alpha: V3(), gamma: V3(), on: V3(),
+			mouse: u(new THREE.Vector2()), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
+		this.passes = {
+			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
+				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			group: this.pass(S.XPBD_GROUP, { ...spring(), lambda_tex: u(null), d: u(0), group: u(0), last: u(false) }),
+			jacobi: this.pass(S.XPBD_JACOBI, { ...spring(), lambda0_tex: u(null), lambda1_tex: u(null), relaxation: u(0.25) }),
+			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
+			...this.selfPassesOf(),
+		};
+		this.passCount = 0;
+	}
+	get name() { return 'GPU XPBD (GLSL)'; }
+	get description() {
+		return 'Extended position based dynamics (Macklin et al. 2016) in GLSL fragment shaders: the grid\'s springs as constraints with compliance 1/k, ' +
+			'their multipliers in textures, 12 groups of springs that share no particle a pass each (or Jacobi).';
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		folder.add(this, 'passCount').name('passes a step').listen().disable();
+	}
+
+	solverTextures() {
+		const t = this.lambdaAt;
+		return [
+			this.shownTexture('previous positions', this.prev, 0, 3, 'xyz (m) at the substep\'s start (Verlet\'s velocity)'),
+			...(t ? [this.shownTexture('lambda 0', t[0].target, t[0].index, 4, 'the multipliers of the springs a particle starts: directions (1,0), (0,1), (1,1), (1,-1)'),
+				this.shownTexture('lambda 1', t[1].target, t[1].index, 3, 'directions (2,0), (0,2); z: the mouse\'s (the dragged particle)')] : []),
+		];
+	}
+
+	createState(start) {
+		this.prev = this.target();					// the substep's start (x_n)
+		this.plain = [this.target(), this.target()];		// the prediction; the self-collision's and the friction's ping-pong
+		this.pair = [[this.target(2), this.target(2)], [this.target(2), this.target(2)]];	// (x, lambda t), twice for each t
+		this.trio = [this.target(3), this.target(3)];		// Jacobi's (x, lambda 0, lambda 1)
+		this.targets = [this.prev, ...this.plain, ...this.pair[0], ...this.pair[1], ...this.trio];
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.prev);
+		this.run(this.passes.copy, this.plain[0]);
+		this.current = { target: this.plain[0], index: 0 };
+		this.lastH = 0;
+		this.lambdaAt = null;
+		this.targets.push(...this.makeSelf());
+	}
+
+	// a target cleared to 0 (all its textures)
+	clearTarget(target) {
+		const r = this.renderer, before = r.getRenderTarget(), color = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
+		r.setClearColor(0x000000, 0);
+		r.setRenderTarget(target);
+		r.clear(true, false, false);
+		r.setRenderTarget(before);
+		r.setClearColor(color, alpha);
+	}
+
+	gpuStep(dt) {
+		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		const I = P.integrate.uniforms, F = P.friction.uniforms;
+		const o = this.sceneObstacles(dt);
+		I.gravity.value.fromArray(j.gravity);
+		I.damping.value = this.lastH > 0 ? h / this.lastH : 1;		// Verlet's velocity of the last substep's h
+		I.h.value = h;
+		I.pin_tex.value = F.pin_tex.value = this.pinTexture;
+		I.drag_texel.value.set(texel[0], texel[1]);
+		I.drag_target.value.fromArray(drag.target);
+		setObstacles(I, o);
+		I.held_tex.value = this.heldTexture;
+		const on = j.ks.map((k) => (k > 0 ? 1 : 0));
+		const solver = j.jacobi ? P.jacobi.uniforms : P.group.uniforms;
+		solver.pin_tex.value = this.pinTexture;
+		solver.start_tex.value = this.prev.texture;
+		solver.grid.value = [this.width, this.rows];
+		solver.rest.value.fromArray(j.rest);
+		solver.alpha.value.fromArray(on.map((k, i) => (k ? j.alpha(i, h) : 0)));
+		solver.gamma.value.fromArray(on.map((k, i) => (k ? j.gamma(i, h) : 0)));
+		solver.on.value.fromArray(on);
+		solver.mouse.value.set(j.mouse.ks > 0 ? 1 / (j.mouse.ks * h * h) : 0, j.mouse.maxForce * h * h);
+		solver.drag_texel.value.set(texel[0], texel[1]);
+		solver.drag_target.value.fromArray(drag.target);
+		setObstacles(solver, o);
+		if (j.jacobi) solver.relaxation.value = j.relaxation;
+		const rub = o.coulomb && o.friction > 0;
+		if (rub) {
+			setObstacles(F, o);
+			F.h.value = h;
+			F.slack.value = 1e-4 + 0.05 * o.offset;
+		}
+		// the group passes run: those of the kinds with stiffness, and always
+		// the last (direction 5, group 1), which adds the mouse and the obstacles
+		const groups = [];
+		for (let dir = 0; dir < 6; dir++)
+			for (let k = 0; k < 2; k++)
+				if (on[GRID_SPRING_DIRECTIONS[dir][2]] || (dir === 5 && k === 1)) groups.push([dir, k]);
+		const self = ClothMethod.collision.self;
+		if (self) this.selfBegin();
+		let x = this.current;		// { target, index } of the positions
+		this.passCount = 0;
+		for (let s = 0; s < this.substeps; s++) {
+			// 1. the prediction into a plain target, then the start copied (x_n)
+			I.held_time.value = (o.time || 0) + (s + 1) * h;
+			I.x_tex.value = x.target.textures[x.index];
+			I.prev_tex.value = this.prev.texture;
+			const predicted = this.plain[x.target === this.plain[0] ? 1 : 0];
+			this.run(P.integrate, predicted);
+			P.copy.uniforms.src.value = x.target.textures[x.index];
+			this.run(P.copy, this.prev);
+			x = { target: predicted, index: 0 };
+			this.passCount += 2;
+			// 2. the iterations; the multipliers start at 0
+			if (j.jacobi) {
+				let live = 0;
+				this.clearTarget(this.trio[live]);
+				for (let it = 0; it < j.iterations; it++) {
+					const J = P.jacobi.uniforms, from = this.trio[live];
+					J.x_tex.value = x.target.textures[x.index];
+					J.lambda0_tex.value = from.textures[1];
+					J.lambda1_tex.value = from.textures[2];
+					live = 1 - live;
+					this.run(P.jacobi, this.trio[live]);
+					x = { target: this.trio[live], index: 0 };
+				}
+				this.passCount += j.iterations;
+				this.lambdaAt = [{ target: this.trio[live], index: 1 }, { target: this.trio[live], index: 2 }];
+			} else {
+				const live = [0, 0], G = P.group.uniforms;
+				this.clearTarget(this.pair[0][0]);
+				this.clearTarget(this.pair[1][0]);
+				for (let it = 0; it < j.iterations; it++)
+					groups.forEach(([dir, k], n) => {
+						const t = dir < 4 ? 0 : 1;
+						G.x_tex.value = x.target.textures[x.index];
+						G.lambda_tex.value = this.pair[t][live[t]].textures[1];
+						G.d.value = dir; G.group.value = k; G.last.value = n === groups.length - 1;
+						live[t] = 1 - live[t];
+						this.run(P.group, this.pair[t][live[t]]);
+						x = { target: this.pair[t][live[t]], index: 0 };
+					});
+				this.passCount += j.iterations * groups.length;
+				this.lambdaAt = [{ target: this.pair[0][live[0]], index: 1 }, { target: this.pair[1][live[1]], index: 1 }];
+			}
+			// 3. the self-collision, then the friction, on the plain targets
+			if (self || rub) {
+				P.copy.uniforms.src.value = x.target.textures[x.index];
+				this.run(P.copy, this.plain[0]);
+				this.cur = this.plain[0];
+				this.spare = this.plain[1];
+				this.passCount++;
+				if (self) this.selfSubstep(o);
+				if (rub) {
+					F.x_tex.value = this.cur.texture;
+					F.prev_tex.value = this.prev.texture;
+					this.run(P.friction, this.spare);
+					[this.cur, this.spare] = [this.spare, this.cur];
+					this.passCount++;
+				}
+				x = { target: this.cur, index: 0 };
+			}
+		}
+		this.lastH = h;
+		this.current = x;
+	}
+
+	makeReference() {
+		const ref = new GpuXpbdReference();
+		ref.substeps = this.substeps;
+		Object.assign(ref.stiffness, this.stiffness);
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		for (const key of ['iterations', 'jacobi', 'relaxation']) ref.solver[key] = this.solver[key];
+		ref.solver.gravity = this.solver.gravity.slice();
 		return ref;
 	}
 }

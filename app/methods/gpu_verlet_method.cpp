@@ -23,6 +23,10 @@
 //  - GPU IMEX (#77): the 0.1 demo OpenCloth_IMEX (Desbrun, Schröder and
 //    Barr, GI 1999), its filter by conjugate gradients. Demo
 //    OpenCloth_IMEX_GLSL(GPGPU); opencloth::GridImex on the CPU.
+//  - GPU XPBD (#78): extended position based dynamics (Macklin, Mueller and
+//    Chentanez, MIG 2016) on the grid's springs, the multipliers in textures,
+//    12 groups of springs that share no particle (or Jacobi). Demo
+//    OpenCloth_XPBD_GLSL(GPGPU); opencloth::GridXpbd on the CPU.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -35,6 +39,7 @@
 #include "../../demos/common/gpu_implicit.h"
 #include "../../demos/common/gpu_self_collision.h"
 #include "../../demos/common/gpu_imex.h"
+#include "../../demos/common/gpu_xpbd.h"
 
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
@@ -366,10 +371,52 @@ protected:
 	double gpu_ms_ = 0;
 };
 
-class GpuPbdMethod : public GpuMethod {
+// what GPU PBD and GPU XPBD share: the self-collision on the positions
+// (#76), as the CPU's position-based methods' collision pass, after the
+// solver in each substep: the hash once a frame, then the pushes apart and
+// the friction between the layers
+class GpuPositionMethod : public GpuMethod {
 public:
 	bool ForceBased() const override { return false; }		// its own self-collision, on the positions
 	gpu_cloth::GpuSelfCollision& Self() override { return self_; }
+
+protected:
+	void CreateGpu() override {
+		GpuMethod::CreateGpu();
+		self_.Release();
+		const opencloth::ParticleData& p = cloth_.particles;
+		self_.Create(gpu_, gpu_.width, gpu_.rows, float(p.distance(0, 1)));		// the spacing along a row
+	}
+	// with self-collision on (the collision settings; on in the contact
+	// scenes) the hash for this step and what the solver calls after its
+	// iterations in each substep, else null
+	std::function<void()> PositionSelf(const gpu_obstacles::Obstacles& o) {
+		if (!collision.self || !self_.push)
+			return nullptr;
+		self_.thickness = collision.thickness;
+		self_.iterations = collision.iterations;
+		self_.friction = collision.self_friction;
+		self_.BeginFrame(gpu_);
+		return [this, o] { self_.Substep(gpu_, o); };
+	}
+	// its settings in the panel
+	void PositionSelfUI() {
+		ImGui::Checkbox("self-collision (#76)", &collision.self);
+		if (collision.self) {
+			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
+			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
+			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
+			ImGui::TextDisabled("solver in each substep (no CCD yet); the hash");
+			ImGui::TextDisabled("once a frame (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
+		}
+	}
+
+	gpu_cloth::GpuSelfCollision self_;
+};
+
+class GpuPbdMethod : public GpuPositionMethod {
+public:
 	const char* Name() const override { return "GPU PBD (GLSL)"; }
 	const char* Description() const override {
 		return "Position-based Verlet in GLSL fragment shaders (Green, \"Stupid OpenGL Shader Tricks\", GDC 2003; "
@@ -387,25 +434,7 @@ protected:
 			j.stiffness[2] = SceneBending(j.stiffness[2]);
 			j.damping = 1;
 		}
-		// the self-collision (#76) as the CPU methods' collision pass keeps the
-		// layers apart, after the solver in each substep, with their settings
-		// (on in the contact scenes): the hash once a frame, then the pushes
-		// apart and the friction between the layers
-		if (collision.self && self_.push) {
-			self_.thickness = collision.thickness;
-			self_.iterations = collision.iterations;
-			self_.friction = collision.self_friction;
-			self_.BeginFrame(gpu_);
-			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, [this, &o] { self_.Substep(gpu_, o); });
-		} else {
-			gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o);
-		}
-	}
-	void CreateGpu() override {
-		GpuMethod::CreateGpu();
-		self_.Release();
-		const opencloth::ParticleData& p = cloth_.particles;
-		self_.Create(gpu_, gpu_.width, gpu_.rows, float(p.distance(0, 1)));		// the spacing along a row
+		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
 	}
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
@@ -434,15 +463,7 @@ protected:
 		ImGui::TextDisabled("apply. In the 0.1 scene no friction; in a contact");
 		ImGui::TextDisabled("scene Coulomb's, after the passes; not damped there.");
 		ImGui::TextDisabled("Stiffer cloth: more substeps or iterations.");
-		ImGui::Checkbox("self-collision (#76)", &collision.self);
-		if (collision.self) {
-			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
-			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
-			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
-			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
-			ImGui::TextDisabled("solver in each substep (no CCD yet); the hash");
-			ImGui::TextDisabled("once a frame (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
-		}
+		PositionSelfUI();
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -450,7 +471,72 @@ private:
 	opencloth::JacobiVerlet solver_;	// the parameters (and the rest lengths)
 	int substeps_ = 4;
 	bool scene_substeps_ = false;
-	gpu_cloth::GpuSelfCollision self_;
+};
+
+// GPU XPBD (#78): the CPU XPBD's springs and settings (xpbd_method.cpp: 10
+// substeps of 2 iterations, the springs of Verlet with kd -0.25, softer in a
+// contact scene) on the grid, the multipliers in textures, the springs group
+// by group (or Jacobi) (opencloth::GridXpbd on the CPU,
+// demos/common/gpu_xpbd.h); GPU PBD's self-collision on the positions.
+class GpuXpbdMethod : public GpuPositionMethod {
+public:
+	const char* Name() const override { return "GPU XPBD (GLSL)"; }
+	const char* Description() const override {
+		return "Extended position based dynamics (Macklin et al. 2016) in GLSL fragment shaders: the grid's springs as constraints "
+		       "with compliance 1/k, their multipliers in textures, 12 groups of springs that share no particle a pass each (or Jacobi).";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		opencloth::GridXpbd g = solver_;
+		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		xpbd_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+	}
+	void InitSolver() override {
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		if (xpbd_.width)
+			xpbd_.Release();
+		GpuPositionMethod::CreateGpu();
+		xpbd_.Create(gpu_);
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "lambda 0", xpbd_.lambda[0][xpbd_.live[0]].texture, w, h, 0, 4,
+		                "the multipliers of the springs a particle starts: directions (1,0), (0,1), (1,1), (1,-1)" });
+		out.push_back({ "lambda 1", xpbd_.lambda[1][xpbd_.live[1]].texture, w, h, 0, 3,
+		                "directions (2,0), (0,2); z: the mouse's (the dragged particle)" });
+	}
+
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 50);
+		ImGui::SliderInt("iterations", &solver_.iterations, 1, 100);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Per substep. Many substeps of one iteration (\"small steps\") converge faster than one step of many.");
+		ImGui::Checkbox("Jacobi (all springs at once)", &solver_.jacobi);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("One pass an iteration instead of 12, each spring from the iteration's start; under-relaxed, so it "
+			                  "converges more slowly per iteration.");
+		if (solver_.jacobi)
+			SliderReal("relaxation", &solver_.relaxation, 0.05, 1.0, "%.2f");
+		SpringSliders(solver_.stiffness);
+		ImGui::TextDisabled("Each spring: compliance 1/ks, damping beta = kd/ks (s).");
+		SliderReal("gravity (m/s^2)", &solver_.gravity.y, -20.0, 0.0, "%.2f");
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("In the 0.1 scene no friction; in a contact scene");
+		ImGui::TextDisabled("Coulomb's, after the iterations.");
+		PositionSelfUI();
+		ImGui::Text("%d passes a step", xpbd_.passes);
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridXpbd solver_;		// the parameters (and the rest lengths)
+	gpu_cloth::GpuXpbd xpbd_;
+	int substeps_ = 10;					// the CPU XPBD's
 };
 
 // The springs need small steps on the light particles of a fine grid (see
@@ -786,5 +872,6 @@ std::unique_ptr<Method> MakeGpuMidpoint() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kRK4)); }
 std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuImexMethod()); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
+std::unique_ptr<Method> MakeGpuXpbd() { return std::unique_ptr<Method>(new GpuXpbdMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 24 December 2026
 // opencloth/xpbd.h: extended position based dynamics (#31), after Macklin,
 // Mueller and Chentanez, "XPBD: Position-Based Simulation of Compliant
 // Constrained Dynamics" (Motion in Games 2016), and Macklin, Storey, Lu,
@@ -77,8 +77,9 @@ public:
 	std::vector<XpbdBending> bending;
 	Vec3Array predicted;			// positions during a step
 
-	// a distance constraint per spring (compliance 1/ks, damping -kd/ks);
-	// no bending constraints
+	// a distance constraint per spring of some stiffness (compliance 1/ks,
+	// damping -kd/ks; a spring of ks 0, as the bending springs when the
+	// triangle bending takes their place, none); no bending constraints
 	void Init(const std::vector<Spring>& springs);
 	// adds the triangle bending of each bending triple, with stiffness k (N/m,
 	// on the middle particle's distance from the triangle's centre) and

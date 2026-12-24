@@ -2364,6 +2364,63 @@ export class GpuImplicitReference extends MassSpringMethod {
 	}
 }
 
+// The CPU version of the GPU XPBD method (gpu_method.js, #78): extended
+// position based dynamics on the grid's springs, the springs in 12 groups
+// that share no particle (or Jacobi), as fragment shaders compute it
+// (core.GridXpbd). The springs and defaults of XPBD (10 substeps of 2
+// iterations, kd -0.25).
+export class GpuXpbdReference extends ClothMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor() {
+		super();
+		this.solver = new core.GridXpbd();
+		this.substeps = 10;
+		this.stiffness = { ksStruct: 500, kdStruct: -0.25, ksShear: 500, kdShear: -0.25, ksBend: 600, kdBend: -0.25 };
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+	}
+	get name() { return 'GPU XPBD (CPU reference)'; }
+	get description() {
+		return 'Extended position based dynamics (Macklin et al. 2016) on the grid\'s springs, 12 groups of springs that share no particle (or Jacobi), as fragment shaders compute it.';
+	}
+	initSolver() { this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing()); }
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	syncSolver() {
+		const j = this.solver, k = this.sceneSprings(this.stiffness);		// softer in a contact scene
+		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
+		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		j.mouse = this.mouseSpring;
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(this.solver, 'iterations', 1, 100, 1).name('iterations (per substep)');
+		folder.add(this.solver, 'jacobi').name('Jacobi (all springs at once)');
+		folder.add(this.solver, 'relaxation', 0.05, 1, 0.01).name('Jacobi relaxation');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m), kd (N s/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural');
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear');
+		f.add(k, 'ksBend', 0, 5000, 1).name('ks bend');
+		f.add(k, 'kdStruct', -5, 0, 0.01).name('kd structural');
+		f.add(k, 'kdShear', -5, 0, 0.01).name('kd shear');
+		f.add(k, 'kdBend', -5, 0, 0.01).name('kd bend');
+		folder.add(this.solver.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(this.mouseSpring, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(this.mouseSpring, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'Each spring: compliance 1/ks, damping β = kd/ks (s). No friction in the 0.1 scene; in a contact scene Coulomb\'s, after the iterations.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
 }

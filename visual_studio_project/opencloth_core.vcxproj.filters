@@ -50,6 +50,9 @@
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_xpbd.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\imex.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -140,6 +143,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_xpbd.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\imex.h">

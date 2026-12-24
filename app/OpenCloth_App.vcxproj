@@ -116,6 +116,7 @@
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
     <ClInclude Include="..\demos\common\gpu_imex.h" />
+    <ClInclude Include="..\demos\common\gpu_xpbd.h" />
     <ClInclude Include="..\demos\common\gpu_reduce.h" />
     <ClInclude Include="..\demos\common\gpu_self_collision.h" />
     <ClInclude Include="..\demos\common\gpu_obstacles.h" />
@@ -190,6 +191,9 @@
     <None Include="..\shaders\pbd\constraints.frag" />
     <None Include="..\shaders\pbd\friction.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
+    <None Include="..\shaders\xpbd\group.frag" />
+    <None Include="..\shaders\xpbd\jacobi.frag" />
+    <None Include="..\shaders\xpbd\spring.glsl" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

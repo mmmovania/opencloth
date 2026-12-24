@@ -127,6 +127,9 @@
     <ClInclude Include="..\demos\common\gpu_imex.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_xpbd.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_reduce.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -304,6 +307,15 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\xpbd\group.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\xpbd\jacobi.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\xpbd\spring.glsl">
       <Filter>Shaders</Filter>
     </None>
   </ItemGroup>

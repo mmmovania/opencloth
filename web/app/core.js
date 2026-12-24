@@ -1316,6 +1316,128 @@ export class GridImex {
 	}
 }
 
+// ---------------------------------------------------------------- XPBD on the grid (GPU)
+// Extended position based dynamics (Macklin, Mueller and Chentanez, MIG 2016;
+// "Small Steps", Macklin et al., SCA 2019) on the grid's springs as fragment
+// shaders compute it: the CPU version of gpu_method.js's GpuXpbd, operation
+// for operation (opencloth::GridXpbd in C++, whose header has the
+// equations): Verlet's prediction x' = x + (h / hLast) (x - xPrev) + g h^2,
+// then 'iterations' times the springs (compliance 1/ks, damping -kd/ks) in
+// 12 groups that share no particle (or all at once, 'jacobi', under-relaxed),
+// the mouse (a zero-length spring constraint, |lambda| / h^2 <= maxForce) and
+// the colliders.
+export class GridXpbd {
+	constructor() {
+		this.ks = [500, 500, 600];
+		this.kd = [-0.25, -0.25, -0.25];
+		this.gravity = [0, -9.81, 0];
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.iterations = 2;
+		this.jacobi = false;
+		this.relaxation = 0.25;
+	}
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		this.start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };		// at rest: xPrev = x
+		this.sum = new Float64Array(3 * p.n);
+		this.lambda = new Float64Array(6 * p.n);
+		this.lastH = 0;
+	}
+	alpha(kind, h) { return 1 / (this.ks[kind] * h * h); }
+	gamma(kind, h) { return -this.kd[kind] / (this.ks[kind] * h); }
+	// spring a -> b of 'kind': [dlambda, nx, ny, nz], dlambda 0 if it has no length or no free end
+	solve(p, a, b, kind, h, lambda) {
+		const wa = p.invMass[a], wb = p.invMass[b], st = this.start;
+		const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], l = Math.hypot(dx, dy, dz);
+		if (!(l > 1e-9) || wa + wb <= 0) return [0, 0, 0, 0];
+		const nx = dx / l, ny = dy / l, nz = dz / l, alpha = this.alpha(kind, h), gamma = this.gamma(kind, h);
+		const drift = nx * ((p.x[a] - st.x[a]) - (p.x[b] - st.x[b])) + ny * ((p.y[a] - st.y[a]) - (p.y[b] - st.y[b])) + nz * ((p.z[a] - st.z[a]) - (p.z[b] - st.z[b]));
+		return [(-(l - this.rest[kind]) - alpha * lambda - gamma * drift) / ((1 + gamma) * (wa + wb) + alpha), nx, ny, nz];
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, g = this.gravity, st = this.start;
+		// 1. predict (pbd/integrate.frag with damping h / hLast)
+		const ratio = this.lastH > 0 ? h / this.lastH : 1;
+		for (let i = 0; i < n; i++) {
+			const x = p.x[i], y = p.y[i], z = p.z[i];
+			if (p.invMass[i] !== 0) {
+				p.x[i] = x + ratio * (x - st.x[i]) + g[0] * h * h;
+				p.y[i] = y + ratio * (y - st.y[i]) + g[1] * h * h;
+				p.z[i] = z + ratio * (z - st.z[i]) + g[2] * h * h;
+			} else if (i === drag.index) {
+				[p.x[i], p.y[i], p.z[i]] = drag.target;		// a pinned particle follows the mouse
+			}
+			st.x[i] = x; st.y[i] = y; st.z[i] = z;
+		}
+		this.lastH = h;
+		this.lambda.fill(0);
+		let lambdaMouse = 0;
+		const on = this.ks.map((k) => k > 0), lambda = this.lambda;
+		const move = (i, s) => { p.x[i] += s[0]; p.y[i] += s[1]; p.z[i] += s[2]; };
+		for (let it = 0; it < this.iterations; it++) {
+			if (!this.jacobi) {
+				// 2. group by group (xpbd/group.frag, one pass each)
+				for (let dir = 0; dir < 6; dir++) {
+					const [di, dj, kind] = GRID_SPRING_DIRECTIONS[dir];
+					if (!on[kind]) continue;
+					for (let group = 0; group < 2; group++)
+						for (let cj = 0; cj < side; cj++)
+							for (let ci = 0; ci < side; ci++) {
+								const ni = ci + di, nj = cj + dj;
+								if (gridDampingGroup(dir, ci, cj) !== group || ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+								const a = cj * side + ci, b = nj * side + ni, k = 6 * a + dir;
+								const [dl, nx, ny, nz] = this.solve(p, a, b, kind, h, lambda[k]);
+								if (dl === 0) continue;
+								const sa = p.invMass[a] * dl, sb = -p.invMass[b] * dl;
+								move(a, [sa * nx, sa * ny, sa * nz]);
+								move(b, [sb * nx, sb * ny, sb * nz]);
+								lambda[k] += dl;
+							}
+				}
+			} else {
+				// 2. all at once (xpbd/jacobi.frag): every dlambda from the iteration's start
+				const sum = this.sum, next = Float64Array.from(lambda);
+				sum.fill(0);
+				for (let cj = 0; cj < side; cj++)
+					for (let ci = 0; ci < side; ci++)
+						for (let dir = 0; dir < 6; dir++) {
+							const [di, dj, kind] = GRID_SPRING_DIRECTIONS[dir], ni = ci + di, nj = cj + dj;
+							if (!on[kind] || ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+							const a = cj * side + ci, b = nj * side + ni, k = 6 * a + dir;
+							const [dl, nx, ny, nz] = this.solve(p, a, b, kind, h, lambda[k]);
+							if (dl === 0) continue;
+							const sa = p.invMass[a] * dl, sb = p.invMass[b] * dl;
+							sum[3 * a] += sa * nx; sum[3 * a + 1] += sa * ny; sum[3 * a + 2] += sa * nz;
+							sum[3 * b] -= sb * nx; sum[3 * b + 1] -= sb * ny; sum[3 * b + 2] -= sb * nz;
+							next[k] += this.relaxation * dl;
+						}
+				lambda.set(next);
+				const r = this.relaxation;
+				for (let i = 0; i < n; i++) move(i, [r * sum[3 * i], r * sum[3 * i + 1], r * sum[3 * i + 2]]);
+			}
+			// the mouse (XpbdSolver's): a zero-length spring, |lambda| / h^2 <= maxForce
+			const m = drag.index;
+			if (m >= 0 && m < n && p.invMass[m] > 0) {
+				const t = drag.target, dx = p.x[m] - t[0], dy = p.y[m] - t[1], dz = p.z[m] - t[2], len = Math.hypot(dx, dy, dz);
+				if (len > 1e-9) {
+					const alpha = (this.mouse.ks > 0 ? 1 / this.mouse.ks : 0) / (h * h), w = p.invMass[m], limit = this.mouse.maxForce * h * h;
+					const next = Math.max(-limit, Math.min(limit, lambdaMouse + (-len - alpha * lambdaMouse) / (w + alpha)));
+					const s = (w * (next - lambdaMouse)) / len;
+					move(m, [s * dx, s * dy, s * dz]);
+					lambdaMouse = next;
+				}
+			}
+			collide(p);
+		}
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = (p.x[i] - st.x[i]) / h; p.vy[i] = (p.y[i] - st.y[i]) / h; p.vz[i] = (p.z[i] - st.z[i]) / h;
+		}
+	}
+}
+
 // ---------------------------------------------------------------- implicit Euler on the grid (GPU)
 // Implicit Euler for the mass-spring cloth as fragment shaders compute it,
 // after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
@@ -2497,6 +2619,7 @@ export class XpbdSolver {
 		this.bending = [];
 		for (let s = 0; s < springs.count; s++) {
 			const ks = springs.ks[s];
+			if (!(ks > 0)) continue;		// no stiffness: no constraint (compliance 0 would make it rigid)
 			this.distance.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], compliance: ks > 0 ? 1 / ks : 0, damping: ks > 0 ? -springs.kd[s] / ks : 0 });
 		}
 	}

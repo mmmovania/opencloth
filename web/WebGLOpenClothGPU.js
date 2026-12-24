@@ -16,7 +16,9 @@
 // WebGLOpenClothGPUMidpoint.html, WebGLOpenClothGPURK4.html), the 0.1 demos
 // OpenCloth_ExplicitEuler (its three integrators) and OpenCloth_SemiImplicit
 // on the GPU. Loaded as WebGLOpenClothGPU.js?imex it is GPU IMEX
-// (WebGLOpenClothGPUIMEX.html), the 0.1 demo OpenCloth_IMEX on the GPU. The solvers are the web app's
+// (WebGLOpenClothGPUIMEX.html), the 0.1 demo OpenCloth_IMEX on the GPU; as
+// WebGLOpenClothGPU.js?xpbd GPU XPBD (WebGLOpenClothGPUXPBD.html), the demo
+// OpenCloth_Demo_xpbd on the GPU. The solvers are the web app's
 // (app/gpu_method.js), so these pages and the app's GPU methods are the same
 // simulations; this file only sets up the scene, the mouse and a small panel.
 // openclothGpu.check(300) in the console compares the GPU with its CPU version
@@ -26,7 +28,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -86,7 +88,8 @@ const params = new URL(import.meta.url).searchParams;
 const springs = ['springs', 'implicit', 'explicit', 'semi', 'midpoint', 'rk4', 'imex'].some((k) => params.has(k));		// a method with masses
 const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('explicit') ? new GpuExplicitEuler(renderer)
 	: params.has('semi') ? new GpuSemiImplicitEuler(renderer) : params.has('midpoint') ? new GpuMidpoint(renderer)
-	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
+	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('xpbd') ? new GpuXpbd(renderer)
+	: params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
 const state = {
@@ -102,8 +105,9 @@ gui.add(state, 'reset').name('Reset');
 const sceneFolder = gui.addFolder('Scene');
 sceneFolder.add(ClothMethod.scene, 'quads', 4, 60, 1).name('quads per side').onFinishChange(state.reset);
 sceneFolder.add(ClothMethod.scene, 'ellipsoid').onChange(state.reset);
-if (springs) {		// the mass-spring method has masses and contact friction
+if (springs || params.has('xpbd'))		// the methods with masses (XPBD's compliance is in m/N)
 	sceneFolder.add(ClothMethod.scene, 'gsm', 50, 1000, 1).name('fabric (g/m²)').onFinishChange(state.reset);
+if (springs) {		// and the mass-spring methods' contact friction
 	sceneFolder.add(ClothMethod.scene, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');
 	sceneFolder.add(ClothMethod.scene, 'friction', 0, 1, 0.01).name('contact friction');
 }

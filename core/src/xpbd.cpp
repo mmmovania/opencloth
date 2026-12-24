@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 24 December 2026
 // opencloth/xpbd.cpp: see opencloth/xpbd.h.
 #include "opencloth/xpbd.h"
 
@@ -18,6 +18,7 @@ void XpbdSolver::Init(const std::vector<Spring>& springs) {
 	distance.clear();
 	bending.clear();
 	for (const Spring& s : springs) {
+		if (!(s.ks > 0)) continue;		// no stiffness: no constraint (compliance 0 would make it rigid)
 		XpbdDistance c;
 		c.a = s.a;
 		c.b = s.b;
