@@ -127,6 +127,9 @@
     <ClInclude Include="..\demos\common\gpu_imex.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_pd.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_xpbd.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -225,6 +228,9 @@
     <None Include="..\shaders\common\normals.frag">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="..\shaders\common\triangles.glsl">
+      <Filter>Shaders</Filter>
+    </None>
     <None Include="..\shaders\debug\check_field.frag">
       <Filter>Shaders</Filter>
     </None>
@@ -310,6 +316,9 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\pbd\integrate.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\pd\iterate.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\sbd\bending.frag">

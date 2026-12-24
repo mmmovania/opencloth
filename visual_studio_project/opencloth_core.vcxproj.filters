@@ -47,6 +47,9 @@
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_pd.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="$(OpenClothRoot)core\src\grid_sbd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -145,10 +148,16 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_pd.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_sbd.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_triangles.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_xpbd.h">

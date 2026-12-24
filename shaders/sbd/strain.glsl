@@ -2,10 +2,9 @@
 // shaders/sbd/strain.glsl: GPU SBD (Mueller, Chentanez, Kim and Macklin, SCA
 // 2014), what its passes share, included by sbd/triangles.frag,
 // sbd/bending.frag and sbd/jacobi.frag (after common/grid.glsl and
-// common/drag.glsl):
-//   - the grid's triangles (MakeGrid's alternating diagonals, as
-//     collision/cloth_mesh.glsl's quad()) and bending triples, found from a
-//     particle and a group: group_triangle, group_triple
+// common/drag.glsl and common/triangles.glsl):
+//   - the grid's bending triples, found from a particle and a group:
+//     group_triple (its triangles: common/triangles.glsl's group_triangle)
 //   - project_triangle: one triangle's strain constraints one after another
 //     (stretch along the warp, along the weft, shear, area), as
 //     opencloth::GridSbd::ProjectTriangle (SbdSolver::ProjectElement); each
@@ -20,24 +19,6 @@ uniform bool modified_stretch;		// C = |f_i| - 1 (else S_ii - 1)
 uniform bool normalized_shear;		// C = S_uv / (|f_u| |f_v|) (else S_uv)
 float inverse_mass(ivec2 c) { vec2 pin = texelFetch(pin_tex, c, 0).rg; return pin.r > 0.5 ? 0.0 : 1.0 / pin.g; }
 
-// the quad of particle c whose first corner has column and row parities p,
-// and its triangle t's corners (MakeGrid's order): false if there is none or
-// it lacks c; 'first' the quad's first corner (where its Q^-1 are kept)
-bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ivec2 first) {
-	int local = c.y - rows.x;
-	int qi = c.x % 2 == p.x ? c.x : c.x - 1, qj = local % 2 == p.y ? local : local - 1;
-	first = ivec2(qi, rows.x + qj);
-	q[0] = q[1] = q[2] = ivec2(-1);
-	if (qi < 0 || qj < 0 || qi + 1 >= grid.x || qj + 1 >= grid.y)
-		return false;
-	ivec2 i0 = first, i1 = first + ivec2(1, 0), i2 = first + ivec2(0, 1), i3 = first + ivec2(1, 1);
-	if ((qi + qj) % 2 != 0) {
-		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i1; } else { q[0] = i1; q[1] = i2; q[2] = i3; }
-	} else {
-		if (t == 0) { q[0] = i0; q[1] = i2; q[2] = i3; } else { q[0] = i0; q[1] = i3; q[2] = i1; }
-	}
-	return q[0] == c || q[1] == c || q[2] == c;
-}
 // the triple along 'axis' (0 a row, 1 a column) whose start's coordinate is f
 // mod 3 that holds c: its start, end and middle; false if there is none
 bool group_triple(ivec2 c, ivec2 rows, int axis, int f, out ivec2 q[3]) {

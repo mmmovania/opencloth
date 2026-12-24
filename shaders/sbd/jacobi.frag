@@ -7,6 +7,7 @@
 // with jacobi. Then the mouse and the obstacles (strain.glsl).
 #include "common/grid.glsl"
 #include "common/drag.glsl"
+#include "common/triangles.glsl"
 #include "sbd/strain.glsl"
 uniform sampler2D tri0_tex, tri1_tex, rest_tex;
 uniform float relaxation;

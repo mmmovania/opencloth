@@ -32,3 +32,4 @@ std::unique_ptr<Method> MakeGpuRK4();				// GPU RK4 (GLSL), the 0.1 demo Explici
 std::unique_ptr<Method> MakeGpuImex();				// GPU IMEX (GLSL), the 0.1 demo IMEX on the GPU (#77)
 std::unique_ptr<Method> MakeGpuXpbd();				// GPU XPBD (GLSL), XPBD on the grid's springs (#78)
 std::unique_ptr<Method> MakeGpuSbd();				// GPU SBD (GLSL), SBD on the grid's triangles (#78)
+std::unique_ptr<Method> MakeGpuPd();				// GPU PD (GLSL), projective dynamics, Chebyshev Jacobi (#80)

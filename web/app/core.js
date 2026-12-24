@@ -1438,6 +1438,196 @@ export class GridXpbd {
 	}
 }
 
+// ---------------------------------------------------------------- the grid's triangles (GPU)
+// The triangles of the GPU methods' grids (opencloth/grid_triangles.h, and
+// shaders/common/triangles.glsl): grids of 'columns' x 'rows' particles one
+// above the other, each quad split along alternating diagonals. The quad of
+// particle (i, j) (j within its grid) whose first corner has the column and
+// row parities (pi, pj), its triangle t's corners in MakeGrid's order:
+// [whether the triangle holds the particle, the corners (null: no such quad)]
+export function gridGroupTriangle(columns, rows, i, j, layer, pi, pj, t) {
+	const qi = i % 2 === pi ? i : i - 1, qj = j % 2 === pj ? j : j - 1;
+	if (qi < 0 || qj < 0 || qi + 1 >= columns || qj + 1 >= rows) return [false, null];
+	const k = (layer * rows + qj) * columns + qi, i0 = k, i1 = k + 1, i2 = k + columns, i3 = i2 + 1;
+	const c = (qi + qj) % 2 !== 0 ? (t === 0 ? [i0, i2, i1] : [i1, i2, i3]) : (t === 0 ? [i0, i2, i3] : [i0, i3, i1]);
+	const me = (layer * rows + j) * columns + i;
+	return [c.includes(me), c];
+}
+
+// ---------------------------------------------------------------- projective dynamics on the grid (GPU)
+// Projective dynamics (Liu et al. 2013; Bouaziz et al. 2014) as fragment
+// shaders compute it, the global step by one Jacobi sweep an iteration with
+// Chebyshev acceleration (Wang 2015): the CPU version of gpu_method.js's
+// GpuPd, operation for operation (opencloth::GridPd in C++, whose header has
+// the equations). The springs (material 0) or each triangle's strain with the
+// bending springs (1); y from Verlet's velocity, gravity and the mouse's
+// force; 'iterations' passes of b, A_ii, x^ = y + (b - sum A_il (x_l - y_l)) /
+// A_ii and x^(k+1) = omega (x^ - x^(k-1)) + x^(k-1); then the colliders.
+export class GridPd {
+	constructor() {
+		this.material = 0;
+		this.ks = [500, 500, 600];		// the springs' (N/m), PD's
+		this.mu = lameFromYoung(1000, 0.3, true).mu;		// the strain's (N/m), PD's cloth
+		this.gravity = [0, -9.81, 0];
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.iterations = 10;
+		this.rho = 0;					// 0: jacobiRadius(), < 0: none
+		this.chebyshevDelay = 4;
+	}
+	springWeight(kind) {
+		if (this.material === 1 && kind !== 2) return 0;
+		return this.ks[kind] > 0 ? this.ks[kind] : 0;
+	}
+	triangleWeight() { return this.material === 1 ? 2 * this.mu : 0; }
+	static omega(it, delay, rho, last) {
+		const k = it - delay;
+		if (!(rho > 0) || k < 0) return 1;
+		return k === 0 ? 2 / (2 - rho * rho) : 4 / (4 - rho * rho * last);
+	}
+	init(p, columns, rows, layers, spacing) {
+		Object.assign(this, { columns, rows, layers });
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		const n = p.n;
+		this.tri = new Float64Array(8 * n);
+		this.area = new Float64Array(2 * n);
+		this.start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		this.lastH = 0;
+		const P = (i) => [p.x[i], p.y[i], p.z[i]];
+		for (let layer = 0; layer < layers; layer++)
+			for (let j = 0; j + 1 < rows; j++)
+				for (let i = 0; i + 1 < columns; i++)
+					for (let t = 0; t < 2; t++) {
+						const c = gridGroupTriangle(columns, rows, i, j, layer, i % 2, j % 2, t)[1];
+						const r = stvkRest(c.map(P));
+						if (!r) continue;
+						const k = (layer * rows + j) * columns + i;
+						this.tri.set([r.dinv[0][0], r.dinv[0][1], r.dinv[1][0], r.dinv[1][1]], 8 * k + 4 * t);
+						this.area[2 * k + t] = r.size;
+					}
+	}
+	// go on from the particles' positions and velocities, the last step h long
+	restart(p, h) {
+		for (let i = 0; i < p.n; i++) { this.start.x[i] = p.x[i] - h * p.vx[i]; this.start.y[i] = p.y[i] - h * p.vy[i]; this.start.z[i] = p.z[i] - h * p.vz[i]; }
+		this.lastH = h;
+	}
+	// the triangle t of the quad whose first corner holds (ci, cj): [weight, rows c_m of F's columns, corners] or null
+	triangleOf(ci, cj, layer, g) {
+		const C = this.columns, R = this.rows, pi = (g >> 1) % 2, pj = g >> 2, t = g % 2;
+		const [holds, c] = gridGroupTriangle(C, R, ci, cj, layer, pi, pj, t);
+		if (!holds) return null;
+		const qi = ci % 2 === pi ? ci : ci - 1, qj = cj % 2 === pj ? cj : cj - 1, qk = (layer * R + qj) * C + qi;
+		const w = this.triangleWeight() * this.area[2 * qk + t], d = this.tri.subarray(8 * qk + 4 * t, 8 * qk + 4 * t + 4);
+		return [w, [[-(d[0] + d[2]), -(d[1] + d[3])], [d[0], d[1]], [d[2], d[3]]], c];
+	}
+	// a bound on the Jacobi sweep's spectral radius (Gershgorin's, at most 0.99)
+	jacobiRadius(p, h) {
+		const C = this.columns, R = this.rows;
+		let most = 0;
+		for (let layer = 0; layer < this.layers; layer++)
+			for (let cj = 0; cj < R; cj++)
+				for (let ci = 0; ci < C; ci++) {
+					const i = (layer * R + cj) * C + ci;
+					if (!(p.invMass[i] > 0)) continue;
+					let diag = p.mass[i] / (h * h), sum = 0;
+					for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+						const ni = ci + di, nj = cj + dj, w = this.springWeight(kind);
+						if (!(w > 0) || ni < 0 || nj < 0 || ni >= C || nj >= R) continue;
+						diag += w;
+						if (p.invMass[(layer * R + nj) * C + ni] > 0) sum += w;
+					}
+					if (this.triangleWeight() > 0)
+						for (let g = 0; g < 8; g++) {
+							const tr = this.triangleOf(ci, cj, layer, g);
+							if (!tr) continue;
+							const [w, cc, c] = tr, o = c[0] === i ? 0 : c[1] === i ? 1 : 2;
+							diag += w * (cc[o][0] * cc[o][0] + cc[o][1] * cc[o][1]);
+							for (let m = 0; m < 3; m++)
+								if (m !== o && p.invMass[c[m]] > 0) sum += Math.abs(w * (cc[o][0] * cc[m][0] + cc[o][1] * cc[m][1]));
+						}
+					most = Math.max(most, sum / diag);
+				}
+		return Math.min(most, 0.99);
+	}
+	radius(p, h) { return this.rho > 0 ? this.rho : this.rho < 0 ? 0 : this.jacobiRadius(p, h); }
+	// particle i's Jacobi update x^_i from the iterate x (arrays of [x, y, z]) and y
+	sweep(p, x, y, ci, cj, layer, h) {
+		const C = this.columns, R = this.rows, i = (layer * R + cj) * C + ci, xi = x[i], yi = y[i];
+		let diag = p.mass[i] / (h * h), b = [0, 0, 0], off = [0, 0, 0];
+		for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+			const ni = ci + di, nj = cj + dj, w = this.springWeight(kind);
+			if (!(w > 0) || ni < 0 || nj < 0 || ni >= C || nj >= R) continue;
+			const l = (layer * R + nj) * C + ni, d = v3.sub(xi, x[l]), len = v3.len(d);
+			const target = len > 1e-12 ? v3.scale(d, this.rest[kind] / len) : [0, 0, 0];
+			b = v3.add(b, v3.scale(v3.sub(target, v3.sub(yi, y[l])), w));
+			diag += w;
+			if (p.invMass[l] > 0) off = v3.sub(off, v3.scale(v3.sub(x[l], y[l]), w));
+		}
+		if (this.triangleWeight() > 0)
+			for (let g = 0; g < 8; g++) {
+				const tr = this.triangleOf(ci, cj, layer, g);
+				if (!tr || !(tr[0] > 0)) continue;
+				const [w, cc, c] = tr, f = [[0, 0, 0], [0, 0, 0]], fy = [[0, 0, 0], [0, 0, 0]];
+				for (let j = 0; j < 2; j++)
+					for (let m = 0; m < 3; m++) { f[j] = v3.add(f[j], v3.scale(x[c[m]], cc[m][j])); fy[j] = v3.add(fy[j], v3.scale(y[c[m]], cc[m][j])); }
+				const r = polarRotation2(f[0], f[1]), o = c[0] === i ? 0 : c[1] === i ? 1 : 2;
+				let sum = [0, 0, 0];
+				for (let j = 0; j < 2; j++) sum = v3.add(sum, v3.scale(v3.sub(r[j], fy[j]), cc[o][j]));
+				b = v3.add(b, v3.scale(sum, w));
+				diag += w * (cc[o][0] * cc[o][0] + cc[o][1] * cc[o][1]);
+				for (let m = 0; m < 3; m++)
+					if (m !== o && p.invMass[c[m]] > 0) off = v3.add(off, v3.scale(v3.sub(x[c[m]], y[c[m]]), w * (cc[o][0] * cc[m][0] + cc[o][1] * cc[m][1])));
+			}
+		return v3.add(yi, v3.scale(v3.sub(b, off), 1 / diag));
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x) pushes x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, st = this.start, g = this.gravity, ratio = this.lastH > 0 ? h / this.lastH : 1;
+		const y = new Array(n);
+		for (let i = 0; i < n; i++) {
+			const x = [p.x[i], p.y[i], p.z[i]], s0 = [st.x[i], st.y[i], st.z[i]];
+			let yi = x;
+			if (p.invMass[i] !== 0) {
+				let a = g.slice();
+				if (i === drag.index) {
+					const v = v3.scale(v3.sub(x, s0), ratio / h), d = v3.sub(x, drag.target), len = v3.len(d);
+					if (len >= 1e-6) {		// MouseSpring::Force
+						const dir = v3.scale(d, 1 / len), m = this.mouse, stretch = Math.min(len, m.maxForce / m.ks);
+						a = v3.add(a, v3.scale(dir, (-m.ks * stretch + m.kd * v3.dot(v, dir)) * p.invMass[i]));
+					}
+				}
+				yi = v3.add(x, v3.add(v3.scale(v3.sub(x, s0), ratio), v3.scale(a, h * h)));
+			} else if (i === drag.index) {
+				yi = drag.target.slice();
+			}
+			st.x[i] = x[0]; st.y[i] = x[1]; st.z[i] = x[2];
+			y[i] = yi;
+		}
+		this.lastH = h;
+		let x = y.map((v) => v.slice()), prev = y.map((v) => v.slice());
+		const rho = this.radius(p, h);
+		let omega = 1;
+		for (let it = 0, count = Math.max(1, this.iterations); it < count; it++) {
+			omega = GridPd.omega(it, this.chebyshevDelay, rho, omega);
+			const next = new Array(n);
+			for (let layer = 0; layer < this.layers; layer++)
+				for (let cj = 0; cj < this.rows; cj++)
+					for (let ci = 0; ci < this.columns; ci++) {
+						const i = (layer * this.rows + cj) * this.columns + ci;
+						if (!(p.invMass[i] > 0)) { next[i] = y[i]; continue; }
+						const xh = this.sweep(p, x, y, ci, cj, layer, h);
+						next[i] = v3.add(v3.scale(v3.sub(xh, prev[i]), omega), prev[i]);
+					}
+			prev = x;
+			x = next;
+		}
+		for (let i = 0; i < n; i++) { p.x[i] = x[i][0]; p.y[i] = x[i][1]; p.z[i] = x[i][2]; }
+		collide(p);
+		for (let i = 0; i < n; i++) {
+			p.vx[i] = (p.x[i] - st.x[i]) / h; p.vy[i] = (p.y[i] - st.y[i]) / h; p.vz[i] = (p.z[i] - st.z[i]) / h;
+		}
+	}
+}
+
 // ---------------------------------------------------------------- SBD on the grid (GPU)
 // Strain based dynamics (Mueller, Chentanez, Kim and Macklin, SCA 2014) on
 // the grid's triangles as fragment shaders compute it: the CPU version of
@@ -1469,15 +1659,7 @@ export class GridSbd {
 	kMouse() { return iterationStiffness(this.mouseStiffness, this.iterations); }
 	// the quad of particle (i, j) (j within its grid) whose first corner has
 	// parities (pi, pj), its triangle t's corners; [ok, corners]
-	groupTriangle(i, j, layer, pi, pj, t) {
-		const C = this.columns, R = this.rows;
-		const qi = i % 2 === pi ? i : i - 1, qj = j % 2 === pj ? j : j - 1;
-		if (qi < 0 || qj < 0 || qi + 1 >= C || qj + 1 >= R) return [false, null];
-		const k = (layer * R + qj) * C + qi, i0 = k, i1 = k + 1, i2 = k + C, i3 = i2 + 1;
-		const c = (qi + qj) % 2 !== 0 ? (t === 0 ? [i0, i2, i1] : [i1, i2, i3]) : (t === 0 ? [i0, i2, i3] : [i0, i3, i1]);
-		const me = (layer * R + j) * C + i;
-		return [c.includes(me), c];
-	}
+	groupTriangle(i, j, layer, pi, pj, t) { return gridGroupTriangle(this.columns, this.rows, i, j, layer, pi, pj, t); }
 	// the triple along 'axis' (0 a row, 1 a column) of phase f holding (i, j): [start, end, middle] or null
 	groupTriple(i, j, layer, axis, f) {
 		const C = this.columns, R = this.rows, c = axis === 0 ? i : j, extent = axis === 0 ? C : R;

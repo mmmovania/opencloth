@@ -116,6 +116,7 @@
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
     <ClInclude Include="..\demos\common\gpu_imex.h" />
+    <ClInclude Include="..\demos\common\gpu_pd.h" />
     <ClInclude Include="..\demos\common\gpu_xpbd.h" />
     <ClInclude Include="..\demos\common\gpu_reduce.h" />
     <ClInclude Include="..\demos\common\gpu_sbd.h" />
@@ -163,6 +164,7 @@
     <None Include="..\shaders\common\drag.glsl" />
     <None Include="..\shaders\common\grid.glsl" />
     <None Include="..\shaders\common\normals.frag" />
+    <None Include="..\shaders\common\triangles.glsl" />
     <None Include="..\shaders\debug\check_field.frag" />
     <None Include="..\shaders\debug\check_hash.frag" />
     <None Include="..\shaders\debug\texture_view.frag" />
@@ -192,6 +194,7 @@
     <None Include="..\shaders\pbd\constraints.frag" />
     <None Include="..\shaders\pbd\friction.frag" />
     <None Include="..\shaders\pbd\integrate.frag" />
+    <None Include="..\shaders\pd\iterate.frag" />
     <None Include="..\shaders\sbd\bending.frag" />
     <None Include="..\shaders\sbd\jacobi.frag" />
     <None Include="..\shaders\sbd\strain.glsl" />

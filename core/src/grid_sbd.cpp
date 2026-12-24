@@ -2,6 +2,7 @@
 // src/grid_sbd.cpp: see opencloth/grid_sbd.h
 #include "opencloth/grid_sbd.h"
 
+#include "opencloth/grid_triangles.h"
 #include "opencloth/pbd.h"		// IterationStiffness
 
 #include <algorithm>
@@ -23,16 +24,7 @@ Real GridSbd::KBend() const { return IterationStiffness(stiffness.bend, iteratio
 Real GridSbd::KMouse() const { return IterationStiffness(mouse_stiffness, iterations); }
 
 bool GridSbd::GroupTriangle(int i, int j, int layer, int pi, int pj, int t, int corners[3]) const {
-	const int qi = i % 2 == pi ? i : i - 1, qj = j % 2 == pj ? j : j - 1;
-	if (qi < 0 || qj < 0 || qi + 1 >= columns_ || qj + 1 >= rows_)
-		return false;
-	const int k = (layer * rows_ + qj) * columns_ + qi, i0 = k, i1 = k + 1, i2 = k + columns_, i3 = i2 + 1;
-	// MakeGrid's alternating diagonals (shaders/collision/cloth_mesh.glsl's quad())
-	const int tri[2][3] = { { i0, i2, i1 }, { i1, i2, i3 } }, other[2][3] = { { i0, i2, i3 }, { i0, i3, i1 } };
-	const int* c = (qi + qj) % 2 != 0 ? tri[t] : other[t];
-	const int me = (layer * rows_ + j) * columns_ + i;
-	for (int m = 0; m < 3; m++) corners[m] = c[m];
-	return c[0] == me || c[1] == me || c[2] == me;
+	return GridGroupTriangle(columns_, rows_, i, j, layer, pi, pj, t, corners);
 }
 
 bool GridSbd::GroupTriple(int i, int j, int layer, int axis, int f, int triple[3]) const {

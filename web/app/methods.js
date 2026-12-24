@@ -2486,6 +2486,74 @@ export class GpuSbdReference extends ClothMethod {
 	}
 }
 
+// The CPU version of the GPU PD method (gpu_method.js, #80): projective
+// dynamics with the global step by one Jacobi sweep an iteration and
+// Chebyshev acceleration, as fragment shaders compute it (core.GridPd). PD's
+// constraints: the springs (500, 500, 600 N/m), or each triangle's strain
+// (Young's modulus 1000 N/m, Poisson's ratio 0.3) with the bending springs;
+// 10 substeps of 10 iterations.
+export class GpuPdReference extends ClothMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor() {
+		super();
+		this.solver = new core.GridPd();
+		this.substeps = 10;
+		this.stiffness = { ksStruct: 500, ksShear: 500, ksBend: 600 };
+		this.strain = { young: 1000, poisson: 0.3 };
+		this.chebyshev = 'auto';		// 'auto' (a bound on Jacobi's), 'set', 'off'
+		this.rhoSet = 0.9;
+	}
+	get name() { return 'GPU PD (CPU reference)'; }
+	get description() {
+		return 'Projective dynamics (Bouaziz et al. 2014), each iteration the local projections and one Jacobi sweep of the global step, with Chebyshev acceleration (Wang 2015), as fragment shaders compute it.';
+	}
+	initSolver() {
+		const s = this.inContactScene() ? this.contactScene : null;
+		const columns = s ? s.columns : ClothMethod.scene.quads + 1, rows = s ? s.rows : ClothMethod.scene.quads + 1;
+		this.solver.init(this.particles, columns, rows, this.particles.n / (columns * rows), this.spacing());
+	}
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	// the springs (softer in a contact scene), the strain's mu, Chebyshev's rho, for one step
+	syncSolver() {
+		const k = this.sceneSprings({ ksStruct: this.stiffness.ksStruct, kdStruct: 0, ksShear: this.stiffness.ksShear, kdShear: 0, ksBend: this.stiffness.ksBend, kdBend: 0 });
+		const sv = this.solver;
+		sv.ks = [k.ksStruct, k.ksShear, sv.material === 1 ? this.sceneBending(this.stiffness.ksBend) : k.ksBend];
+		sv.mu = core.lameFromYoung(this.strain.young, this.strain.poisson, true).mu;
+		sv.rho = this.chebyshev === 'auto' ? 0 : this.chebyshev === 'set' ? this.rhoSet : -1;
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		const sv = this.solver;
+		folder.add(sv, 'material', { 'mass-spring (the springs)': 0, 'strain (triangles)': 1 });
+		folder.add(this, 'substeps', 1, 50, 1);
+		folder.add(sv, 'iterations', 1, 200, 1).name('iterations (per substep)');
+		folder.add(this, 'chebyshev', ['auto', 'set', 'off']).name('Chebyshev rho');
+		folder.add(this, 'rhoSet', 0, 0.999, 0.001).name('rho (when set)');
+		const k = this.stiffness, f = folder.addFolder('Springs: ks (N/m)');
+		f.add(k, 'ksStruct', 10, 5000, 1).name('ks structural');
+		f.add(k, 'ksShear', 10, 5000, 1).name('ks shear');
+		f.add(k, 'ksBend', 10, 5000, 1).name('ks bend');
+		const m = folder.addFolder('Strain');
+		m.add(this.strain, 'young', 10, 1e5, 1).name("Young's modulus × thickness (N/m)");
+		m.add(this.strain, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
+		folder.add(sv.gravity, '1', -20, 0, 0.01).name('gravity (m/s²)');
+		folder.add(sv.mouse, 'ks', 10, 2000, 1).name('mouse ks (N/m)');
+		folder.add(sv.mouse, 'maxForce', 1, 500, 1).name('mouse max force (N)');
+		const note = document.createElement('div');
+		note.className = 'note';
+		note.textContent = 'No damping but implicit Euler\'s own (kd is not used). The mouse is a spring force, as PD\'s. No friction in the 0.1 scene; in a contact scene Coulomb\'s.';
+		folder.$children.appendChild(note);
+	}
+}
+
 export function makeMethods() {
 	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
 }

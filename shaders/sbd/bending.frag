@@ -7,6 +7,7 @@
 // mouse and the obstacles.
 #include "common/grid.glsl"
 #include "common/drag.glsl"
+#include "common/triangles.glsl"
 #include "sbd/strain.glsl"
 uniform sampler2D rest_tex;		// a triple's rest distance at its start: x along a row, y along a column
 uniform int axis, phase;

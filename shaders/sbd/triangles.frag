@@ -7,6 +7,7 @@
 // moves it: 8 passes an iteration, then the bending's 6.
 #include "common/grid.glsl"
 #include "common/drag.glsl"
+#include "common/triangles.glsl"
 #include "sbd/strain.glsl"
 uniform sampler2D tri_tex;		// Q^-1 of each quad's triangle t, at its first corner
 uniform ivec2 parity;

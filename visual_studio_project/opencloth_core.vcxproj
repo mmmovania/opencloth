@@ -79,6 +79,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\grid_explicit_euler.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_imex.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_implicit_euler.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\grid_pd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_sbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_spring_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_xpbd.cpp" />
@@ -113,8 +114,10 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_explicit_euler.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_imex.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_implicit_euler.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_pd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_sbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_spring_verlet.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_triangles.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_xpbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\imex.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\interaction.h" />
