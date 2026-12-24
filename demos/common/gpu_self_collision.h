@@ -10,7 +10,8 @@
 //   - in each substep, after the solver: the positions where the pairs are
 //     gathered copied (gather), the search for the contacts once
 //     (shaders/collision/self_gather.frag: SelfCollision::Gather, each
-//     particle's contacts kept as codes in four textures, 'lists'), then
+//     particle's contacts kept as codes in the 8 layers of a texture array,
+//     'lists': their number, then up to 31), then
 //     'iterations' pushes apart (self_push.frag: ApplyGathered, the
 //     obstacles kept after each) and the friction between the layers
 //     (self_friction.frag: ApplyGatheredFriction), both from those codes
@@ -33,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace gpu_cloth {
 
@@ -48,7 +50,15 @@ struct GpuSelfCollision {
 	gpu_blocks::Blocks blocks;
 	gpu_blocks::BoxHash hash;
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
-	Target lists[4];				// each particle's contacts: their number, then up to 15 codes
+	// each particle's contacts: their number, then up to 31 codes, in the 8
+	// layers of a texture array (the search draws them at once: 'lists_fb')
+	static const int kListLayers = 8;
+	GLuint lists = 0, lists_fb = 0;
+	// --gpu-bench: after each search the most contacts a particle had and how
+	// many particles had more than the lists hold (searching again), the most
+	// of each over the run
+	bool stats = false;
+	int most_contacts = 0, most_over = 0;
 	GLuint search = 0, push = 0, rub = 0, copy = 0;
 	// the force-based methods' (velocity mode, below): the substep's start
 	// positions, two velocities for Verlet's sweeps; the passes
@@ -70,7 +80,17 @@ struct GpuSelfCollision {
 		hash.Create(gpu.width * gpu.height);
 		hash_x.Create(gpu.width, gpu.height, nullptr);
 		gather.Create(gpu.width, gpu.height, nullptr);
-		for (Target& t : lists) t.Create(gpu.width, gpu.height, nullptr);
+		glGenTextures(1, &lists);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, lists);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, gpu.width, gpu.height, kListLayers, 0, GL_RGBA, GL_FLOAT, nullptr);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+		glGenFramebuffers(1, &lists_fb);
+		glBindFramebuffer(GL_FRAMEBUFFER, lists_fb);
+		for (int k = 0; k < kListLayers; k++)
+			glFramebufferTextureLayer(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), lists, 0, k);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		for (Target* t : { &from, &verlet_v[0], &verlet_v[1] }) t->Create(gpu.width, gpu.height, nullptr);
 		ahead = Program(kPassVertex, gpu_shaders::kCollisionSelfAhead);
 		sweep = Program(kPassVertex, gpu_shaders::kCollisionSelfVelocity);
@@ -83,7 +103,12 @@ struct GpuSelfCollision {
 		if (!push) return;
 		blocks.Release();
 		hash.Release();
-		for (Target* t : { &hash_x, &gather, &lists[0], &lists[1], &lists[2], &lists[3], &from, &verlet_v[0], &verlet_v[1] }) {
+		glDeleteTextures(1, &lists);
+		glDeleteFramebuffers(1, &lists_fb);
+		glDeleteBuffers(1, &stats_pbo);
+		stats_pbo = 0;
+		stats_pending = false;
+		for (Target* t : { &hash_x, &gather, &from, &verlet_v[0], &verlet_v[1] }) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
@@ -118,13 +143,12 @@ struct GpuSelfCollision {
 			glUniform1i(loc(p, "evaluate_now"), 0);
 		}
 		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
-		gpu.PassN(search, { &lists[0], &lists[1], &lists[2], &lists[3] },
-		          { { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
-		// the codes on units 8 to 11 for the pushes and the friction
-		static const char* const names[4] = { "list0", "list1", "list2", "list3" };
+		gpu.PassTo(lists_fb, kListLayers, search, { { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
+		Stats(gpu);
+		// the codes on unit 11 for the pushes and the friction
 		for (GLuint p : { push, rub }) {
 			gpu.Use(p);
-			for (int k = 0; k < 4; k++) gpu_blocks::Bind(p, names[k], 8 + k, lists[k].texture);
+			BindLists(gpu, p);
 		}
 		glUniform1f(loc(rub, "friction"), friction);
 		gpu.Use(push);
@@ -190,7 +214,6 @@ struct GpuSelfCollision {
 			glUniform1i(loc(sweep, "verlet_first"), verlet && k == 0 ? 1 : 0);
 			gpu.PassN(sweep, { &gpu.spare, v_spare },
 			          { { "now_tex", gpu.cur.texture }, { "v_tex", v->texture }, { "from_tex", from.texture }, { "pin_tex", gpu.pins.texture },
-			            { "list0", lists[0].texture }, { "list1", lists[1].texture }, { "list2", lists[2].texture }, { "list3", lists[3].texture },
 			            { "prev_tex", gpu.prev.texture }, { "start_tex", hash_x.texture }, { "gather_tex", gather.texture } });
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(*v, *v_spare);
@@ -224,15 +247,56 @@ private:
 		glUniform1f(loc(search, "reach"), reach);
 		glUniform1i(loc(search, "evaluate_now"), 0);
 		gpu.Forget();
-		gpu.PassN(search, { &lists[0], &lists[1], &lists[2], &lists[3] },
-		          { { "gather_tex", gather.texture }, { "start_tex", hash_x.texture } });
+		gpu.PassTo(lists_fb, kListLayers, search, { { "gather_tex", gather.texture }, { "start_tex", hash_x.texture } });
+		Stats(gpu);
 		passes++;
 	}
-	// the sweeps' uniforms: the hash (units 12, 13; the passes bind 0 to 10,
-	// the boxes from start_tex (9) to gather_tex (10); the field 15), the settings
+	// the codes' texture array on unit 11 for 'program' (in use)
+	void BindLists(GpuCloth& gpu, GLuint program) {
+		glActiveTexture(GL_TEXTURE11);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, lists);
+		glActiveTexture(GL_TEXTURE0);
+		glUniform1i(gpu.Uniform(program, "lists"), 11);
+	}
+	// --gpu-bench: the search's numbers of contacts (layer 0's x), copied into
+	// a pixel buffer and read at the next search, so the GPU never waits on it
+	GLuint stats_pbo = 0;
+	bool stats_pending = false;
+	void Stats(GpuCloth& gpu) {
+		if (!stats) return;
+		const std::size_t n = std::size_t(gpu.width) * std::size_t(gpu.height);
+		if (!stats_pbo) {
+			glGenBuffers(1, &stats_pbo);
+			glBindBuffer(GL_PIXEL_PACK_BUFFER, stats_pbo);
+			glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(4 * sizeof(float) * n), nullptr, GL_STREAM_READ);
+		}
+		glBindBuffer(GL_PIXEL_PACK_BUFFER, stats_pbo);
+		if (stats_pending) {
+			if (const float* first = static_cast<const float*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(4 * sizeof(float) * n), GL_MAP_READ_BIT))) {
+				int over = 0;
+				for (std::size_t i = 0; i < 4 * n; i += 4) {
+					most_contacts = std::max(most_contacts, int(first[i]));
+					over += int(first[i]) > 4 * kListLayers - 1 ? 1 : 0;
+				}
+				most_over = std::max(most_over, over);
+			}
+			glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, lists_fb);
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
+		glReadPixels(0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, nullptr);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+		gpu.Forget();
+		stats_pending = true;
+	}
+	// the sweeps' uniforms: the hash (units 12, 13; the passes bind 0 to 6,
+	// the boxes from start_tex (5) to gather_tex (6); the codes 11; the field
+	// 15), the settings
 	void SweepUniforms(GpuCloth& gpu, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
-		hash.Use(sweep, 12, 9, 10, margin);
+		hash.Use(sweep, 12, 5, 6, margin);
+		BindLists(gpu, sweep);
 		glUniform2i(loc(sweep, "grid"), columns, rows);
 		glUniform1f(loc(sweep, "thickness"), Thickness());
 		glUniform1f(loc(sweep, "reach"), 2 * Thickness());

@@ -195,7 +195,7 @@ For testing without a screen: `--method N` starts with method N, `--frames N` qu
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--scene N` starts
 with contact benchmark scene N (1 to 5), `--collision` with self-collision and CCD on, `--shape N`
 starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
-the wind on at S m/s, `--gpu-textures` with the GPU textures window open, `--gpu-bench` (with `--method N --scene S`) runs the method through contact scene S for its duration and prints `bench_solvers --part E`'s row for it (`app/contact_bench.h`: the GPU methods' benchmark, timed by the GPU's own timer), and `--compare N` first runs every method for N frames in turn, so that the
+the wind on at S m/s, `--gpu-textures` with the GPU textures window open, `--gpu-bench` (with `--method N --scene S`) runs the method through contact scene S for its duration and prints `bench_solvers --part E`'s row for it (`app/contact_bench.h`: the GPU methods' benchmark, timed by the GPU's own timer; with self-collision on, also the most contacts on one particle and the most particles over the GPU's contact lists), and `--compare N` first runs every method for N frames in turn, so that the
 timing plot compares them, before the start method's frames.
 
 ## The code

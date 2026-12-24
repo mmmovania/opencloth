@@ -324,11 +324,12 @@ struct GpuCloth {
 		glDrawBuffers(k, buffers);
 		FullScreen(program, textures, tw, th);
 	}
-	// into a framebuffer of its own with 'outputs' textures attached (one set
-	// up once: no attaching every pass), tw x th texels
+	// into a framebuffer of its own with 'outputs' (up to 8) textures attached
+	// (set up once: no attaching every pass), tw x th texels
 	void PassTo(GLuint framebuffer, int outputs, GLuint program, std::initializer_list<std::pair<const char*, GLuint>> textures,
 	            int tw = 0, int th = 0) {
-		static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+		static const GLenum buffers[8] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
+		                                   GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5, GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7 };
 		BindFramebuffer(framebuffer);
 		glDrawBuffers(outputs, buffers);
 		FullScreen(program, textures, tw, th);

@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), or one of the contact benchmark
@@ -27,6 +27,11 @@ public:
 	// the cloth as it is now (--gpu-bench): a GPU method reads its particles back first
 	virtual const opencloth::Cloth& Current() { return cloth_; }
 	bool RunsContactScene() const { return InContactScene(); }
+	// --gpu-bench: a GPU method's self-collision counts each search's contacts
+	// (CountContacts), then gives the most a particle had and the most
+	// particles that had more than its contact lists hold, false if it has none
+	virtual void CountContacts() {}
+	virtual bool ContactCounts(int& /*most*/, int& /*over*/, int& /*capacity*/) const { return false; }
 	// how far the contact scene has run (s): the end of the last step
 	double SceneTime() const { return double(next_time_); }
 	// the scene, shared by all methods so they can be compared

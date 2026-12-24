@@ -991,12 +991,14 @@ R"glsl(// Last modified: 24 December 2026
 //
 // The search (contacts) runs once a substep, in self_gather.frag, which
 // keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -1011,7 +1013,25 @@ R"glsl(// Last modified: 24 December 2026
 // the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
+}
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
 uniform float thickness, reach;
 uniform int evaluate_now;
 bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
@@ -1078,7 +1098,8 @@ bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x ||
 // Last modified: 24 December 2026
 // shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
 // as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
-// the CPU: a particle's box spans its positions in box_a and box_b (the
+)glsl"
+R"glsl(// the CPU: a particle's box spans its positions in box_a and box_b (the
 // step's start and end; the same texture for a box about one position),
 // grown by box_margin; a triangle's or an edge's box joins its particles'.
 // The includer includes collision/cloth_mesh.glsl first.
@@ -1093,8 +1114,7 @@ Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
 Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
 Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
 // Box::Overlaps
-)glsl"
-R"glsl(bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
 // Last modified: 24 December 2026
 // shaders/collision/box_hash.glsl: the self-collision's broad phase on the
 // GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
@@ -1230,7 +1250,8 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 	vec2 st = closest_on_segments(p1, p2, q1, q2);
 	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
 	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
-	n = vec3(0.0);
+)glsl"
+R"glsl(	n = vec3(0.0);
 	distance = length(Q - P);
 	if (!(distance < thickness)) return false;
 	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
@@ -1247,8 +1268,7 @@ void vt(int v, ivec3 t, int p) {
 	                     reach, w, n, distance)) return;
 	if (evaluate_now != 0 &&
 	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
-)glsl"
-R"glsl(	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
 	                     1e30, w, n, distance)) return;
 	ivec4 i = ivec4(v, t);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
@@ -1356,19 +1376,21 @@ void contacts(int p) {
 	searching = false;
 }
 
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
 void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
+	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
 		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
 		else if (role == 2) vt(other, own_tri[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
@@ -1413,12 +1435,14 @@ uniform float friction;
 //
 // The search (contacts) runs once a substep, in self_gather.frag, which
 // keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -1433,7 +1457,25 @@ uniform float friction;
 // the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
+}
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
 uniform float thickness, reach;
 uniform int evaluate_now;
 bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
@@ -1492,7 +1534,8 @@ void owned_edges(int k, out ivec2 e[3]) {
 	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
 }
 // triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
-// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+)glsl"
+R"glsl(// number e (particle e / 3's owned edge e % 3): the box hash's primitives
 bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
 bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
 bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
@@ -1501,8 +1544,7 @@ bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x ||
 // shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
 // as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
 // the CPU: a particle's box spans its positions in box_a and box_b (the
-)glsl"
-R"glsl(// step's start and end; the same texture for a box about one position),
+// step's start and end; the same texture for a box about one position),
 // grown by box_margin; a triangle's or an edge's box joins its particles'.
 // The includer includes collision/cloth_mesh.glsl first.
 uniform sampler2D box_a, box_b;
@@ -1635,7 +1677,8 @@ vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
 // weights of (p, a, b, c), the normal and the separation
 bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
                      out vec4 w, out vec3 n, out float distance) {
-	vec3 bc = closest_on_triangle(p, a, b, c);
+)glsl"
+R"glsl(	vec3 bc = closest_on_triangle(p, a, b, c);
 	vec3 q = bc.x * a + bc.y * b + bc.z * c;
 	w = vec4(1.0, -bc);
 	n = vec3(0.0);
@@ -1654,8 +1697,7 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
 	n = vec3(0.0);
 	distance = length(Q - P);
-)glsl"
-R"glsl(	if (!(distance < thickness)) return false;
+	if (!(distance < thickness)) return false;
 	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
 	distance = dot(n, Q - P);
 	return true;
@@ -1778,19 +1820,21 @@ void contacts(int p) {
 	searching = false;
 }
 
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
 void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
+	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
 		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
 		else if (role == 2) vt(other, own_tri[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
@@ -1816,7 +1860,8 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	if (most <= 0.0) return;
 	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
 	if (denom <= 1e-12) return;
-	vec3 slide = w.x * moved(i.x) + w.y * moved(i.y) + w.z * moved(i.z) + w.w * moved(i.w);
+)glsl"
+R"glsl(	vec3 slide = w.x * moved(i.x) + w.y * moved(i.y) + w.z * moved(i.z) + w.w * moved(i.w);
 	slide -= dot(slide, n) * n;		// the relative motion along the contact
 	float len = length(slide), take = min(len, most);
 	if (take <= 0.0) return;
@@ -1845,9 +1890,11 @@ R"glsl(#version 330 core
 // shaders/collision/self_gather.frag: the self-collision's search, once a
 // substep (#76): every contact the particle is in (self_contacts.glsl,
 // through the box hash), kept as codes for the passes after it, as
-// opencloth::SelfCollision::Gather keeps its pairs: four outputs, the
-// number of contacts first, then the first 15 codes in the order found
-// (a particle with more searches again in those passes).
+// opencloth::SelfCollision::Gather keeps its pairs: LIST_LAYERS outputs
+// (the layers of a texture array), the number of contacts first, then the
+// first 4 LIST_LAYERS - 1 codes in the order found (a particle with more
+// searches again in those passes). 8 outputs (31 codes); 4 (15) in the
+// web app (LIST_TEXTURES: four textures).
 // Last modified: 24 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
@@ -1870,12 +1917,14 @@ R"glsl(#version 330 core
 //
 // The search (contacts) runs once a substep, in self_gather.frag, which
 // keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -1890,1036 +1939,25 @@ R"glsl(#version 330 core
 // the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
-uniform float thickness, reach;
-uniform int evaluate_now;
-bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
-int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
-// Last modified: 24 December 2026
-// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
-// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
-// grid.x x grid.y particles one after another (common/grid.glsl), each quad
-// split along alternating diagonals, the edges those of the triangles (the
-// quads' sides and one diagonal each). Included by the self-collision's
-// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
-// Last modified: 24 December 2026
-// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
-// by the passes that read a particle's neighbours. Particle j * columns + i is
-// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
-// several grids (the three layers of contact scene 5) has them one above the
-// other, so that texel rows from layer * grid.y on are that layer's.
-uniform ivec2 grid;
-// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
-// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
-// strain limits take the first 8
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-// the texel rows of c's layer: (first, last + 1), found once per fragment
-// (integer division is slow on GPUs; the neighbours' tests below have none)
-ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
-// whether texel n is not a neighbour on the grid of a texel whose layer's
-// rows are 'rows': off its sides, or in another layer
-bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
-// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
-ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
-// particle k's xyz in a texture with a texel a particle
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
 }
-// the edges particle k owns (each edge by its first particle): along its
-// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
-// number e (particle e / 3's owned edge e % 3): the box hash's primitives
-bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
-bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
-// Last modified: 24 December 2026
-// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
-// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
-// the CPU: a particle's box spans its positions in box_a and box_b (the
-// step's start and end; the same texture for a box about one position),
-// grown by box_margin; a triangle's or an edge's box joins its particles'.
-// The includer includes collision/cloth_mesh.glsl first.
-uniform sampler2D box_a, box_b;
-uniform float box_margin;
-struct Box { vec3 lo, hi; };
-Box particle_box(int k) {
-)glsl"
-R"glsl(	vec3 a = particle(box_a, k), b = particle(box_b, k);
-	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
-}
-Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
-Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
-Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
-// Box::Overlaps
-bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
-// Last modified: 24 December 2026
-// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
-// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
-// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
-// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
-// the cell is as wide as the widest box), as a pair (key, value) with key
-// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
-// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
-// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
-// LowerBound). A query visits the cells its box overlaps and, in each, the
-// primitives of a kind entered there (box_run): those entered from another
-// cell of the same slot are skipped (box_entry), and a pair of boxes that
-// share several cells is taken only in the cell of the lowest corner of
-// their overlap (box_pair), so each pair once, as the CPU's stamps do.
-// Last modified: 23 December 2026
-// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
-// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
-// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
-// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
-// sort orders the pairs by slot, and LowerBound gives each slot's first pair
-// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
-// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
-// hash's collisions): a query keeps only those whose own cell is the one it
-// looks in.
-uniform float hash_cell;
-uniform int hash_size;
-uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
-uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
-
-ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
-int hash_slot(ivec3 c) {
-	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
-	return int(h % uint(hash_size));
-}
-int hash_start(int slot) {
-	int w = textureSize(hash_starts, 0).x;
-	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
-}
-int hash_particle(int k) {		// the particle of sorted pair k
-	int w = textureSize(hash_pairs, 0).x;
-	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
-}
-int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
-ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
-// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
-ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
-// whether the entry (corner) of a primitive with box b was entered from 'cell'
-bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
-// whether boxes a and b overlap and 'cell' is where the pair is taken
-bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
-// Last modified: 23 December 2026
-// shaders/collision/proximity.glsl: the narrow phase of self-collision,
-// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
-// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
-// the GPU finds the same contacts as the CPU. A contact's weights w and unit
-// normal n give its separation n . sum w[k] x[k] (the normal pointing from
-// the triangle to the vertex, from the first edge to the second); the
-// positions come as arguments (x now, s at the step's start, for the side).
-
-// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
-vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
-	vec3 ab = b - a, ac = c - a, ap = p - a;
-	float d1 = dot(ab, ap), d2 = dot(ac, ap);
-	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
-	vec3 bp = p - b;
-	float d3 = dot(ab, bp), d4 = dot(ac, bp);
-	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
-	float vc = d1 * d4 - d3 * d2;
-	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
-	vec3 cp = p - c;
-	float d5 = dot(ab, cp), d6 = dot(ac, cp);
-	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
-	float vb = d5 * d2 - d1 * d6;
-	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
-	float va = d3 * d6 - d5 * d4;
-	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-		return vec3(0.0, 1.0 - w, w);
-	}
-	float denom = 1.0 / (va + vb + vc);
-	float v = vb * denom, w = vc * denom;
-	return vec3(1.0 - v - w, v, w);
-}
-
-float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
-
-// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
-vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
-	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
-	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
-	const float tiny = 1e-20;
-	if (a <= tiny && e <= tiny) return vec2(0.0);
-	if (a <= tiny) return vec2(0.0, clamp01(f / e));
-	float c = dot(d1, r);
-	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
-	float b = dot(d1, d2), denom = a * e - b * b;
-	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
-	float t = (b * s + f) / e;
-	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
-	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
-	return vec2(s, t);
-}
-
-// the normal from a direction between the sides, or 'fallback' when they
-// (nearly) touch and the direction is rounding; turned to the side the pair
-// started on: s0 = sum w[k] start[k]
-vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
-	float len = length(direction);
-	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
-	float fl = length(n);
-	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
-	return dot(n, s0) < 0.0 ? -n : n;
-}
-
-// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
-// weights of (p, a, b, c), the normal and the separation
-bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
-                     out vec4 w, out vec3 n, out float distance) {
-	vec3 bc = closest_on_triangle(p, a, b, c);
-	vec3 q = bc.x * a + bc.y * b + bc.z * c;
-	w = vec4(1.0, -bc);
-	n = vec3(0.0);
-	distance = length(p - q);
-	if (!(distance < thickness)) return false;
-	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
-	distance = dot(n, p - q);
-	return true;
-}
-
-// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
-bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
-               out vec4 w, out vec3 n, out float distance) {
-	vec2 st = closest_on_segments(p1, p2, q1, q2);
-	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
-	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
-	n = vec3(0.0);
-	distance = length(Q - P);
-	if (!(distance < thickness)) return false;
-	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
-	distance = dot(n, Q - P);
-	return true;
-}
-void vt(int v, ivec3 t, int p) {
-	vec4 w;
-	vec3 n;
-	float distance;
-	if ((searching || evaluate_now == 0) &&
-)glsl"
-R"glsl(	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
-	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
-	                     reach, w, n, distance)) return;
-	if (evaluate_now != 0 &&
-	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
-	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
-	                     1e30, w, n, distance)) return;
-	ivec4 i = ivec4(v, t);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
-}
-void ee(ivec2 a, ivec2 b, int p) {
-	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
-	vec4 w;
-	vec3 n;
-	float distance;
-	if ((searching || evaluate_now == 0) &&
-	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
-	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
-	               reach, w, n, distance)) return;
-	if (evaluate_now != 0 &&
-	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
-	               1e30, w, n, distance)) return;
-	ivec4 i = ivec4(a, b);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
-}
-
-// particle p's own triangles and edges: those of the quads round it (whose
-// first corners are it and the three before it) that have it
-ivec3 own_tri[8];
-ivec2 own_edge[8];
-int own_triangles = 0, own_edges = 0;
-void own_primitives(int p) {
-	own_triangles = own_edges = 0;
-	ivec2 g = ivec2(p % grid.x, p / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (quad(k, t0, t1)) {
-				if (in3(t0, p)) own_tri[own_triangles++] = t0;
-				if (in3(t1, p)) own_tri[own_triangles++] = t1;
-			}
-			ivec2 e[3];
-			owned_edges(k, e);
-			for (int m = 0; m < 3; m++)
-				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
-		}
-}
-
-// the search: every contact particle p is in, through the box hash. One
-// scan of the cells its own triangles' boxes overlap (its own box and its
-// edges' are inside them): there, (1) p, the vertex, against the
-// triangles whose boxes overlap its own, (2) its triangles against the
-// vertices whose boxes overlap theirs, (3) its edges against the edges
-// whose boxes overlap theirs; each pair in one cell (box_pair)
-void contacts(int p) {
-	searching = true;
-	own_primitives(p);
-	Box bp = particle_box(p), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
-	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
-	for (int z = lo.z; z <= hi.z; z++)
-		for (int y = lo.y; y <= hi.y; y++)
-			for (int x = lo.x; x <= hi.x; x++) {
-				ivec3 cell = ivec3(x, y, z);
-				// 1. p, the vertex, against the triangles (only in its own box's cells)
-				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
-					ivec2 run = box_run(cell, 1);
-					for (int s = run.x; s < run.y; s++) {
-						int v = hash_particle(s), id = v / 8;
-						ivec3 t;
-						triangle_of(id, t);
-						if (in3(t, p)) continue;
-						Box b = triangle_box(t);
-						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
-						contact_code = (id * 8) * 4 + 1;
-						vt(p, t, p);
-					}
-				}
-				// 2. its triangles against the vertices
-				ivec2 run = box_run(cell, 0);
-				for (int s = run.x; s < run.y; s++) {
-					int v = hash_particle(s), r = v / 8;
-					Box b = particle_box(r);
-					if (!box_entry(b, v % 8, cell)) continue;
-					for (int m = 0; m < own_triangles; m++) {
-						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
-						contact_code = (r * 8 + m) * 4 + 2;
-						vt(r, own_tri[m], p);
-					}
-				}
-				// 3. its edges against the edges
-				run = box_run(cell, 2);
-				for (int s = run.x; s < run.y; s++) {
-					int v = hash_particle(s), id = v / 8;
-					ivec2 eb;
-					edge_of(id, eb);
-					Box b = edge_box(eb);
-					if (!box_entry(b, v % 8, cell)) continue;
-					for (int a = 0; a < own_edges; a++) {
-						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
-						contact_code = (id * 8 + a) * 4 + 3;
-						ee(own_edge[a], eb, p);
-					}
-				}
-			}
-	searching = false;
-}
-
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
-void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
-	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
-	own_primitives(p);
-	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
-		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
-		else if (role == 2) vt(other, own_tri[own], p);
-		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
-	}
-}
-layout(location = 0) out vec4 out0;
-layout(location = 1) out vec4 out1;
-layout(location = 2) out vec4 out2;
-layout(location = 3) out vec4 out3;
-float codes[16] = float[16](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-int found = 0;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
-	if (found < 15) codes[found + 1] = float(contact_code);
-	found++;
-}
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	contacts(c.y * textureSize(gather_tex, 0).x + c.x);
-	codes[0] = float(found);
-	out0 = vec4(codes[0], codes[1], codes[2], codes[3]);
-	out1 = vec4(codes[4], codes[5], codes[6], codes[7]);
-	out2 = vec4(codes[8], codes[9], codes[10], codes[11]);
-	out3 = vec4(codes[12], codes[13], codes[14], codes[15]);
-}
-)glsl";
-
-// shaders/collision/self_push.frag
-const char* const kCollisionSelfPush =
-R"glsl(#version 330 core
-// Last modified: 24 December 2026
-// shaders/collision/self_push.frag: one of the self-collision's pushes apart
-// (#76), as opencloth::SelfCollision::ApplyGathered (core/src/ccd.cpp) in
-// its Jacobi form: every contact the particle is in (the search's codes,
-// self_gather.frag; self_contacts.glsl)
-// asks, from the positions now, for the pair at 1.01 thickness along its
-// normal, shared in proportion to w[k] / m[k] (ApplyContactPosition, each
-// particle's part at most 'max_correction'); the particle takes the mean of
-// what its contacts ask. Then the obstacles keep it out
-// (collision/obstacles.glsl), as the CPU keeps the step's obstacle contacts
-// after each push, w adding up those pushes (the obstacles' friction goes
-// with them). The caller runs it 'iterations' times.
-uniform sampler2D x_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
-uniform float max_correction;
-// Last modified: 23 December 2026
-// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
-// included by their passes:
-//   - the ground, at y = ground_y
-//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
-//   - a sphere, spinning about the vertical through its centre at
-//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
-//     what the friction drags the cloth towards
-//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
-//     the funnel of contact scene 4 as the unsigned distance to its open
-//     surface, both sides solid
-// The cloth keeps 'offset' off the ground, the sphere and the field (the
-// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
-// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
-// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
-//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
-//       each obstacle in turn; 'surface' the velocity of the surface it was
-//       pushed off, 'mu' its friction (the ground's own, ground_friction)
-//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
-//       whether x is within offset + slack of an obstacle, its normal there,
-//       the surface's velocity and the friction (for the friction after the pushes)
-uniform int ground_on, ellipsoid_on, sphere_on, field_on;
-uniform float ground_y, offset;
-uniform float friction, ground_friction;	// the obstacles', the ground's
-uniform mat4 ellipsoid, ellipsoid_inverse;
-uniform float radius;				// the ellipsoid's, in its sphere space
-uniform vec3 sphere_centre;
-uniform float sphere_radius, sphere_spin;
-uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
-// Last modified: 23 December 2026
-// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
-// filter float textures): field(p) and field_gradient(p)
-// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
-// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
-uniform sampler3D field_tex;
-uniform vec3 field_origin;
-uniform float field_cell;
-uniform ivec3 field_dims;
-float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
-// trilinear between the samples; outside the grid, the distance to the grid
-// plus its nearest sample (as opencloth::SdfCollider::Distance)
-float field(vec3 p) {
-	vec3 g = (p - field_origin) / field_cell;
-	vec3 hi = vec3(field_dims - 1);
-	vec3 c = clamp(g, vec3(0.0), hi);
-	float away = field_cell * length(g - c);
-	ivec3 i = min(ivec3(c), field_dims - 2);
-	vec3 f = c - vec3(i);
-	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
-	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
-	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
-	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
-	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
-}
-// unit, by central differences half a cell apart
-vec3 field_gradient(vec3 p) {
-	float h = 0.5 * field_cell;
-	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
-	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
-	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
-	float l = length(g);
-	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
-}
-// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
-vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
-vec3 push_out(vec3 x, out vec3 surface, out float mu) {
-	surface = vec3(0.0);
-	mu = friction;
-	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
-	if (ellipsoid_on != 0) {
-		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
-		float dist = length(local);
-		if (dist < radius && dist > 0.0)
-			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
-	}
-	if (sphere_on != 0) {
-		vec3 r = x - sphere_centre;
-		float dist = length(r), keep = sphere_radius + offset;
-		if (dist < keep && dist > 0.0) {
-			x = sphere_centre + r * (keep / dist);
-			surface = sphere_velocity(x);
-			mu = friction;
-		}
-	}
-	if (field_on != 0) {
-		float d = field(x);
-		if (d < offset) {
-			x += (offset - d) * field_gradient(x);
-			mu = friction;
-		}
-	}
-	return x;
-}
-bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
-	n = vec3(0.0);
-	surface = vec3(0.0);
-	mu = 0.0;
-	bool touch = false;
-	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
-	if (ellipsoid_on != 0) {
-		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
-		float dist = length(local);
-		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
-			// the normal: the gradient of |local|, back in world space
-			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
-			mu = max(mu, friction);
-			touch = true;
-		}
-	}
-	if (sphere_on != 0) {
-		vec3 r = x - sphere_centre;
-		float dist = length(r);
-		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
-	}
-	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
-	if (touch) n = normalize(n);
-	return touch;
-}
-// Last modified: 24 December 2026
-// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
-// opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
-// Gather), for one particle at a time: a fragment writes only its own
-// particle, so it finds every contact it is in and adds up its share.
-//
-// The cloth: grids of grid.x x grid.y particles one after another
-// (common/grid.glsl), each quad split along alternating diagonals as
-// MakeGrid's; its edges those of the triangles (MakeCollisionMesh: the
-// quads' sides and one diagonal each). A contact (proximity.glsl, on the
-// positions where the pairs are gathered, gather_tex; turned to the side
-// the pair was on at the step's start, start_tex) is a vertex closer than
-// 'reach' to a triangle not its own, or an edge to an edge sharing no
-// particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles whose
-// boxes overlap its own), as a triangle's corner (the vertices whose boxes
-// overlap its triangles') and as an edge's end (the edges whose boxes overlap
-// its edges'), the others found through the box hash (collision/box_hash.glsl,
-// opencloth::HashBroadPhase's broad phase), each pair once.
-//
-// The search (contacts) runs once a substep, in self_gather.frag, which
-// keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-)glsl"
-R"glsl(// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
-//
-// The including shader defines (after including this)
-//   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
-// called for each contact the particle is in: i the four particles, w their
-// weights, n the normal, distance the separation where gathered, share the
-// particle's own weight (w at its place).
-// A contact is a pair within 'reach' at gather_tex (the side from
-// start_tex): the thickness for the position-based self-collision; twice it
-// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
-// With evaluate_now (the force-based methods' sweeps) use() gets the pair
-// where it is now instead (now_tex, the side from from_tex, any distance):
-// the search found it, the gathered codes name it.
-uniform sampler2D gather_tex, start_tex;
-uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
-uniform float thickness, reach;
-uniform int evaluate_now;
-bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
-int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
-// Last modified: 24 December 2026
-// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
-// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
-// grid.x x grid.y particles one after another (common/grid.glsl), each quad
-// split along alternating diagonals, the edges those of the triangles (the
-// quads' sides and one diagonal each). Included by the self-collision's
-// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
-// Last modified: 24 December 2026
-// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
-// by the passes that read a particle's neighbours. Particle j * columns + i is
-// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
-// several grids (the three layers of contact scene 5) has them one above the
-// other, so that texel rows from layer * grid.y on are that layer's.
-uniform ivec2 grid;
-// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
-// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
-// strain limits take the first 8
-const ivec3 kNeighbours[12] = ivec3[12](
-	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
-	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
-// the texel rows of c's layer: (first, last + 1), found once per fragment
-// (integer division is slow on GPUs; the neighbours' tests below have none)
-ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
-// whether texel n is not a neighbour on the grid of a texel whose layer's
-// rows are 'rows': off its sides, or in another layer
-bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
-// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
-ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
-// particle k's xyz in a texture with a texel a particle
-vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
-
-// the two triangles of the quad whose first corner is k (false: k on its
-// grid's last column or row), the corners in MakeGrid's order
-bool quad(int k, out ivec3 t0, out ivec3 t1) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	t0 = t1 = ivec3(0);
-	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
-	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
-	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
-	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
-	return true;
-}
-// the edges particle k owns (each edge by its first particle): along its
-// row, along its column, its quad's diagonal; (-1, -1) where there is none
-void owned_edges(int k, out ivec2 e[3]) {
-	int i = k % grid.x, local = (k / grid.x) % grid.y;
-	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
-	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
-	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
-	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
-}
-// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
-// number e (particle e / 3's owned edge e % 3): the box hash's primitives
-bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
-bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
-bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
-bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
-// Last modified: 24 December 2026
-// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
-// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
-// the CPU: a particle's box spans its positions in box_a and box_b (the
-// step's start and end; the same texture for a box about one position),
-// grown by box_margin; a triangle's or an edge's box joins its particles'.
-// The includer includes collision/cloth_mesh.glsl first.
-uniform sampler2D box_a, box_b;
-uniform float box_margin;
-struct Box { vec3 lo, hi; };
-Box particle_box(int k) {
-	vec3 a = particle(box_a, k), b = particle(box_b, k);
-	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
-}
-Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
-Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
-Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
-// Box::Overlaps
-bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
-// Last modified: 24 December 2026
-// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
-// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
-// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
-// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
-// the cell is as wide as the widest box), as a pair (key, value) with key
-// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
-// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
-// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
-// LowerBound). A query visits the cells its box overlaps and, in each, the
-// primitives of a kind entered there (box_run): those entered from another
-// cell of the same slot are skipped (box_entry), and a pair of boxes that
-// share several cells is taken only in the cell of the lowest corner of
-// their overlap (box_pair), so each pair once, as the CPU's stamps do.
-// Last modified: 23 December 2026
-// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
-// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
-// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
-// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
-// sort orders the pairs by slot, and LowerBound gives each slot's first pair
-)glsl"
-R"glsl(// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
-// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
-// hash's collisions): a query keeps only those whose own cell is the one it
-// looks in.
-uniform float hash_cell;
-uniform int hash_size;
-uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
-uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
-
-ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
-int hash_slot(ivec3 c) {
-	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
-	return int(h % uint(hash_size));
-}
-int hash_start(int slot) {
-	int w = textureSize(hash_starts, 0).x;
-	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
-}
-int hash_particle(int k) {		// the particle of sorted pair k
-	int w = textureSize(hash_pairs, 0).x;
-	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
-}
-int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
-ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
-// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
-ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
-// whether the entry (corner) of a primitive with box b was entered from 'cell'
-bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
-// whether boxes a and b overlap and 'cell' is where the pair is taken
-bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
-// Last modified: 23 December 2026
-// shaders/collision/proximity.glsl: the narrow phase of self-collision,
-// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
-// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
-// the GPU finds the same contacts as the CPU. A contact's weights w and unit
-// normal n give its separation n . sum w[k] x[k] (the normal pointing from
-// the triangle to the vertex, from the first edge to the second); the
-// positions come as arguments (x now, s at the step's start, for the side).
-
-// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
-vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
-	vec3 ab = b - a, ac = c - a, ap = p - a;
-	float d1 = dot(ab, ap), d2 = dot(ac, ap);
-	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
-	vec3 bp = p - b;
-	float d3 = dot(ab, bp), d4 = dot(ac, bp);
-	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
-	float vc = d1 * d4 - d3 * d2;
-	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
-	vec3 cp = p - c;
-	float d5 = dot(ab, cp), d6 = dot(ac, cp);
-	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
-	float vb = d5 * d2 - d1 * d6;
-	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
-	float va = d3 * d6 - d5 * d4;
-	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-		return vec3(0.0, 1.0 - w, w);
-	}
-	float denom = 1.0 / (va + vb + vc);
-	float v = vb * denom, w = vc * denom;
-	return vec3(1.0 - v - w, v, w);
-}
-
-float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
-
-// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
-vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
-	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
-	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
-	const float tiny = 1e-20;
-	if (a <= tiny && e <= tiny) return vec2(0.0);
-	if (a <= tiny) return vec2(0.0, clamp01(f / e));
-	float c = dot(d1, r);
-	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
-	float b = dot(d1, d2), denom = a * e - b * b;
-	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
-	float t = (b * s + f) / e;
-	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
-	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
-	return vec2(s, t);
-}
-
-// the normal from a direction between the sides, or 'fallback' when they
-// (nearly) touch and the direction is rounding; turned to the side the pair
-// started on: s0 = sum w[k] start[k]
-vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
-	float len = length(direction);
-	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
-	float fl = length(n);
-	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
-	return dot(n, s0) < 0.0 ? -n : n;
-}
-
-// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
-// weights of (p, a, b, c), the normal and the separation
-bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
-                     out vec4 w, out vec3 n, out float distance) {
-	vec3 bc = closest_on_triangle(p, a, b, c);
-	vec3 q = bc.x * a + bc.y * b + bc.z * c;
-	w = vec4(1.0, -bc);
-	n = vec3(0.0);
-	distance = length(p - q);
-	if (!(distance < thickness)) return false;
-	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
-	distance = dot(n, p - q);
-	return true;
-}
-
-// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
-bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
-               out vec4 w, out vec3 n, out float distance) {
-	vec2 st = closest_on_segments(p1, p2, q1, q2);
-	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
-	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
-	n = vec3(0.0);
-	distance = length(Q - P);
-	if (!(distance < thickness)) return false;
-	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
-	distance = dot(n, Q - P);
-	return true;
-}
-void vt(int v, ivec3 t, int p) {
-	vec4 w;
-	vec3 n;
-	float distance;
-	if ((searching || evaluate_now == 0) &&
-	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
-	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
-	                     reach, w, n, distance)) return;
-	if (evaluate_now != 0 &&
-	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
-	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
-	                     1e30, w, n, distance)) return;
-	ivec4 i = ivec4(v, t);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
-}
-void ee(ivec2 a, ivec2 b, int p) {
-	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
-	vec4 w;
-	vec3 n;
-	float distance;
-	if ((searching || evaluate_now == 0) &&
-	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
-	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
-	               reach, w, n, distance)) return;
-	if (evaluate_now != 0 &&
-	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
-	               1e30, w, n, distance)) return;
-	ivec4 i = ivec4(a, b);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
-}
-
-// particle p's own triangles and edges: those of the quads round it (whose
-// first corners are it and the three before it) that have it
-ivec3 own_tri[8];
-ivec2 own_edge[8];
-int own_triangles = 0, own_edges = 0;
-void own_primitives(int p) {
-	own_triangles = own_edges = 0;
-	ivec2 g = ivec2(p % grid.x, p / grid.x);
-)glsl"
-R"glsl(	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (quad(k, t0, t1)) {
-				if (in3(t0, p)) own_tri[own_triangles++] = t0;
-				if (in3(t1, p)) own_tri[own_triangles++] = t1;
-			}
-			ivec2 e[3];
-			owned_edges(k, e);
-			for (int m = 0; m < 3; m++)
-				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
-		}
-}
-
-// the search: every contact particle p is in, through the box hash. One
-// scan of the cells its own triangles' boxes overlap (its own box and its
-// edges' are inside them): there, (1) p, the vertex, against the
-// triangles whose boxes overlap its own, (2) its triangles against the
-// vertices whose boxes overlap theirs, (3) its edges against the edges
-// whose boxes overlap theirs; each pair in one cell (box_pair)
-void contacts(int p) {
-	searching = true;
-	own_primitives(p);
-	Box bp = particle_box(p), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
-	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
-	for (int z = lo.z; z <= hi.z; z++)
-		for (int y = lo.y; y <= hi.y; y++)
-			for (int x = lo.x; x <= hi.x; x++) {
-				ivec3 cell = ivec3(x, y, z);
-				// 1. p, the vertex, against the triangles (only in its own box's cells)
-				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
-					ivec2 run = box_run(cell, 1);
-					for (int s = run.x; s < run.y; s++) {
-						int v = hash_particle(s), id = v / 8;
-						ivec3 t;
-						triangle_of(id, t);
-						if (in3(t, p)) continue;
-						Box b = triangle_box(t);
-						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
-						contact_code = (id * 8) * 4 + 1;
-						vt(p, t, p);
-					}
-				}
-				// 2. its triangles against the vertices
-				ivec2 run = box_run(cell, 0);
-				for (int s = run.x; s < run.y; s++) {
-					int v = hash_particle(s), r = v / 8;
-					Box b = particle_box(r);
-					if (!box_entry(b, v % 8, cell)) continue;
-					for (int m = 0; m < own_triangles; m++) {
-						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
-						contact_code = (r * 8 + m) * 4 + 2;
-						vt(r, own_tri[m], p);
-					}
-				}
-				// 3. its edges against the edges
-				run = box_run(cell, 2);
-				for (int s = run.x; s < run.y; s++) {
-					int v = hash_particle(s), id = v / 8;
-					ivec2 eb;
-					edge_of(id, eb);
-					Box b = edge_box(eb);
-					if (!box_entry(b, v % 8, cell)) continue;
-					for (int a = 0; a < own_edges; a++) {
-						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
-						contact_code = (id * 8 + a) * 4 + 3;
-						ee(own_edge[a], eb, p);
-					}
-				}
-			}
-	searching = false;
-}
-
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
-void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
-	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
-	own_primitives(p);
-	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
-		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
-		else if (role == 2) vt(other, own_tri[own], p);
-		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
-	}
-}
-layout(location = 0) out vec4 frag;
-
-float inv_mass(int k) {
-	int w = textureSize(pin_tex, 0).x;
-	vec2 pm = texelFetch(pin_tex, ivec2(k % w, k / w), 0).rg;
-	return pm.r > 0.5 || pm.g <= 0.0 ? 0.0 : 1.0 / pm.g;
-}
-vec3 position(int k) { int w = textureSize(x_tex, 0).x; return texelFetch(x_tex, ivec2(k % w, k / w), 0).xyz; }
-
-vec3 sum = vec3(0.0);
-float count = 0.0, own_inv_mass = 0.0;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
-	float separation = w.x * dot(n, position(i.x)) + w.y * dot(n, position(i.y)) + w.z * dot(n, position(i.z)) + w.w * dot(n, position(i.w));
-	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
-	// aim a little beyond the thickness, so that rounding does not report it again
-	float delta = 1.01 * thickness - separation;
-	if (delta <= 0.0 || denom <= 1e-12) return;
-	sum += clamp(delta / denom * share * own_inv_mass, -max_correction, max_correction) * n;
-	count += 1.0;
-}
-
-void main() {
-	ivec2 c = ivec2(gl_FragCoord.xy);
-	vec4 here = texelFetch(x_tex, c, 0);
-	int p = c.y * textureSize(x_tex, 0).x + c.x;
-	own_inv_mass = inv_mass(p);
-	vec3 x = here.xyz;
-	if (own_inv_mass > 0.0) {
-		gathered_contacts(p);
-		if (count > 0.0) x += sum / count;
-	}
-	float mu;
-	vec3 surface, kept = push_out(x, surface, mu);
-	frag = vec4(kept, here.w + length(kept - x));
-}
-)glsl";
-
-// shaders/collision/self_velocity.frag
-const char* const kCollisionSelfVelocity =
-R"glsl(#version 330 core
-// Last modified: 24 December 2026
-// shaders/collision/self_velocity.frag: one of the force-based methods'
-// self-collision sweeps (#76), after a substep's solver, as
-// opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
-// 2002; already Jacobi on the CPU): each pair gathered ahead
-// (self_gather.frag's codes, the pairs within twice the thickness where the
-// velocities would take them) where it is now (now_tex, its side from the
-// substep's start, from_tex; self_contacts.glsl's evaluate_now): if closer
-// than the thickness, it should end at the thickness (one that started
-// inside comes out over separation_time), so its approach along the normal
-// stops, inelastic, its sliding slowed by Coulomb friction ('friction' x the
-// change), the velocity change and the matching move shared in proportion to
-// w[k] / m[k]; the particle takes the mean over its pairs of both. Writes the
-// positions (0) and the velocities (1); the caller runs it 'sweeps' times.
-// The velocities: v_tex, or on the first of Verlet's sweeps (verlet_first)
-// (x - prev) / h; on the last of Verlet's (verlet_last) output 1 is prev_tex
-// instead (the web app's state keeps x and prev in one target: the
-// velocities are dropped after the sweeps, as the CPU's CollideSelf with
-// x_last drops them).
-uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
-uniform float h, friction, separation_time;
-uniform int verlet_first, verlet_last;
-// Last modified: 24 December 2026
-// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
-// opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
-// Gather), for one particle at a time: a fragment writes only its own
-// particle, so it finds every contact it is in and adds up its share.
-//
-// The cloth: grids of grid.x x grid.y particles one after another
-// (common/grid.glsl), each quad split along alternating diagonals as
-// MakeGrid's; its edges those of the triangles (MakeCollisionMesh: the
-// quads' sides and one diagonal each). A contact (proximity.glsl, on the
-// positions where the pairs are gathered, gather_tex; turned to the side
-// the pair was on at the step's start, start_tex) is a vertex closer than
-// 'reach' to a triangle not its own, or an edge to an edge sharing no
-// particle; the edges of a pair in the order of their particles. The
-// particle meets them in three roles: as the vertex (the triangles whose
-// boxes overlap its own), as a triangle's corner (the vertices whose boxes
-// overlap its triangles') and as an edge's end (the edges whose boxes overlap
-// its edges'), the others found through the box hash (collision/box_hash.glsl,
-// opencloth::HashBroadPhase's broad phase), each pair once.
-//
-// The search (contacts) runs once a substep, in self_gather.frag, which
-// keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
-//
-// The including shader defines (after including this)
-//   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
-// called for each contact the particle is in: i the four particles, w their
-// weights, n the normal, distance the separation where gathered, share the
-// particle's own weight (w at its place).
-// A contact is a pair within 'reach' at gather_tex (the side from
-// start_tex): the thickness for the position-based self-collision; twice it
-// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
-// With evaluate_now (the force-based methods' sweeps) use() gets the pair
-// where it is now instead (now_tex, the side from from_tex, any distance):
-// the search found it, the gathered codes name it.
-uniform sampler2D gather_tex, start_tex;
-uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
 uniform float thickness, reach;
 uniform int evaluate_now;
 bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
@@ -3264,19 +2302,1107 @@ void contacts(int p) {
 	searching = false;
 }
 
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
 void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
+	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
+		else if (role == 2) vt(other, own_tri[own], p);
+		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
+	}
+}
+layout(location = 0) out vec4 out0;
+layout(location = 1) out vec4 out1;
+layout(location = 2) out vec4 out2;
+layout(location = 3) out vec4 out3;
+#if LIST_LAYERS > 4
+layout(location = 4) out vec4 out4;
+layout(location = 5) out vec4 out5;
+layout(location = 6) out vec4 out6;
+layout(location = 7) out vec4 out7;
+#endif
+float codes[32];
+int found = 0;
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+	if (found < kListCodes) codes[found + 1] = float(contact_code);
+	found++;
+}
+void main() {
+	for (int k = 0; k < 32; k++) codes[k] = 0.0;
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	contacts(c.y * textureSize(gather_tex, 0).x + c.x);
+	codes[0] = float(found);
+	out0 = vec4(codes[0], codes[1], codes[2], codes[3]);
+	out1 = vec4(codes[4], codes[5], codes[6], codes[7]);
+	out2 = vec4(codes[8], codes[9], codes[10], codes[11]);
+	out3 = vec4(codes[12], codes[13], codes[14], codes[15]);
+#if LIST_LAYERS > 4
+	out4 = vec4(codes[16], codes[17], codes[18], codes[19]);
+	out5 = vec4(codes[20], codes[21], codes[22], codes[23]);
+	out6 = vec4(codes[24], codes[25], codes[26], codes[27]);
+	out7 = vec4(codes[28], codes[29], codes[30], codes[31]);
+#endif
+}
+)glsl";
+
+// shaders/collision/self_push.frag
+const char* const kCollisionSelfPush =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/collision/self_push.frag: one of the self-collision's pushes apart
+// (#76), as opencloth::SelfCollision::ApplyGathered (core/src/ccd.cpp) in
+// its Jacobi form: every contact the particle is in (the search's codes,
+// self_gather.frag; self_contacts.glsl)
+// asks, from the positions now, for the pair at 1.01 thickness along its
+// normal, shared in proportion to w[k] / m[k] (ApplyContactPosition, each
+// particle's part at most 'max_correction'); the particle takes the mean of
+// what its contacts ask. Then the obstacles keep it out
+// (collision/obstacles.glsl), as the CPU keeps the step's obstacle contacts
+// after each push, w adding up those pushes (the obstacles' friction goes
+// with them). The caller runs it 'iterations' times.
+uniform sampler2D x_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
+uniform float max_correction;
+// Last modified: 23 December 2026
+// shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
+// included by their passes:
+//   - the ground, at y = ground_y
+//   - the ellipsoid of the 0.1 scene (its transform and radius, the margin in it)
+//   - a sphere, spinning about the vertical through its centre at
+//     sphere_spin rad/s (contact scenes 1, 2 and 5): its surface's velocity is
+//     what the friction drags the cloth towards
+//   - a distance field in a 3D texture (collision/field3d.glsl): a mesh, here
+//     the funnel of contact scene 4 as the unsigned distance to its open
+//     surface, both sides solid
+// The cloth keeps 'offset' off the ground, the sphere and the field (the
+// contact scenes' 0.02 m; the 0.1 scene's 0, its margin in the ellipsoid's
+// radius). 'coulomb' picks the friction: Coulomb's law (the contact scenes) or
+// the 0.1 demos' model (the velocity along the surface kept at 1 - friction).
+//   vec3 push_out(vec3 x, out vec3 surface, out float mu): x pushed out of
+//       each obstacle in turn; 'surface' the velocity of the surface it was
+//       pushed off, 'mu' its friction (the ground's own, ground_friction)
+//   bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu):
+//       whether x is within offset + slack of an obstacle, its normal there,
+//       the surface's velocity and the friction (for the friction after the pushes)
+uniform int ground_on, ellipsoid_on, sphere_on, field_on;
+uniform float ground_y, offset;
+uniform float friction, ground_friction;	// the obstacles', the ground's
+uniform mat4 ellipsoid, ellipsoid_inverse;
+uniform float radius;				// the ellipsoid's, in its sphere space
+uniform vec3 sphere_centre;
+uniform float sphere_radius, sphere_spin;
+uniform int coulomb;					// the friction: Coulomb's (1) or the 0.1 demos' (0)
+// Last modified: 23 December 2026
+// shaders/collision/field3d.glsl: a distance field in a 3D texture (#74), interpolated by hand (WebGL2 does not
+// filter float textures): field(p) and field_gradient(p)
+// a grid of samples in a 3D texture, read by field(p) and gradient(p); 'dims'
+// the samples along x, y, z, 'origin' the corner of sample (0, 0, 0)
+uniform sampler3D field_tex;
+uniform vec3 field_origin;
+uniform float field_cell;
+uniform ivec3 field_dims;
+float field_at(ivec3 i) { return texelFetch(field_tex, i, 0).r; }
+// trilinear between the samples; outside the grid, the distance to the grid
+// plus its nearest sample (as opencloth::SdfCollider::Distance)
+float field(vec3 p) {
+	vec3 g = (p - field_origin) / field_cell;
+	vec3 hi = vec3(field_dims - 1);
+	vec3 c = clamp(g, vec3(0.0), hi);
+	float away = field_cell * length(g - c);
+	ivec3 i = min(ivec3(c), field_dims - 2);
+	vec3 f = c - vec3(i);
+	float c00 = mix(field_at(i), field_at(i + ivec3(1, 0, 0)), f.x);
+	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
+	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
+	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+}
+// unit, by central differences half a cell apart
+vec3 field_gradient(vec3 p) {
+	float h = 0.5 * field_cell;
+	vec3 g = vec3(field(p + vec3(h, 0, 0)) - field(p - vec3(h, 0, 0)),
+	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
+	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
+	float l = length(g);
+	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+// the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
+vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
+vec3 push_out(vec3 x, out vec3 surface, out float mu) {
+	surface = vec3(0.0);
+	mu = friction;
+	if (ground_on != 0 && x.y < ground_y + offset) { x.y = ground_y + offset; mu = ground_friction; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius && dist > 0.0)
+			x += (ellipsoid * vec4(local * ((radius - dist) / dist), 0.0)).xyz;
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r), keep = sphere_radius + offset;
+		if (dist < keep && dist > 0.0) {
+			x = sphere_centre + r * (keep / dist);
+			surface = sphere_velocity(x);
+			mu = friction;
+		}
+	}
+	if (field_on != 0) {
+		float d = field(x);
+		if (d < offset) {
+			x += (offset - d) * field_gradient(x);
+			mu = friction;
+		}
+	}
+	return x;
+}
+bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
+	n = vec3(0.0);
+	surface = vec3(0.0);
+	mu = 0.0;
+	bool touch = false;
+	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+	if (ellipsoid_on != 0) {
+		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
+		float dist = length(local);
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+			// the normal: the gradient of |local|, back in world space
+			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
+			mu = max(mu, friction);
+			touch = true;
+		}
+	}
+	if (sphere_on != 0) {
+		vec3 r = x - sphere_centre;
+		float dist = length(r);
+		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / dist; surface = sphere_velocity(x); mu = max(mu, friction); touch = true; }
+	}
+	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x); mu = max(mu, friction); touch = true; }
+	if (touch) n = normalize(n);
+	return touch;
+}
+// Last modified: 24 December 2026
+// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
+// opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
+// Gather), for one particle at a time: a fragment writes only its own
+// particle, so it finds every contact it is in and adds up its share.
+//
+// The cloth: grids of grid.x x grid.y particles one after another
+// (common/grid.glsl), each quad split along alternating diagonals as
+// MakeGrid's; its edges those of the triangles (MakeCollisionMesh: the
+// quads' sides and one diagonal each). A contact (proximity.glsl, on the
+// positions where the pairs are gathered, gather_tex; turned to the side
+// the pair was on at the step's start, start_tex) is a vertex closer than
+// 'reach' to a triangle not its own, or an edge to an edge sharing no
+// particle; the edges of a pair in the order of their particles. The
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
+//
+// The search (contacts) runs once a substep, in self_gather.frag, which
+// keeps each particle's contacts as codes (contact_code: the role, which of
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+)glsl"
+R"glsl(// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
+//
+// The including shader defines (after including this)
+//   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// called for each contact the particle is in: i the four particles, w their
+// weights, n the normal, distance the separation where gathered, share the
+// particle's own weight (w at its place).
+// A contact is a pair within 'reach' at gather_tex (the side from
+// start_tex): the thickness for the position-based self-collision; twice it
+// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
+// With evaluate_now (the force-based methods' sweeps) use() gets the pair
+// where it is now instead (now_tex, the side from from_tex, any distance):
+// the search found it, the gathered codes name it.
+uniform sampler2D gather_tex, start_tex;
+uniform sampler2D now_tex, from_tex;
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
+}
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
+uniform float thickness, reach;
+uniform int evaluate_now;
+bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
+int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+)glsl"
+R"glsl(// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
+// Last modified: 23 December 2026
+// shaders/collision/proximity.glsl: the narrow phase of self-collision,
+// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
+// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
+// the GPU finds the same contacts as the CPU. A contact's weights w and unit
+// normal n give its separation n . sum w[k] x[k] (the normal pointing from
+// the triangle to the vertex, from the first edge to the second); the
+// positions come as arguments (x now, s at the step's start, for the side).
+
+// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
+vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+	vec3 ab = b - a, ac = c - a, ap = p - a;
+	float d1 = dot(ab, ap), d2 = dot(ac, ap);
+	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+	vec3 bp = p - b;
+	float d3 = dot(ab, bp), d4 = dot(ac, bp);
+	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+	float vc = d1 * d4 - d3 * d2;
+	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
+	vec3 cp = p - c;
+	float d5 = dot(ab, cp), d6 = dot(ac, cp);
+	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+	float vb = d5 * d2 - d1 * d6;
+	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
+	float va = d3 * d6 - d5 * d4;
+	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		return vec3(0.0, 1.0 - w, w);
+	}
+	float denom = 1.0 / (va + vb + vc);
+	float v = vb * denom, w = vc * denom;
+	return vec3(1.0 - v - w, v, w);
+}
+
+float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
+// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
+vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
+	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
+	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+	const float tiny = 1e-20;
+	if (a <= tiny && e <= tiny) return vec2(0.0);
+	if (a <= tiny) return vec2(0.0, clamp01(f / e));
+	float c = dot(d1, r);
+	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
+	float b = dot(d1, d2), denom = a * e - b * b;
+	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
+	float t = (b * s + f) / e;
+	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
+	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
+	return vec2(s, t);
+}
+
+// the normal from a direction between the sides, or 'fallback' when they
+// (nearly) touch and the direction is rounding; turned to the side the pair
+// started on: s0 = sum w[k] start[k]
+vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
+	float len = length(direction);
+	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
+	float fl = length(n);
+	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
+	return dot(n, s0) < 0.0 ? -n : n;
+}
+
+// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
+// weights of (p, a, b, c), the normal and the separation
+bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
+                     out vec4 w, out vec3 n, out float distance) {
+	vec3 bc = closest_on_triangle(p, a, b, c);
+	vec3 q = bc.x * a + bc.y * b + bc.z * c;
+	w = vec4(1.0, -bc);
+	n = vec3(0.0);
+	distance = length(p - q);
+	if (!(distance < thickness)) return false;
+	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
+	distance = dot(n, p - q);
+	return true;
+}
+
+// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
+bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
+               out vec4 w, out vec3 n, out float distance) {
+	vec2 st = closest_on_segments(p1, p2, q1, q2);
+	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
+	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+	n = vec3(0.0);
+	distance = length(Q - P);
+	if (!(distance < thickness)) return false;
+	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
+	distance = dot(n, Q - P);
+	return true;
+}
+void vt(int v, ivec3 t, int p) {
+	vec4 w;
+	vec3 n;
+	float distance;
+	if ((searching || evaluate_now == 0) &&
+	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                     reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
+	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+	                     1e30, w, n, distance)) return;
+	ivec4 i = ivec4(v, t);
+	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+}
+void ee(ivec2 a, ivec2 b, int p) {
+	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
+	vec4 w;
+	vec3 n;
+	float distance;
+	if ((searching || evaluate_now == 0) &&
+	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
+)glsl"
+R"glsl(	               reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               1e30, w, n, distance)) return;
+	ivec4 i = ivec4(a, b);
+	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+}
+
+// particle p's own triangles and edges: those of the quads round it (whose
+// first corners are it and the three before it) that have it
+ivec3 own_tri[8];
+ivec2 own_edge[8];
+int own_triangles = 0, own_edges = 0;
+void own_primitives(int p) {
+	own_triangles = own_edges = 0;
+	ivec2 g = ivec2(p % grid.x, p / grid.x);
+	for (int dj = -1; dj <= 0; dj++)
+		for (int di = -1; di <= 0; di++) {
+			ivec2 o = g + ivec2(di, dj);
+			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
+			int k = o.y * grid.x + o.x;
+			ivec3 t0, t1;
+			if (quad(k, t0, t1)) {
+				if (in3(t0, p)) own_tri[own_triangles++] = t0;
+				if (in3(t1, p)) own_tri[own_triangles++] = t1;
+			}
+			ivec2 e[3];
+			owned_edges(k, e);
+			for (int m = 0; m < 3; m++)
+				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
+		}
+}
+
+// the search: every contact particle p is in, through the box hash. One
+// scan of the cells its own triangles' boxes overlap (its own box and its
+// edges' are inside them): there, (1) p, the vertex, against the
+// triangles whose boxes overlap its own, (2) its triangles against the
+// vertices whose boxes overlap theirs, (3) its edges against the edges
+// whose boxes overlap theirs; each pair in one cell (box_pair)
+void contacts(int p) {
+	searching = true;
+	own_primitives(p);
+	Box bp = particle_box(p), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
+					ivec2 run = box_run(cell, 1);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), id = v / 8;
+						ivec3 t;
+						triangle_of(id, t);
+						if (in3(t, p)) continue;
+						Box b = triangle_box(t);
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						contact_code = (id * 8) * 4 + 1;
+						vt(p, t, p);
+					}
+				}
+				// 2. its triangles against the vertices
+				ivec2 run = box_run(cell, 0);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), r = v / 8;
+					Box b = particle_box(r);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++) {
+						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+						contact_code = (r * 8 + m) * 4 + 2;
+						vt(r, own_tri[m], p);
+					}
+				}
+				// 3. its edges against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++) {
+						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+						contact_code = (id * 8 + a) * 4 + 3;
+						ee(own_edge[a], eb, p);
+					}
+				}
+			}
+	searching = false;
+}
+
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
+void gathered_contacts(int p) {
+	int w = list_width();
+	ivec2 c = ivec2(p % w, p / w);
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
+	own_primitives(p);
+	for (int k = 1; k <= count; k++) {
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
+		else if (role == 2) vt(other, own_tri[own], p);
+		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
+	}
+}
+layout(location = 0) out vec4 frag;
+
+float inv_mass(int k) {
+	int w = textureSize(pin_tex, 0).x;
+	vec2 pm = texelFetch(pin_tex, ivec2(k % w, k / w), 0).rg;
+	return pm.r > 0.5 || pm.g <= 0.0 ? 0.0 : 1.0 / pm.g;
+}
+vec3 position(int k) { int w = textureSize(x_tex, 0).x; return texelFetch(x_tex, ivec2(k % w, k / w), 0).xyz; }
+
+vec3 sum = vec3(0.0);
+float count = 0.0, own_inv_mass = 0.0;
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+	float separation = w.x * dot(n, position(i.x)) + w.y * dot(n, position(i.y)) + w.z * dot(n, position(i.z)) + w.w * dot(n, position(i.w));
+	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
+	// aim a little beyond the thickness, so that rounding does not report it again
+	float delta = 1.01 * thickness - separation;
+	if (delta <= 0.0 || denom <= 1e-12) return;
+	sum += clamp(delta / denom * share * own_inv_mass, -max_correction, max_correction) * n;
+	count += 1.0;
+}
+
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec4 here = texelFetch(x_tex, c, 0);
+	int p = c.y * textureSize(x_tex, 0).x + c.x;
+	own_inv_mass = inv_mass(p);
+	vec3 x = here.xyz;
+	if (own_inv_mass > 0.0) {
+		gathered_contacts(p);
+		if (count > 0.0) x += sum / count;
+	}
+	float mu;
+	vec3 surface, kept = push_out(x, surface, mu);
+	frag = vec4(kept, here.w + length(kept - x));
+}
+)glsl";
+
+// shaders/collision/self_velocity.frag
+const char* const kCollisionSelfVelocity =
+R"glsl(#version 330 core
+// Last modified: 24 December 2026
+// shaders/collision/self_velocity.frag: one of the force-based methods'
+// self-collision sweeps (#76), after a substep's solver, as
+// opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
+// 2002; already Jacobi on the CPU): each pair gathered ahead
+// (self_gather.frag's codes, the pairs within twice the thickness where the
+// velocities would take them) where it is now (now_tex, its side from the
+// substep's start, from_tex; self_contacts.glsl's evaluate_now): if closer
+// than the thickness, it should end at the thickness (one that started
+// inside comes out over separation_time), so its approach along the normal
+// stops, inelastic, its sliding slowed by Coulomb friction ('friction' x the
+// change), the velocity change and the matching move shared in proportion to
+// w[k] / m[k]; the particle takes the mean over its pairs of both. Writes the
+// positions (0) and the velocities (1); the caller runs it 'sweeps' times.
+// The velocities: v_tex, or on the first of Verlet's sweeps (verlet_first)
+// (x - prev) / h; on the last of Verlet's (verlet_last) output 1 is prev_tex
+// instead (the web app's state keeps x and prev in one target: the
+// velocities are dropped after the sweeps, as the CPU's CollideSelf with
+// x_last drops them).
+uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
+uniform float h, friction, separation_time;
+uniform int verlet_first, verlet_last;
+// Last modified: 24 December 2026
+// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
+// opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
+// Gather), for one particle at a time: a fragment writes only its own
+// particle, so it finds every contact it is in and adds up its share.
+//
+// The cloth: grids of grid.x x grid.y particles one after another
+// (common/grid.glsl), each quad split along alternating diagonals as
+// MakeGrid's; its edges those of the triangles (MakeCollisionMesh: the
+// quads' sides and one diagonal each). A contact (proximity.glsl, on the
+// positions where the pairs are gathered, gather_tex; turned to the side
+// the pair was on at the step's start, start_tex) is a vertex closer than
+// 'reach' to a triangle not its own, or an edge to an edge sharing no
+// particle; the edges of a pair in the order of their particles. The
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase), each pair once.
+//
+// The search (contacts) runs once a substep, in self_gather.frag, which
+// keeps each particle's contacts as codes (contact_code: the role, which of
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
+//
+// The including shader defines (after including this)
+//   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// called for each contact the particle is in: i the four particles, w their
+// weights, n the normal, distance the separation where gathered, share the
+// particle's own weight (w at its place).
+// A contact is a pair within 'reach' at gather_tex (the side from
+// start_tex): the thickness for the position-based self-collision; twice it
+// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
+// With evaluate_now (the force-based methods' sweeps) use() gets the pair
+// where it is now instead (now_tex, the side from from_tex, any distance):
+// the search found it, the gathered codes name it.
+uniform sampler2D gather_tex, start_tex;
+uniform sampler2D now_tex, from_tex;
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
+}
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
+uniform float thickness, reach;
+uniform int evaluate_now;
+bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
+int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+)glsl"
+R"glsl(	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+// Last modified: 24 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The includer includes collision/cloth_mesh.glsl first.
+uniform sampler2D box_a, box_b;
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
+// Last modified: 23 December 2026
+// shaders/collision/proximity.glsl: the narrow phase of self-collision,
+// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
+// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
+// the GPU finds the same contacts as the CPU. A contact's weights w and unit
+// normal n give its separation n . sum w[k] x[k] (the normal pointing from
+// the triangle to the vertex, from the first edge to the second); the
+// positions come as arguments (x now, s at the step's start, for the side).
+
+// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
+vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+	vec3 ab = b - a, ac = c - a, ap = p - a;
+	float d1 = dot(ab, ap), d2 = dot(ac, ap);
+	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+	vec3 bp = p - b;
+	float d3 = dot(ab, bp), d4 = dot(ac, bp);
+	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+	float vc = d1 * d4 - d3 * d2;
+	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
+	vec3 cp = p - c;
+	float d5 = dot(ab, cp), d6 = dot(ac, cp);
+	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+	float vb = d5 * d2 - d1 * d6;
+	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
+	float va = d3 * d6 - d5 * d4;
+	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		return vec3(0.0, 1.0 - w, w);
+	}
+	float denom = 1.0 / (va + vb + vc);
+	float v = vb * denom, w = vc * denom;
+	return vec3(1.0 - v - w, v, w);
+}
+
+float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
+// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
+vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
+	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
+	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+	const float tiny = 1e-20;
+	if (a <= tiny && e <= tiny) return vec2(0.0);
+	if (a <= tiny) return vec2(0.0, clamp01(f / e));
+	float c = dot(d1, r);
+	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
+	float b = dot(d1, d2), denom = a * e - b * b;
+	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
+	float t = (b * s + f) / e;
+	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
+	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
+	return vec2(s, t);
+}
+
+)glsl"
+R"glsl(// the normal from a direction between the sides, or 'fallback' when they
+// (nearly) touch and the direction is rounding; turned to the side the pair
+// started on: s0 = sum w[k] start[k]
+vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
+	float len = length(direction);
+	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
+	float fl = length(n);
+	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
+	return dot(n, s0) < 0.0 ? -n : n;
+}
+
+// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
+// weights of (p, a, b, c), the normal and the separation
+bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
+                     out vec4 w, out vec3 n, out float distance) {
+	vec3 bc = closest_on_triangle(p, a, b, c);
+	vec3 q = bc.x * a + bc.y * b + bc.z * c;
+	w = vec4(1.0, -bc);
+	n = vec3(0.0);
+	distance = length(p - q);
+	if (!(distance < thickness)) return false;
+	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
+	distance = dot(n, p - q);
+	return true;
+}
+
+// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
+bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
+               out vec4 w, out vec3 n, out float distance) {
+	vec2 st = closest_on_segments(p1, p2, q1, q2);
+	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
+	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+	n = vec3(0.0);
+	distance = length(Q - P);
+	if (!(distance < thickness)) return false;
+	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
+	distance = dot(n, Q - P);
+	return true;
+}
+void vt(int v, ivec3 t, int p) {
+	vec4 w;
+	vec3 n;
+	float distance;
+	if ((searching || evaluate_now == 0) &&
+	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                     reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
+	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+	                     1e30, w, n, distance)) return;
+	ivec4 i = ivec4(v, t);
+	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+}
+void ee(ivec2 a, ivec2 b, int p) {
+	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
+	vec4 w;
+	vec3 n;
+	float distance;
+	if ((searching || evaluate_now == 0) &&
+	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
+	               reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               1e30, w, n, distance)) return;
+	ivec4 i = ivec4(a, b);
+	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+}
+
+// particle p's own triangles and edges: those of the quads round it (whose
+// first corners are it and the three before it) that have it
+ivec3 own_tri[8];
+ivec2 own_edge[8];
+int own_triangles = 0, own_edges = 0;
+void own_primitives(int p) {
+	own_triangles = own_edges = 0;
+	ivec2 g = ivec2(p % grid.x, p / grid.x);
+	for (int dj = -1; dj <= 0; dj++)
+		for (int di = -1; di <= 0; di++) {
+			ivec2 o = g + ivec2(di, dj);
+			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
+			int k = o.y * grid.x + o.x;
+			ivec3 t0, t1;
+			if (quad(k, t0, t1)) {
+				if (in3(t0, p)) own_tri[own_triangles++] = t0;
+				if (in3(t1, p)) own_tri[own_triangles++] = t1;
+			}
+			ivec2 e[3];
+			owned_edges(k, e);
+			for (int m = 0; m < 3; m++)
+				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
+		}
+}
+
+// the search: every contact particle p is in, through the box hash. One
+// scan of the cells its own triangles' boxes overlap (its own box and its
+// edges' are inside them): there, (1) p, the vertex, against the
+// triangles whose boxes overlap its own, (2) its triangles against the
+// vertices whose boxes overlap theirs, (3) its edges against the edges
+// whose boxes overlap theirs; each pair in one cell (box_pair)
+void contacts(int p) {
+	searching = true;
+	own_primitives(p);
+	Box bp = particle_box(p), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
+					ivec2 run = box_run(cell, 1);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), id = v / 8;
+						ivec3 t;
+						triangle_of(id, t);
+						if (in3(t, p)) continue;
+						Box b = triangle_box(t);
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						contact_code = (id * 8) * 4 + 1;
+						vt(p, t, p);
+					}
+				}
+				// 2. its triangles against the vertices
+				ivec2 run = box_run(cell, 0);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), r = v / 8;
+					Box b = particle_box(r);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++) {
+						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+						contact_code = (r * 8 + m) * 4 + 2;
+						vt(r, own_tri[m], p);
+					}
+				}
+				// 3. its edges against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++) {
+						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+						contact_code = (id * 8 + a) * 4 + 3;
+						ee(own_edge[a], eb, p);
+					}
+				}
+			}
+	searching = false;
+}
+
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
+void gathered_contacts(int p) {
+	int w = list_width();
+	ivec2 c = ivec2(p % w, p / w);
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
+	own_primitives(p);
+	for (int k = 1; k <= count; k++) {
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
 		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
 		else if (role == 2) vt(other, own_tri[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
@@ -3294,7 +3420,8 @@ vec3 velocity(int k) {
 	return verlet_first != 0 ? (particle(now_tex, k) - particle(prev_tex, k)) / h : particle(v_tex, k);
 }
 
-vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
+)glsl"
+R"glsl(vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
 float hits = 0.0, own_inv_mass = 0.0;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	float end = distance;
@@ -3305,8 +3432,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
 	if (denom <= 1e-12) return;
 	float start = dot(n, rel0), un = dot(n, u);
-)glsl"
-R"glsl(	float goal = start >= thickness ? thickness : start + (thickness - start) * min(1.0, h / separation_time);
+	float goal = start >= thickness ? thickness : start + (thickness - start) * min(1.0, h / separation_time);
 	if (end >= goal) return;
 	float dun = max(0.0, (goal - start) / h - un);
 	vec3 dv = dun * n;

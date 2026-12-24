@@ -20,12 +20,14 @@
 //
 // The search (contacts) runs once a substep, in self_gather.frag, which
 // keeps each particle's contacts as codes (contact_code: the role, which of
-// its own triangles or edges, the other primitive) in four textures, up to
-// 15, and their number; the passes after it (the pushes apart, the friction)
-// take them from there (gathered_contacts), each contact's proximity
-// computed again from the same positions, so the same as the search found,
-// in the same order: as the CPU gathers once and applies the gathered pairs.
-// A particle with more than 15 searches again.
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
+// textures); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
 //
 // The including shader defines (after including this)
 //   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
@@ -40,7 +42,25 @@
 // the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
-uniform sampler2D list0, list1, list2, list3;	// self_gather.frag's: the number of contacts, then their codes
+// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
+// the web app: three.js draws several outputs into separate textures, not
+// into the layers of an array) four textures
+#ifdef LIST_TEXTURES
+#define LIST_LAYERS 4
+uniform sampler2D list0, list1, list2, list3;
+vec4 list_layer(ivec2 c, int k) {
+	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
+}
+int list_width() { return textureSize(list0, 0).x; }
+#else
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+#endif
+const int kListCodes = 4 * LIST_LAYERS - 1;
 uniform float thickness, reach;
 uniform int evaluate_now;
 bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
@@ -169,19 +189,21 @@ void contacts(int p) {
 	searching = false;
 }
 
-// the contacts self_gather.frag kept for particle p (its texel in list0 to
-// list3: the number, then the codes), each tested again as the search did;
-// more than 15: the search again
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes), each tested again as the
+// search did; more than kListCodes: the search again
 void gathered_contacts(int p) {
-	int w = textureSize(list0, 0).x;
+	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
-	vec4 l0 = texelFetch(list0, c, 0), l1 = texelFetch(list1, c, 0), l2 = texelFetch(list2, c, 0), l3 = texelFetch(list3, c, 0);
-	float codes[16] = float[16](l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w, l2.x, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, l3.w);
-	int count = int(codes[0]);
-	if (count > 15) { contacts(p); return; }
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+	if (count > kListCodes) { contacts(p); return; }
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		int code = int(codes[k]), role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
 		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
 		else if (role == 2) vt(other, own_tri[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }

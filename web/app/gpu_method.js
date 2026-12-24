@@ -53,6 +53,10 @@ import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js'
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
 const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null },
 	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 } });
+// shaders/collision/self_contacts.glsl's contact lists here: four textures,
+// each particle's number of contacts then up to 15 codes (three.js draws no
+// texture array's layers; the desktop has 8 layers, 31 codes)
+const LIST_TEXTURES = '#define LIST_TEXTURES\n';
 // those of shaders/collision/self_contacts.glsl's passes
 const selfUniforms = () => ({ ...hashUniforms(), x_tex: { value: null }, pin_tex: { value: null }, gather_tex: { value: null }, start_tex: { value: null },
 	thickness: { value: 0.01 }, reach: { value: 0.01 }, evaluate_now: { value: 0 }, now_tex: { value: null }, from_tex: { value: null }, grid: { value: [1, 1] },
@@ -485,9 +489,9 @@ export class GpuPbd extends gpuMethod(GpuVerletReference) {
 			// the self-collision (#76), as gpu_self_collision.h: the box hash
 			// (its pairs, sorted, each key's first), the pushes apart and the
 			// friction between the layers
-			selfSearch: this.pass(S.COLLISION_SELF_GATHER, selfUniforms()),
-			selfPush: this.pass(S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
-			selfFriction: this.pass(S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
+			selfSearch: this.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
+			selfPush: this.pass(LIST_TEXTURES + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
+			selfFriction: this.pass(LIST_TEXTURES + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
 		};
 		this.selfPasses = 0;
 	}
@@ -753,8 +757,8 @@ class VelocitySelf {
 		const u = (value) => ({ value });
 		this.passes = {
 			ahead: m.pass(S.COLLISION_SELF_AHEAD, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), span: u(0), h: u(0), verlet: u(0) }),
-			search: m.pass(S.COLLISION_SELF_GATHER, selfUniforms()),
-			sweep: m.pass(S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
+			search: m.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
+			sweep: m.pass(LIST_TEXTURES + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
 				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0) }),
 			copy: m.pass(S.COMMON_COPY, { src: u(null) }),
 		};

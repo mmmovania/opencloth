@@ -420,6 +420,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "--gpu-bench: method %d cannot run contact scene %d\n", start_method, ClothMethod::scene.setup);
 			return 1;
 		}
+		benched->CountContacts();
 		max_frames = contact_bench.Start(ClothMethod::scene.setup, ClothMethod::scene.quads, opencloth::Real(ClothMethod::scene.gsm));
 		compare_total = 0;
 	}
@@ -473,8 +474,13 @@ int main(int argc, char** argv) {
 		if (last_frame)
 			break;
 	}
-	if (benched)
+	if (benched) {
 		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current(), benched->SceneTime());
+		int most = 0, over = 0, capacity = 0;
+		if (benched->ContactCounts(most, over, capacity) && (most || over))
+			std::printf("  self-collision lists: at most %d contacts on a particle (they hold %d), at most %d particles over (searched again)\n",
+			            most, capacity, over);
+	}
 
 	renderer.Shutdown();
 	ImGui_ImplOpenGL3_Shutdown();

@@ -18,6 +18,8 @@
 <pre id="out"></pre>
 <script type="module">
 import { Blocks, Texture, Field3D, SpatialHash, BoxHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
+// the contact lists as four textures (15 codes), as the app's (gpu_method.js)
+const LIST_TEXTURES = '#define LIST_TEXTURES\n';
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle } from './app/collision.js';
@@ -164,7 +166,7 @@ function checkSelfCollision(gl, b) {
 	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = new BoxHash(gl, n);
 	const cell = 1.5 * Math.SQRT2 * spacing + 2 * thickness + 2 * motion;
 	hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
-	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_GATHER);
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER);
 	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));		// the search's: each particle's number of contacts, then their codes
 	const listsFb = gl.createFramebuffer();
 	gl.bindFramebuffer(gl.FRAMEBUFFER, listsFb);
@@ -183,7 +185,7 @@ function checkSelfCollision(gl, b) {
 	b.pass(search, { framebuffer: listsFb, w, h });
 	let most = 0;
 	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
-	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_FRICTION);
+	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_FRICTION);
 	const run = (prog, x, out) => {
 		gl.useProgram(prog);
 		bind(gl, prog, 'x_tex', 0, x.texture);
@@ -274,7 +276,7 @@ function checkVelocitySelfCollision(gl, b) {
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 		b.pass(prog, { framebuffer: fb, w, h });
 	};
-	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + COLLISION_SELF_VELOCITY);
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_VELOCITY);
 	gl.useProgram(search);
 	bind(gl, search, 'gather_tex', 0, gather.texture);
 	bind(gl, search, 'start_tex', 1, start.texture);
@@ -289,7 +291,7 @@ function checkVelocitySelfCollision(gl, b) {
 	gl.useProgram(sweep);
 	bind(gl, sweep, 'from_tex', 2, start.texture);
 	bind(gl, sweep, 'pin_tex', 3, pt.texture);
-	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 4 + k, t.texture));		// units as gpu_self_collision.h's
+	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 4 + k, t.texture));		// the four lists on units 4 to 7
 	bind(gl, sweep, 'prev_tex', 8, start.texture);
 	bind(gl, sweep, 'start_tex', 9, start.texture);
 	bind(gl, sweep, 'gather_tex', 10, gather.texture);

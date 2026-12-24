@@ -168,6 +168,15 @@ protected:
 	// (vel, vel_spare: its velocities; none for Verlet), or null
 	virtual bool ForceBased() const { return true; }
 	gpu_cloth::GpuSelfCollision vself_;
+	// the self-collision in use (PBD: its own, on the positions)
+	virtual gpu_cloth::GpuSelfCollision& Self() { return vself_; }
+	void CountContacts() override { Self().stats = true; }
+	bool ContactCounts(int& most, int& over, int& capacity) const override {
+		gpu_cloth::GpuSelfCollision& s = const_cast<GpuMethod*>(this)->Self();
+		if (!s.stats) return false;
+		most = s.most_contacts; over = s.most_over; capacity = 4 * gpu_cloth::GpuSelfCollision::kListLayers - 1;
+		return true;
+	}
 	gpu_cloth::SubstepHooks hooks_;
 	const gpu_cloth::SubstepHooks* SelfHooks(opencloth::Real dt, int substeps, gpu_cloth::Target* vel, gpu_cloth::Target* vel_spare) {
 		if (!collision.self || !vself_.sweep)
@@ -360,6 +369,7 @@ protected:
 class GpuPbdMethod : public GpuMethod {
 public:
 	bool ForceBased() const override { return false; }		// its own self-collision, on the positions
+	gpu_cloth::GpuSelfCollision& Self() override { return self_; }
 	const char* Name() const override { return "GPU PBD (GLSL)"; }
 	const char* Description() const override {
 		return "Position-based Verlet in GLSL fragment shaders (Green, \"Stupid OpenGL Shader Tricks\", GDC 2003; "
