@@ -2251,6 +2251,61 @@ export class GpuRK4Reference extends GpuExplicitReference {
 	constructor() { super('rk4'); }
 }
 
+// The CPU version of the GPU IMEX method (gpu_method.js, #77): implicit-
+// explicit integration of the grid's springs as fragment shaders compute it
+// (core.GridImex): the filter by conjugate gradients, the springs' damping
+// in 12 groups of springs that share no particle, the corrector. The
+// defaults of IMEX: 8 substeps (16 in a contact scene), kd -2, the corrector
+// on in the 0.1 scene and off in the contact scenes.
+export class GpuImexReference extends MassSpringMethod {
+	canRunContactScenes() { return false; }		// the 0.1 scene only
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	canSimulateSoftBody() { return false; }
+	constructor() {
+		super({ substeps: 8, damping: -1.25, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
+		this.solver = new core.GridImex();
+	}
+	get name() { return 'GPU IMEX (CPU reference)'; }
+	get description() {
+		return 'Implicit-explicit (Desbrun, Schröder and Barr 1999) for the grid\'s springs, the filter by conjugate gradients, as fragment shaders compute it.';
+	}
+	initSolver() {
+		if (this.inContactScene() !== !!this.correctorInScene) this.solver.correctRotation = !this.inContactScene();
+		this.correctorInScene = this.inContactScene();
+		this.sceneSubsteps(this, 'substeps', 16, 8);
+		super.initSolver();
+		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
+	}
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	syncSolver() {
+		const j = this.solver, k = this.sceneSprings(this.stiffness), sc = ClothMethod.scene;		// softer in a contact scene
+		j.ks = [k.ksStruct, k.ksShear, k.ksBend];
+		j.kd = [k.kdStruct, k.kdShear, k.kdBend];
+		j.gravity = this.forces.gravity;
+		j.damping = this.forces.damping;
+		j.mouse = this.mouseSpring;
+		j.strainLimit = this.strainLimit;
+		j.maxStretch = this.maxStretch;
+		j.friction = sc.contact === 'slide' ? sc.friction : 1;		// "stop": no sliding
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.substeps, drag = this.dragState();
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+	drawUI(folder) {
+		folder.add(this, 'substeps', 1, 64, 1);
+		folder.add(this.solver, 'iterations', 1, 200, 1).name('CG iterations');
+		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
+		folder.add(this.solver, 'correctRotation').name('angular momentum correction');
+		folder.add(this.solver, 'implicitDamping').name('implicit damping');
+		folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
+		this.springUI(folder);
+	}
+}
+
 // The CPU version of the GPU Implicit Euler method (gpu_method.js), after
 // Rodriguez-Navarro and Susin, VRIPHYS 2006: implicit Euler for the springs of
 // the grid, matrix-free, with the paper's conjugate gradients

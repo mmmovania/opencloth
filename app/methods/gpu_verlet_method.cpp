@@ -1,5 +1,5 @@
 // Last modified: 24 December 2026
-// app/methods/gpu_verlet_method.cpp: the two GPU methods, cloth in GLSL
+// app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
 // a particle with the mouse.
@@ -17,6 +17,12 @@
 //    mass-spring forces on the grid and position Verlet, strain limiting and
 //    contact in a second pass. Demo OpenCloth_MassSpring_Verlet_GLSL(GPGPU);
 //    opencloth::GridSpringVerlet computes the same on the CPU.
+//  - GPU Explicit Euler, Semi-implicit Euler, Midpoint and RK4 (#77): the
+//    0.1 demos OpenCloth_ExplicitEuler and OpenCloth_SemiImplicit. Demos in
+//    demos/explicit_glsl; opencloth::GridExplicitEuler on the CPU.
+//  - GPU IMEX (#77): the 0.1 demo OpenCloth_IMEX (Desbrun, Schröder and
+//    Barr, GI 1999), its filter by conjugate gradients. Demo
+//    OpenCloth_IMEX_GLSL(GPGPU); opencloth::GridImex on the CPU.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -28,6 +34,7 @@
 #include "../../demos/common/gpu_explicit.h"
 #include "../../demos/common/gpu_implicit.h"
 #include "../../demos/common/gpu_self_collision.h"
+#include "../../demos/common/gpu_imex.h"
 
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
@@ -642,12 +649,87 @@ private:
 	int required_ = 1;
 };
 
+// The GPU's IMEX (#77): the CPU IMEX's settings (imex_method.cpp: 8
+// substeps, 16 in a contact scene; the corrector on in the 0.1 scene, off in
+// the contact scenes; implicit damping), the filter solved by conjugate
+// gradients (opencloth::GridImex on the CPU, demos/common/gpu_imex.h).
+class GpuImexMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU IMEX (GLSL)"; }
+	const char* Description() const override {
+		return "Mass-spring cloth, implicit-explicit (Desbrun et al. 1999) in GLSL fragment shaders: the forces filtered "
+		       "through M + h^2 L by conjugate gradients, the springs' damping exactly in 12 passes, the rotation removed.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		opencloth::GridImex g = solver_;
+		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
+		gpu_obstacles::Obstacles with = o;
+		if (!o.coulomb) with.friction = float(solver_.friction);
+		imex_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with);
+	}
+	void InitSolver() override {
+		// as the CPU IMEX: the corrector assumes a free cloth (off in the
+		// contact scenes, which hold it or let it lie on obstacles), and 16
+		// substeps there
+		if (InContactScene() != scene_corrector_) solver_.correct_rotation = !InContactScene();
+		scene_corrector_ = InContactScene();
+		SceneSubsteps(substeps_, scene_substeps_, 16, 8);
+		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		CreateGpu();
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "velocities", imex_.vel.texture, w, h, 0, 3, "v (m/s) at the end of the last substep" });
+		out.push_back({ "f", imex_.b.texture, w, h, 0, 3, "the forces, the filter's right-hand side" });
+		out.push_back({ "y", imex_.Solution(), w, h, 0, 3, "the filtered force per kg, A y = f" });
+	}
+	void CreateGpu() override {
+		if (imex_.width)
+			imex_.Release();
+		GpuMethod::CreateGpu();
+		imex_.Create(gpu_);
+	}
+
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 64);
+		ImGui::SliderInt("CG iterations", &solver_.iterations, 1, 200);
+		SliderReal("CG tolerance", &solver_.tolerance, 1e-5, 0.1, "%.5f", ImGuiSliderFlags_Logarithmic);
+		ImGui::Checkbox("angular momentum correction", &solver_.correct_rotation);
+		ImGui::Checkbox("implicit damping", &solver_.implicit_damping);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("The springs' damping applied exactly to each spring, 12 groups of springs that share no particle, one pass "
+			                  "each; off, explicit in the forces, as the 0.1 demo.");
+		SpringSliders(solver_.stiffness);
+		ForceSliders(solver_.forces);
+		ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit) {
+			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
+			ImGui::SliderInt("strain passes", &solver_.strain_passes, 1, 10);
+		}
+		MouseSliders(solver_.mouse);
+		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	opencloth::GridImex solver_;		// the parameters (and the rest lengths)
+	gpu_cloth::GpuImex imex_;
+	int substeps_ = 8;					// OpenCloth_IMEX's
+	bool scene_corrector_ = false;
+	bool scene_substeps_ = false;
+};
+
 }	// namespace
 
 std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kExplicitEuler)); }
 std::unique_ptr<Method> MakeGpuSemiImplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kSemiImplicitEuler)); }
 std::unique_ptr<Method> MakeGpuMidpoint() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kMidpoint)); }
 std::unique_ptr<Method> MakeGpuRK4() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kRK4)); }
+std::unique_ptr<Method> MakeGpuImex() { return std::unique_ptr<Method>(new GpuImexMethod()); }
 std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new GpuImplicitMethod()); }
 std::unique_ptr<Method> MakeGpuPbd() { return std::unique_ptr<Method>(new GpuPbdMethod()); }
 std::unique_ptr<Method> MakeGpuMassSpring() { return std::unique_ptr<Method>(new GpuMassSpringMethod()); }

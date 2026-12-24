@@ -124,6 +124,12 @@
     <ClInclude Include="..\demos\common\gpu_implicit.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_imex.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
+    <ClInclude Include="..\demos\common\gpu_reduce.h">
+      <Filter>GPU headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\demos\common\gpu_self_collision.h">
       <Filter>GPU headers</Filter>
     </ClInclude>
@@ -208,6 +214,24 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\implicit_euler\b.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\damping.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\forces.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\integrate.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\moments.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\multiply.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="..\shaders\imex\rotation.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="..\shaders\implicit_euler\init.frag">

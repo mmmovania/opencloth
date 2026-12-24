@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Last modified: 24 December 2026 -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenCloth WebGL: GPU IMEX (GLSL)</title>
+		<style>
+			body { margin: 0; overflow: hidden; background: #2e333d; font-family: system-ui, sans-serif; }
+			.info {
+				position: absolute; bottom: 0; width: 100%;
+				text-align: center; color: white; background: rgba(0, 0, 0, 0.6);
+				padding: 4px 0; pointer-events: none; font-size: 13px;
+			}
+			.lil-gui .note { padding: 4px 8px 6px; color: #999; line-height: 1.45; }
+		</style>
+		<!-- three.js r187 (with OrbitControls and lil-gui) as ES modules from the jsDelivr CDN -->
+		<script type="importmap">
+		{
+			"imports": {
+				"three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+				"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+			}
+		}
+		</script>
+	</head>
+	<body>
+		<div class="info">GPU IMEX: mass-spring cloth, implicit-explicit (Desbrun, Schröder and Barr 1999) in GLSL fragment shaders, the filter by conjugate gradients, the 0.1 demo OpenCloth_IMEX on the GPU ·
+			drag the cloth with the left mouse button, drag empty space to rotate, right button to pan, wheel to zoom · Space pauses, R resets</div>
+		<script type="module" src="./WebGLOpenClothGPU.js?imex"></script>
+	</body>
+</html>

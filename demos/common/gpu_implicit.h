@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 24 December 2026
 // demos/common/gpu_implicit.h: implicit (backward) Euler for the mass-spring
 // cloth in GLSL fragment shaders, after J. Rodriguez-Navarro and A. Susin,
 // "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006:
@@ -31,6 +31,7 @@
 #pragma once
 
 #include "gpu_cloth.h"
+#include "gpu_reduce.h"
 #include "opencloth/grid_implicit_euler.h"
 
 #include <vector>
@@ -41,10 +42,9 @@ namespace gpu_cloth {
 // shaders/linear_algebra/, through gpu_shaders.h (the same files as the web app's)
 
 struct GpuImplicit {
-	Target vel, vel_spare, b, u, cg[2][3], norms, row_sums;	// cg: x, r, p, twice (ping-pong)
-	std::vector<Target> levels;						// the reduction, down to 1 x 1
-	std::vector<int> widths, heights;				// their sizes
-	GLuint b_pass = 0, multiply = 0, start = 0, reduce_first = 0, reduce = 0, reduce_rows = 0, sum_rows = 0, update = 0, integrate = 0, strain = 0;
+	Target vel, vel_spare, b, u, cg[2][3], norms;	// cg: x, r, p, twice (ping-pong)
+	GpuReduction reduction;						// the dot products, down to 1 x 1 (gpu_reduce.h)
+	GLuint b_pass = 0, multiply = 0, start = 0, update = 0, integrate = 0, strain = 0;
 	GLuint cg_framebuffer[2] = { 0, 0 };				// x, r, p of each set attached once
 	int width = 0, height = 0, rows = 0;			// as the GpuCloth's
 
@@ -59,24 +59,11 @@ struct GpuImplicit {
 		for (auto& set : cg)
 			for (Target& t : set)
 				t.Create(width, height, zero.data());
-		// the reduction: each level half the last's width and height, down to 1 x 1
-		for (int w = width, h = height; w > 1 || h > 1;) {
-			w = (w + 1) / 2;
-			h = (h + 1) / 2;
-			widths.push_back(w);
-			heights.push_back(h);
-			levels.emplace_back();
-			levels.back().Create(w, h, nullptr);
-		}
+		reduction.Create(width, height);
 		norms.Create(1, 1, nullptr);
 		b_pass = Program(kPassVertex, gpu_shaders::kImplicitEulerB);
 		multiply = Program(kPassVertex, gpu_shaders::kImplicitEulerMultiply);
 		start = Program(kPassVertex, gpu_shaders::kLinearAlgebraCgStart);
-		reduce_first = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduceFirst);
-		reduce = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduce);
-		reduce_rows = Program(kPassVertex, gpu_shaders::kLinearAlgebraReduceRows);
-		sum_rows = Program(kPassVertex, gpu_shaders::kLinearAlgebraSumRows);
-		row_sums.Create(1, height, nullptr);
 		glGenFramebuffers(2, cg_framebuffer);
 		for (int k = 0; k < 2; k++) {
 			glBindFramebuffer(GL_FRAMEBUFFER, cg_framebuffer[k]);
@@ -90,17 +77,16 @@ struct GpuImplicit {
 	}
 
 	void Release() {
-		std::vector<Target*> all = { &vel, &vel_spare, &b, &u, &norms, &row_sums };
+		std::vector<Target*> all = { &vel, &vel_spare, &b, &u, &norms };
 		for (auto& set : cg)
 			for (Target& t : set)
 				all.push_back(&t);
-		for (Target& t : levels)
-			all.push_back(&t);
+		reduction.Release();
 		for (Target* t : all) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { b_pass, multiply, start, reduce_first, reduce, reduce_rows, sum_rows, update, integrate, strain })
+		for (GLuint p : { b_pass, multiply, start, update, integrate, strain })
 			glDeleteProgram(p);
 		glDeleteFramebuffers(2, cg_framebuffer);
 		*this = GpuImplicit();
@@ -154,14 +140,14 @@ struct GpuImplicit {
 			gpu.PassTo(cg_framebuffer[k], 3, start,
 			          { { "b_tex", b.texture }, { "u_tex", u.texture }, { "v_tex", vel.texture }, { "pin_tex", pins } });
 			// 3. r.r and b.b
-			Reduce(gpu, 1, cg[k][1].texture, b.texture, 0, &norms);
+			reduction.Reduce(gpu, 1, cg[k][1].texture, b.texture, 0, &norms);
 			// 4. the iterations
 			for (int it = 0; it < g.iterations; it++) {
 				gpu.Pass(multiply, u, { { "x_tex", x }, { "w_tex", cg[k][2].texture }, { "pin_tex", pins } });
-				Reduce(gpu, 0, cg[k][1].texture, cg[k][2].texture, u.texture, nullptr);
+				reduction.Reduce(gpu, 0, cg[k][1].texture, cg[k][2].texture, u.texture, nullptr);
 				gpu.PassTo(cg_framebuffer[1 - k], 3, update,
 				          { { "x_tex", cg[k][0].texture }, { "r_tex", cg[k][1].texture }, { "p_tex", cg[k][2].texture },
-				            { "u_tex", u.texture }, { "sums", levels.back().texture }, { "norms", norms.texture } });
+				            { "u_tex", u.texture }, { "sums", reduction.result() }, { "norms", norms.texture } });
 				k = 1 - k;
 			}
 			// 5. positions and the obstacles, into the spare position texture and
@@ -181,38 +167,6 @@ struct GpuImplicit {
 			}
 		}
 		gpu.Normals();
-	}
-
-	// the dot products of mode 0 (r, p, u) or 1 (r, b) down to one texel, the
-	// last level written into 'last' if given: in two passes up to
-	// kTwoPasses particles, in log2 passes of 2 x 2 texels for larger cloths
-	static const std::size_t kTwoPasses = 16384;
-	void Reduce(GpuCloth& gpu, int mode, GLuint r, GLuint p, GLuint u_tex, Target* last) {
-		auto loc = [&](GLuint prog, const char* name) { return gpu.Uniform(prog, name); };
-		const std::size_t n = levels.size();
-		// a cloth of the apps' sizes: two passes, the rows, then their sums
-		if (std::size_t(width) * std::size_t(height) <= kTwoPasses) {
-			gpu.Use(reduce_rows);
-			glUniform2i(loc(reduce_rows, "size"), width, height);
-			glUniform1i(loc(reduce_rows, "mode"), mode);
-			gpu.PassTo(row_sums.framebuffer, 1, reduce_rows, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, 1, height);
-			gpu.Use(sum_rows);
-			glUniform1i(loc(sum_rows, "rows"), height);
-			Target* out = last ? last : &levels.back();
-			gpu.PassTo(out->framebuffer, 1, sum_rows, { { "src", row_sums.texture } }, 1, 1);
-			return;
-		}
-		gpu.Use(reduce_first);
-		glUniform2i(loc(reduce_first, "size"), width, height);
-		glUniform1i(loc(reduce_first, "mode"), mode);
-		Target* out = (n == 1 && last) ? last : &levels[0];
-		gpu.PassN(reduce_first, { out }, { { "r_tex", r }, { "p_tex", p }, { "u_tex", u_tex ? u_tex : p } }, widths[0], heights[0]);
-		for (std::size_t k = 1; k < n; k++) {
-			gpu.Use(reduce);
-			glUniform2i(loc(reduce, "size"), widths[k - 1], heights[k - 1]);
-			out = (k == n - 1 && last) ? last : &levels[k];
-			gpu.PassN(reduce, { out }, { { "src", levels[k - 1].texture } }, widths[k], heights[k]);
-		}
 	}
 };
 

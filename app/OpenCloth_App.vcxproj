@@ -115,6 +115,8 @@
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
     <ClInclude Include="..\demos\common\gpu_implicit.h" />
+    <ClInclude Include="..\demos\common\gpu_imex.h" />
+    <ClInclude Include="..\demos\common\gpu_reduce.h" />
     <ClInclude Include="..\demos\common\gpu_self_collision.h" />
     <ClInclude Include="..\demos\common\gpu_obstacles.h" />
   </ItemGroup>
@@ -157,6 +159,12 @@
     <None Include="..\shaders\debug\texture_view.frag" />
     <None Include="..\shaders\explicit_euler\stage.frag" />
     <None Include="..\shaders\explicit_euler\step.frag" />
+    <None Include="..\shaders\imex\damping.frag" />
+    <None Include="..\shaders\imex\forces.frag" />
+    <None Include="..\shaders\imex\integrate.frag" />
+    <None Include="..\shaders\imex\moments.frag" />
+    <None Include="..\shaders\imex\multiply.frag" />
+    <None Include="..\shaders\imex\rotation.frag" />
     <None Include="..\shaders\implicit_euler\b.frag" />
     <None Include="..\shaders\implicit_euler\init.frag" />
     <None Include="..\shaders\implicit_euler\integrate.frag" />

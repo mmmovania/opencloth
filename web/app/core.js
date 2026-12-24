@@ -1147,6 +1147,175 @@ export class GridExplicitEuler {
 	}
 }
 
+// ---------------------------------------------------------------- IMEX on the grid (GPU)
+// Implicit-explicit integration (Desbrun, Schröder and Barr, GI 1999; Imex
+// below) as fragment shaders compute it: the CPU version of gpu_method.js's
+// GpuImex, operation for operation (opencloth::GridImex in C++, whose header
+// has the steps): the forces (without the springs' damping when
+// implicitDamping), the springs' damping exactly in 12 groups of springs that
+// share no particle, the filter A y = f (A = M + h^2 L) by conjugate
+// gradients from the last y, v += h y, the corrector's rotation, x += h v,
+// then gridEndStep.
+export const GRID_SPRING_DIRECTIONS = [[1, 0, 0], [0, 1, 0], [1, 1, 1], [1, -1, 1], [2, 0, 2], [0, 2, 2]];
+export function gridDampingGroup(dir, i, j) {
+	const [di, , kind] = GRID_SPRING_DIRECTIONS[dir], c = di !== 0 ? i : j;
+	return (kind === 2 ? Math.floor(c / 2) : c) % 2;
+}
+export class GridImex {
+	constructor() {
+		this.ks = [500, 500, 600];
+		this.kd = [-2, -2, -2];
+		this.gravity = [0, -9.81, 0];
+		this.damping = -1.25;
+		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
+		this.correctRotation = true;
+		this.implicitDamping = true;
+		this.iterations = 20;
+		this.tolerance = 0.001;
+		this.strainLimit = true;
+		this.maxStretch = 1.1;
+		this.strainPasses = 1;
+		this.friction = 0.2;
+	}
+	init(p, quads, spacing) {
+		this.side = quads + 1;
+		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
+		const v = () => new Float64Array(3 * p.n);
+		this.b = v(); this.y = v(); this.r = v(); this.d = v(); this.u = v(); this.vel = v(); this.a = v(); this.b2 = v();
+		this.residual = 0;
+		this.lastRotation = [0, 0, 0];
+	}
+	// u = A w = m w + h^2 sum ks (w - w_j); 0 for a pinned particle
+	multiplyA(p, h, w, u) {
+		const side = this.side, h2 = h * h;
+		for (let i = 0; i < p.n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { u[k3] = u[k3 + 1] = u[k3 + 2] = 0; continue; }
+			const m = p.mass[i];
+			let sx = m * w[k3], sy = m * w[k3 + 1], sz = m * w[k3 + 2];
+			const ci = i % side, cj = Math.floor(i / side);
+			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+				const ni = ci + di, nj = cj + dj;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const j3 = 3 * (nj * side + ni), c = h2 * this.ks[kind];
+				sx += c * (w[k3] - w[j3]); sy += c * (w[k3 + 1] - w[j3 + 1]); sz += c * (w[k3 + 2] - w[j3 + 2]);
+			}
+			u[k3] = sx; u[k3 + 1] = sy; u[k3 + 2] = sz;
+		}
+	}
+	// one step of h seconds. drag: { index, target } or index -1; collide(x)
+	// pushes positions x = { x, y, z } out of the colliders
+	step(p, h, drag, collide) {
+		const n = p.n, side = this.side, g = this.gravity, { b, y, r, d, u, vel } = this;
+		const dot = (a, c) => { let t = 0; for (let i = 0; i < 3 * n; i++) t += a[i] * c[i]; return t; };
+		// 1. the forces at the start; 0 for a pinned particle
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { b[k3] = b[k3 + 1] = b[k3 + 2] = 0; continue; }
+			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+			let fx = m * (g[0] + this.damping * vx), fy = m * (g[1] + this.damping * vy), fz = m * (g[2] + this.damping * vz);
+			const ci = i % side, cj = Math.floor(i / side);
+			for (const [di, dj, kind] of GRID_NEIGHBOURS) {
+				const ni = ci + di, nj = cj + dj;
+				if (ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+				const j = nj * side + ni;
+				const dx = p.x[i] - p.x[j], dy = p.y[i] - p.y[j], dz = p.z[i] - p.z[j], l = Math.hypot(dx, dy, dz);
+				if (l === 0) continue;
+				const kd = this.implicitDamping ? 0 : this.kd[kind];
+				const sp = -this.ks[kind] * (l - this.rest[kind]) + kd * (((vx - p.vx[j]) * dx + (vy - p.vy[j]) * dy + (vz - p.vz[j]) * dz) / l);
+				fx += (sp / l) * dx; fy += (sp / l) * dy; fz += (sp / l) * dz;
+			}
+			if (i === drag.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+			}
+			b[k3] = fx; b[k3 + 1] = fy; b[k3 + 2] = fz;
+		}
+		for (let i = 0; i < n; i++) { vel[3 * i] = p.vx[i]; vel[3 * i + 1] = p.vy[i]; vel[3 * i + 2] = p.vz[i]; }
+		// 2. the springs' damping, exactly, group by group
+		for (let dir = 0; this.implicitDamping && dir < 6; dir++) {
+			const [di, dj, kind] = GRID_SPRING_DIRECTIONS[dir], k = -this.kd[kind];
+			if (k <= 0) continue;
+			for (let group = 0; group < 2; group++)
+				for (let cj = 0; cj < side; cj++)
+					for (let ci = 0; ci < side; ci++) {
+						const ni = ci + di, nj = cj + dj;
+						if (gridDampingGroup(dir, ci, cj) !== group || ni < 0 || nj < 0 || ni >= side || nj >= side) continue;
+						const a = cj * side + ci, c = nj * side + ni, wa = p.invMass[a], wb = p.invMass[c], w = wa + wb;
+						if (w <= 0) continue;
+						const dx = p.x[a] - p.x[c], dy = p.y[a] - p.y[c], dz = p.z[a] - p.z[c], len = Math.hypot(dx, dy, dz);
+						if (len < 1e-12) continue;
+						const ux = dx / len, uy = dy / len, uz = dz / len, a3 = 3 * a, c3 = 3 * c;
+						const change = ((vel[a3] - vel[c3]) * ux + (vel[a3 + 1] - vel[c3 + 1]) * uy + (vel[a3 + 2] - vel[c3 + 2]) * uz) * (Math.exp(-k * h * w) - 1);
+						const sa = (wa / w) * change, sb = (wb / w) * change;
+						vel[a3] += sa * ux; vel[a3 + 1] += sa * uy; vel[a3 + 2] += sa * uz;
+						vel[c3] -= sb * ux; vel[c3 + 1] -= sb * uy; vel[c3 + 2] -= sb * uz;
+					}
+		}
+		// 3. A y = f by conjugate gradients from the last y
+		this.multiplyA(p, h, y, u);
+		for (let i = 0; i < n; i++) if (p.invMass[i] === 0) y[3 * i] = y[3 * i + 1] = y[3 * i + 2] = 0;
+		for (let i = 0; i < 3 * n; i++) { r[i] = b[i] - u[i]; d[i] = r[i]; }
+		const bb = dot(b, b), stop = this.tolerance * this.tolerance * bb;
+		let rr = dot(r, r);
+		for (let it = 0; it < this.iterations; it++) {
+			this.multiplyA(p, h, d, u);
+			const dr = dot(r, r), dg = dot(d, u), db = dot(r, u), da = dot(u, u);
+			rr = dr;
+			if (dr <= stop || dg <= 0) continue;		// converged: the GPU's passes change nothing either
+			const alpha = dr / dg, next = dr - 2 * alpha * db + alpha * alpha * da, beta = next / dr;
+			for (let i = 0; i < 3 * n; i++) { y[i] += alpha * d[i]; r[i] -= alpha * u[i]; d[i] = r[i] + beta * d[i]; }
+			rr = next;
+		}
+		this.residual = bb > 0 ? Math.sqrt(rr / bb) : 0;
+		// 4. the corrector
+		let xg = [0, 0, 0], w = [0, 0, 0];
+		if (this.correctRotation) {
+			let total = 0;
+			for (let i = 0; i < n; i++) { const m = p.mass[i]; xg[0] += m * p.x[i]; xg[1] += m * p.y[i]; xg[2] += m * p.z[i]; total += m; }
+			xg = xg.map((c) => c / total);
+			const dl = [0, 0, 0], dg = [0, 0, 0], off = [0, 0, 0];
+			for (let i = 0; i < n; i++) {
+				if (p.invMass[i] === 0) continue;
+				const m = p.mass[i], k3 = 3 * i, rx = p.x[i] - xg[0], ry = p.y[i] - xg[1], rz = p.z[i] - xg[2];
+				const gx = h * (m * y[k3] - b[k3]), gy = h * (m * y[k3 + 1] - b[k3 + 1]), gz = h * (m * y[k3 + 2] - b[k3 + 2]);
+				dl[0] += ry * gz - rz * gy; dl[1] += rz * gx - rx * gz; dl[2] += rx * gy - ry * gx;
+				const r2 = rx * rx + ry * ry + rz * rz;
+				dg[0] += m * (r2 - rx * rx); dg[1] += m * (r2 - ry * ry); dg[2] += m * (r2 - rz * rz);
+				off[0] += m * -rx * ry; off[1] += m * -rx * rz; off[2] += m * -ry * rz;
+			}
+			// w = I^-1 dL, I = [[dg0, off0, off1], [off0, dg1, off2], [off1, off2, dg2]] (symmetric)
+			const [a11, a22, a33] = dg, [a12, a13, a23] = off;
+			const c11 = a22 * a33 - a23 * a23, c12 = a13 * a23 - a12 * a33, c13 = a12 * a23 - a13 * a22;
+			const det = a11 * c11 + a12 * c12 + a13 * c13;
+			if (det !== 0) {
+				const c22 = a11 * a33 - a13 * a13, c23 = a12 * a13 - a11 * a23, c33 = a11 * a22 - a12 * a12;
+				w = [(c11 * dl[0] + c12 * dl[1] + c13 * dl[2]) / det, (c12 * dl[0] + c22 * dl[1] + c23 * dl[2]) / det,
+					(c13 * dl[0] + c23 * dl[1] + c33 * dl[2]) / det];
+			}
+		}
+		this.lastRotation = w;
+		// 5. the velocities and positions
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) {
+				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+				if (i === drag.index) [p.x[i], p.y[i], p.z[i]] = drag.target;
+				continue;
+			}
+			const rx = p.x[i] - xg[0], ry = p.y[i] - xg[1], rz = p.z[i] - xg[2];
+			const vx = vel[k3] + h * y[k3] - (w[1] * rz - w[2] * ry);
+			const vy = vel[k3 + 1] + h * y[k3 + 1] - (w[2] * rx - w[0] * rz);
+			const vz = vel[k3 + 2] + h * y[k3 + 2] - (w[0] * ry - w[1] * rx);
+			vel[k3] = vx; vel[k3 + 1] = vy; vel[k3 + 2] = vz;
+			p.x[i] += h * vx; p.y[i] += h * vy; p.z[i] += h * vz;
+		}
+		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit, this.maxStretch, this.strainPasses, vel, this.a, this.b2);
+		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
+	}
+}
+
 // ---------------------------------------------------------------- implicit Euler on the grid (GPU)
 // Implicit Euler for the mass-spring cloth as fragment shaders compute it,
 // after Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU

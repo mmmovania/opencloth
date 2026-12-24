@@ -15,7 +15,8 @@
 // GPU RK4 (WebGLOpenClothGPUExplicit.html, WebGLOpenClothGPUSemiImplicit.html,
 // WebGLOpenClothGPUMidpoint.html, WebGLOpenClothGPURK4.html), the 0.1 demos
 // OpenCloth_ExplicitEuler (its three integrators) and OpenCloth_SemiImplicit
-// on the GPU. The solvers are the web app's
+// on the GPU. Loaded as WebGLOpenClothGPU.js?imex it is GPU IMEX
+// (WebGLOpenClothGPUIMEX.html), the 0.1 demo OpenCloth_IMEX on the GPU. The solvers are the web app's
 // (app/gpu_method.js), so these pages and the app's GPU methods are the same
 // simulations; this file only sets up the scene, the mouse and a small panel.
 // openclothGpu.check(300) in the console compares the GPU with its CPU version
@@ -25,7 +26,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4 } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -82,10 +83,10 @@ scene.add(view.ellipsoid, view.mouseLine);
 
 // ---------------------------------------------------------------- the simulation
 const params = new URL(import.meta.url).searchParams;
-const springs = ['springs', 'implicit', 'explicit', 'semi', 'midpoint', 'rk4'].some((k) => params.has(k));		// a method with masses
+const springs = ['springs', 'implicit', 'explicit', 'semi', 'midpoint', 'rk4', 'imex'].some((k) => params.has(k));		// a method with masses
 const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('explicit') ? new GpuExplicitEuler(renderer)
 	: params.has('semi') ? new GpuSemiImplicitEuler(renderer) : params.has('midpoint') ? new GpuMidpoint(renderer)
-	: params.has('rk4') ? new GpuRK4(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
+	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 cloth.init();
 const stepper = new FixedTimeStep(1 / 60, 5);
 const state = {

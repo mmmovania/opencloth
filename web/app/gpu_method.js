@@ -10,6 +10,9 @@
 //    (GLSL)" and "GPU RK4 (GLSL)" (#77): the mass-spring cloth with explicit
 //    or semi-implicit Euler, one pass a substep, or midpoint or RK4, one pass
 //    a stage. CPU version: core.GridExplicitEuler.
+//  - GpuImex, "GPU IMEX (GLSL)" (#77): implicit-explicit (Desbrun, Schröder
+//    and Barr, GI 1999), the filter by conjugate gradients. CPU version:
+//    core.GridImex. At the end.
 //  - GpuImplicit, "GPU Implicit Euler (GLSL)": implicit Euler for the
 //    springs with the GPU conjugate gradients of Rodriguez-Navarro and Susin,
 //    "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006.
@@ -42,8 +45,9 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference } from './methods.js';
+	GpuRK4Reference, GpuImexReference } from './methods.js';
 import * as S from './gpu_shaders.js';
+import { GRID_SPRING_DIRECTIONS } from './core.js';
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
 // the uniforms of shaders/collision/hash.glsl
@@ -132,6 +136,54 @@ const gpuMethod = (Reference) => class extends Reference {
 			depthBuffer: false, generateMipmaps: false, count });
 	}
 	positionTexture() { return this.current.target.textures[this.current.index]; }
+	// sums over the cloth's textures down to one texel, for the methods with a
+	// linear system or a global quantity (GPU Implicit Euler, GPU IMEX;
+	// shaders/linear_algebra/, demos/common/gpu_reduce.h in C++). makeReduction()
+	// in createState() makes the levels (each half the last's width and
+	// height, down to 1 x 1) and returns their targets; reduceTo() sums.
+	makeReduction() {
+		const u = (value) => ({ value });
+		if (!this.reducePasses) this.reducePasses = {
+			reduceFirst: this.pass(S.LINEAR_ALGEBRA_REDUCE_FIRST, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
+			reduce: this.pass(S.LINEAR_ALGEBRA_REDUCE, { src: u(null), size: u([1, 1]) }),
+			reduceRows: this.pass(S.LINEAR_ALGEBRA_REDUCE_ROWS, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
+			sumRows: this.pass(S.LINEAR_ALGEBRA_SUM_ROWS, { src: u(null), rows: u(1) }),
+		};
+		this.levels = []; this.sizes = [];
+		for (let w = this.width, h = this.height; w > 1 || h > 1;) {
+			w = Math.ceil(w / 2);
+			h = Math.ceil(h / 2);
+			this.sizes.push([w, h]);
+			this.levels.push(this.target(1, w, h));
+		}
+		this.rowSums = this.target(1, 1, this.height);
+		return [...this.levels, this.rowSums];
+	}
+	reductionResult() { return this.levels[this.levels.length - 1].texture; }
+	// mode 0: the dot products (r.r, p.u, r.u, u.u); 1: (r.r, b.b, 0, 0) with b
+	// as p; 2: the sum of r's texels. Down to one texel, the last level into
+	// 'last' if given: in two passes (the rows, then their sums) up to 16384
+	// particles, in log2 passes of 2 x 2 texels for larger cloths
+	reduceTo(mode, r, p, u, last) {
+		const P = this.reducePasses;
+		p = p || r;
+		if (this.width * this.height <= 16384) {
+			const W = P.reduceRows.uniforms, X = P.sumRows.uniforms;
+			W.r_tex.value = r; W.p_tex.value = p; W.u_tex.value = u || p; W.size.value = [this.width, this.height]; W.mode.value = mode;
+			this.run(P.reduceRows, this.rowSums);
+			X.src.value = this.rowSums.texture; X.rows.value = this.height;
+			this.run(P.sumRows, last || this.levels[this.levels.length - 1]);
+			return;
+		}
+		const F = P.reduceFirst.uniforms, R = P.reduce.uniforms, n = this.levels.length;
+		F.r_tex.value = r; F.p_tex.value = p; F.u_tex.value = u || p; F.size.value = [this.width, this.height]; F.mode.value = mode;
+		this.run(P.reduceFirst, n === 1 && last ? last : this.levels[0]);
+		for (let k = 1; k < n; k++) {
+			R.src.value = this.levels[k - 1].texture;
+			R.size.value = this.sizes[k - 1];
+			this.run(P.reduce, k === n - 1 && last ? last : this.levels[k]);
+		}
+	}
 	// the current positions into this.particles (for the springs' rates, followRates)
 	readPositions() {
 		if (!this.current) return;
@@ -770,10 +822,6 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			b: this.pass(S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0) }),
 			multiply: this.pass(S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null) }),
 			start: this.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
-			reduceFirst: this.pass(S.LINEAR_ALGEBRA_REDUCE_FIRST, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
-			reduce: this.pass(S.LINEAR_ALGEBRA_REDUCE, { src: u(null), size: u([1, 1]) }),
-			reduceRows: this.pass(S.LINEAR_ALGEBRA_REDUCE_ROWS, { r_tex: u(null), p_tex: u(null), u_tex: u(null), size: u([1, 1]), mode: u(0) }),
-			sumRows: this.pass(S.LINEAR_ALGEBRA_SUM_ROWS, { src: u(null), rows: u(1) }),
 			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
 			integrate: this.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
 				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
@@ -806,42 +854,11 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.state = this.target(2); this.spare = this.target(2);
 		this.b = this.target(); this.u = this.target();
 		this.cg = [this.target(3), this.target(3)];
-		// the reduction: each level half the last's width and height, down to 1 x 1
-		this.levels = []; this.sizes = [];
-		for (let w = this.width, h = this.height; w > 1 || h > 1;) {
-			w = Math.ceil(w / 2);
-			h = Math.ceil(h / 2);
-			this.sizes.push([w, h]);
-			this.levels.push(this.target(1, w, h));
-		}
 		this.norms = this.target(1, 1, 1);
-		this.rowSums = this.target(1, 1, this.height);
-		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, ...this.levels, this.norms, this.rowSums];
+		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, this.norms, ...this.makeReduction()];
 		this.passes.copy.uniforms.src.value = start;
 		this.run(this.passes.copy, this.state);
 		this.current = { target: this.state, index: 0 };
-	}
-
-	// r, p, u (mode 0) or r, b (mode 1) reduced to one texel, the last level
-	// into 'last' if given: in two passes (the rows, then their sums) up to
-	// 16384 particles, in log2 passes of 2 x 2 texels for larger cloths
-	reduceTo(mode, r, p, u, last) {
-		if (this.width * this.height <= 16384) {
-			const W = this.passes.reduceRows.uniforms, X = this.passes.sumRows.uniforms;
-			W.r_tex.value = r; W.p_tex.value = p; W.u_tex.value = u || p; W.size.value = [this.width, this.height]; W.mode.value = mode;
-			this.run(this.passes.reduceRows, this.rowSums);
-			X.src.value = this.rowSums.texture; X.rows.value = this.height;
-			this.run(this.passes.sumRows, last || this.levels[this.levels.length - 1]);
-			return;
-		}
-		const F = this.passes.reduceFirst.uniforms, R = this.passes.reduce.uniforms, n = this.levels.length;
-		F.r_tex.value = r; F.p_tex.value = p; F.u_tex.value = u || p; F.size.value = [this.width, this.height]; F.mode.value = mode;
-		this.run(this.passes.reduceFirst, n === 1 && last ? last : this.levels[0]);
-		for (let k = 1; k < n; k++) {
-			R.src.value = this.levels[k - 1].texture;
-			R.size.value = this.sizes[k - 1];
-			this.run(this.passes.reduce, k === n - 1 && last ? last : this.levels[k]);
-		}
 	}
 
 	gpuStep(dt) {
@@ -862,7 +879,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		P.start.uniforms.pin_tex.value = this.pinTexture;
 		P.update.uniforms.tol2.value = j.tolerance * j.tolerance;
 		P.update.uniforms.norms.value = this.norms.texture;
-		P.update.uniforms.sums.value = this.levels[this.levels.length - 1].texture;
+		P.update.uniforms.sums.value = this.reductionResult();
 		const I = P.integrate.uniforms, S = P.strain.uniforms;
 		I.pin_tex.value = S.pin_tex.value = this.pinTexture;
 		I.h.value = S.h.value = h;
@@ -913,6 +930,178 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		const ref = new GpuImplicitReference();
 		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
 		for (const key of ['iterations', 'tolerance', 'strainPasses']) ref.solver[key] = this.solver[key];
+		Object.assign(ref.stiffness, this.stiffness);
+		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		return ref;
+	}
+}
+
+// ---------------------------------------------------------------- GPU IMEX
+// Implicit-explicit integration (#77), as demos/common/gpu_imex.h: per
+// substep the forces (shaders/imex/forces.frag), the springs' damping in 12
+// passes (imex/damping.frag), the filter A y = f by GPU Implicit Euler's
+// conjugate gradients with imex/multiply.frag, the corrector's sums
+// (imex/moments.frag, the reductions) and rotation (imex/rotation.frag), then
+// imex/integrate.frag and strain limiting. core.GridImex computes the same
+// on the CPU.
+export class GpuImex extends gpuMethod(GpuImexReference) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		this.passes = {
+			forces: this.pass(S.IMEX_FORCES, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(),
+				gravity: V3(), damping: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			damping: this.pass(S.IMEX_DAMPING, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), dir: u(new THREE.Vector3()),
+				group: u(0), k: u(0), h: u(0) }),
+			multiply: this.pass(S.IMEX_MULTIPLY, { w_tex: u(null), pin_tex: u(null), grid: u([1, 1]), ks: V3(), h: u(0) }),
+			start: this.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
+			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
+			moments: this.pass(S.IMEX_MOMENTS, { x_tex: u(null), y_tex: u(null), b_tex: u(null), pin_tex: u(null), mass_tex: u(null), h: u(0) }),
+			rotation: this.pass(S.IMEX_ROTATION, { mass_tex: u(null), l_tex: u(null), diag_tex: u(null), off_tex: u(null) }),
+			integrate: this.pass(S.IMEX_INTEGRATE, { x_tex: u(null), v_tex: u(null), y_tex: u(null), pin_tex: u(null), rot_tex: u(null), h: u(0),
+				correct: u(1), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
+		};
+	}
+	get name() { return 'GPU IMEX (GLSL)'; }
+	get description() {
+		return 'Mass-spring cloth, implicit-explicit (Desbrun, Schröder and Barr 1999) in GLSL fragment shaders: the forces filtered through ' +
+			'M + h² L by conjugate gradients, the springs\' damping exactly in 12 passes, the rotation the filter adds removed.';
+	}
+
+	solverTextures() {
+		return [
+			this.shownTexture('velocities', this.current.target, 1, 3, 'v (m/s) at the end of the last substep'),
+			this.shownTexture('f', this.b, 0, 3, 'the forces, the filter\'s right-hand side'),
+			this.shownTexture('y', this.cg[this.last], 0, 3, 'the filtered force per kg, A y = f'),
+		];
+	}
+
+	// the state (positions, velocities) twice, two velocity textures, f and
+	// m x (two textures), u, the solver's y, r, p twice, the corrector's
+	// moments (three textures) and its 1 x 1 sums, the rotation (2 x 1), the reduction
+	createState(start) {
+		this.state = this.target(2); this.spare = this.target(2);
+		this.vel = [this.target(), this.target()];		// the damping passes' velocities
+		this.forcesOut = this.target(2); this.b = this.forcesOut;		// f, (m x, m)
+		this.u = this.target();
+		this.cg = [this.target(3), this.target(3)];
+		this.moments = this.target(3);
+		this.sums = { mass: this.target(1, 1, 1), l: this.target(1, 1, 1), diag: this.target(1, 1, 1), off: this.target(1, 1, 1) };
+		this.norms = this.target(1, 1, 1);
+		this.rot = this.target(1, 2, 1);
+		this.last = 0;
+		this.targets = [this.state, this.spare, ...this.vel, this.forcesOut, this.u, ...this.cg, this.moments, ...Object.values(this.sums), this.norms, this.rot,
+			...this.makeReduction()];
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.state);
+		this.current = { target: this.state, index: 0 };
+	}
+
+	gpuStep(dt) {
+		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		const F = P.forces.uniforms, D = P.damping.uniforms, M = P.multiply.uniforms, I = P.integrate.uniforms, L = P.strain.uniforms;
+		const kdf = j.implicitDamping ? 0 : 1;		// with implicit damping, not in f
+		F.pin_tex.value = D.pin_tex.value = M.pin_tex.value = I.pin_tex.value = L.pin_tex.value = this.pinTexture;
+		F.grid.value = D.grid.value = M.grid.value = L.grid.value = [this.width, this.rows];
+		F.rest.value.fromArray(j.rest);
+		L.rest.value.fromArray(j.rest);
+		F.ks.value.fromArray(j.ks);
+		M.ks.value.fromArray(j.ks);
+		F.kd.value.set(kdf * j.kd[0], kdf * j.kd[1], kdf * j.kd[2]);
+		F.gravity.value.fromArray(j.gravity);
+		F.damping.value = j.damping;
+		F.mouse.value.set(j.mouse.ks, j.mouse.kd, j.mouse.maxForce);
+		F.drag_texel.value.set(texel[0], texel[1]);
+		F.drag_target.value.fromArray(drag.target);
+		D.h.value = M.h.value = I.h.value = L.h.value = P.moments.uniforms.h.value = h;
+		P.start.uniforms.pin_tex.value = this.pinTexture;
+		P.update.uniforms.tol2.value = j.tolerance * j.tolerance;
+		P.update.uniforms.norms.value = this.norms.texture;
+		P.update.uniforms.sums.value = this.reductionResult();
+		I.correct.value = j.correctRotation ? 1 : 0;
+		I.drag_texel.value.set(texel[0], texel[1]);
+		I.drag_target.value.fromArray(drag.target);
+		I.rot_tex.value = this.rot.texture;
+		const o = this.sceneObstacles(dt, j.friction);
+		setObstacles(I, o);
+		I.held_tex.value = this.heldTexture;
+		L.max_stretch.value = j.maxStretch;
+		const Mo = P.moments.uniforms, R = P.rotation.uniforms;
+		R.mass_tex.value = Mo.mass_tex.value = this.sums.mass.texture;
+		R.l_tex.value = this.sums.l.texture; R.diag_tex.value = this.sums.diag.texture; R.off_tex.value = this.sums.off.texture;
+
+		for (let s = 0; s < this.substeps; s++) {
+			const x = this.state.textures[0];
+			let v = this.state.textures[1];
+			// 1. the forces (and m x, m)
+			F.x_tex.value = x; F.v_tex.value = v;
+			this.run(P.forces, this.forcesOut);
+			// 2. the springs' damping, group by group (ping-pong between vel[0] and vel[1])
+			let next = 0;
+			for (let dir = 0; j.implicitDamping && dir < 6; dir++) {
+				const [di, dj, kind] = GRID_SPRING_DIRECTIONS[dir], k = -j.kd[kind];
+				if (k <= 0) continue;
+				for (let group = 0; group < 2; group++) {
+					D.x_tex.value = x; D.v_tex.value = v; D.dir.value.set(di, dj, kind); D.group.value = group; D.k.value = k;
+					this.run(P.damping, this.vel[next]);
+					v = this.vel[next].texture;
+					next = 1 - next;
+				}
+			}
+			// 3. A y = f from the last y
+			let k = this.last;
+			M.w_tex.value = this.cg[k].textures[0];
+			this.run(P.multiply, this.u);
+			const St = P.start.uniforms;
+			St.b_tex.value = this.b.textures[0]; St.u_tex.value = this.u.texture; St.v_tex.value = this.cg[k].textures[0];
+			this.run(P.start, this.cg[1 - k]);
+			k = 1 - k;
+			this.reduceTo(1, this.cg[k].textures[1], this.b.textures[0], null, this.norms);
+			for (let it = 0; it < j.iterations; it++) {
+				const cg = this.cg[k].textures;
+				M.w_tex.value = cg[2];
+				this.run(P.multiply, this.u);
+				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
+				const U = P.update.uniforms;
+				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
+				this.run(P.update, this.cg[1 - k]);
+				k = 1 - k;
+			}
+			this.last = k;
+			const y = this.cg[k].textures[0];
+			// 4. the corrector's rotation
+			if (j.correctRotation) {
+				this.reduceTo(2, this.b.textures[1], null, null, this.sums.mass);
+				Mo.x_tex.value = x; Mo.y_tex.value = y; Mo.b_tex.value = this.b.textures[0]; Mo.pin_tex.value = this.pinTexture;
+				this.run(P.moments, this.moments);
+				this.reduceTo(2, this.moments.textures[0], null, null, this.sums.l);
+				this.reduceTo(2, this.moments.textures[1], null, null, this.sums.diag);
+				this.reduceTo(2, this.moments.textures[2], null, null, this.sums.off);
+				this.run(P.rotation, this.rot);
+			}
+			// 5. velocities, positions, the obstacles
+			I.x_tex.value = x; I.v_tex.value = v; I.y_tex.value = y;
+			I.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
+			this.run(P.integrate, this.spare);
+			[this.state, this.spare] = [this.spare, this.state];
+			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
+				L.x_tex.value = this.state.textures[0]; L.v_tex.value = this.state.textures[1];
+				this.run(P.strain, this.spare);
+				[this.state, this.spare] = [this.spare, this.state];
+			}
+		}
+		this.current = { target: this.state, index: 0 };
+	}
+
+	makeReference() {
+		const ref = new GpuImexReference();
+		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
+		for (const key of ['iterations', 'tolerance', 'strainPasses', 'correctRotation', 'implicitDamping']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);
