@@ -1069,7 +1069,14 @@ export class GpuRK4 extends gpuExplicit(GpuRK4Reference) {}
 // rotation once a substep (one render target of four textures), and b.frag
 // and multiply.frag compiled with FEM add the corotated membranes
 // (fem/membrane.glsl) from the rest shape's textures (core.gridTriangleRests);
-// the bending springs alone, no strain limiting.
+// the bending springs alone, no strain limiting. On the soft body (#81,
+// GpuCorotatedFem with the scene's soft body) the body's tetrahedra instead,
+// as gpu_implicit.h's CreateTets: the particles a texel each (bodyColumns),
+// the tetrahedra a texel each too (their corners, Dm^-1's columns with the
+// volume), fem/tet_rotation.frag each one's rotation (a tet-sized target of
+// three textures), b.frag and multiply.frag compiled with TETS, each particle
+// gathering its tetrahedra from an index list (core.ListCorotatedFem is the
+// same on the CPU).
 export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	constructor(renderer, fem = false) {
 		super(renderer);
@@ -1096,21 +1103,34 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			P.b = this.pass('#define FEM\n' + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...membranes() });
 			P.multiply = this.pass('#define FEM\n' + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), ...membranes(), damping: u(new THREE.Vector2()) });
 			P.rotation = this.pass(S.FEM_ROTATION, { x_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), grid: u([1, 1]) });
+			// the soft body's: its tetrahedra's textures, Lame parameters and lists
+			const tets = () => ({ rest_tex: u(null), tets_heads_tex: u(null), tets_items_tex: u(null), tet_tex: u(null), dm0_tex: u(null), dm1_tex: u(null),
+				dm2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null), lame: u(new THREE.Vector2()) });
+			P.bTets = this.pass('#define TETS\n' + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...tets() });
+			P.multiplyTets = this.pass('#define TETS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), ...tets(), damping: u(new THREE.Vector2()) });
+			P.tetRotation = this.pass(S.FEM_TET_ROTATION, { x_tex: u(null), tet_tex: u(null), dm0_tex: u(null), dm1_tex: u(null), dm2_tex: u(null),
+				grid: u([1, 1]), tet_count: u(0) });
 		}
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 	}
 	get name() { return this.solver.fem ? 'GPU Corotated FEM (GLSL)' : 'GPU Implicit Euler (GLSL)'; }
+	// the soft body: a texel a particle, row by row (gpuMethod's initSolver)
+	get bodyColumns() { return this.softBody() ? 16 : 0; }
 	get description() {
 		if (this.solver.fem)
-			return 'Corotated linear finite elements for cloth (Etzmuss et al. 2003) in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro ' +
-				'and Susin (VRIPHYS 2006): each triangle\'s rotation once a step, conjugate gradients on the GPU.';
+			return 'Corotated linear finite elements in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro and Susin (VRIPHYS 2006): ' +
+				'the cloth\'s triangles as membranes (Etzmuss et al. 2003) or the soft body\'s tetrahedra (Mueller et al. 2002; each particle gathers its ' +
+				'tetrahedra from an index texture); each element\'s rotation once a step, conjugate gradients on the GPU.';
 		return 'Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro and Susin, VRIPHYS 2006): ' +
 			'per iteration one pass for A p, one reduction of four dot products, one update into three textures.';
 	}
 
 	solverTextures() {
-		const k = this.solver.iterations % 2;		// the last iteration's x, r, p
-		return [
+		const k = (this.softBody() ? this.body.iterations : this.solver.iterations) % 2;		// the last iteration's x, r, p
+		const tets = this.softBody() ? [
+			this.shownTexture('R (column 0)', this.tetRot, 0, 3, 'each tetrahedron\'s rotation, its first column'),
+		] : [];
+		return [...tets,
 			this.shownTexture('velocities', this.current.target, 1, 3, 'v (m/s) at the end of the last substep'),
 			this.shownTexture('b', this.b, 0, 3, 'the right-hand side M v + h f - h df/dv v'),
 			this.shownTexture('A p', this.u, 0, 3, 'the last product of the matrix'),
@@ -1128,8 +1148,27 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.cg = [this.target(3), this.target(3)];
 		this.norms = this.target(1, 1, 1);
 		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, this.norms, ...this.makeReduction()];
-		this.targets.push(...this.vself.create());
-		if (this.solver.fem) {		// the rest shape (the cloth as it is made) and the rotations
+		if (this.softBody()) {		// the tetrahedra (a texel each), the rest positions, the lists; the rotations
+			const t = this.twin, w = this.width, nt = t.numTets, rows = Math.max(1, Math.ceil(nt / w)), n = this.width * this.height;
+			const corners = new Float32Array(4 * w * rows), dm = [0, 1, 2].map(() => new Float32Array(4 * w * rows)), rest = new Float32Array(4 * n);
+			for (let k = 0; k < nt; k++) {
+				for (let q = 0; q < 4; q++) corners[4 * k + q] = t.corners[4 * k + q];
+				for (let q = 0; q < 3; q++) dm[q].set([t.dmInv[k][q], t.dmInv[k][3 + q], t.dmInv[k][6 + q], q === 0 ? t.volume[k] : 0], 4 * k);		// column q
+			}
+			for (let i = 0; i < this.particles.n; i++) rest.set([t.rest.x[i], t.rest.y[i], t.rest.z[i], 0], 4 * i);
+			for (const x of this.tetTextures || []) x.dispose();
+			const texture = (array, h) => {
+				const x = new THREE.DataTexture(array, w, h, THREE.RGBAFormat, THREE.FloatType);
+				x.needsUpdate = true;
+				return x;
+			};
+			this.tetLists = this.indexLists(t.lists.map((l) => l.map((it) => [it.tet, it.corner, 0, 0])));
+			this.tetTextures = [texture(corners, rows), ...dm.map((d) => texture(d, rows)), texture(rest, this.height), this.tetLists.heads, this.tetLists.items];
+			this.tetRot = this.target(3, w, rows);
+			this.tetRows = rows;
+			this.targets.push(this.tetRot);
+		} else this.targets.push(...this.vself.create());
+		if (this.solver.fem && !this.softBody()) {		// the rest shape (the cloth as it is made) and the rotations
 			const n = this.width * this.height, layers = this.rows > 0 ? this.height / this.rows : 1;
 			const g = gridTriangleRests(this.particles, this.width, this.rows, layers), t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), a = new Float32Array(4 * n);
 			for (let k = 0; k < n && k < this.particles.n; k++) {
@@ -1151,6 +1190,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	}
 
 	gpuStep(dt) {
+		if (this.softBody()) { this.bodyStep(dt); return; }
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		for (const U of [P.b.uniforms, P.multiply.uniforms]) {
 			U.grid.value = [this.width, this.rows];
@@ -1237,9 +1277,77 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.current = { target: this.state, index: 0 };
 	}
 
+	// the soft body's step: the tetrahedra's rotations, then b, the conjugate
+	// gradients and the positions as gpuStep's, with the TETS passes
+	bodyStep(dt) {
+		this.syncSolver();
+		const t = this.twin, drag = this.dragState(), substeps = this.body.substeps, h = dt / substeps, texel = this.dragTexel(drag), P = this.passes;
+		const lame = lameFromYoung(t.young, t.poisson), [tet, dm0, dm1, dm2, rest, heads, items] = this.tetTextures;
+		const B = P.bTets.uniforms, M = P.multiplyTets.uniforms, R = P.tetRotation.uniforms;
+		for (const U of [B, M]) {
+			U.grid.value = [this.width, this.rows];
+			U.mouse.value.set(t.mouse.ks, t.mouse.kd, t.mouse.maxForce);
+			U.h.value = h;
+			U.drag_texel.value.set(texel[0], texel[1]);
+			U.drag_target.value.fromArray(drag.target);
+			U.pin_tex.value = this.pinTexture;
+			U.lame.value.set(lame.mu, lame.lambda);
+			U.rest_tex.value = rest; U.tets_heads_tex.value = heads; U.tets_items_tex.value = items; U.tet_tex.value = tet;
+			U.dm0_tex.value = dm0; U.dm1_tex.value = dm1; U.dm2_tex.value = dm2;
+			[U.rot0_tex.value, U.rot1_tex.value, U.rot2_tex.value] = this.tetRot.textures;
+		}
+		B.gravity.value.fromArray(this.forces.gravity);
+		B.damping.value = 0;
+		M.damping.value.set(t.massDamping, t.stiffnessDamping);
+		R.grid.value = [this.width, this.rows];
+		R.tet_count.value = t.numTets;
+		R.tet_tex.value = tet; R.dm0_tex.value = dm0; R.dm1_tex.value = dm1; R.dm2_tex.value = dm2;
+		P.start.uniforms.pin_tex.value = this.pinTexture;
+		P.update.uniforms.tol2.value = t.tolerance * t.tolerance;
+		P.update.uniforms.norms.value = this.norms.texture;
+		P.update.uniforms.sums.value = this.reductionResult();
+		const I = P.integrate.uniforms;
+		I.pin_tex.value = this.pinTexture;
+		I.h.value = h;
+		I.drag_texel.value.set(texel[0], texel[1]);
+		I.drag_target.value.fromArray(drag.target);
+		const o = this.sceneObstacles(dt, t.friction);
+		setObstacles(I, o);
+		I.held_tex.value = this.heldTexture;
+		for (let s = 0; s < substeps; s++) {
+			const x = this.state.textures[0], v = this.state.textures[1];
+			R.x_tex.value = x;
+			this.run(P.tetRotation, this.tetRot);
+			B.x_tex.value = x; B.v_tex.value = v;
+			this.run(P.bTets, this.b);
+			M.x_tex.value = x; M.w_tex.value = v;
+			this.run(P.multiplyTets, this.u);
+			let k = 0;
+			P.start.uniforms.b_tex.value = this.b.texture; P.start.uniforms.u_tex.value = this.u.texture; P.start.uniforms.v_tex.value = v;
+			this.run(P.start, this.cg[k]);
+			this.reduceTo(1, this.cg[k].textures[1], this.b.texture, null, this.norms);
+			for (let it = 0; it < t.iterations; it++) {
+				const cg = this.cg[k].textures;
+				M.w_tex.value = cg[2];
+				this.run(P.multiplyTets, this.u);
+				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
+				const U = P.update.uniforms;
+				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
+				this.run(P.update, this.cg[1 - k]);
+				k = 1 - k;
+			}
+			I.x_tex.value = x; I.v_tex.value = this.cg[k].textures[0];
+			I.held_time.value = (o.time || 0) + (s + 1) * h;
+			this.run(P.integrate, this.spare);
+			[this.state, this.spare] = [this.spare, this.state];
+		}
+		this.current = { target: this.state, index: 0 };
+	}
+
 	makeReference() {
 		const ref = new GpuImplicitReference();
 		ref.useFem(this.solver.fem);
+		Object.assign(ref.body, this.body);
 		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
 		for (const key of ['iterations', 'tolerance', 'strainPasses', 'young', 'poisson', 'massDamping', 'stiffnessDamping']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);

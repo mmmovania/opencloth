@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // demos/common/gpu_implicit.h: implicit (backward) Euler for the mass-spring
 // cloth in GLSL fragment shaders, after J. Rodriguez-Navarro and A. Susin,
 // "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006:
@@ -34,6 +34,17 @@
 // particle's membranes (fem/membrane.glsl, from the rest shape's textures,
 // GPU PD's: each quad's triangles' Dm^-1 and areas); the springs are the
 // bending ones alone, and there is no strain limiting.
+//
+// GPU Corotated FEM on a soft body (#81; after CreateTets(), on a GpuCloth's
+// CreateBody(): a particle a texel, not a grid): the same passes with the
+// body's tetrahedra as corotated linear elements, as
+// opencloth::ListCorotatedFem (its CPU twin) and CorotatedFem's InitTets.
+// The tetrahedra are a texel each in textures as wide as the particles'
+// (t at (t % width, t / width)): their corners (indices), Dm^-1's columns
+// (the volume in the first's w); before 1., fem/tet_rotation.frag finds each
+// one's rotation (three textures, R's columns); b.frag and multiply.frag are
+// compiled with TETS: no springs, each particle gathering its tetrahedra from
+// an index list (items (tet, corner); fem/tetrahedra.glsl). No strain limiting.
 // A pass costs about 10 us of overhead on desktop GPUs, more than the work at
 // these sizes, so the passes are few: 4 an iteration, the CG's three textures
 // in fixed framebuffers (no reattaching), the uniform locations cached.
@@ -43,7 +54,10 @@
 #include "gpu_reduce.h"
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_triangles.h"
+#include "opencloth/list_corotated_fem.h"
 
+#include <algorithm>
+#include <array>
 #include <vector>
 
 namespace gpu_cloth {
@@ -57,6 +71,10 @@ struct GpuImplicit {
 	GLuint b_pass = 0, multiply = 0, start = 0, update = 0, integrate = 0, strain = 0;
 	Target tri[2], area, rot[4];					// GPU Corotated FEM: the rest shape, the rotations
 	GLuint rotation = 0, b_fem = 0, multiply_fem = 0;
+	Target tet, dm[3], rest, trot[3];				// GPU Corotated FEM on a soft body: the tetrahedra, their rotations
+	IndexLists tets;								// each particle's tetrahedra
+	GLuint tet_rotation = 0, b_tets = 0, multiply_tets = 0;
+	int tet_rows = 0, tet_count = 0;
 	GLuint cg_framebuffer[2] = { 0, 0 };				// x, r, p of each set attached once
 	int width = 0, height = 0, rows = 0;			// as the GpuCloth's
 
@@ -113,10 +131,53 @@ struct GpuImplicit {
 		multiply_fem = Program(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "FEM").c_str());
 	}
 
+	// GPU Corotated FEM on a soft body: the tetrahedra of the twin t (Init
+	// from the body), on a GpuCloth's CreateBody(); the velocities from p
+	void CreateTets(const opencloth::ListCorotatedFem& t, const opencloth::ParticleData& p) {
+		const std::size_t texels = std::size_t(width) * std::size_t(height);
+		std::vector<float> v(4 * texels, 0.0f), r(4 * texels, 0.0f);
+		for (std::size_t i = 0; i < p.size(); i++) {
+			v[4 * i] = float(p.vx[i]); v[4 * i + 1] = float(p.vy[i]); v[4 * i + 2] = float(p.vz[i]);
+			r[4 * i] = float(t.Rest(i).x); r[4 * i + 1] = float(t.Rest(i).y); r[4 * i + 2] = float(t.Rest(i).z);
+		}
+		glBindTexture(GL_TEXTURE_2D, vel.texture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_FLOAT, v.data());
+		rest.Create(width, height, r.data());
+		tet_count = int(t.NumTets());
+		tet_rows = std::max(1, (tet_count + width - 1) / width);
+		const std::size_t tt = std::size_t(width) * std::size_t(tet_rows);
+		std::vector<float> c(4 * tt, 0.0f), d[3] = { std::vector<float>(4 * tt, 0.0f), std::vector<float>(4 * tt, 0.0f), std::vector<float>(4 * tt, 0.0f) };
+		for (std::size_t k = 0; k < t.NumTets(); k++) {
+			const opencloth::Mat3& m = t.DmInverse(k);
+			for (int q = 0; q < 4; q++) c[4 * k + std::size_t(q)] = float(t.Corners(k)[q]);
+			for (int q = 0; q < 3; q++) {
+				d[q][4 * k] = float(m.c[q].x); d[q][4 * k + 1] = float(m.c[q].y); d[q][4 * k + 2] = float(m.c[q].z);
+			}
+			d[0][4 * k + 3] = float(t.Volume(k));
+		}
+		tet.Create(width, tet_rows, c.data());
+		for (int q = 0; q < 3; q++) {
+			dm[q].Create(width, tet_rows, d[q].data());
+			trot[q].Create(width, tet_rows, nullptr);
+		}
+		std::vector<std::vector<std::array<float, 4>>> lists(t.Lists().size());
+		for (std::size_t i = 0; i < lists.size(); i++)
+			for (const opencloth::ListCorotatedFem::Item& it : t.Lists()[i])
+				lists[i].push_back({ float(it.tet), float(it.corner), 0.0f, 0.0f });
+		tets.Create(width, height, lists);
+		tet_rotation = Program(kPassVertex, gpu_shaders::kFemTetRotation);
+		b_tets = Program(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "TETS").c_str());
+		multiply_tets = Program(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "TETS").c_str());
+	}
+
 	void Release() {
 		std::vector<Target*> all = { &vel, &vel_spare, &b, &u, &norms };
 		if (rotation)
 			for (Target* t : { &tri[0], &tri[1], &area, &rot[0], &rot[1], &rot[2], &rot[3] }) all.push_back(t);
+		if (tet_rotation) {
+			for (Target* t : { &tet, &dm[0], &dm[1], &dm[2], &rest, &trot[0], &trot[1], &trot[2] }) all.push_back(t);
+			tets.Release();
+		}
 		for (auto& set : cg)
 			for (Target& t : set)
 				all.push_back(&t);
@@ -125,59 +186,122 @@ struct GpuImplicit {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { b_pass, multiply, start, update, integrate, strain, rotation, b_fem, multiply_fem })
+		for (GLuint p : { b_pass, multiply, start, update, integrate, strain, rotation, b_fem, multiply_fem, tet_rotation, b_tets, multiply_tets })
 			if (p) glDeleteProgram(p);
 		glDeleteFramebuffers(2, cg_framebuffer);
 		*this = GpuImplicit();
 	}
+
+	// what a step's passes take: GridImplicitEuler's or ListCorotatedFem's
+	struct Params {
+		enum Mode { kSprings, kMembranes, kTetrahedra } mode = kSprings;
+		float rest[3] = { 0, 0, 0 }, ks[3] = { 0, 0, 0 }, kd[3] = { 0, 0, 0 };
+		opencloth::MouseSpring mouse;
+		opencloth::Vec3 gravity;
+		float damping = 0, mass_damping = 0, stiffness_damping = 0, tolerance = 0, max_stretch = 1;
+		opencloth::Lame lame = { 0, 0 };
+		int iterations = 0, strain_passes = 0;
+		bool strain_limit = false;
+	};
 
 	// one step of 'substeps' substeps with opencloth::GridImplicitEuler's parameters
 	// ... with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos': Obstacles::Ellipsoid(e, friction))
 	void Step(GpuCloth& gpu, const opencloth::GridImplicitEuler& g, int substeps, opencloth::Real dt, int drag,
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
 	          const SubstepHooks* hooks = nullptr) {
+		Params q;
+		q.mode = g.fem && rotation ? Params::kMembranes : Params::kSprings;
+		for (int k = 0; k < 3; k++) {
+			q.rest[k] = float(g.rest()[k]);
+			q.ks[k] = float(g.ks(k));
+			q.kd[k] = float(g.kd(k));
+		}
+		q.mouse = g.mouse;
+		q.gravity = g.forces.gravity;
+		q.damping = float(g.forces.damping);
+		q.mass_damping = float(g.mass_damping);
+		q.stiffness_damping = float(g.stiffness_damping);
+		q.tolerance = float(g.tolerance);
+		q.lame = g.lame();
+		q.iterations = g.iterations;
+		q.strain_limit = g.strain_limit && q.mode == Params::kSprings;
+		q.strain_passes = g.strain_passes;
+		q.max_stretch = float(g.max_stretch);
+		Run(gpu, q, substeps, dt, drag, target, o, hooks);
+	}
+	// GPU Corotated FEM on a soft body (after CreateTets()): one step with the
+	// twin's material, gravity and mouse spring
+	void Step(GpuCloth& gpu, const opencloth::ListCorotatedFem& t, const opencloth::Vec3& gravity, int substeps, opencloth::Real dt,
+	          int drag, const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o) {
+		Params q;
+		q.mode = Params::kTetrahedra;
+		q.mouse = t.mouse;
+		q.gravity = gravity;
+		q.mass_damping = float(t.mass_damping);
+		q.stiffness_damping = float(t.stiffness_damping);
+		q.tolerance = float(t.tolerance);
+		q.lame = opencloth::LameFromYoung(t.young, t.poisson);
+		q.iterations = t.iterations;
+		gpu_obstacles::Obstacles ob = o;
+		if (!ob.coulomb) ob.friction = float(t.friction);
+		Run(gpu, q, substeps, dt, drag, target, ob, nullptr);
+	}
+
+	void Run(GpuCloth& gpu, const Params& g, int substeps, opencloth::Real dt, int drag,
+	         const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o, const SubstepHooks* hooks) {
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
-		const bool fem = g.fem && rotation;
-		const GLuint bp = fem ? b_fem : b_pass, mp = fem ? multiply_fem : multiply;
+		const bool fem = g.mode == Params::kMembranes, body = g.mode == Params::kTetrahedra;
+		const GLuint bp = fem ? b_fem : body ? b_tets : b_pass, mp = fem ? multiply_fem : body ? multiply_tets : multiply;
 		// the springs' uniforms of the two passes that use them
 		for (GLuint p : { bp, mp }) {
 			gpu.Use(p);
 			glUniform2i(loc(p, "grid"), width, rows);
-			glUniform3f(loc(p, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
-			glUniform3f(loc(p, "ks"), float(g.ks(0)), float(g.ks(1)), float(g.ks(2)));
-			glUniform3f(loc(p, "kd"), float(g.kd(0)), float(g.kd(1)), float(g.kd(2)));
+			if (!body) {
+				glUniform3f(loc(p, "rest"), g.rest[0], g.rest[1], g.rest[2]);
+				glUniform3f(loc(p, "ks"), g.ks[0], g.ks[1], g.ks[2]);
+				glUniform3f(loc(p, "kd"), g.kd[0], g.kd[1], g.kd[2]);
+			}
 			glUniform3f(loc(p, "mouse"), float(g.mouse.ks), float(g.mouse.kd), float(g.mouse.max_force));
 			glUniform1f(loc(p, "h"), h);
 			glUniform2i(loc(p, "drag_texel"), ti, tj);
 			glUniform3f(loc(p, "drag_target"), float(target.x), float(target.y), float(target.z));
-			if (fem) glUniform2f(loc(p, "lame"), float(g.lame().mu), float(g.lame().lambda));
+			if (fem || body) glUniform2f(loc(p, "lame"), float(g.lame.mu), float(g.lame.lambda));
 		}
 		gpu.Use(bp);
-		glUniform3f(loc(bp, "gravity"), float(g.forces.gravity.x), float(g.forces.gravity.y), float(g.forces.gravity.z));
-		glUniform1f(loc(bp, "damping"), float(g.forces.damping));
-		if (fem) {
+		glUniform3f(loc(bp, "gravity"), float(g.gravity.x), float(g.gravity.y), float(g.gravity.z));
+		glUniform1f(loc(bp, "damping"), g.damping);
+		if (fem || body) {
 			gpu.Use(mp);
-			glUniform2f(loc(mp, "damping"), float(g.mass_damping), float(g.stiffness_damping));
+			glUniform2f(loc(mp, "damping"), g.mass_damping, g.stiffness_damping);
+		}
+		if (fem) {
 			gpu.Use(rotation);
 			glUniform2i(loc(rotation, "grid"), width, rows);
 		}
+		if (body) {
+			gpu.Use(tet_rotation);
+			glUniform2i(loc(tet_rotation, "grid"), width, rows);
+			glUniform1i(loc(tet_rotation, "tet_count"), tet_count);
+		}
 		gpu.Use(update);
-		glUniform1f(loc(update, "tol2"), float(g.tolerance * g.tolerance));
+		glUniform1f(loc(update, "tol2"), g.tolerance * g.tolerance);
 		gpu.Use(integrate);
 		glUniform1f(loc(integrate, "h"), h);
 		glUniform2i(loc(integrate, "drag_texel"), ti, tj);
 		glUniform3f(loc(integrate, "drag_target"), float(target.x), float(target.y), float(target.z));
 		o.Set(integrate, loc);
 		const GLint held_time = loc(integrate, "held_time");
-		gpu.Use(strain);
-		glUniform2i(loc(strain, "grid"), width, rows);
-		glUniform3f(loc(strain, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
-		glUniform1f(loc(strain, "max_stretch"), float(g.max_stretch));
-		glUniform1f(loc(strain, "h"), h);
+		if (g.strain_limit) {
+			gpu.Use(strain);
+			glUniform2i(loc(strain, "grid"), width, rows);
+			glUniform3f(loc(strain, "rest"), g.rest[0], g.rest[1], g.rest[2]);
+			glUniform1f(loc(strain, "max_stretch"), g.max_stretch);
+			glUniform1f(loc(strain, "h"), h);
+		}
 
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
@@ -186,12 +310,22 @@ struct GpuImplicit {
 			// GPU Corotated FEM: the triangles' rotations
 			if (fem)
 				gpu.PassN(rotation, { &rot[0], &rot[1], &rot[2], &rot[3] }, { { "x_tex", x }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture } });
+			// ... on a soft body: the tetrahedra's (tet-sized targets)
+			if (body)
+				gpu.PassN(tet_rotation, { &trot[0], &trot[1], &trot[2] },
+				          { { "x_tex", x }, { "tet_tex", tet.texture }, { "dm0_tex", dm[0].texture }, { "dm1_tex", dm[1].texture }, { "dm2_tex", dm[2].texture } },
+				          width, tet_rows);
 			// u = A w (with the membranes' textures for GPU Corotated FEM)
 			auto product = [&](GLuint w) {
 				if (fem)
 					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
 					                  { "area_tex", area.texture }, { "rot00_tex", rot[0].texture }, { "rot01_tex", rot[1].texture },
 					                  { "rot10_tex", rot[2].texture }, { "rot11_tex", rot[3].texture } });
+				else if (body)
+					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins }, { "rest_tex", rest.texture },
+					                  { "tets_heads_tex", tets.heads.texture }, { "tets_items_tex", tets.items.texture }, { "tet_tex", tet.texture },
+					                  { "dm0_tex", dm[0].texture }, { "dm1_tex", dm[1].texture }, { "dm2_tex", dm[2].texture },
+					                  { "rot0_tex", trot[0].texture }, { "rot1_tex", trot[1].texture }, { "rot2_tex", trot[2].texture } });
 				else
 					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins } });
 			};
@@ -200,6 +334,11 @@ struct GpuImplicit {
 				gpu.Pass(bp, b, { { "x_tex", x }, { "v_tex", vel.texture }, { "pin_tex", pins }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
 				                  { "area_tex", area.texture }, { "rot00_tex", rot[0].texture }, { "rot01_tex", rot[1].texture },
 				                  { "rot10_tex", rot[2].texture }, { "rot11_tex", rot[3].texture } });
+			else if (body)
+				gpu.Pass(bp, b, { { "x_tex", x }, { "v_tex", vel.texture }, { "pin_tex", pins }, { "rest_tex", rest.texture },
+				                  { "tets_heads_tex", tets.heads.texture }, { "tets_items_tex", tets.items.texture }, { "tet_tex", tet.texture },
+				                  { "dm0_tex", dm[0].texture }, { "dm1_tex", dm[1].texture }, { "dm2_tex", dm[2].texture },
+				                  { "rot0_tex", trot[0].texture }, { "rot1_tex", trot[1].texture }, { "rot2_tex", trot[2].texture } });
 			else
 				gpu.Pass(bp, b, { { "x_tex", x }, { "v_tex", vel.texture }, { "pin_tex", pins } });
 			product(vel.texture);
@@ -226,7 +365,7 @@ struct GpuImplicit {
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(vel, vel_spare);
 			// 6. strain limiting
-			for (int pass = 0; g.strain_limit && !fem && pass < g.strain_passes; pass++) {
+			for (int pass = 0; g.strain_limit && pass < g.strain_passes; pass++) {
 				gpu.PassN(strain, { &gpu.spare, &vel_spare },
 				          { { "x_tex", gpu.cur.texture }, { "v_tex", vel.texture }, { "pin_tex", pins } });
 				std::swap(gpu.cur, gpu.spare);

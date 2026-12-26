@@ -1228,11 +1228,14 @@ renderer.setAnimationLoop((timestamp) => {
 // Verlet, checkGpu(steps, 'implicit') for GPU Implicit Euler, 'explicit',
 // 'semi', 'midpoint', 'rk4', 'imex', 'xpbd', 'sbd', 'pd', 'vbd', 'avbd', 'fem' and
 // 'meshless' for GPU Explicit Euler, Semi-implicit Euler, Midpoint, RK4, IMEX, XPBD,
-// SBD, PD, VBD, AVBD, Corotated FEM and Meshless FEM
+// SBD, PD, VBD, AVBD, Corotated FEM and Meshless FEM; 'tets' for GPU Corotated FEM
+// on the soft body's tetrahedra (it switches the scene to the soft body)
 window.openclothApp = app;
 app.checkGpu = (steps, which = 'pbd') => {
+	if (which === 'tets') ClothMethod.scene.body = 'soft body (tetrahedra)';
 	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler,
-		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, meshless: GpuMeshlessFem }[which] || GpuPbd));
+		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, tets: GpuCorotatedFem,
+		meshless: GpuMeshlessFem }[which] || GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);
 };

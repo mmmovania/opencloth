@@ -61,6 +61,7 @@
 #include "opencloth/energy.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
+#include "opencloth/list_corotated_fem.h"
 #include "opencloth/list_meshless_fem.h"
 #include "opencloth/meshless_fem.h"
 
@@ -880,14 +881,24 @@ public:
 	const char* Name() const override { return solver_.fem ? "GPU Corotated FEM (GLSL)" : "GPU Implicit Euler (GLSL)"; }
 	const char* Description() const override {
 		if (solver_.fem)
-			return "Corotated linear finite elements for cloth (Etzmuss et al. 2003) in GLSL fragment shaders, on the GPU implicit Euler "
-			       "of Rodriguez-Navarro and Susin (VRIPHYS 2006): each triangle's rotation once a step, conjugate gradients on the GPU.";
+			return "Corotated linear finite elements in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro and "
+			       "Susin (VRIPHYS 2006): the cloth's triangles as membranes (Etzmuss et al. 2003) or the soft body's tetrahedra "
+			       "(Mueller et al. 2002; each particle gathers its tetrahedra from an index texture); each element's rotation once "
+			       "a step, conjugate gradients on the GPU.";
 		return "Mass-spring cloth, backward Euler in GLSL fragment shaders, conjugate gradients on the GPU (Rodriguez-Navarro "
 		       "and Susin, VRIPHYS 2006): per iteration one pass for A p, one reduction, one update.";
 	}
 
 protected:
+	// GPU Corotated FEM also simulates the soft body (#81), as the CPU's
+	bool CanSimulateSoftBody() const override { return solver_.fem; }
+	bool ForceBased() const override { return !SoftBody(); }		// no self-collision on a body yet
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		if (SoftBody()) {
+			BodySettings();
+			implicit_.Step(gpu_, body_, opencloth::Vec3(0, solver_.forces.gravity.y, 0), body_substeps_, dt, DragIndex(), MouseTarget(), o);
+			return;
+		}
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
 		opencloth::GridImplicitEuler g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
@@ -910,13 +921,23 @@ protected:
 		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_, 16, solver_.fem ? 4 : 2);
 		if (was != scene_substeps_) solver_.iterations = scene_substeps_ ? 25 : 50;
-		solver_.Init(cloth_.particles, scene.quads, Spacing());
+		if (SoftBody())
+			body_.Init(cloth_);		// the rest shape: the body as it is made
+		else
+			solver_.Init(cloth_.particles, scene.quads, Spacing());
 		CreateGpu();
 	}
 	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
 		GpuMethod::DebugTextures(out);
 		const int w = gpu_.width, h = gpu_.height;
 		out.push_back({ "velocities", implicit_.vel.texture, w, h, 0, 3, "v (m/s) at the end of the last substep" });
+		if (SoftBody()) {
+			const int tr = implicit_.tet_rows;
+			out.push_back({ "tetrahedra", implicit_.tet.texture, w, tr, 0, 4, "each tetrahedron's corners (particle indices)" });
+			out.push_back({ "Dm^-1 (column 0)", implicit_.dm[0].texture, w, tr, 0, 4, "each tetrahedron's rest Dm^-1, its first column; w its volume (m^3)" });
+			out.push_back({ "R (column 0)", implicit_.trot[0].texture, w, tr, 0, 3, "each tetrahedron's rotation, its first column" });
+			out.push_back({ "tetrahedra's heads", implicit_.tets.heads.texture, w, h, 0, 2, "each particle's list of its tetrahedra: first item, count" });
+		}
 		out.push_back({ "b", implicit_.b.texture, w, h, 0, 3, "the right-hand side M v + h f - h df/dv v" });
 		out.push_back({ "A p", implicit_.u.texture, w, h, 0, 3, "the last product of the matrix" });
 		const char* names[3] = { "CG x", "CG r", "CG p" };
@@ -927,12 +948,37 @@ protected:
 	void CreateGpu() override {
 		if (implicit_.width)
 			implicit_.Release();
+		if (SoftBody()) {		// a texel a particle, and a texel a tetrahedron
+			vself_.Release();
+			if (gpu_.width)
+				gpu_.Release();
+			gpu_.CreateBody(cloth_, 16);
+			if (!query_)
+				glGenQueries(1, &query_);
+			implicit_.Create(gpu_);
+			implicit_.CreateTets(body_, cloth_.particles);
+			return;
+		}
 		GpuMethod::CreateGpu();
 		implicit_.Create(gpu_);
 		if (solver_.fem) implicit_.CreateFem(cloth_.particles);		// the rest shape: the cloth as it is made
 	}
 
 	void DrawSolverUI() override {
+		if (SoftBody()) {		// the CPU Corotated FEM's soft beam (corotated_fem_method.cpp)
+			ImGui::SliderInt("substeps", &body_substeps_, 1, 20);
+			ImGui::SliderInt("CG iterations", &body_.iterations, 1, 400);
+			SliderReal("CG tolerance", &body_.tolerance, 1e-5, 0.1, "%.5f", ImGuiSliderFlags_Logarithmic);
+			SliderReal("Young's modulus (Pa)", &body_.young, 5e3, 1e7, "%.3g", ImGuiSliderFlags_Logarithmic);
+			SliderReal("Poisson's ratio", &body_.poisson, 0.0, 0.49, "%.2f");
+			SliderReal("mass damping (1/s)", &body_.mass_damping, 0.0, 10.0, "%.2f");
+			SliderReal("stiffness damping (s)", &body_.stiffness_damping, 0.0, 0.1, "%.4f");
+			SliderReal("gravity (m/s^2)", &solver_.forces.gravity.y, -20.0, 0.0, "%.2f");
+			MouseSliders(solver_.mouse);
+			ImGui::TextDisabled("%d tetrahedra; all iterations always run.", int(body_.NumTets()));
+			ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+			return;
+		}
 		ImGui::SliderInt("substeps", &substeps_, 1, 20);
 		ImGui::SliderInt("CG iterations", &solver_.iterations, 1, 200);
 		SliderReal("CG tolerance", &solver_.tolerance, 1e-5, 0.1, "%.5f", ImGuiSliderFlags_Logarithmic);
@@ -965,6 +1011,14 @@ private:
 	gpu_cloth::GpuImplicit implicit_;
 	int substeps_;
 	bool scene_substeps_ = false;
+	// the soft body (GPU Corotated FEM): its tetrahedra and material, as the
+	// CPU Corotated FEM's foam beam (3e4 Pa, 0.33, 1 /s, one substep a step)
+	opencloth::ListCorotatedFem body_;
+	int body_substeps_ = 1;
+	void BodySettings() {
+		body_.mouse = solver_.mouse;
+		body_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);
+	}
 };
 
 // The GPU's explicit and semi-implicit Euler, midpoint and RK4 (#77): per

@@ -76,6 +76,7 @@ set(opencloth_core_sources
 	src/grid_xpbd.cpp
 	src/imex.cpp
 	src/jacobi_verlet.cpp
+	src/list_corotated_fem.cpp
 	src/list_meshless_fem.cpp
 	src/mass_spring.cpp
 	src/mesh_collider.cpp

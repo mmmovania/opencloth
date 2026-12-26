@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // shaders/vbd/stvk.glsl: GPU VBD's StVK membrane (opencloth/energy.h's
 // StvkVertex and ProjectPositiveSemidefinite, operation for operation),
 // included by vbd/solve.frag:
@@ -8,9 +8,11 @@
 //   - project_psd: a 3 x 3 block made positive semidefinite (symmetrised;
 //     kept if positive definite, else its negative eigenvalues dropped, by
 //     cyclic Jacobi rotations as SymmetricEigen)
+// (symmetric_eigen: common/eigen.glsl.)
 // A triangle is its rest Dm^-1 (dm: [0][0], [0][1], [1][0], [1][1]) and area;
 // F = Ds Dm^-1, the Green strain G = (F^T F - I) / 2, the second Piola-Kirchhoff
 // stress S = 2 mu G + lambda tr(G) I, the gradient A P Dm^-T with P = F S.
+#include "common/eigen.glsl"
 uniform vec2 lame;			// mu, lambda (N/m)
 float dinv(vec4 dm, int i, int j) { return i == 0 ? (j == 0 ? dm.x : dm.y) : (j == 0 ? dm.z : dm.w); }
 // the stress of a strain g (g00, g01, g10, g11), as the same layout
@@ -61,49 +63,6 @@ void stvk_vertex(vec4 dm, float area, vec3 xs[3], vec3 ds[3], int v, bool damped
 	damp_dx = vertex_gradient(dm, area, vec3(0.0) + f0 * dsg.x + f1 * dsg.z, vec3(0.0) + f0 * dsg.y + f1 * dsg.w, v);
 }
 
-// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
-// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
-// is A[j][i], e[i][j] is E[j][i])
-void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
-	mat3 A = m, E = mat3(1.0);
-	for (int sweep = 0; sweep < 12; sweep++) {
-		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
-		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
-		if (!(off > 1e-24 * scale) || off == 0.0)
-			break;
-		for (int p = 0; p < 2; p++)
-			for (int q = p + 1; q < 3; q++) {
-				float apq = A[q][p];
-				if (apq == 0.0) continue;
-				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
-				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
-				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
-				for (int k = 0; k < 3; k++) {		// a = J^T a J
-					float akp = A[p][k], akq = A[q][k];
-					A[p][k] = c * akp - s * akq;
-					A[q][k] = s * akp + c * akq;
-				}
-				for (int k = 0; k < 3; k++) {
-					float apk = A[k][p], aqk = A[k][q];
-					A[k][p] = c * apk - s * aqk;
-					A[k][q] = s * apk + c * aqk;
-				}
-				for (int k = 0; k < 3; k++) {
-					float ekp = E[p][k], ekq = E[q][k];
-					E[p][k] = c * ekp - s * ekq;
-					E[q][k] = s * ekp + c * ekq;
-				}
-			}
-	}
-	int o0 = 0, o1 = 1, o2 = 2, tmp;
-	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
-	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
-	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
-	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
-	v = mat3(E[o0], E[o1], E[o2]);
-	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
-		v[2] = -v[2];
-}
 mat3 project_psd(mat3 h) {
 	mat3 sym = 0.5 * (h + transpose(h));
 	float m1 = sym[0][0], m2 = sym[0][0] * sym[1][1] - sym[1][0] * sym[0][1];

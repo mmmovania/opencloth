@@ -2347,15 +2347,20 @@ export class GpuImexReference extends MassSpringMethod {
 // (core.GridImplicitEuler). The springs and defaults of implicit Euler.
 // With useFem(true), the GPU Corotated FEM method's (#52): the triangles
 // corotated linear membranes, the CPU Corotated FEM cloth's (1000 N/m,
-// Poisson's ratio 0.3, mass damping 0.5 /s, the bending springs; 4 substeps).
+// Poisson's ratio 0.3, mass damping 0.5 /s, the bending springs; 4 substeps),
+// and on the soft body (#81) its tetrahedra, as the CPU Corotated FEM's beam
+// (core.ListCorotatedFem: each particle gathers its tetrahedra from a list).
 export class GpuImplicitReference extends MassSpringMethod {
 	canRunContactScenes() { return false; }		// the 0.1 scene only
 	canCollide() { return false; }
 	hasWind() { return false; }		// not in the shaders yet
-	canSimulateSoftBody() { return false; }
+	canSimulateSoftBody() { return this.solver.fem; }		// GPU Corotated FEM's tetrahedra (#81)
 	constructor() {
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.GridImplicitEuler();
+		// the soft body (GPU Corotated FEM): the CPU Corotated FEM's foam beam
+		this.body = { young: 3e4, poisson: 0.33, massDamping: 1, stiffnessDamping: 0, substeps: 1, iterations: 50, tolerance: 0.001 };
+		this.twin = new core.ListCorotatedFem();
 	}
 	// GPU Corotated FEM (or GPU Implicit Euler)
 	useFem(on) {
@@ -2375,7 +2380,8 @@ export class GpuImplicitReference extends MassSpringMethod {
 		this.sceneSubsteps(this, 'substeps', 16, this.solver.fem ? 4 : 2);
 		if (was !== !!this.substepsInScene) this.solver.iterations = this.substepsInScene ? 25 : 50;
 		super.initSolver();
-		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
+		if (this.softBody()) this.twin.init(this.cloth);		// the rest shape: the body as it is made
+		else this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
 	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
@@ -2393,13 +2399,38 @@ export class GpuImplicitReference extends MassSpringMethod {
 		j.strainLimit = this.strainLimit;
 		j.maxStretch = this.maxStretch;
 		j.friction = sc.contact === 'slide' ? sc.friction : 1;		// "stop": no sliding
+		const bd = this.body;
+		Object.assign(this.twin, { young: bd.young, poisson: bd.poisson, massDamping: bd.massDamping, stiffnessDamping: bd.stiffnessDamping,
+			iterations: bd.iterations, tolerance: bd.tolerance, friction: j.friction, mouse: this.mouseSpring });
 	}
 	step(dt) {
 		this.syncSolver();
-		const h = dt / this.substeps, drag = this.dragState();
-		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, (x) => this.collideScene(x, () => {}));
+		const drag = this.dragState(), collide = (x) => this.collideScene(x, () => {});
+		if (this.softBody()) {
+			const h = dt / this.body.substeps;
+			for (let s = 0; s < this.body.substeps; s++) this.twin.step(this.particles, this.forces.gravity, h, drag, collide);
+			return;
+		}
+		const h = dt / this.substeps;
+		for (let s = 0; s < this.substeps; s++) this.solver.step(this.particles, h, drag, collide);
 	}
 	drawUI(folder) {
+		if (this.softBody()) {		// the CPU Corotated FEM's soft beam
+			const bd = this.body;
+			folder.add(bd, 'substeps', 1, 20, 1);
+			folder.add(bd, 'iterations', 1, 400, 1).name('CG iterations');
+			folder.add(bd, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');
+			const f = folder.addFolder('Tetrahedra');
+			f.add(bd, 'young', 5e3, 1e7, 1).name("Young's modulus (Pa)");
+			f.add(bd, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio");
+			f.add(bd, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
+			f.add(bd, 'stiffnessDamping', 0, 0.1, 0.0001).name('stiffness damping (s)');
+			const note = document.createElement('div');
+			note.className = 'note';
+			note.textContent = 'All iterations always run (nothing is read back); once converged they change nothing.';
+			folder.$children.appendChild(note);
+			return;
+		}
 		folder.add(this, 'substeps', 1, 20, 1);
 		folder.add(this.solver, 'iterations', 1, 200, 1).name('CG iterations');
 		folder.add(this.solver, 'tolerance', 0.00001, 0.1, 0.00001).name('CG tolerance');

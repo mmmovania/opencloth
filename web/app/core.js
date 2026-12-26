@@ -2156,6 +2156,33 @@ function mouseBlockTimes(mouse, x, y, z, target, h, wx, wy, wz, out) {
 	out[2] = h * mouse.kd * nw * nz + h * h * kz;
 }
 
+// The GPU's conjugate gradients (shaders/linear_algebra/cg_start.frag and
+// cg_update.frag; opencloth::GpuConjugateGradients), for the GPU's CPU
+// twins: from x, r = b - A x, p = r, then 'iterations' times u = A p, the
+// four dot products r.r, p.u, r.u, u.u together, alpha = r.r / p.u, the next
+// r.r from them, x += alpha p, r -= alpha u, p = r + beta p; no change once
+// r.r <= tolerance^2 b.b (or p.u <= 0). Flat arrays of 3 n; multiply(w, y)
+// puts A w into y. Returns |r| / |b|.
+export function gpuConjugateGradients(b, x, r, pv, u, iterations, tolerance, multiply) {
+	const m = b.length;
+	multiply(x, u);
+	let bb = 0;
+	for (let k = 0; k < m; k++) { r[k] = b[k] - u[k]; pv[k] = r[k]; bb += b[k] * b[k]; }
+	const stop = tolerance * tolerance * bb;
+	let rr = 0;
+	for (let it = 0; it < iterations; it++) {
+		multiply(pv, u);
+		let dr = 0, dg = 0, db = 0, da = 0;
+		for (let k = 0; k < m; k++) { dr += r[k] * r[k]; dg += pv[k] * u[k]; db += r[k] * u[k]; da += u[k] * u[k]; }
+		rr = dr;
+		if (dr <= stop || dg <= 0) continue;
+		const alpha = dr / dg, next = dr - 2 * alpha * db + alpha * alpha * da, beta = next / dr;
+		for (let k = 0; k < m; k++) { x[k] += alpha * pv[k]; r[k] -= alpha * u[k]; pv[k] = r[k] + beta * pv[k]; }
+		rr = next;
+	}
+	return bb > 0 ? Math.sqrt(rr / bb) : 0;
+}
+
 export class GridImplicitEuler {
 	constructor() {
 		this.ks = [500, 500, 600];
@@ -2303,18 +2330,7 @@ export class GridImplicitEuler {
 			const pinned = p.invMass[i] === 0;
 			x[3 * i] = pinned ? 0 : p.vx[i]; x[3 * i + 1] = pinned ? 0 : p.vy[i]; x[3 * i + 2] = pinned ? 0 : p.vz[i];
 		}
-		this.multiplyA(p, h, drag, x, u);
-		let bb = 0;
-		for (let k = 0; k < 3 * n; k++) { r[k] = b[k] - u[k]; pv[k] = r[k]; bb += b[k] * b[k]; }
-		const stop = this.tolerance * this.tolerance * bb;
-		for (let it = 0; it < this.iterations; it++) {
-			this.multiplyA(p, h, drag, pv, u);
-			let dr = 0, dg = 0, db = 0, da = 0;
-			for (let k = 0; k < 3 * n; k++) { dr += r[k] * r[k]; dg += pv[k] * u[k]; db += r[k] * u[k]; da += u[k] * u[k]; }
-			if (dr <= stop || dg <= 0) continue;
-			const alpha = dr / dg, beta = (dr - 2 * alpha * db + alpha * alpha * da) / dr;
-			for (let k = 0; k < 3 * n; k++) { x[k] += alpha * pv[k]; r[k] -= alpha * u[k]; pv[k] = r[k] + beta * pv[k]; }
-		}
+		this.residual = gpuConjugateGradients(b, x, r, pv, u, this.iterations, this.tolerance, (w, y) => this.multiplyA(p, h, drag, w, y));
 		// x' = x + h v' (a pinned particle stays or follows the mouse), then the colliders
 		for (let i = 0; i < n; i++) {
 			const k3 = 3 * i;
@@ -3046,6 +3062,115 @@ export class ListMeshlessFem {
 			const px = p.x[i] - x0.x[i], py = p.y[i] - x0.y[i], pz = p.z[i] - x0.z[i], len = Math.hypot(px, py, pz);
 			if (len > 0) [p.vx[i], p.vy[i], p.vz[i]] = contactVelocity(p.vx[i], p.vy[i], p.vz[i], px / len, py / len, pz / len, this.friction);
 		}
+	}
+}
+
+// ---------------------------------------------------------------- corotated FEM on tetrahedra (GPU)
+// Corotated linear FEM on a soft body's tetrahedra as the GPU computes it
+// (#81): the CPU version of gpu_method.js's GpuImplicit on a body,
+// operation for operation (opencloth::ListCorotatedFem, whose header has the
+// equations). Each particle's tetrahedra are a list of (tet, corner); a step
+// finds each tet's rotation (polarRotation of Ds Dm^-1), b and the products
+// A w gather each particle's tets (R K R^T), GPU Implicit Euler's conjugate
+// gradients (gpuConjugateGradients), x' = x + h v' and the obstacles.
+export class ListCorotatedFem {
+	constructor() {
+		Object.assign(this, { young: 3e4, poisson: 0.33, massDamping: 1, stiffnessDamping: 0, iterations: 50, tolerance: 0.001, friction: 0.2,
+			mouse: { ks: 200, kd: -1, maxForce: 100 }, residual: 0 });
+	}
+	// the tetrahedra of 'body' at its current positions as rest shape
+	init(body) {
+		const p = body.particles, n = p.n, nt = body.tets.length / 4, pos = (i) => [p.x[i], p.y[i], p.z[i]];
+		this.corners = Uint32Array.from(body.tets);
+		this.dmInv = []; this.volume = new Float64Array(nt); this.rot = [];
+		this.lists = Array.from({ length: n }, () => []);
+		for (let t = 0; t < nt; t++) {
+			const v = this.corners.subarray(4 * t, 4 * t + 4), x0 = pos(v[0]);
+			const dm = m3.cols(v3.sub(pos(v[1]), x0), v3.sub(pos(v[2]), x0), v3.sub(pos(v[3]), x0));
+			this.dmInv.push(m3.inv(dm)); this.volume[t] = m3.det(dm) / 6; this.rot.push([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+			for (let c = 0; c < 4; c++) this.lists[v[c]].push({ tet: t, corner: c });		// t increasing: the GPU's order
+		}
+		this.rest = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		for (const k of ['b', 'x', 'r', 'pv', 'u', 'vel', 'next']) this[k] = new Float64Array(3 * n);
+	}
+	get numTets() { return this.volume.length; }
+	// particle o's sum over its tets: -R sum_j K_oj (R^T (x_j - x_0) - (X_j - X_0)) (w null), or R sum_j K_oj R^T w_j
+	tetrahedra(p, o, w) {
+		const mu = this.young / (2 * (1 + this.poisson)), lambda = this.young * this.poisson / ((1 + this.poisson) * (1 - 2 * this.poisson)), X = this.rest;
+		const sum = [0, 0, 0];
+		for (const it of this.lists[o]) {
+			const v = this.corners.subarray(4 * it.tet, 4 * it.tet + 4), dm = this.dmInv[it.tet], r = this.rot[it.tet], rt = m3.t(r), vol = this.volume[it.tet];
+			const b = [null, m3.row(dm, 0), m3.row(dm, 1), m3.row(dm, 2)];
+			b[0] = v3.scale(v3.add(v3.add(b[1], b[2]), b[3]), -1);
+			const q0 = v[0], bo = b[it.corner], s = [0, 0, 0];
+			for (let j = 0; j < 4; j++) {
+				const q = v[j];
+				const u = w ? m3.vec(rt, [w[3 * q], w[3 * q + 1], w[3 * q + 2]])
+					: v3.sub(m3.vec(rt, [p.x[q] - p.x[q0], p.y[q] - p.y[q0], p.z[q] - p.z[q0]]), [X.x[q] - X.x[q0], X.y[q] - X.y[q0], X.z[q] - X.z[q0]]);
+				const cj = lambda * v3.dot(b[j], u), co = mu * v3.dot(bo, u), cu = mu * v3.dot(bo, b[j]);
+				for (let d = 0; d < 3; d++) s[d] += vol * (cj * bo[d] + co * b[j][d] + cu * u[d]);
+			}
+			const rs = m3.vec(r, s);
+			for (let d = 0; d < 3; d++) sum[d] += rs[d];
+		}
+		return w ? sum : v3.scale(sum, -1);
+	}
+	// one step of h: gravity on the free particles, the mouse spring pulling
+	// drag.index (-1: none) towards drag.target; collide(p) pushes p's positions out
+	step(p, gravity, h, drag, collide) {
+		const n = p.n, { b, x, r, pv, u, vel, next } = this, pos = (i) => [p.x[i], p.y[i], p.z[i]];
+		for (let t = 0; t < this.numTets; t++) {		// the rotations (fem/tet_rotation.frag)
+			const v = this.corners.subarray(4 * t, 4 * t + 4), x0 = pos(v[0]);
+			this.rot[t] = polarRotation(m3.mul(m3.cols(v3.sub(pos(v[1]), x0), v3.sub(pos(v[2]), x0), v3.sub(pos(v[3]), x0)), this.dmInv[t]));
+		}
+		for (let i = 0; i < n; i++) {		// b = M v + h f - h (df/dv) v (implicit_euler/b.frag with TETS)
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { b[k3] = b[k3 + 1] = b[k3 + 2] = 0; continue; }
+			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i], fe = this.tetrahedra(p, i, null);
+			let fx = m * gravity[0] + fe[0], fy = m * gravity[1] + fe[1], fz = m * gravity[2] + fe[2], dvx = 0, dvy = 0, dvz = 0;
+			if (i === drag.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce({ ...this.mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+				const dx = p.x[i] - drag.target[0], dy = p.y[i] - drag.target[1], dz = p.z[i] - drag.target[2], len = Math.hypot(dx, dy, dz);
+				if (len >= 1e-6) {
+					const s = (this.mouse.kd * (dx * vx + dy * vy + dz * vz)) / (len * len);
+					dvx += s * dx; dvy += s * dy; dvz += s * dz;
+				}
+			}
+			b[k3] = m * vx + h * fx - h * dvx; b[k3 + 1] = m * vy + h * fy - h * dvy; b[k3 + 2] = m * vz + h * fz - h * dvz;
+		}
+		const c = h * this.stiffnessDamping + h * h, o = [0, 0, 0];
+		const multiply = (w, y) => {		// A w (implicit_euler/multiply.frag with TETS)
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i;
+				if (p.invMass[i] === 0) { y[k3] = y[k3 + 1] = y[k3 + 2] = 0; continue; }
+				const md = p.mass[i] * (1 + h * this.massDamping), kw = this.tetrahedra(p, i, w);
+				for (let d = 0; d < 3; d++) y[k3 + d] = md * w[k3 + d] + c * kw[d];
+				if (i === drag.index) {
+					mouseBlockTimes(this.mouse, p.x[i], p.y[i], p.z[i], drag.target, h, w[k3], w[k3 + 1], w[k3 + 2], o);
+					y[k3] -= o[0]; y[k3 + 1] -= o[1]; y[k3 + 2] -= o[2];
+				}
+			}
+		};
+		for (let i = 0; i < n; i++) {
+			const pinned = p.invMass[i] === 0;
+			x[3 * i] = pinned ? 0 : p.vx[i]; x[3 * i + 1] = pinned ? 0 : p.vy[i]; x[3 * i + 2] = pinned ? 0 : p.vz[i];
+		}
+		this.residual = gpuConjugateGradients(b, x, r, pv, u, this.iterations, this.tolerance, multiply);
+		// x' = x + h v' (a pinned particle stays or follows the mouse), then the obstacles (implicit_euler/integrate.frag)
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] !== 0) {
+				p.x[i] += h * x[k3]; p.y[i] += h * x[k3 + 1]; p.z[i] += h * x[k3 + 2];
+				vel[k3] = x[k3]; vel[k3 + 1] = x[k3 + 1]; vel[k3 + 2] = x[k3 + 2];
+			} else {
+				if (i === drag.index) [p.x[i], p.y[i], p.z[i]] = drag.target;
+				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+			}
+		}
+		gridEndStep(p, 0, [0, 0, 0], h, collide, this.friction, false, 1, 0, vel, next, b);
+		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 }
 

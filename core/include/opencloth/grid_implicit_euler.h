@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // opencloth/grid_implicit_euler.h: implicit (backward) Euler for the
 // mass-spring cloth as fragment shaders compute it, after J. Rodriguez-Navarro
 // and A. Susin, "Non structured meshes for Cloth GPU simulation using FEM",
@@ -65,6 +65,21 @@
 #include <vector>
 
 namespace opencloth {
+
+// The GPU's conjugate gradients (shaders/linear_algebra/cg_start.frag and
+// cg_update.frag, demos/common/gpu_implicit.h), operation for operation, for
+// the GPU's CPU twins: from x (the starting guess), r = b - A x, p = r, then
+// 'iterations' times u = A p, the four dot products r.r, p.u, r.u, u.u in one
+// reduction, alpha = r.r / p.u, the next r.r from them (no second reduction),
+// x += alpha p, r -= alpha u, p = r + beta p; an iteration once r.r <=
+// tolerance^2 b.b (or p.u <= 0) changes nothing, as the GPU's passes. Returns
+// |r| / |b|; multiply(w, y) puts A w into y.
+Real GpuConjugateGradients(const std::vector<Vec3>& b, std::vector<Vec3>& x, std::vector<Vec3>& r, std::vector<Vec3>& p,
+                           std::vector<Vec3>& u, int iterations, Real tolerance,
+                           const std::function<void(const std::vector<Vec3>&, std::vector<Vec3>&)>& multiply);
+// The GPU's mouse spring block (implicit_euler/springs.glsl's
+// MouseBlockTimes): (h kv + h^2 kx) w at x, kv and kx MouseJacobians'.
+Vec3 MouseBlockTimes(const MouseSpring& s, const Vec3& x, const Vec3& target, Real h, const Vec3& w);
 
 class GridImplicitEuler {
 public:

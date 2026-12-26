@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // demos/common/gpu_precompile.h: the GPU methods' shaders compiled before
 // their first steps. A driver compiles a program when it is linked, and often
 // again at its first draw, so a GPU method's first steps used to wait for all
@@ -166,6 +166,8 @@ public:
 		add(kPassVertex, WithDefine(gpu_shaders::kVbdSolve, "AVBD"));		// GPU AVBD's solve (gpu_vbd.h)
 		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "FEM"));		// GPU Corotated FEM's (gpu_implicit.h)
 		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "FEM"));
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "TETS"));		// ... on a soft body's tetrahedra
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "TETS"));
 		add(kClothVertex, kClothFragment);
 		add(gpu_shaders::kBlocksScatterVertex, gpu_shaders::kBlocksScatterFragment);
 		parallel_ = GLEW_KHR_parallel_shader_compile != 0;

@@ -3441,6 +3441,57 @@ uniform ivec2 drag_texel;
 uniform vec3 drag_target;
 `;
 
+// shaders/common/eigen.glsl
+export const COMMON_EIGEN = `// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
+`;
+
 // shaders/common/grid.glsl
 export const COMMON_GRID = `// Last modified: 24 December 2026
 // shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
@@ -3578,13 +3629,62 @@ void main() {
 `;
 
 // shaders/common/rotation.glsl
-export const COMMON_ROTATION = `// Last modified: 24 December 2026
+export const COMMON_ROTATION = `// Last modified: 26 December 2026
 // shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
 // of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
 // eigenvectors in closed form), as its two columns; included by GPU PD's
 // iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
-// (fem/rotation.frag).
-
+// (fem/rotation.frag); and polar_rotation3, a tetrahedron's (3 x 3 F, by
+// F^T F's eigenvectors: opencloth::PolarRotation), GPU Corotated FEM's
+// soft bodies (fem/tet_rotation.frag).
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
 // a unit vector perpendicular to u
 vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
 // the 3 x 2 F's nearest rotation
@@ -3600,6 +3700,22 @@ void polar_rotation(vec3 f[2], out vec3 r[2]) {
 	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
 	r[0] = c * u0 - s * u1;
 	r[1] = s * u0 + c * u1;
+}
+
+// the 3 x 3 F's nearest rotation (opencloth::PolarRotation: F^T F's
+// eigenvectors by Jacobi rotations, U by Gram-Schmidt, det R = +1)
+mat3 polar_rotation3(mat3 f) {
+	vec3 w;
+	mat3 v;
+	symmetric_eigen(transpose(f) * f, w, v);
+	float tiny = 1e-12 * max(w.x, 1e-30);
+	vec3 u0 = f * v[0], u1 = f * v[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = (w.y > tiny && l1 > 0.0) ? u1 / l1 : any_perpendicular(u0);
+	return mat3(u0, u1, cross(u0, u1)) * transpose(v);
 }
 `;
 
@@ -4508,13 +4624,62 @@ bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ive
 	}
 	return q[0] == c || q[1] == c || q[2] == c;
 }
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
 // of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
 // eigenvectors in closed form), as its two columns; included by GPU PD's
 // iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
-// (fem/rotation.frag).
-
+// (fem/rotation.frag); and polar_rotation3, a tetrahedron's (3 x 3 F, by
+// F^T F's eigenvectors: opencloth::PolarRotation), GPU Corotated FEM's
+// soft bodies (fem/tet_rotation.frag).
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
 // a unit vector perpendicular to u
 vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
 // the 3 x 2 F's nearest rotation
@@ -4530,6 +4695,22 @@ void polar_rotation(vec3 f[2], out vec3 r[2]) {
 	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
 	r[0] = c * u0 - s * u1;
 	r[1] = s * u0 + c * u1;
+}
+
+// the 3 x 3 F's nearest rotation (opencloth::PolarRotation: F^T F's
+// eigenvectors by Jacobi rotations, U by Gram-Schmidt, det R = +1)
+mat3 polar_rotation3(mat3 f) {
+	vec3 w;
+	mat3 v;
+	symmetric_eigen(transpose(f) * f, w, v);
+	float tiny = 1e-12 * max(w.x, 1e-30);
+	vec3 u0 = f * v[0], u1 = f * v[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = (w.y > tiny && l1 > 0.0) ? u1 / l1 : any_perpendicular(u0);
+	return mat3(u0, u1, cross(u0, u1)) * transpose(v);
 }
 uniform sampler2D x_tex, tri0_tex, tri1_tex;		// the positions; each quad's triangles' Dm^-1
 layout(location = 0) out vec4 r00;		// triangle 0, column 0
@@ -4558,6 +4739,210 @@ void main() {
 	r01 = vec4(r[1], 0.0);
 	r10 = vec4(r[2], 0.0);
 	r11 = vec4(r[3], 0.0);
+}
+`;
+
+// shaders/fem/tet_rotation.frag
+export const FEM_TET_ROTATION = `// Last modified: 26 December 2026
+// shaders/fem/tet_rotation.frag: GPU Corotated FEM on a soft body (#81), once
+// a step: each tetrahedron's rotation (a tet a texel, (t % grid.x, t / grid.x)),
+// the nearest rotation of F = Ds Dm^-1 (common/rotation.glsl's
+// polar_rotation3), from the positions at the step's start, as
+// opencloth::ListCorotatedFem. Three outputs, R's columns.
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 26 December 2026
+// shaders/common/lists.glsl: index lists (#81), for the GPU methods beyond
+// the grid. A body's particle i is at texel (i % grid.x, i / grid.x) (no
+// grid's neighbours to find by offsets); each of its lists is a "heads"
+// texture, at its texel (first item, item count), and an "items" texture of
+// every particle's items one after another, item k at texel
+// (k % kItemsWidth, k / kItemsWidth), each a vec4 (an index, three numbers):
+// demos/common/gpu_cloth.h's IndexLists, web/app/gpu_method.js's indexLists().
+// A shader reads its particle's list, and nothing is ever added into another
+// particle's texel: what a scatter would add, the receiver gathers.
+const int kItemsWidth = 256;
+ivec2 item_texel(int k) { return ivec2(k % kItemsWidth, k / kItemsWidth); }
+ivec2 particle_texel(int i, int width) { return ivec2(i % width, i / width); }
+// Last modified: 26 December 2026
+// shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
+// of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
+// eigenvectors in closed form), as its two columns; included by GPU PD's
+// iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
+// (fem/rotation.frag); and polar_rotation3, a tetrahedron's (3 x 3 F, by
+// F^T F's eigenvectors: opencloth::PolarRotation), GPU Corotated FEM's
+// soft bodies (fem/tet_rotation.frag).
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
+// a unit vector perpendicular to u
+vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
+// the 3 x 2 F's nearest rotation
+void polar_rotation(vec3 f[2], out vec3 r[2]) {
+	float a = dot(f[0], f[0]), b = dot(f[0], f[1]), d = dot(f[1], f[1]);
+	float angle = (b == 0.0 && a == d) ? 0.0 : 0.5 * atan(2.0 * b, a - d);		// GLSL leaves atan(0, 0) undefined; atan2 gives 0
+	float c = cos(angle), s = sin(angle);
+	vec3 u0 = c * f[0] + s * f[1], u1 = -s * f[0] + c * f[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
+	r[0] = c * u0 - s * u1;
+	r[1] = s * u0 + c * u1;
+}
+
+// the 3 x 3 F's nearest rotation (opencloth::PolarRotation: F^T F's
+// eigenvectors by Jacobi rotations, U by Gram-Schmidt, det R = +1)
+mat3 polar_rotation3(mat3 f) {
+	vec3 w;
+	mat3 v;
+	symmetric_eigen(transpose(f) * f, w, v);
+	float tiny = 1e-12 * max(w.x, 1e-30);
+	vec3 u0 = f * v[0], u1 = f * v[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = (w.y > tiny && l1 > 0.0) ? u1 / l1 : any_perpendicular(u0);
+	return mat3(u0, u1, cross(u0, u1)) * transpose(v);
+}
+uniform sampler2D x_tex, tet_tex, dm0_tex, dm1_tex, dm2_tex;
+uniform int tet_count;
+layout(location = 0) out vec4 r0;
+layout(location = 1) out vec4 r1;
+layout(location = 2) out vec4 r2;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	mat3 r = mat3(1.0);
+	if (c.y * grid.x + c.x < tet_count) {
+		vec4 corners = texelFetch(tet_tex, c, 0);
+		vec3 x0 = texelFetch(x_tex, particle_texel(int(corners.x), grid.x), 0).xyz;
+		mat3 ds = mat3(texelFetch(x_tex, particle_texel(int(corners.y), grid.x), 0).xyz - x0,
+		               texelFetch(x_tex, particle_texel(int(corners.z), grid.x), 0).xyz - x0,
+		               texelFetch(x_tex, particle_texel(int(corners.w), grid.x), 0).xyz - x0);
+		r = polar_rotation3(ds * mat3(texelFetch(dm0_tex, c, 0).xyz, texelFetch(dm1_tex, c, 0).xyz, texelFetch(dm2_tex, c, 0).xyz));
+	}
+	r0 = vec4(r[0], 0.0);
+	r1 = vec4(r[1], 0.0);
+	r2 = vec4(r[2], 0.0);
+}
+`;
+
+// shaders/fem/tetrahedra.glsl
+export const FEM_TETRAHEDRA = `// Last modified: 26 December 2026
+// shaders/fem/tetrahedra.glsl: GPU Corotated FEM on a soft body (#81), a
+// particle's corotated linear tetrahedra (the CPU Corotated FEM's soft body,
+// after Erleben et al., chapter 10, on Rodriguez-Navarro and Susin's GPU
+// implicit Euler), included by implicit_euler/b.frag and multiply.frag
+// compiled with TETS, as opencloth::ListCorotatedFem: the particle's
+// tetrahedra from its index list (common/lists.glsl; items (tet, corner)),
+// each tet's corners, Dm^-1 and volume from the tet textures (a tet a texel,
+// as particles are: (t % grid.x, t / grid.x)), its rotation R from
+// fem/tet_rotation.frag, and with
+// K_oj = V (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (3 x 3, b the
+// shape functions' gradients: rows of Dm^-1, b_0 minus their sum):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - (X_j - X_0))   (X: the rest positions)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/lists.glsl first.
+uniform sampler2D rest_tex;		// each particle's rest position
+uniform sampler2D tets_heads_tex, tets_items_tex;		// each particle's tetrahedra
+uniform sampler2D tet_tex, dm0_tex, dm1_tex, dm2_tex;	// each tet's corners; Dm^-1's columns, dm0's w the volume
+uniform sampler2D rot0_tex, rot1_tex, rot2_tex;		// each tet's R's columns
+uniform vec2 lame;		// (mu, lambda), Pa
+// particle c's elastic force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(tets_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(tets_items_tex, item_texel(k), 0);
+		ivec2 t = particle_texel(int(it.x), grid.x);
+		int o = int(it.y);
+		vec4 corners = texelFetch(tet_tex, t, 0), d0 = texelFetch(dm0_tex, t, 0);
+		mat3 dm = mat3(d0.xyz, texelFetch(dm1_tex, t, 0).xyz, texelFetch(dm2_tex, t, 0).xyz);
+		mat3 r = mat3(texelFetch(rot0_tex, t, 0).xyz, texelFetch(rot1_tex, t, 0).xyz, texelFetch(rot2_tex, t, 0).xyz);
+		vec3 b[4];
+		b[1] = vec3(dm[0][0], dm[1][0], dm[2][0]);		// row j of Dm^-1
+		b[2] = vec3(dm[0][1], dm[1][1], dm[2][1]);
+		b[3] = vec3(dm[0][2], dm[1][2], dm[2][2]);
+		b[0] = -(b[1] + b[2] + b[3]);
+		ivec2 q0 = particle_texel(int(corners.x), grid.x);
+		vec3 x0 = texelFetch(x_tex, q0, 0).xyz, r0 = texelFetch(rest_tex, q0, 0).xyz;
+		vec3 s = vec3(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 4; j++) {
+			ivec2 q = particle_texel(int(corners[j]), grid.x);
+			vec3 u = product ? transpose(r) * texelFetch(w_tex, q, 0).xyz
+			                 : transpose(r) * (texelFetch(x_tex, q, 0).xyz - x0) - (texelFetch(rest_tex, q, 0).xyz - r0);
+			s += d0.w * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += r * s;
+	}
+	return product ? sum : -sum;
 }
 `;
 
@@ -5033,12 +5418,14 @@ void main() {
 `;
 
 // shaders/implicit_euler/b.frag
-export const IMPLICIT_EULER_B = `// Last modified: 24 December 2026
+export const IMPLICIT_EULER_B = `// Last modified: 26 December 2026
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 // Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
 // membranes' forces (fem/membrane.glsl); the springs with ks and kd 0 (all
-// but the bending ones) are skipped.
+// but the bending ones) are skipped. Compiled with TETS, GPU Corotated FEM
+// on a soft body (#81): no springs (no grid), f has the corotated tetrahedra's
+// forces (fem/tetrahedra.glsl).
 // Last modified: 24 December 2026
 // shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the
 // springs' 3x3 blocks times a vector, included by b.frag and multiply.frag (the springs: common/grid.glsl)
@@ -5178,6 +5565,70 @@ vec3 membranes(ivec2 c, ivec2 rows, sampler2D x_tex, sampler2D w_tex, bool produ
 	return product ? sum : -sum;
 }
 #endif
+#ifdef TETS
+// Last modified: 26 December 2026
+// shaders/common/lists.glsl: index lists (#81), for the GPU methods beyond
+// the grid. A body's particle i is at texel (i % grid.x, i / grid.x) (no
+// grid's neighbours to find by offsets); each of its lists is a "heads"
+// texture, at its texel (first item, item count), and an "items" texture of
+// every particle's items one after another, item k at texel
+// (k % kItemsWidth, k / kItemsWidth), each a vec4 (an index, three numbers):
+// demos/common/gpu_cloth.h's IndexLists, web/app/gpu_method.js's indexLists().
+// A shader reads its particle's list, and nothing is ever added into another
+// particle's texel: what a scatter would add, the receiver gathers.
+const int kItemsWidth = 256;
+ivec2 item_texel(int k) { return ivec2(k % kItemsWidth, k / kItemsWidth); }
+ivec2 particle_texel(int i, int width) { return ivec2(i % width, i / width); }
+// Last modified: 26 December 2026
+// shaders/fem/tetrahedra.glsl: GPU Corotated FEM on a soft body (#81), a
+// particle's corotated linear tetrahedra (the CPU Corotated FEM's soft body,
+// after Erleben et al., chapter 10, on Rodriguez-Navarro and Susin's GPU
+// implicit Euler), included by implicit_euler/b.frag and multiply.frag
+// compiled with TETS, as opencloth::ListCorotatedFem: the particle's
+// tetrahedra from its index list (common/lists.glsl; items (tet, corner)),
+// each tet's corners, Dm^-1 and volume from the tet textures (a tet a texel,
+// as particles are: (t % grid.x, t / grid.x)), its rotation R from
+// fem/tet_rotation.frag, and with
+// K_oj = V (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (3 x 3, b the
+// shape functions' gradients: rows of Dm^-1, b_0 minus their sum):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - (X_j - X_0))   (X: the rest positions)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/lists.glsl first.
+uniform sampler2D rest_tex;		// each particle's rest position
+uniform sampler2D tets_heads_tex, tets_items_tex;		// each particle's tetrahedra
+uniform sampler2D tet_tex, dm0_tex, dm1_tex, dm2_tex;	// each tet's corners; Dm^-1's columns, dm0's w the volume
+uniform sampler2D rot0_tex, rot1_tex, rot2_tex;		// each tet's R's columns
+uniform vec2 lame;		// (mu, lambda), Pa
+// particle c's elastic force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(tets_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(tets_items_tex, item_texel(k), 0);
+		ivec2 t = particle_texel(int(it.x), grid.x);
+		int o = int(it.y);
+		vec4 corners = texelFetch(tet_tex, t, 0), d0 = texelFetch(dm0_tex, t, 0);
+		mat3 dm = mat3(d0.xyz, texelFetch(dm1_tex, t, 0).xyz, texelFetch(dm2_tex, t, 0).xyz);
+		mat3 r = mat3(texelFetch(rot0_tex, t, 0).xyz, texelFetch(rot1_tex, t, 0).xyz, texelFetch(rot2_tex, t, 0).xyz);
+		vec3 b[4];
+		b[1] = vec3(dm[0][0], dm[1][0], dm[2][0]);		// row j of Dm^-1
+		b[2] = vec3(dm[0][1], dm[1][1], dm[2][1]);
+		b[3] = vec3(dm[0][2], dm[1][2], dm[2][2]);
+		b[0] = -(b[1] + b[2] + b[3]);
+		ivec2 q0 = particle_texel(int(corners.x), grid.x);
+		vec3 x0 = texelFetch(x_tex, q0, 0).xyz, r0 = texelFetch(rest_tex, q0, 0).xyz;
+		vec3 s = vec3(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 4; j++) {
+			ivec2 q = particle_texel(int(corners[j]), grid.x);
+			vec3 u = product ? transpose(r) * texelFetch(w_tex, q, 0).xyz
+			                 : transpose(r) * (texelFetch(x_tex, q, 0).xyz - x0) - (texelFetch(rest_tex, q, 0).xyz - r0);
+			s += d0.w * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += r * s;
+	}
+	return product ? sum : -sum;
+}
+#endif
 layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
@@ -5187,6 +5638,9 @@ void main() {
 	vec3 x = texelFetch(x_tex, c, 0).xyz, v = texelFetch(v_tex, c, 0).xyz;
 	float m = pin.g;
 	vec3 f = m * (gravity + damping * v), dv = vec3(0.0);
+#ifdef TETS
+	f += tetrahedra(c, x_tex, x_tex, false);
+#else
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
@@ -5200,6 +5654,7 @@ void main() {
 		f += (-ks[kind] * (l - rest[kind]) + kd[kind] * dot(w, nrm)) * nrm;
 		dv += (kd[kind] * dot(nrm, w)) * nrm;
 	}
+#endif
 #ifdef FEM
 	f += membranes(c, rows, x_tex, x_tex, false);
 #endif
@@ -5429,12 +5884,15 @@ void main() {
 `;
 
 // shaders/implicit_euler/multiply.frag
-export const IMPLICIT_EULER_MULTIPLY = `// Last modified: 24 December 2026
+export const IMPLICIT_EULER_MULTIPLY = `// Last modified: 26 December 2026
 // shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
 // u = A w: M w minus the springs' blocks times the differences
 // Compiled with FEM, GPU Corotated FEM's (#52): M (1 + h alpha) w plus
 // (h beta + h^2) times the corotated membranes' K' w (fem/membrane.glsl); the
-// springs with ks and kd 0 (all but the bending ones) are skipped.
+// springs with ks and kd 0 (all but the bending ones) are skipped. Compiled
+// with TETS, GPU Corotated FEM on a soft body (#81): M (1 + h alpha) w plus
+// (h beta + h^2) times the corotated tetrahedra's K' w (fem/tetrahedra.glsl),
+// no springs.
 // Last modified: 24 December 2026
 // shaders/implicit_euler/springs.glsl: GPU Implicit Euler (Rodriguez-Navarro and Susin, VRIPHYS 2006): the
 // springs' 3x3 blocks times a vector, included by b.frag and multiply.frag (the springs: common/grid.glsl)
@@ -5573,6 +6031,72 @@ vec3 membranes(ivec2 c, ivec2 rows, sampler2D x_tex, sampler2D w_tex, bool produ
 	}
 	return product ? sum : -sum;
 }
+#endif
+#ifdef TETS
+// Last modified: 26 December 2026
+// shaders/common/lists.glsl: index lists (#81), for the GPU methods beyond
+// the grid. A body's particle i is at texel (i % grid.x, i / grid.x) (no
+// grid's neighbours to find by offsets); each of its lists is a "heads"
+// texture, at its texel (first item, item count), and an "items" texture of
+// every particle's items one after another, item k at texel
+// (k % kItemsWidth, k / kItemsWidth), each a vec4 (an index, three numbers):
+// demos/common/gpu_cloth.h's IndexLists, web/app/gpu_method.js's indexLists().
+// A shader reads its particle's list, and nothing is ever added into another
+// particle's texel: what a scatter would add, the receiver gathers.
+const int kItemsWidth = 256;
+ivec2 item_texel(int k) { return ivec2(k % kItemsWidth, k / kItemsWidth); }
+ivec2 particle_texel(int i, int width) { return ivec2(i % width, i / width); }
+// Last modified: 26 December 2026
+// shaders/fem/tetrahedra.glsl: GPU Corotated FEM on a soft body (#81), a
+// particle's corotated linear tetrahedra (the CPU Corotated FEM's soft body,
+// after Erleben et al., chapter 10, on Rodriguez-Navarro and Susin's GPU
+// implicit Euler), included by implicit_euler/b.frag and multiply.frag
+// compiled with TETS, as opencloth::ListCorotatedFem: the particle's
+// tetrahedra from its index list (common/lists.glsl; items (tet, corner)),
+// each tet's corners, Dm^-1 and volume from the tet textures (a tet a texel,
+// as particles are: (t % grid.x, t / grid.x)), its rotation R from
+// fem/tet_rotation.frag, and with
+// K_oj = V (lambda b_o b_j^T + mu b_j b_o^T + mu (b_o . b_j) I) (3 x 3, b the
+// shape functions' gradients: rows of Dm^-1, b_0 minus their sum):
+//   force:   f_o = -R sum_j K_oj (R^T (x_j - x_0) - (X_j - X_0))   (X: the rest positions)
+//   product: R sum_j K_oj R^T w_j          (A's part is (h beta + h^2) times it)
+// The includer includes common/grid.glsl and common/lists.glsl first.
+uniform sampler2D rest_tex;		// each particle's rest position
+uniform sampler2D tets_heads_tex, tets_items_tex;		// each particle's tetrahedra
+uniform sampler2D tet_tex, dm0_tex, dm1_tex, dm2_tex;	// each tet's corners; Dm^-1's columns, dm0's w the volume
+uniform sampler2D rot0_tex, rot1_tex, rot2_tex;		// each tet's R's columns
+uniform vec2 lame;		// (mu, lambda), Pa
+// particle c's elastic force ('product' false), or R sum_j K_oj R^T w_j of w_tex
+vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(tets_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(tets_items_tex, item_texel(k), 0);
+		ivec2 t = particle_texel(int(it.x), grid.x);
+		int o = int(it.y);
+		vec4 corners = texelFetch(tet_tex, t, 0), d0 = texelFetch(dm0_tex, t, 0);
+		mat3 dm = mat3(d0.xyz, texelFetch(dm1_tex, t, 0).xyz, texelFetch(dm2_tex, t, 0).xyz);
+		mat3 r = mat3(texelFetch(rot0_tex, t, 0).xyz, texelFetch(rot1_tex, t, 0).xyz, texelFetch(rot2_tex, t, 0).xyz);
+		vec3 b[4];
+		b[1] = vec3(dm[0][0], dm[1][0], dm[2][0]);		// row j of Dm^-1
+		b[2] = vec3(dm[0][1], dm[1][1], dm[2][1]);
+		b[3] = vec3(dm[0][2], dm[1][2], dm[2][2]);
+		b[0] = -(b[1] + b[2] + b[3]);
+		ivec2 q0 = particle_texel(int(corners.x), grid.x);
+		vec3 x0 = texelFetch(x_tex, q0, 0).xyz, r0 = texelFetch(rest_tex, q0, 0).xyz;
+		vec3 s = vec3(0.0);		// sum_j K_oj u_j
+		for (int j = 0; j < 4; j++) {
+			ivec2 q = particle_texel(int(corners[j]), grid.x);
+			vec3 u = product ? transpose(r) * texelFetch(w_tex, q, 0).xyz
+			                 : transpose(r) * (texelFetch(x_tex, q, 0).xyz - x0) - (texelFetch(rest_tex, q, 0).xyz - r0);
+			s += d0.w * (lame.y * b[o] * dot(b[j], u) + lame.x * b[j] * dot(b[o], u) + lame.x * dot(b[o], b[j]) * u);
+		}
+		sum += r * s;
+	}
+	return product ? sum : -sum;
+}
+#endif
+#if defined(FEM) || defined(TETS)
 uniform vec2 damping;		// alpha (1/s), beta (s)
 #endif
 layout(location = 0) out vec4 frag;
@@ -5584,9 +6108,12 @@ void main() {
 	vec3 x = texelFetch(x_tex, c, 0).xyz, w = texelFetch(w_tex, c, 0).xyz;
 #ifdef FEM
 	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * membranes(c, rows, x_tex, w_tex, true);
+#elif defined(TETS)
+	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * tetrahedra(c, x_tex, w_tex, true);
 #else
 	vec3 sum = pin.g * w;
 #endif
+#ifndef TETS
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;
@@ -5594,6 +6121,7 @@ void main() {
 			continue;
 		sum -= BlockTimes(x - texelFetch(x_tex, n, 0).xyz, rest[kind], ks[kind], kd[kind], h, w - texelFetch(w_tex, n, 0).xyz);
 	}
+#endif
 	if (c == drag_texel)
 		sum -= MouseBlockTimes(mouse, x, drag_target, h, w);
 	frag = vec4(sum, 0.0);
@@ -7053,13 +7581,62 @@ bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ive
 	}
 	return q[0] == c || q[1] == c || q[2] == c;
 }
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // shaders/common/rotation.glsl: a triangle's rotation, the nearest rotation
 // of its 3 x 2 deformation gradient F (opencloth::PolarRotation: F^T F's
 // eigenvectors in closed form), as its two columns; included by GPU PD's
 // iterations (pd/iterate.frag) and GPU Corotated FEM's rotations
-// (fem/rotation.frag).
-
+// (fem/rotation.frag); and polar_rotation3, a tetrahedron's (3 x 3 F, by
+// F^T F's eigenvectors: opencloth::PolarRotation), GPU Corotated FEM's
+// soft bodies (fem/tet_rotation.frag).
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
 // a unit vector perpendicular to u
 vec3 any_perpendicular(vec3 u) { return normalize(cross(u, abs(u.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))); }
 // the 3 x 2 F's nearest rotation
@@ -7075,6 +7652,22 @@ void polar_rotation(vec3 f[2], out vec3 r[2]) {
 	u1 = l1 > 1e-9 * (l0 + 1e-30) ? u1 / l1 : any_perpendicular(u0);
 	r[0] = c * u0 - s * u1;
 	r[1] = s * u0 + c * u1;
+}
+
+// the 3 x 3 F's nearest rotation (opencloth::PolarRotation: F^T F's
+// eigenvectors by Jacobi rotations, U by Gram-Schmidt, det R = +1)
+mat3 polar_rotation3(mat3 f) {
+	vec3 w;
+	mat3 v;
+	symmetric_eigen(transpose(f) * f, w, v);
+	float tiny = 1e-12 * max(w.x, 1e-30);
+	vec3 u0 = f * v[0], u1 = f * v[1];
+	float l0 = length(u0);
+	u0 = l0 > 0.0 ? u0 / l0 : vec3(1.0, 0.0, 0.0);
+	u1 = u1 - dot(u1, u0) * u0;
+	float l1 = length(u1);
+	u1 = (w.y > tiny && l1 > 0.0) ? u1 / l1 : any_perpendicular(u0);
+	return mat3(u0, u1, cross(u0, u1)) * transpose(v);
 }
 uniform sampler2D x_tex, before_tex, y_tex, pin_tex;
 uniform sampler2D tri0_tex, tri1_tex, area_tex;		// each quad's triangles' Dm^-1 and areas, at its first corner
@@ -8915,7 +9508,7 @@ bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ive
 	}
 	return q[0] == c || q[1] == c || q[2] == c;
 }
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // shaders/vbd/stvk.glsl: GPU VBD's StVK membrane (opencloth/energy.h's
 // StvkVertex and ProjectPositiveSemidefinite, operation for operation),
 // included by vbd/solve.frag:
@@ -8925,9 +9518,58 @@ bool group_triangle(ivec2 c, ivec2 rows, ivec2 p, int t, out ivec2 q[3], out ive
 //   - project_psd: a 3 x 3 block made positive semidefinite (symmetrised;
 //     kept if positive definite, else its negative eigenvalues dropped, by
 //     cyclic Jacobi rotations as SymmetricEigen)
+// (symmetric_eigen: common/eigen.glsl.)
 // A triangle is its rest Dm^-1 (dm: [0][0], [0][1], [1][0], [1][1]) and area;
 // F = Ds Dm^-1, the Green strain G = (F^T F - I) / 2, the second Piola-Kirchhoff
 // stress S = 2 mu G + lambda tr(G) I, the gradient A P Dm^-T with P = F S.
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
 uniform vec2 lame;			// mu, lambda (N/m)
 float dinv(vec4 dm, int i, int j) { return i == 0 ? (j == 0 ? dm.x : dm.y) : (j == 0 ? dm.z : dm.w); }
 // the stress of a strain g (g00, g01, g10, g11), as the same layout
@@ -8978,49 +9620,6 @@ void stvk_vertex(vec4 dm, float area, vec3 xs[3], vec3 ds[3], int v, bool damped
 	damp_dx = vertex_gradient(dm, area, vec3(0.0) + f0 * dsg.x + f1 * dsg.z, vec3(0.0) + f0 * dsg.y + f1 * dsg.w, v);
 }
 
-// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
-// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
-// is A[j][i], e[i][j] is E[j][i])
-void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
-	mat3 A = m, E = mat3(1.0);
-	for (int sweep = 0; sweep < 12; sweep++) {
-		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
-		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
-		if (!(off > 1e-24 * scale) || off == 0.0)
-			break;
-		for (int p = 0; p < 2; p++)
-			for (int q = p + 1; q < 3; q++) {
-				float apq = A[q][p];
-				if (apq == 0.0) continue;
-				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
-				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
-				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
-				for (int k = 0; k < 3; k++) {		// a = J^T a J
-					float akp = A[p][k], akq = A[q][k];
-					A[p][k] = c * akp - s * akq;
-					A[q][k] = s * akp + c * akq;
-				}
-				for (int k = 0; k < 3; k++) {
-					float apk = A[k][p], aqk = A[k][q];
-					A[k][p] = c * apk - s * aqk;
-					A[k][q] = s * apk + c * aqk;
-				}
-				for (int k = 0; k < 3; k++) {
-					float ekp = E[p][k], ekq = E[q][k];
-					E[p][k] = c * ekp - s * ekq;
-					E[q][k] = s * ekp + c * ekq;
-				}
-			}
-	}
-	int o0 = 0, o1 = 1, o2 = 2, tmp;
-	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
-	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
-	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
-	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
-	v = mat3(E[o0], E[o1], E[o2]);
-	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
-		v[2] = -v[2];
-}
 mat3 project_psd(mat3 h) {
 	mat3 sym = 0.5 * (h + transpose(h));
 	float m1 = sym[0][0], m2 = sym[0][0] * sym[1][1] - sym[1][0] * sym[0][1];
@@ -9349,7 +9948,7 @@ void main() {
 `;
 
 // shaders/vbd/stvk.glsl
-export const VBD_STVK = `// Last modified: 24 December 2026
+export const VBD_STVK = `// Last modified: 26 December 2026
 // shaders/vbd/stvk.glsl: GPU VBD's StVK membrane (opencloth/energy.h's
 // StvkVertex and ProjectPositiveSemidefinite, operation for operation),
 // included by vbd/solve.frag:
@@ -9359,9 +9958,58 @@ export const VBD_STVK = `// Last modified: 24 December 2026
 //   - project_psd: a 3 x 3 block made positive semidefinite (symmetrised;
 //     kept if positive definite, else its negative eigenvalues dropped, by
 //     cyclic Jacobi rotations as SymmetricEigen)
+// (symmetric_eigen: common/eigen.glsl.)
 // A triangle is its rest Dm^-1 (dm: [0][0], [0][1], [1][0], [1][1]) and area;
 // F = Ds Dm^-1, the Green strain G = (F^T F - I) / 2, the second Piola-Kirchhoff
 // stress S = 2 mu G + lambda tr(G) I, the gradient A P Dm^-T with P = F S.
+// Last modified: 26 December 2026
+// shaders/common/eigen.glsl: a symmetric 3 x 3 matrix's eigen decomposition
+// (opencloth::SymmetricEigen, operation for operation), included by GPU VBD's
+// StVK (vbd/stvk.glsl: blocks made positive semidefinite) and the rotations
+// of tetrahedra (common/rotation.glsl's polar_rotation3).
+// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
+// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
+// is A[j][i], e[i][j] is E[j][i])
+void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
+	mat3 A = m, E = mat3(1.0);
+	for (int sweep = 0; sweep < 12; sweep++) {
+		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
+		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+		if (!(off > 1e-24 * scale) || off == 0.0)
+			break;
+		for (int p = 0; p < 2; p++)
+			for (int q = p + 1; q < 3; q++) {
+				float apq = A[q][p];
+				if (apq == 0.0) continue;
+				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
+				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+				for (int k = 0; k < 3; k++) {		// a = J^T a J
+					float akp = A[p][k], akq = A[q][k];
+					A[p][k] = c * akp - s * akq;
+					A[q][k] = s * akp + c * akq;
+				}
+				for (int k = 0; k < 3; k++) {
+					float apk = A[k][p], aqk = A[k][q];
+					A[k][p] = c * apk - s * aqk;
+					A[k][q] = s * apk + c * aqk;
+				}
+				for (int k = 0; k < 3; k++) {
+					float ekp = E[p][k], ekq = E[q][k];
+					E[p][k] = c * ekp - s * ekq;
+					E[q][k] = s * ekp + c * ekq;
+				}
+			}
+	}
+	int o0 = 0, o1 = 1, o2 = 2, tmp;
+	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
+	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
+	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
+	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
+	v = mat3(E[o0], E[o1], E[o2]);
+	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
+		v[2] = -v[2];
+}
 uniform vec2 lame;			// mu, lambda (N/m)
 float dinv(vec4 dm, int i, int j) { return i == 0 ? (j == 0 ? dm.x : dm.y) : (j == 0 ? dm.z : dm.w); }
 // the stress of a strain g (g00, g01, g10, g11), as the same layout
@@ -9412,49 +10060,6 @@ void stvk_vertex(vec4 dm, float area, vec3 xs[3], vec3 ds[3], int v, bool damped
 	damp_dx = vertex_gradient(dm, area, vec3(0.0) + f0 * dsg.x + f1 * dsg.z, vec3(0.0) + f0 * dsg.y + f1 * dsg.w, v);
 }
 
-// a symmetric 3 x 3 matrix's eigenvalues (decreasing) and eigenvectors (v's
-// columns, a rotation), by cyclic Jacobi rotations (SymmetricEigen; a[i][j]
-// is A[j][i], e[i][j] is E[j][i])
-void symmetric_eigen(mat3 m, out vec3 w, out mat3 v) {
-	mat3 A = m, E = mat3(1.0);
-	for (int sweep = 0; sweep < 12; sweep++) {
-		float off = A[1][0] * A[1][0] + A[2][0] * A[2][0] + A[2][1] * A[2][1];
-		float scale = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
-		if (!(off > 1e-24 * scale) || off == 0.0)
-			break;
-		for (int p = 0; p < 2; p++)
-			for (int q = p + 1; q < 3; q++) {
-				float apq = A[q][p];
-				if (apq == 0.0) continue;
-				float theta = (A[q][q] - A[p][p]) / (2.0 * apq);
-				float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
-				float c = 1.0 / sqrt(t * t + 1.0), s = t * c;
-				for (int k = 0; k < 3; k++) {		// a = J^T a J
-					float akp = A[p][k], akq = A[q][k];
-					A[p][k] = c * akp - s * akq;
-					A[q][k] = s * akp + c * akq;
-				}
-				for (int k = 0; k < 3; k++) {
-					float apk = A[k][p], aqk = A[k][q];
-					A[k][p] = c * apk - s * aqk;
-					A[k][q] = s * apk + c * aqk;
-				}
-				for (int k = 0; k < 3; k++) {
-					float ekp = E[p][k], ekq = E[q][k];
-					E[p][k] = c * ekp - s * ekq;
-					E[q][k] = s * ekp + c * ekq;
-				}
-			}
-	}
-	int o0 = 0, o1 = 1, o2 = 2, tmp;
-	if (A[o1][o1] > A[o0][o0]) { tmp = o0; o0 = o1; o1 = tmp; }
-	if (A[o2][o2] > A[o0][o0]) { tmp = o0; o0 = o2; o2 = tmp; }
-	if (A[o2][o2] > A[o1][o1]) { tmp = o1; o1 = o2; o2 = tmp; }
-	w = vec3(A[o0][o0], A[o1][o1], A[o2][o2]);
-	v = mat3(E[o0], E[o1], E[o2]);
-	if (dot(cross(v[0], v[1]), v[2]) < 0.0)
-		v[2] = -v[2];
-}
 mat3 project_psd(mat3 h) {
 	mat3 sym = 0.5 * (h + transpose(h));
 	float m1 = sym[0][0], m2 = sym[0][0] * sym[1][1] - sym[1][0] * sym[0][1];

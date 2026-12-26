@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // src/grid_implicit_euler.cpp: see opencloth/grid_implicit_euler.h
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_explicit_euler.h"		// GridEndStep
@@ -26,8 +26,10 @@ inline Vec3 BlockTimes(const Vec3& d, Real rest, Real ks, Real kd, Real h, const
 	const Vec3 along = Dot(n, w) * n;
 	return (h * kd - h * h * ks) * along - (h * h * ks * t) * (w - along);
 }
+}	// namespace
+
 // the mouse spring at x times w: (h kv + h^2 kx) w (MouseJacobians in mass_spring.cpp)
-inline Vec3 MouseBlockTimes(const MouseSpring& s, const Vec3& x, const Vec3& target, Real h, const Vec3& w) {
+Vec3 MouseBlockTimes(const MouseSpring& s, const Vec3& x, const Vec3& target, Real h, const Vec3& w) {
 	const Vec3 d = x - target;
 	const Real len = Length(d);
 	if (len < Real(1e-6))
@@ -37,7 +39,43 @@ inline Vec3 MouseBlockTimes(const MouseSpring& s, const Vec3& x, const Vec3& tar
 	const Vec3 kx = len * s.ks <= s.max_force ? -s.ks * w : -(s.max_force / len) * (w - along);
 	return h * s.kd * along + h * h * kx;
 }
-}	// namespace
+
+// the GPU's conjugate gradients (shaders/linear_algebra/), see the header
+Real GpuConjugateGradients(const std::vector<Vec3>& b, std::vector<Vec3>& x, std::vector<Vec3>& r, std::vector<Vec3>& p,
+                           std::vector<Vec3>& u, int iterations, Real tolerance,
+                           const std::function<void(const std::vector<Vec3>&, std::vector<Vec3>&)>& multiply) {
+	const std::size_t n = b.size();
+	multiply(x, u);
+	Real bb = 0;
+	for (std::size_t i = 0; i < n; i++) {
+		r[i] = b[i] - u[i];
+		p[i] = r[i];
+		bb += Dot(b[i], b[i]);
+	}
+	const Real stop = tolerance * tolerance * bb;
+	Real rr = 0;
+	for (int it = 0; it < iterations; it++) {
+		multiply(p, u);
+		Real dr = 0, dg = 0, db = 0, da = 0;		// r.r, p.u, r.u, u.u
+		for (std::size_t i = 0; i < n; i++) {
+			dr += Dot(r[i], r[i]); dg += Dot(p[i], u[i]);
+			db += Dot(r[i], u[i]); da += Dot(u[i], u[i]);
+		}
+		rr = dr;
+		if (dr <= stop || dg <= 0)
+			continue;		// converged: the GPU's passes change nothing either
+		const Real alpha = dr / dg;
+		const Real next = dr - 2 * alpha * db + alpha * alpha * da;
+		const Real beta = next / dr;
+		for (std::size_t i = 0; i < n; i++) {
+			x[i] += alpha * p[i];
+			r[i] -= alpha * u[i];
+			p[i] = r[i] + beta * p[i];
+		}
+		rr = next;
+	}
+	return bb > 0 ? std::sqrt(rr / bb) : Real(0);
+}
 
 void GridImplicitEuler::Init(const ParticleData& p, int quads, Real spacing) {
 	side_ = quads + 1;
@@ -184,36 +222,8 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 	// conjugate gradients from the current velocities (the paper's form)
 	for (std::size_t i = 0; i < n; i++)
 		x_[i] = p.inv_mass[i] == 0 ? Vec3(0, 0, 0) : vel(i);
-	MultiplyA(p, h, drag, target, x_, u_);
-	Real bb = 0;
-	for (std::size_t i = 0; i < n; i++) {
-		r_[i] = b_[i] - u_[i];
-		p_[i] = r_[i];
-		bb += Dot(b_[i], b_[i]);
-	}
-	const Real stop = tolerance * tolerance * bb;
-	Real rr = 0;
-	for (int it = 0; it < iterations; it++) {
-		MultiplyA(p, h, drag, target, p_, u_);
-		Real dr = 0, dg = 0, db = 0, da = 0;		// r.r, p.u, r.u, u.u
-		for (std::size_t i = 0; i < n; i++) {
-			dr += Dot(r_[i], r_[i]); dg += Dot(p_[i], u_[i]);
-			db += Dot(r_[i], u_[i]); da += Dot(u_[i], u_[i]);
-		}
-		rr = dr;
-		if (dr <= stop || dg <= 0)
-			continue;		// converged: the GPU's passes change nothing either
-		const Real alpha = dr / dg;
-		const Real next = dr - 2 * alpha * db + alpha * alpha * da;
-		const Real beta = next / dr;
-		for (std::size_t i = 0; i < n; i++) {
-			x_[i] += alpha * p_[i];
-			r_[i] -= alpha * u_[i];
-			p_[i] = r_[i] + beta * p_[i];
-		}
-		rr = next;
-	}
-	residual_ = bb > 0 ? std::sqrt(rr / bb) : Real(0);
+	residual_ = GpuConjugateGradients(b_, x_, r_, p_, u_, iterations, tolerance,
+	                                  [&](const std::vector<Vec3>& w, std::vector<Vec3>& y) { MultiplyA(p, h, drag, target, w, y); });
 
 	// x' = x + h v'; a pinned particle stays or follows the mouse
 	for (std::size_t i = 0; i < n; i++) {

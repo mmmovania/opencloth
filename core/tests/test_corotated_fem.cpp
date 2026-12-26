@@ -1,5 +1,5 @@
-// Last modified: 17 December 2026
-// test_corotated_fem: corotated linear finite elements (#57).
+// Last modified: 26 December 2026
+// test_corotated_fem: corotated linear finite elements (#57), and the GPU's CPU twin (#81).
 //   * PolarRotation: a proper rotation with R^T F symmetric, also for an
 //     inverted tetrahedron (det F < 0), a flat one, and a triangle's 3 x 2 F
 //   * a body at rest has no elastic force or energy
@@ -18,6 +18,7 @@
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/corotated_fem.h"
+#include "opencloth/list_corotated_fem.h"
 #include "opencloth/energy.h"
 #include "opencloth/tet_mesh.h"
 #include "reference_0_1.h"
@@ -313,6 +314,43 @@ static void TestElementStates() {
 	CHECK(strain_error < Real(1e-4) && stress_error < Real(1e-3));
 }
 
+// the GPU's CPU twin (#81): opencloth::ListCorotatedFem, its tetrahedra
+// gathered from lists and solved with the GPU's plain conjugate gradients,
+// equals CorotatedFem's steps once both solvers converge, with the mouse too
+static void TestListTwin() {
+	const TetBlockDesc d;
+	Cloth a = MakeTetBlock(d);
+	for (int j = 0; j <= d.nz; j++)
+		for (int k = 0; k <= d.ny; k++)
+			a.Pin(TetBlockIndex(d, 0, j, k));
+	Cloth b = a;
+	CorotatedFem fem;
+	fem.tolerance = Real(1e-10);
+	fem.max_iterations = 2000;
+	fem.InitTets(a, Real(5e6), Real(0.33));
+	ListCorotatedFem twin;
+	twin.young = Real(5e6);
+	twin.poisson = Real(0.33);
+	twin.iterations = 400;
+	twin.tolerance = Real(1e-10);
+	twin.Init(b);
+	MouseDrag mouse;
+	mouse.index = int(a.particles.size()) - 1;		// the free end's last corner
+	mouse.target = Vec3(Real(1.2), Real(0.8), 0);
+	twin.mouse = mouse.spring;
+	auto none = [](Real*, Real*, Real*, std::size_t) {};
+	Real worst = 0;
+	for (int s = 0; s < 30; s++) {
+		fem.Step(a.particles, Vec3(0, -Real(9.81), 0), mouse, Real(1) / 60);
+		twin.Step(b.particles, Vec3(0, -Real(9.81), 0), Real(1) / 60, mouse.index, mouse.target, none);
+	}
+	for (std::size_t i = 0; i < a.particles.size(); i++)
+		worst = std::fmax(worst, Length(Vec3(a.particles.x[i] - b.particles.x[i], a.particles.y[i] - b.particles.y[i], a.particles.z[i] - b.particles.z[i])));
+	std::printf("list twin: 30 steps with the mouse, %.3g m from CorotatedFem\n", double(worst));
+	// the same sums in another order: rounding only (float: 0.1 mm, its own solves' tolerance)
+	CHECK(worst < (sizeof(Real) == sizeof(float) ? Real(1e-4) : Real(1e-9)));
+}
+
 int main() {
 	TestPolar();
 	TestRigid();
@@ -320,6 +358,7 @@ int main() {
 	TestAgainstDemo();
 	TestCloth();
 	TestElementStates();
+	TestListTwin();
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
 	else
