@@ -5,7 +5,9 @@
 // membranes' forces (fem/membrane.glsl); the springs with ks and kd 0 (all
 // but the bending ones) are skipped. Compiled with TETS, GPU Corotated FEM
 // on a soft body (#81): no springs (no grid), f has the corotated tetrahedra's
-// forces (fem/tetrahedra.glsl).
+// forces (fem/tetrahedra.glsl). Compiled with CELLS, GPU Meshless Cloth
+// (#90): no springs, f has the meshless shell's cells' forces
+// (meshless_cloth/cells.glsl).
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, v_tex, pin_tex;
 #include "common/grid.glsl"
@@ -16,9 +18,13 @@ uniform float damping, h;
 #include "common/triangles.glsl"
 #include "fem/membrane.glsl"
 #endif
-#ifdef TETS
+// (lists.glsl outside the #ifdefs: an include is put in once, the first time)
 #include "common/lists.glsl"
+#ifdef TETS
 #include "fem/tetrahedra.glsl"
+#endif
+#ifdef CELLS
+#include "meshless_cloth/cells.glsl"
 #endif
 layout(location = 0) out vec4 frag;
 void main() {
@@ -29,8 +35,10 @@ void main() {
 	vec3 x = texelFetch(x_tex, c, 0).xyz, v = texelFetch(v_tex, c, 0).xyz;
 	float m = pin.g;
 	vec3 f = m * (gravity + damping * v), dv = vec3(0.0);
-#ifdef TETS
+#if defined(TETS)
 	f += tetrahedra(c, x_tex, x_tex, false);
+#elif defined(CELLS)
+	f += cells(c, x_tex, x_tex, false);
 #else
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;

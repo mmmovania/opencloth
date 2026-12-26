@@ -63,6 +63,7 @@
 #include "opencloth/jacobi_verlet.h"
 #include "opencloth/list_corotated_fem.h"
 #include "opencloth/list_meshless_fem.h"
+#include "opencloth/meshless_cloth.h"
 #include "opencloth/meshless_fem.h"
 
 #include <imgui.h>
@@ -1315,6 +1316,104 @@ private:
 	}
 };
 
+// GPU Meshless Cloth (#90): the meshless Kirchhoff-Love shell (Yuan et al.
+// 2009) on GPU Implicit Euler's passes, as the CPU Meshless Cloth
+// (meshless_cloth_method.cpp): the shape functions and each node's cell
+// stiffness built once on the CPU (opencloth::MeshlessCloth), then each
+// node's rotation a pass and each particle gathering R K R^T from the cells
+// that hold it (index lists); plain conjugate gradients, a fixed number of
+// iterations; GPU self-collision on the velocities.
+class GpuMeshlessClothMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU Meshless Cloth (GLSL)"; }
+	const char* Description() const override {
+		return "Meshless cloth (Yuan et al. 2009) in GLSL fragment shaders: a Kirchhoff-Love shell with radial basis shape functions in the "
+		       "cloth's (u, v) plane, each node's rotation a pass, each particle gathering its cells' R K R^T from index textures, on GPU "
+		       "Implicit Euler's conjugate gradients.";
+	}
+
+protected:
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		Settings();
+		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		implicit_.Step(gpu_, solver_, opencloth::Vec3(0, gravity_, 0), mouse_spring_, substeps_, dt, DragIndex(), MouseTarget(), o,
+		               SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare));
+	}
+	// 16 substeps of 25 iterations in a contact scene (its contacts are
+	// outside its solve; the small substeps converge sooner), as GPU Implicit Euler
+	void InitSolver() override {
+		const bool was = scene_substeps_;
+		SceneSubsteps(substeps_, scene_substeps_, 16, 2);
+		if (was != scene_substeps_) iterations_ = scene_substeps_ ? 25 : 50;
+		Settings();
+		int columns = scene.quads + 1, rows = scene.quads + 1;
+		if (InContactScene()) {
+			columns = contact_scene_.columns;
+			rows = contact_scene_.rows;
+		}
+		solver_.young = young_;
+		solver_.thickness = thickness_mm_ * 0.001f * std::sqrt(SceneBending(1.0f));		// a contact scene's softer bending
+		solver_.poisson = poisson_;
+		solver_.support = support_;
+		solver_.Init(cloth_.particles, columns, rows, opencloth::Real(Spacing()));
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		if (implicit_.width)
+			implicit_.Release();
+		GpuMethod::CreateGpu();
+		implicit_.Create(gpu_);
+		implicit_.CreateCells(solver_, cloth_.particles);
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "velocities", implicit_.vel.texture, w, h, 0, 3, "v (m/s) at the end of the last substep" });
+		out.push_back({ "b", implicit_.b.texture, w, h, 0, 3, "the right-hand side M v + h f - h df/dv v" });
+		out.push_back({ "R (column 0)", implicit_.crot[implicit_.crot_k][0].texture, w, h, 0, 3, "each node's rotation (Higham's iteration), its first column" });
+		out.push_back({ "support heads", implicit_.support.heads.texture, w, h, 0, 2, "each node's support list: first item, count" });
+		out.push_back({ "cells heads", implicit_.cells.heads.texture, w, h, 0, 2, "each particle's cells list: first item, count" });
+		out.push_back({ "K (block rows 0)", implicit_.krow[0].texture, gpu_cloth::GpuImplicit::kBlocksWidth, std::max(1, implicit_.k_rows), 0, 3,
+		                "the cells' stiffness blocks, their first rows (N/m)" });
+	}
+	void DrawSolverUI() override {
+		ImGui::SliderInt("substeps", &substeps_, 1, 20);
+		ImGui::SliderInt("CG iterations", &iterations_, 1, 400);
+		ImGui::SliderFloat("CG tolerance", &tolerance_, 1e-5f, 0.1f, "%.5f", ImGuiSliderFlags_Logarithmic);
+		bool rebuild = false;
+		rebuild |= ImGui::SliderFloat("Young's modulus x thickness (N/m)", &young_, 10.0f, 1e5f, "%.3g", ImGuiSliderFlags_Logarithmic);
+		rebuild |= ImGui::SliderFloat("thickness (mm, bending)", &thickness_mm_, 0.05f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		rebuild |= ImGui::SliderFloat("Poisson's ratio", &poisson_, 0.0f, 0.49f, "%.2f");
+		rebuild |= ImGui::SliderFloat("support (spacings)", &support_, 1.5f, 4.0f, "%.1f");
+		if (rebuild)
+			InitSolver();		// K depends on them (built on the CPU); the positions start again
+		ImGui::SliderFloat("mass damping (1/s)", &mass_damping_, 0.0f, 10.0f, "%.2f");
+		ImGui::SliderFloat("stiffness damping (s)", &stiffness_damping_, 0.0f, 0.1f, "%.4f");
+		ImGui::SliderFloat("gravity (m/s^2)", &gravity_, -20.0f, 0.0f, "%.2f");
+		MouseSliders(mouse_spring_);
+		ImGui::TextDisabled("All iterations always run (no read back);");
+		ImGui::TextDisabled("once converged they change nothing.");
+		SelfUI();
+		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
+	}
+
+private:
+	// the CPU Meshless Cloth's (meshless_cloth_method.cpp)
+	int substeps_ = 2, iterations_ = 50;
+	bool scene_substeps_ = false;
+	float young_ = 1000.0f, thickness_mm_ = 1.0f, poisson_ = 0.3f, support_ = 2.5f;
+	float mass_damping_ = 0.5f, stiffness_damping_ = 0.0f, tolerance_ = 0.001f, gravity_ = -9.81f;
+	opencloth::MouseSpring mouse_spring_;
+	opencloth::MeshlessCloth solver_;		// the shape functions and K (on the CPU, once), the parameters
+	gpu_cloth::GpuImplicit implicit_;
+	void Settings() {
+		solver_.mass_damping = mass_damping_;
+		solver_.stiffness_damping = stiffness_damping_;
+		solver_.iterations = iterations_;
+		solver_.tolerance = tolerance_;
+	}
+};
+
 }	// namespace
 
 std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kExplicitEuler)); }
@@ -1327,6 +1426,7 @@ std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbd
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
 std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
 std::unique_ptr<Method> MakeGpuMeshlessFem() { return std::unique_ptr<Method>(new GpuMeshlessFemMethod()); }
+std::unique_ptr<Method> MakeGpuMeshlessCloth() { return std::unique_ptr<Method>(new GpuMeshlessClothMethod()); }
 
 namespace {
 gpu_cloth::Precompiler& ThePrecompiler() {

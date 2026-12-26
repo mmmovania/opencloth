@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, compilingNotice, afterPaint } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -432,7 +432,7 @@ Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
 	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer), new GpuImplicit(renderer), new GpuExplicitEuler(renderer), new GpuSemiImplicitEuler(renderer),
-		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer), new GpuMeshlessFem(renderer)],
+		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer), new GpuMeshlessFem(renderer), new GpuMeshlessCloth(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -1229,13 +1229,13 @@ renderer.setAnimationLoop((timestamp) => {
 // 'semi', 'midpoint', 'rk4', 'imex', 'xpbd', 'sbd', 'pd', 'vbd', 'avbd', 'fem' and
 // 'meshless' for GPU Explicit Euler, Semi-implicit Euler, Midpoint, RK4, IMEX, XPBD,
 // SBD, PD, VBD, AVBD, Corotated FEM and Meshless FEM; 'tets' for GPU Corotated FEM
-// on the soft body's tetrahedra (it switches the scene to the soft body)
+// on the soft body's tetrahedra (it switches the scene to the soft body), 'mcloth' for GPU Meshless Cloth
 window.openclothApp = app;
 app.checkGpu = (steps, which = 'pbd') => {
 	if (which === 'tets') ClothMethod.scene.body = 'soft body (tetrahedra)';
 	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler,
 		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, tets: GpuCorotatedFem,
-		meshless: GpuMeshlessFem }[which] || GpuPbd));
+		meshless: GpuMeshlessFem, mcloth: GpuMeshlessCloth }[which] || GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);
 };

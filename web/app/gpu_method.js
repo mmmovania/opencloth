@@ -60,7 +60,7 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference, GpuMeshlessFemReference } from './methods.js';
+	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference, GpuMeshlessFemReference, GpuMeshlessClothReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS, GridPd, gridTriangleRests, lameFromYoung } from './core.js';
 // index lists' items a texel row (shaders/common/lists.glsl's kItemsWidth)
@@ -1063,6 +1063,35 @@ export class GpuSemiImplicitEuler extends gpuExplicit(GpuSemiImplicitReference) 
 export class GpuMidpoint extends gpuExplicit(GpuMidpointReference) {}
 export class GpuRK4 extends gpuExplicit(GpuRK4Reference) {}
 
+// ---------------------------------------------------------------- GPU implicit solves
+// What GPU Implicit Euler and the methods on its passes share
+// (demos/common/gpu_implicit.h): the conjugate gradients' start and update,
+// the integration with the obstacles and the copy of the start state; the
+// state (x, v) twice, b, u, the solver's x, r, p twice and the reduction
+// down to one texel (into m.targets); then the start state copied in.
+function implicitSolverPasses(m) {
+	const u = (value) => ({ value });
+	return {
+		start: m.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
+		update: m.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
+		integrate: m.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
+			drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
+		copy: m.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
+	};
+}
+function implicitSolverState(m) {
+	m.state = m.target(2); m.spare = m.target(2);
+	m.b = m.target(); m.u = m.target();
+	m.cg = [m.target(3), m.target(3)];
+	m.norms = m.target(1, 1, 1);
+	m.targets = [m.state, m.spare, m.b, m.u, ...m.cg, m.norms, ...m.makeReduction()];
+}
+function implicitSolverStart(m, start) {
+	m.passes.copy.uniforms.src.value = start;
+	m.run(m.passes.copy, m.state);
+	m.current = { target: m.state, index: 0 };
+}
+
 // ---------------------------------------------------------------- GPU Implicit Euler
 // With 'fem' (GpuCorotatedFem, #52), GPU Corotated FEM as
 // demos/common/gpu_implicit.h: fem/rotation.frag finds each triangle's
@@ -1088,13 +1117,9 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		this.passes = {
 			b: this.pass(S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0) }),
 			multiply: this.pass(S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null) }),
-			start: this.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
-			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
-			integrate: this.pass(S.IMPLICIT_EULER_INTEGRATE, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			...implicitSolverPasses(this),
 			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
-			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
 		if (fem) {		// the membranes' textures and Lame parameters; the product's damping (alpha, beta)
 			const membranes = () => ({ tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), rot00_tex: u(null), rot01_tex: u(null),
@@ -1143,11 +1168,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	// the state (positions, velocities) twice, b, u, the solver's x, r, p
 	// twice, and the reduction down to one texel
 	createState(start) {
-		this.state = this.target(2); this.spare = this.target(2);
-		this.b = this.target(); this.u = this.target();
-		this.cg = [this.target(3), this.target(3)];
-		this.norms = this.target(1, 1, 1);
-		this.targets = [this.state, this.spare, this.b, this.u, ...this.cg, this.norms, ...this.makeReduction()];
+		implicitSolverState(this);
 		if (this.softBody()) {		// the tetrahedra (a texel each), the rest positions, the lists; the rotations
 			const t = this.twin, w = this.width, nt = t.numTets, rows = Math.max(1, Math.ceil(nt / w)), n = this.width * this.height;
 			const corners = new Float32Array(4 * w * rows), dm = [0, 1, 2].map(() => new Float32Array(4 * w * rows)), rest = new Float32Array(4 * n);
@@ -1184,9 +1205,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			this.rot = this.target(4);
 			this.targets.push(this.rot);
 		}
-		this.passes.copy.uniforms.src.value = start;
-		this.run(this.passes.copy, this.state);
-		this.current = { target: this.state, index: 0 };
+		implicitSolverStart(this, start);
 	}
 
 	gpuStep(dt) {
@@ -1281,29 +1300,45 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	// gradients and the positions as gpuStep's, with the TETS passes
 	bodyStep(dt) {
 		this.syncSolver();
-		const t = this.twin, drag = this.dragState(), substeps = this.body.substeps, h = dt / substeps, texel = this.dragTexel(drag), P = this.passes;
+		const t = this.twin, P = this.passes, R = P.tetRotation.uniforms;
 		const lame = lameFromYoung(t.young, t.poisson), [tet, dm0, dm1, dm2, rest, heads, items] = this.tetTextures;
-		const B = P.bTets.uniforms, M = P.multiplyTets.uniforms, R = P.tetRotation.uniforms;
+		R.grid.value = [this.width, this.rows];
+		R.tet_count.value = t.numTets;
+		R.tet_tex.value = tet; R.dm0_tex.value = dm0; R.dm1_tex.value = dm1; R.dm2_tex.value = dm2;
+		this.matrixFreeStep(dt, {
+			B: P.bTets, M: P.multiplyTets, substeps: this.body.substeps, iterations: t.iterations, tolerance: t.tolerance, friction: t.friction,
+			massDamping: t.massDamping, stiffnessDamping: t.stiffnessDamping, mouse: t.mouse, gravity: this.forces.gravity,
+			bind: (U) => {
+				U.lame.value.set(lame.mu, lame.lambda);
+				U.rest_tex.value = rest; U.tets_heads_tex.value = heads; U.tets_items_tex.value = items; U.tet_tex.value = tet;
+				U.dm0_tex.value = dm0; U.dm1_tex.value = dm1; U.dm2_tex.value = dm2;
+				[U.rot0_tex.value, U.rot1_tex.value, U.rot2_tex.value] = this.tetRot.textures;
+			},
+			rotate: (x) => { R.x_tex.value = x; this.run(P.tetRotation, this.tetRot); },
+		});
+	}
+	// a step of the matrix-free variants (TETS, CELLS) of b.frag and
+	// multiply.frag (c.B, c.M): each substep c.rotate(x), b, the conjugate
+	// gradients, the positions and the obstacles; c.bind(U) sets each pass's
+	// own uniforms (once a step, and again before each substep if c.rebind);
+	// c.self: GPU self-collision on the velocities; c.gravity (m/s^2)
+	matrixFreeStep(dt, c) {
+		const drag = this.dragState(), h = dt / c.substeps, texel = this.dragTexel(drag), P = this.passes;
+		const B = c.B.uniforms, M = c.M.uniforms;
 		for (const U of [B, M]) {
 			U.grid.value = [this.width, this.rows];
-			U.mouse.value.set(t.mouse.ks, t.mouse.kd, t.mouse.maxForce);
+			U.mouse.value.set(c.mouse.ks, c.mouse.kd, c.mouse.maxForce);
 			U.h.value = h;
 			U.drag_texel.value.set(texel[0], texel[1]);
 			U.drag_target.value.fromArray(drag.target);
 			U.pin_tex.value = this.pinTexture;
-			U.lame.value.set(lame.mu, lame.lambda);
-			U.rest_tex.value = rest; U.tets_heads_tex.value = heads; U.tets_items_tex.value = items; U.tet_tex.value = tet;
-			U.dm0_tex.value = dm0; U.dm1_tex.value = dm1; U.dm2_tex.value = dm2;
-			[U.rot0_tex.value, U.rot1_tex.value, U.rot2_tex.value] = this.tetRot.textures;
+			c.bind(U);
 		}
-		B.gravity.value.fromArray(this.forces.gravity);
+		B.gravity.value.fromArray(c.gravity);
 		B.damping.value = 0;
-		M.damping.value.set(t.massDamping, t.stiffnessDamping);
-		R.grid.value = [this.width, this.rows];
-		R.tet_count.value = t.numTets;
-		R.tet_tex.value = tet; R.dm0_tex.value = dm0; R.dm1_tex.value = dm1; R.dm2_tex.value = dm2;
+		M.damping.value.set(c.massDamping, c.stiffnessDamping);
 		P.start.uniforms.pin_tex.value = this.pinTexture;
-		P.update.uniforms.tol2.value = t.tolerance * t.tolerance;
+		P.update.uniforms.tol2.value = c.tolerance * c.tolerance;
 		P.update.uniforms.norms.value = this.norms.texture;
 		P.update.uniforms.sums.value = this.reductionResult();
 		const I = P.integrate.uniforms;
@@ -1311,25 +1346,27 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		I.h.value = h;
 		I.drag_texel.value.set(texel[0], texel[1]);
 		I.drag_target.value.fromArray(drag.target);
-		const o = this.sceneObstacles(dt, t.friction);
+		const o = this.sceneObstacles(dt, c.friction);
 		setObstacles(I, o);
 		I.held_tex.value = this.heldTexture;
-		for (let s = 0; s < substeps; s++) {
+		const vs = c.self ? this.velocitySelf(dt, h, false) : null;		// the self-collision on the velocities, or null
+		for (let s = 0; s < c.substeps; s++) {
+			vs?.begin();
 			const x = this.state.textures[0], v = this.state.textures[1];
-			R.x_tex.value = x;
-			this.run(P.tetRotation, this.tetRot);
+			c.rotate(x);
+			if (c.rebind) for (const U of [B, M]) c.bind(U);
 			B.x_tex.value = x; B.v_tex.value = v;
-			this.run(P.bTets, this.b);
+			this.run(c.B, this.b);
 			M.x_tex.value = x; M.w_tex.value = v;
-			this.run(P.multiplyTets, this.u);
+			this.run(c.M, this.u);
 			let k = 0;
 			P.start.uniforms.b_tex.value = this.b.texture; P.start.uniforms.u_tex.value = this.u.texture; P.start.uniforms.v_tex.value = v;
 			this.run(P.start, this.cg[k]);
 			this.reduceTo(1, this.cg[k].textures[1], this.b.texture, null, this.norms);
-			for (let it = 0; it < t.iterations; it++) {
+			for (let it = 0; it < c.iterations; it++) {
 				const cg = this.cg[k].textures;
 				M.w_tex.value = cg[2];
-				this.run(P.multiplyTets, this.u);
+				this.run(c.M, this.u);
 				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
 				const U = P.update.uniforms;
 				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
@@ -1340,6 +1377,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			I.held_time.value = (o.time || 0) + (s + 1) * h;
 			this.run(P.integrate, this.spare);
 			[this.state, this.spare] = [this.spare, this.state];
+			vs?.end();
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -2407,6 +2445,136 @@ export class GpuMeshlessFem extends gpuMethod(GpuMeshlessFemReference) {
 		return ref;
 	}
 }
+
+// ---------------------------------------------------------------- GPU Meshless Cloth
+// The meshless Kirchhoff-Love shell (Yuan et al. 2009, #90) on GPU Implicit
+// Euler's passes, as demos/common/gpu_implicit.h's CreateCells: the shape
+// functions and each node's cell stiffness from core.MeshlessCloth (built
+// once on the CPU), each node's support and each particle's cells as index
+// lists, the cells' K in three textures of block rows 2048 wide;
+// meshless_cloth/rotation.frag each node's rotation (ping-pong: it starts
+// from the last), b.frag and multiply.frag compiled with CELLS, each particle
+// gathering R K R^T from its cells (meshless_cloth/cells.glsl);
+// core.MeshlessCloth.stepGpu is the same on the CPU.
+const BLOCKS_WIDTH = 2048;		// meshless_cloth/cells.glsl's kBlocksWidth
+export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
+	constructor(renderer) {
+		super(renderer);
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		const cells = () => ({ grid: u([1, 1]), mouse: V3(), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), pin_tex: u(null),
+			x_tex: u(null), rest_tex: u(null), cells_heads_tex: u(null), cells_items_tex: u(null), support_heads_tex: u(null), support_items_tex: u(null),
+			k0_tex: u(null), k1_tex: u(null), k2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) });
+		this.passes = {
+			...implicitSolverPasses(this),
+			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
+			bCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_B, { ...cells(), v_tex: u(null), gravity: V3(), damping: u(0) }),
+			multiplyCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...cells(), w_tex: u(null), damping: u(new THREE.Vector2()) }),
+			cellRotation: this.pass(S.MESHLESS_CLOTH_ROTATION, { x_tex: u(null), grid: u([1, 1]), support_heads_tex: u(null), support_items_tex: u(null),
+				frame0_tex: u(null), frame1_tex: u(null), frame2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) }),
+		};
+		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
+	}
+	get name() { return 'GPU Meshless Cloth (GLSL)'; }
+	get description() {
+		return 'Meshless cloth (Yuan et al. 2009) in GLSL fragment shaders: a Kirchhoff-Love shell with radial basis shape functions in the cloth\'s (u, v) ' +
+			'plane, each node\'s rotation a pass, each particle gathering its cells\' R K R^T from index textures, on GPU Implicit Euler\'s conjugate gradients.';
+	}
+	canRunContactScenes() { return true; }
+	// 16 substeps of 25 iterations in a contact scene, as GPU Implicit Euler
+	initSolver() {
+		const was = !!this.substepsInScene;
+		super.initSolver();
+		if (was !== !!this.substepsInScene) this.material.iterations = this.substepsInScene ? 25 : 50;
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		folder.add(this.material, 'iterations', 1, 400, 1).name('CG iterations (always all)');
+	}
+	solverTextures() {
+		return [
+			this.shownTexture('velocities', this.current.target, 1, 3, 'v (m/s) at the end of the last substep'),
+			this.shownTexture('b', this.b, 0, 3, 'the right-hand side M v + h f - h df/dv v'),
+			this.shownTexture('R (column 0)', this.rotTargets[this.rotK], 0, 3, 'each node\'s rotation (Higham\'s iteration), its first column'),
+		];
+	}
+	createState(start) {
+		implicitSolverState(this);
+		this.targets.push(...this.vself.create());
+		const t = this.solver, n = this.particles.n, w = this.width, texels = w * this.height;
+		const rest = new Float32Array(4 * texels), frames = [0, 1, 2].map(() => new Float32Array(4 * texels)), id = [0, 1, 2].map(() => new Float32Array(4 * texels));
+		const base = new Int32Array(n);
+		let blocks = 0;
+		for (let i = 0; i < n; i++) { base[i] = blocks; blocks += t.supportOf[i].length ** 2; }
+		const support = [], held = [];
+		for (let i = 0; i < n; i++) {
+			rest.set([t.rest.x[i], t.rest.y[i], t.rest.z[i], 0], 4 * i);
+			const f = t.restFrameInv[i];		// row-major: column q is f[q], f[3 + q], f[6 + q]
+			for (let q = 0; q < 3; q++) { frames[q].set([f[q], f[3 + q], f[6 + q], 0], 4 * i); id[q][4 * i + q] = 1; }
+			const s = t.supportOf[i], g = t.grad[i];
+			support.push(Array.from(s, (j, a) => [j, g[2 * a], g[2 * a + 1], 0]));
+			held.push(t.cellsOf[i].map(({ cell, place }) => [cell, place, base[cell] + place * t.supportOf[cell].length, 0]));
+		}
+		const rows = Math.max(1, Math.ceil(blocks / BLOCKS_WIDTH)), k = [0, 1, 2].map(() => new Float32Array(4 * BLOCKS_WIDTH * rows));
+		for (let i = 0; i < n; i++) {
+			const kc = t.cellK[i];
+			for (let b = 0; b < kc.length / 9; b++)
+				for (let q = 0; q < 3; q++) k[q].set([kc[9 * b + 3 * q], kc[9 * b + 3 * q + 1], kc[9 * b + 3 * q + 2], 0], 4 * (base[i] + b));
+		}
+		for (const x of this.cellTextures || []) x.dispose();
+		const texture = (array, tw, th) => {
+			const x = new THREE.DataTexture(array, tw, th, THREE.RGBAFormat, THREE.FloatType);
+			x.needsUpdate = true;
+			return x;
+		};
+		this.supportLists = this.indexLists(support);
+		this.cellLists = this.indexLists(held);
+		this.restTexture = texture(rest, w, this.height);
+		this.frameTextures = frames.map((a) => texture(a, w, this.height));
+		this.kTextures = k.map((a) => texture(a, BLOCKS_WIDTH, rows));
+		this.rotStart = id.map((a) => texture(a, w, this.height));		// the identity, before the first rotation pass
+		this.cellTextures = [this.restTexture, ...this.frameTextures, ...this.kTextures, ...this.rotStart, this.supportLists.heads, this.supportLists.items,
+			this.cellLists.heads, this.cellLists.items];
+		this.rotTargets = [this.target(3), this.target(3)];
+		this.targets.push(...this.rotTargets);
+		this.rotK = 0;
+		this.rotNow = this.rotStart;
+		implicitSolverStart(this, start);
+	}
+	gpuStep(dt) {
+		this.syncSolver();
+		const m = this.material, P = this.passes, R = P.cellRotation.uniforms;
+		R.grid.value = [this.width, this.rows];
+		R.support_heads_tex.value = this.supportLists.heads; R.support_items_tex.value = this.supportLists.items;
+		[R.frame0_tex.value, R.frame1_tex.value, R.frame2_tex.value] = this.frameTextures;
+		this.matrixFreeStep(dt, {
+			B: P.bCells, M: P.multiplyCells, substeps: m.substeps, iterations: m.iterations, tolerance: this.solver.tolerance, friction: this.solver.friction,
+			massDamping: m.massDamping, stiffnessDamping: m.stiffnessDamping, mouse: this.mouseSpring, gravity: [0, this.gravity, 0], self: true, rebind: true,
+			bind: (U) => {
+				U.rest_tex.value = this.restTexture;
+				U.cells_heads_tex.value = this.cellLists.heads; U.cells_items_tex.value = this.cellLists.items;
+				U.support_heads_tex.value = this.supportLists.heads; U.support_items_tex.value = this.supportLists.items;
+				[U.k0_tex.value, U.k1_tex.value, U.k2_tex.value] = this.kTextures;
+				[U.rot0_tex.value, U.rot1_tex.value, U.rot2_tex.value] = this.rotNow;
+			},
+			rotate: (x) => {
+				R.x_tex.value = x;
+				[R.rot0_tex.value, R.rot1_tex.value, R.rot2_tex.value] = this.rotNow;
+				this.rotK = 1 - this.rotK;
+				this.run(P.cellRotation, this.rotTargets[this.rotK]);
+				this.rotNow = this.rotTargets[this.rotK].textures;
+			},
+		});
+	}
+	makeReference() {
+		const ref = new GpuMeshlessClothReference();
+		Object.assign(ref.material, this.material);
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		ref.gravity = this.gravity;
+		return ref;
+	}
+}
+GpuMeshlessCloth.prototype.matrixFreeStep = GpuImplicit.prototype.matrixFreeStep;		// GPU Implicit Euler's substeps
 
 // ---------------------------------------------------------------- compiling shaders
 // a notice over the page while a GPU method's shaders compile (precompile()):

@@ -1360,6 +1360,37 @@ export class MeshlessCloth extends ClothMethod {
 	}
 }
 
+// The CPU version of the GPU Meshless Cloth method (gpu_method.js, #90): the
+// Meshless Cloth method's shell and material, stepped as the GPU steps them
+// (core.MeshlessCloth.stepGpu: the forces and products gathered from each
+// particle's cells, plain conjugate gradients, always gpuIterations of them),
+// then the obstacles with the scene's friction. The 0.1 scene only.
+export class GpuMeshlessClothReference extends MeshlessCloth {
+	constructor() {
+		super();
+		this.material.iterations = 50;		// 25 in a contact scene (the GPU method's)
+	}
+	get name() { return 'GPU Meshless Cloth (CPU reference)'; }
+	get description() { return 'The meshless Kirchhoff-Love shell (Yuan et al. 2009) as fragment shaders compute it: each particle gathering its cells\' R K R^T, plain conjugate gradients with a fixed number of iterations.'; }
+	canRunContactScenes() { return false; }
+	canCollide() { return false; }
+	hasWind() { return false; }		// not in the shaders yet
+	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
+	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
+	syncSolver() {
+		const m = this.material, sv = this.solver, sc = ClothMethod.scene;
+		sv.massDamping = m.massDamping; sv.stiffnessDamping = m.stiffnessDamping;
+		sv.gpuIterations = m.iterations;
+		sv.friction = sc.contact === 'slide' ? sc.friction : 1;		// "stop": no sliding
+	}
+	step(dt) {
+		this.syncSolver();
+		const h = dt / this.material.substeps, drag = this.dragState();
+		for (let s = 0; s < this.material.substeps; s++)
+			this.solver.stepGpu(this.particles, [0, this.gravity, 0], this.mouseSpring, h, drag, (x) => this.collideScene(x, () => {}));
+	}
+}
+
 // ---------------------------------------------------------------- position based dynamics
 
 

@@ -168,6 +168,8 @@ public:
 		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "FEM"));
 		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "TETS"));		// ... on a soft body's tetrahedra
 		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "TETS"));
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "CELLS"));		// GPU Meshless Cloth's
+		add(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "CELLS"));
 		add(kClothVertex, kClothFragment);
 		add(gpu_shaders::kBlocksScatterVertex, gpu_shaders::kBlocksScatterFragment);
 		parallel_ = GLEW_KHR_parallel_shader_compile != 0;

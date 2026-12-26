@@ -38,6 +38,7 @@ std::unique_ptr<Method> MakeGpuVbd();				// GPU VBD (GLSL), vertex block descent
 std::unique_ptr<Method> MakeGpuAvbd();				// GPU AVBD (GLSL), augmented VBD, its state in textures (#79)
 std::unique_ptr<Method> MakeGpuCorotatedFem();		// GPU Corotated FEM (GLSL), corotated membranes on GPU implicit Euler (#52)
 std::unique_ptr<Method> MakeGpuMeshlessFem();		// GPU Meshless FEM (GLSL), phyxels with index lists (#81)
+std::unique_ptr<Method> MakeGpuMeshlessCloth();		// GPU Meshless Cloth (GLSL), the meshless shell's cells with index lists (#90)
 
 // the GPU methods' shaders compiled ahead (gpu_verlet_method.cpp, demos/common/gpu_precompile.h):
 void StartGpuPrecompile();						// every pass's program linked, on the driver's threads where it has them

@@ -88,6 +88,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeGpuAvbd());
 	m.push_back(MakeGpuCorotatedFem());
 	m.push_back(MakeGpuMeshlessFem());
+	m.push_back(MakeGpuMeshlessCloth());
 	return m;
 }
 

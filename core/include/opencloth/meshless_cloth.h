@@ -57,6 +57,15 @@
 //   positive semidefinite, solved by block-Jacobi preconditioned conjugate
 //   gradients (opencloth/block_sparse.h) rather than the papers' direct solver.
 //
+// GPU Meshless Cloth (demos/common/gpu_implicit.h's CreateCells) computes
+// the same step in GLSL, matrix-free: StepGpu() is its CPU twin, operation for
+// operation. Each particle J gathers from the cells I that hold it (Cells(J):
+// (I, J's place in I's support), in increasing I)
+//   f_J     = m g - sum_I R_I sum_q K^I_Jq (R_I^T (x_q - x_I) - (X_q - X_I)) + the mouse
+//   (A w)_J = m (1 + h alpha) w_J + (h beta + h^2) sum_I R_I sum_q K^I_Jq R_I^T w_q - the mouse's block
+// and the step is GPU Implicit Euler's: plain conjugate gradients, always
+// 'iterations' of them (GpuConjugateGradients), x' = x + h v', the obstacles.
+//
 // The cloth is one or more grids of 'columns' x 'rows' particles (particle
 // (layer, j, i) at index (layer rows + j) columns + i), as the contact scenes'
 // ribbon and layers; the rest shape is the positions at Init.
@@ -68,6 +77,7 @@
 #include "opencloth/vec3.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace opencloth {
@@ -86,6 +96,8 @@ public:
 	// spacings, and the Gauss points per side of a cell (set before Init)
 	Real support = Real(2.5), shape = Real(1.0);
 	int gauss = 3;
+	int iterations = 50;				// StepGpu: the GPU's conjugate gradient iterations, always all of them
+	Real friction = Real(0.2);			// StepGpu: the obstacles' (collision/respond.glsl's 0.1 scene model)
 
 	// the rest shape (the positions now) of the grids of columns x rows
 	// particles, 'spacing' apart (their parameter coordinates)
@@ -95,6 +107,12 @@ public:
 	void Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external = nullptr);
 	// the elastic forces at the positions of p (rotations measured now)
 	void ElasticForces(const ParticleData& p, std::vector<Vec3>& f);
+	// GPU Meshless Cloth's step, its CPU twin (see above): gravity, the mouse
+	// spring pulling particle 'drag' (-1: none; a pinned one is moved to
+	// 'target') towards 'target', the obstacles after (as GridImplicitEuler's)
+	void StepGpu(ParticleData& p, const Vec3& gravity, const MouseSpring& mouse, Real h, int drag, const Vec3& target,
+	             const std::function<void(Real*, Real*, Real*, std::size_t)>& collide);
+	Real Residual() const { return residual_; }		// StepGpu's |r| / |b|
 
 	// The shape functions at 'at' of the nodes 'nodes' (2D, xi), the
 	// multiquadric's c: phi[J], their derivatives d1[J] (d/du, d/dv) and
@@ -105,8 +123,17 @@ public:
 	int LastIterations() const { return iterations_; }
 	std::size_t NumBlocks() const { return pattern_.Blocks(); }
 	const Mat3& Rotation(std::size_t i) const { return rot_[i]; }
-	// node i's support (its cell's nodes)
+	// what the GPU's textures hold: node i's support (its cell's nodes), the
+	// shape functions' gradients there (2 per support node), its rest frame
+	// [abar_1 abar_2 abar_3]^-1, its rest position, its cell's K (support x
+	// support blocks, row-major) and the cells that hold it
 	const std::vector<std::uint32_t>& Support(std::size_t i) const { return support_[i]; }
+	const std::vector<Real>& Gradients(std::size_t i) const { return grad_[i]; }
+	const Mat3& RestFrameInverse(std::size_t i) const { return rest_frame_inv_[i]; }
+	const Vec3& Rest(std::size_t i) const { return rest_[i]; }
+	const std::vector<Mat3>& CellStiffness(std::size_t i) const { return cell_k_[i]; }
+	struct Holder { std::uint32_t cell, place; };
+	const std::vector<Holder>& Cells(std::size_t i) const { return cells_[i]; }
 
 private:
 	int columns_ = 0, rows_ = 0;
@@ -120,7 +147,11 @@ private:
 	std::vector<std::vector<Mat3>> cell_k_;			// each cell's K (its support's blocks, rest frame)
 	std::vector<std::vector<std::uint32_t>> cell_slot_;	// their places in the pattern
 	std::vector<Mat3> a_;			// the step's A
-	std::vector<Vec3> f_, b_, v_, dv_, u_;
+	std::vector<Vec3> f_, b_, v_, dv_, u_, r_, p_, w_, vel_, x0_;
+	std::vector<std::vector<Holder>> cells_;
+	Real residual_ = 0;
+	// StepGpu's gathered sum for particle j: -sum_I R_I sum_q K (R^T (x_q - x_I) - (X_q - X_I)) (w null) or sum_I R_I sum_q K R^T w_q
+	Vec3 Gather(const ParticleData& p, std::size_t j, const std::vector<Vec3>* w) const;
 	PcgScratch pcg_;
 	int iterations_ = 0;
 

@@ -3163,7 +3163,8 @@ function highamRotation(f) {
 export class MeshlessCloth {
 	constructor() {
 		Object.assign(this, { young: 1000, poisson: 0.3, thickness: 0.001, massDamping: 0.5, stiffnessDamping: 0, corotated: true,
-			tolerance: 0.001, maxIterations: 200, support: 2.5, shape: 1, gauss: 3, iterations: 0 });
+			tolerance: 0.001, maxIterations: 200, support: 2.5, shape: 1, gauss: 3, iterations: 0,
+			gpuIterations: 50, friction: 0.2, residual: 0 });		// stepGpu's (GPU Meshless Cloth's twin)
 	}
 	// the rest shape (the positions now) of the grids of columns x rows particles, 'spacing' apart
 	init(p, columns, rows, spacing) {
@@ -3259,6 +3260,88 @@ export class MeshlessCloth {
 			this.cellK.push(kc); this.cellSlot.push(slot);
 		}
 		this.rot = Array.from({ length: n }, () => [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+		// the cells that hold each particle, (cell, place in its support), cell increasing: the GPU's order
+		this.cellsOf = Array.from({ length: n }, () => []);
+		for (let i = 0; i < n; i++) this.supportOf[i].forEach((j, a) => this.cellsOf[j].push({ cell: i, place: a }));
+	}
+	// stepGpu's gathered sum for particle j: -sum_I R_I sum_q K (R^T (x_q - x_I) - (X_q - X_I)) (w null) or sum_I R_I sum_q K R^T w_q
+	gather(p, j, w) {
+		const X = this.rest, sum = [0, 0, 0];
+		for (const { cell: i, place } of this.cellsOf[j]) {
+			const s = this.supportOf[i], ns = s.length, kc = this.cellK[i];
+			const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = this.rot[i];
+			let a0 = 0, a1 = 0, a2 = 0;
+			for (let q = 0; q < ns; q++) {
+				const k = s[q];
+				let dx, dy, dz;
+				if (w) { dx = w[3 * k]; dy = w[3 * k + 1]; dz = w[3 * k + 2]; }
+				else { dx = p.x[k] - p.x[i]; dy = p.y[k] - p.y[i]; dz = p.z[k] - p.z[i]; }
+				let u0 = r0 * dx + r3 * dy + r6 * dz, u1 = r1 * dx + r4 * dy + r7 * dz, u2 = r2 * dx + r5 * dy + r8 * dz;
+				if (!w) { u0 -= X.x[k] - X.x[i]; u1 -= X.y[k] - X.y[i]; u2 -= X.z[k] - X.z[i]; }
+				const o = 9 * (place * ns + q);
+				a0 += kc[o] * u0 + kc[o + 1] * u1 + kc[o + 2] * u2;
+				a1 += kc[o + 3] * u0 + kc[o + 4] * u1 + kc[o + 5] * u2;
+				a2 += kc[o + 6] * u0 + kc[o + 7] * u1 + kc[o + 8] * u2;
+			}
+			sum[0] += r0 * a0 + r1 * a1 + r2 * a2; sum[1] += r3 * a0 + r4 * a1 + r5 * a2; sum[2] += r6 * a0 + r7 * a1 + r8 * a2;
+		}
+		return w ? sum : [-sum[0], -sum[1], -sum[2]];
+	}
+	// GPU Meshless Cloth's step, its CPU twin (opencloth::MeshlessCloth::StepGpu): the
+	// gathered forces and products, gpuIterations of plain conjugate gradients,
+	// x' = x + h v' (a pinned dragged particle moved to the target), then collide(p)
+	stepGpu(p, gravity, mouse, h, drag, collide) {
+		const n = p.n;
+		for (const k of ['gb', 'gx', 'gr', 'gp', 'gu', 'gvel', 'gnext']) if (!this[k] || this[k].length !== 3 * n) this[k] = new Float64Array(3 * n);
+		const { gb: b, gx: x, gr: r, gp: pv, gu: u, gvel: vel, gnext: next } = this;
+		this.updateRotations(p);
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] === 0) { b[k3] = b[k3 + 1] = b[k3 + 2] = 0; continue; }
+			const m = p.mass[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i], fe = this.gather(p, i, null);
+			let fx = m * gravity[0] + fe[0], fy = m * gravity[1] + fe[1], fz = m * gravity[2] + fe[2], dvx = 0, dvy = 0, dvz = 0;
+			if (i === drag.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce({ ...mouse, target: drag.target }, p.x[i], p.y[i], p.z[i], vx, vy, vz, f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+				const dx = p.x[i] - drag.target[0], dy = p.y[i] - drag.target[1], dz = p.z[i] - drag.target[2], len = Math.hypot(dx, dy, dz);
+				if (len >= 1e-6) {
+					const sc = (mouse.kd * (dx * vx + dy * vy + dz * vz)) / (len * len);
+					dvx += sc * dx; dvy += sc * dy; dvz += sc * dz;
+				}
+			}
+			b[k3] = m * vx + h * fx - h * dvx; b[k3 + 1] = m * vy + h * fy - h * dvy; b[k3 + 2] = m * vz + h * fz - h * dvz;
+		}
+		const c = h * this.stiffnessDamping + h * h, o = [0, 0, 0];
+		const multiply = (w, y) => {
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i;
+				if (p.invMass[i] === 0) { y[k3] = y[k3 + 1] = y[k3 + 2] = 0; continue; }
+				const md = p.mass[i] * (1 + h * this.massDamping), kw = this.gather(p, i, w);
+				for (let d = 0; d < 3; d++) y[k3 + d] = md * w[k3 + d] + c * kw[d];
+				if (i === drag.index) {
+					mouseBlockTimes(mouse, p.x[i], p.y[i], p.z[i], drag.target, h, w[k3], w[k3 + 1], w[k3 + 2], o);
+					y[k3] -= o[0]; y[k3 + 1] -= o[1]; y[k3 + 2] -= o[2];
+				}
+			}
+		};
+		for (let i = 0; i < n; i++) {
+			const pinned = p.invMass[i] === 0;
+			x[3 * i] = pinned ? 0 : p.vx[i]; x[3 * i + 1] = pinned ? 0 : p.vy[i]; x[3 * i + 2] = pinned ? 0 : p.vz[i];
+		}
+		this.residual = gpuConjugateGradients(b, x, r, pv, u, this.gpuIterations, this.tolerance, multiply);
+		for (let i = 0; i < n; i++) {
+			const k3 = 3 * i;
+			if (p.invMass[i] !== 0) {
+				p.x[i] += h * x[k3]; p.y[i] += h * x[k3 + 1]; p.z[i] += h * x[k3 + 2];
+				vel[k3] = x[k3]; vel[k3 + 1] = x[k3 + 1]; vel[k3 + 2] = x[k3 + 2];
+			} else {
+				if (i === drag.index) [p.x[i], p.y[i], p.z[i]] = drag.target;
+				vel[k3] = vel[k3 + 1] = vel[k3 + 2] = 0;
+			}
+		}
+		gridEndStep(p, 0, [0, 0, 0], h, collide, this.friction, false, 1, 0, vel, next, b);
+		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 	updateRotations(p) {
 		for (let i = 0; i < this.rot.length; i++) {

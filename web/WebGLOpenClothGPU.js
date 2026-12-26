@@ -29,7 +29,9 @@
 // WebGLOpenClothGPU.js?meshless GPU Meshless FEM (WebGLOpenClothGPUMeshless.html), the
 // soft body of the Meshless FEM method on the GPU (#81); as
 // WebGLOpenClothGPU.js?fem&tets GPU Corotated FEM on the soft body's tetrahedra
-// (WebGLOpenClothGPUFEMTets.html), the Corotated FEM method's beam on the GPU (#81). The solvers are the web app's
+// (WebGLOpenClothGPUFEMTets.html), the Corotated FEM method's beam on the GPU (#81); as
+// WebGLOpenClothGPU.js?mcloth GPU Meshless Cloth (WebGLOpenClothGPUMeshlessCloth.html), the
+// Meshless Cloth method's shell on the GPU (#90). The solvers are the web app's
 // (app/gpu_method.js), so these pages and the app's GPU methods are the same
 // simulations; this file only sets up the scene, the mouse and a small panel.
 // openclothGpu.check(300) in the console compares the GPU with its CPU version
@@ -39,7 +41,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, compilingNotice, afterPaint } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -100,7 +102,7 @@ const params = new URL(import.meta.url).searchParams;
 const springs = ['springs', 'implicit', 'explicit', 'semi', 'midpoint', 'rk4', 'imex'].some((k) => params.has(k));		// a method with masses
 const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('explicit') ? new GpuExplicitEuler(renderer)
 	: params.has('semi') ? new GpuSemiImplicitEuler(renderer) : params.has('midpoint') ? new GpuMidpoint(renderer)
-	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('xpbd') ? new GpuXpbd(renderer) : params.has('sbd') ? new GpuSbd(renderer) : params.has('pd') ? new GpuPd(renderer) : params.has('vbd') ? new GpuVbd(renderer) : params.has('avbd') ? new GpuAvbd(renderer) : params.has('fem') ? new GpuCorotatedFem(renderer) : params.has('meshless') ? new GpuMeshlessFem(renderer)
+	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('xpbd') ? new GpuXpbd(renderer) : params.has('sbd') ? new GpuSbd(renderer) : params.has('pd') ? new GpuPd(renderer) : params.has('vbd') ? new GpuVbd(renderer) : params.has('avbd') ? new GpuAvbd(renderer) : params.has('fem') ? new GpuCorotatedFem(renderer) : params.has('meshless') ? new GpuMeshlessFem(renderer) : params.has('mcloth') ? new GpuMeshlessCloth(renderer)
 	: params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 const body = params.has('meshless') || params.has('tets');		// the soft body
 if (params.has('tets')) ClothMethod.scene.body = 'soft body (tetrahedra)';
@@ -133,7 +135,7 @@ const sceneFolder = gui.addFolder('Scene');
 if (body) sceneFolder.add(ClothMethod.scene, 'density', 5, 200, 1).name('density (kg/m³)').onFinishChange(state.reset);		// the soft body
 else sceneFolder.add(ClothMethod.scene, 'quads', 4, 60, 1).name('quads per side').onFinishChange(state.reset);
 sceneFolder.add(ClothMethod.scene, 'ellipsoid').onChange(state.reset);
-if (!body && (springs || params.has('xpbd') || params.has('pd') || params.has('vbd') || params.has('avbd') || params.has('fem')))		// the methods with masses (XPBD's compliance is in m/N, PD's and VBD's ks in N/m)
+if (!body && (springs || params.has('xpbd') || params.has('pd') || params.has('vbd') || params.has('avbd') || params.has('fem') || params.has('mcloth')))		// the methods with masses (XPBD's compliance is in m/N, PD's and VBD's ks in N/m)
 	sceneFolder.add(ClothMethod.scene, 'gsm', 50, 1000, 1).name('fabric (g/m²)').onFinishChange(state.reset);
 if (springs) {		// and the mass-spring methods' contact friction
 	sceneFolder.add(ClothMethod.scene, 'contact', ['slide', 'stop (0.1 demos)']).name('ellipsoid contact');

@@ -6,7 +6,8 @@
 // springs with ks and kd 0 (all but the bending ones) are skipped. Compiled
 // with TETS, GPU Corotated FEM on a soft body (#81): M (1 + h alpha) w plus
 // (h beta + h^2) times the corotated tetrahedra's K' w (fem/tetrahedra.glsl),
-// no springs.
+// no springs. Compiled with CELLS, GPU Meshless Cloth (#90): the same with
+// the meshless shell's cells' R K R^T w (meshless_cloth/cells.glsl).
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, w_tex, pin_tex;
 #include "common/grid.glsl"
@@ -17,11 +18,15 @@ uniform float h;
 #include "common/triangles.glsl"
 #include "fem/membrane.glsl"
 #endif
-#ifdef TETS
+// (lists.glsl outside the #ifdefs: an include is put in once, the first time)
 #include "common/lists.glsl"
+#ifdef TETS
 #include "fem/tetrahedra.glsl"
 #endif
-#if defined(FEM) || defined(TETS)
+#ifdef CELLS
+#include "meshless_cloth/cells.glsl"
+#endif
+#if defined(FEM) || defined(TETS) || defined(CELLS)
 uniform vec2 damping;		// alpha (1/s), beta (s)
 #endif
 layout(location = 0) out vec4 frag;
@@ -35,10 +40,12 @@ void main() {
 	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * membranes(c, rows, x_tex, w_tex, true);
 #elif defined(TETS)
 	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * tetrahedra(c, x_tex, w_tex, true);
+#elif defined(CELLS)
+	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * cells(c, x_tex, w_tex, true);
 #else
 	vec3 sum = pin.g * w;
 #endif
-#ifndef TETS
+#if !defined(TETS) && !defined(CELLS)
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
 		int kind = kNeighbours[k].z;

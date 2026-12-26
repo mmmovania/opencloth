@@ -2,6 +2,9 @@
 // opencloth/meshless_cloth.cpp: see opencloth/meshless_cloth.h.
 #include "opencloth/meshless_cloth.h"
 
+#include "opencloth/grid_explicit_euler.h"		// GridEndStep
+#include "opencloth/grid_implicit_euler.h"		// GpuConjugateGradients, MouseBlockTimes
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -253,6 +256,10 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 	}
 	rot_.assign(n, Mat3(Real(1.0)));
 	f_.assign(n, Vec3(0, 0, 0));
+	cells_.assign(n, {});
+	for (std::size_t i = 0; i < n; i++)		// i increasing: the GPU's order
+		for (std::size_t a = 0; a < support_[i].size(); a++)
+			cells_[support_[i][a]].push_back(Holder{ std::uint32_t(i), std::uint32_t(a) });
 }
 
 void MeshlessCloth::UpdateRotations(const ParticleData& p) {
@@ -337,6 +344,76 @@ void MeshlessCloth::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& 
 		p.vx[i] = v_[i].x; p.vy[i] = v_[i].y; p.vz[i] = v_[i].z;
 		p.x[i] += h * v_[i].x; p.y[i] += h * v_[i].y; p.z[i] += h * v_[i].z;
 	}
+}
+
+Vec3 MeshlessCloth::Gather(const ParticleData& p, std::size_t j, const std::vector<Vec3>* w) const {
+	Vec3 sum(0, 0, 0);
+	for (const Holder& hd : cells_[j]) {
+		const std::size_t i = hd.cell;
+		const std::vector<std::uint32_t>& s = support_[i];
+		const std::size_t ns = s.size();
+		const Mat3& r = rot_[i];
+		const Mat3 rt = Transpose(r);
+		const Vec3 xi = Pos(p, i), ri = rest_[i];
+		const Mat3* row = &cell_k_[i][hd.place * ns];
+		Vec3 acc(0, 0, 0);
+		for (std::size_t q = 0; q < ns; q++) {
+			const std::uint32_t k = s[q];
+			const Vec3 u = w ? rt * (*w)[k] : rt * (Pos(p, k) - xi) - (rest_[k] - ri);
+			acc += row[q] * u;
+		}
+		sum += r * acc;
+	}
+	return w ? sum : -sum;
+}
+
+void MeshlessCloth::StepGpu(ParticleData& p, const Vec3& gravity, const MouseSpring& mouse, Real h, int drag, const Vec3& target,
+                            const std::function<void(Real*, Real*, Real*, std::size_t)>& collide) {
+	const std::size_t n = p.size();
+	b_.resize(n); v_.resize(n); r_.resize(n); p_.resize(n); w_.resize(n); vel_.resize(n); x0_.resize(n);
+	UpdateRotations(p);		// meshless_cloth/rotation.frag
+	// b = M v + h f - h (df/dv) v (implicit_euler/b.frag with CELLS)
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] == 0) { b_[i] = Vec3(0, 0, 0); continue; }
+		const Vec3 xi = Pos(p, i), vi = Vel(p, i);
+		Vec3 f = p.mass[i] * gravity + Gather(p, i, nullptr), dv(0, 0, 0);
+		if (int(i) == drag) {
+			f += mouse.Force(xi, vi, target);
+			const Vec3 dm = xi - target;
+			const Real len = Length(dm);
+			if (len >= Real(1e-6))
+				dv += (mouse.kd * Dot(dm / len, vi)) * (dm / len);
+		}
+		b_[i] = p.mass[i] * vi + h * f - h * dv;
+	}
+	// A w (implicit_euler/multiply.frag with CELLS)
+	const Real c = h * stiffness_damping + h * h;
+	auto multiply = [&](const std::vector<Vec3>& w, std::vector<Vec3>& y) {
+		for (std::size_t i = 0; i < n; i++) {
+			if (p.inv_mass[i] == 0) { y[i] = Vec3(0, 0, 0); continue; }
+			y[i] = p.mass[i] * (1 + h * mass_damping) * w[i] + c * Gather(p, i, &w);
+			if (int(i) == drag)
+				y[i] -= MouseBlockTimes(mouse, Pos(p, i), target, h, w[i]);
+		}
+	};
+	for (std::size_t i = 0; i < n; i++)
+		v_[i] = p.inv_mass[i] == 0 ? Vec3(0, 0, 0) : Vel(p, i);
+	residual_ = GpuConjugateGradients(b_, v_, r_, p_, w_, iterations, tolerance, multiply);
+	// x' = x + h v'; a pinned particle stays or follows the mouse (implicit_euler/integrate.frag)
+	for (std::size_t i = 0; i < n; i++) {
+		Vec3 x = Pos(p, i);
+		if (p.inv_mass[i] != 0) {
+			x += h * v_[i];
+			vel_[i] = v_[i];
+		} else {
+			if (int(i) == drag) x = target;
+			vel_[i] = Vec3(0, 0, 0);
+		}
+		p.x[i] = x.x; p.y[i] = x.y; p.z[i] = x.z;
+	}
+	const Real rest[3] = { 0, 0, 0 };
+	GridEndStep(p, 0, rest, h, collide, friction, false, 1, 0, vel_, x0_, b_);
+	for (std::size_t i = 0; i < n; i++) { p.vx[i] = vel_[i].x; p.vy[i] = vel_[i].y; p.vz[i] = vel_[i].z; }
 }
 
 }	// namespace opencloth
