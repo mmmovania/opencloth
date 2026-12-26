@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 24 December 2026 -->
+<!-- Last modified: 26 December 2026 -->
 <!-- The core library (core\): cloth data, solvers and collision, with no OpenGL.
      Built once as a static library that the app and every demo of opencloth.sln link. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -89,6 +89,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\jacobi_verlet.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mass_spring.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\list_meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\fast_projection.cpp" />
@@ -126,6 +127,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\jacobi_verlet.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mass_spring.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mesh_collider.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\list_meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\fast_projection.h" />

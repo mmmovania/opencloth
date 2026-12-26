@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -50,6 +50,8 @@
 #include "gpu_obstacles.h"
 #include "gpu_shaders.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
@@ -193,15 +195,50 @@ struct SubstepHooks {
 
 // ---------------------------------------------------------------- the GPU solver
 // the parameters are JacobiVerlet's, so the CPU and the GPU run the same
+// Index lists (#81, shaders/common/lists.glsl), for the GPU methods beyond
+// the grid: one list per particle, of vec4 items (an index, three numbers);
+// 'heads' at each particle's texel (first item, item count), 'items' every
+// list one after another, item k at (k % kItemsWidth, k / kItemsWidth).
+static const int kItemsWidth = 256;
+struct IndexLists {
+	Target heads, items;
+	int count = 0;		// all the items
+	void Create(int width, int height, const std::vector<std::vector<std::array<float, 4>>>& lists) {
+		std::vector<float> h(4 * std::size_t(width) * std::size_t(height), 0.0f), it;
+		for (std::size_t i = 0; i < lists.size() && i < std::size_t(width) * std::size_t(height); i++) {
+			h[4 * i] = float(it.size() / 4);
+			h[4 * i + 1] = float(lists[i].size());
+			for (const std::array<float, 4>& v : lists[i]) it.insert(it.end(), v.begin(), v.end());
+		}
+		count = int(it.size() / 4);
+		const int rows = std::max(1, (count + kItemsWidth - 1) / kItemsWidth);
+		it.resize(4 * std::size_t(kItemsWidth) * std::size_t(rows), 0.0f);
+		heads.Create(width, height, h.data());
+		items.Create(kItemsWidth, rows, it.data());
+	}
+	void Release() {
+		for (Target* t : { &heads, &items }) {
+			glDeleteTextures(1, &t->texture);
+			glDeleteFramebuffers(1, &t->framebuffer);
+			*t = Target();
+		}
+		count = 0;
+	}
+};
+
 struct GpuCloth {
 	// the textures: 'width' particles a row (the grid's columns), 'height'
 	// rows; each layer of the cloth 'rows' of them (contact scene 5's three
-	// cloths one above the other; one layer otherwise, height = rows)
+	// cloths one above the other; one layer otherwise, height = rows). A body
+	// that is not a grid (#81: CreateBody()) fills its texels row by row, the
+	// last row padded with pinned texels of mass 0.
 	int width = 0, height = 0, rows = 0;
 	Target prev, cur, spare, spare2, normals, pins, held;
 	GLuint integrate = 0, constraints = 0, friction = 0, normal = 0, vao = 0;
 	GLuint spring_verlet = 0, strain_limit = 0, two_targets = 0;	// the mass-spring solver
 	GLuint draw = 0, elements[2] = { 0, 0 };	// drawing: the program, the triangles and the edges
+	IndexLists surface;			// a body's (CreateBody()): each particle's surface triangles, for its normals
+	GLuint mesh_normal = 0;
 	GLsizei num_triangle_indices = 0, num_edge_indices = 0;
 
 	// ---- the OpenGL state the passes set, so that a pass sets only what
@@ -228,9 +265,11 @@ struct GpuCloth {
 	            const std::vector<Vec3>& held_start = {}) {
 		const ParticleData& p = cloth.particles;
 		width = columns;
-		rows = rows_per_layer;
-		height = int(p.size()) / columns;
-		std::vector<float> x(4 * p.size(), 0.0f), pinned(4 * p.size(), 0.0f), starts(4 * p.size(), 0.0f);
+		height = (int(p.size()) + columns - 1) / columns;
+		rows = rows_per_layer > 0 ? rows_per_layer : height;
+		const std::size_t texels = std::size_t(width) * std::size_t(height);
+		std::vector<float> x(4 * texels, 0.0f), pinned(4 * texels, 0.0f), starts(4 * texels, 0.0f);
+		for (std::size_t i = p.size(); i < texels; i++) pinned[4 * i] = 1.0f;		// the padding: pinned, mass 0
 		for (std::size_t i = 0; i < p.size(); i++) {
 			x[4 * i] = float(p.x[i]); x[4 * i + 1] = float(p.y[i]); x[4 * i + 2] = float(p.z[i]);
 			pinned[4 * i] = p.inv_mass[i] == 0 ? 1.0f : 0.0f;
@@ -268,8 +307,25 @@ struct GpuCloth {
 		num_edge_indices = GLsizei(cloth.edges.size());
 	}
 
+	// a body that is not a grid (#81: the soft body), 'columns' particles a
+	// texel row; its normals from its surface triangles (common/mesh_normals.frag)
+	void CreateBody(const Cloth& cloth, int columns) {
+		Create(cloth, columns, 0);
+		std::vector<std::vector<std::array<float, 4>>> lists(cloth.particles.size());
+		for (std::size_t t = 0; t + 2 < cloth.triangles.size(); t += 3)
+			for (int k = 0; k < 3; k++)
+				lists[cloth.triangles[t + std::size_t(k)]].push_back(
+				    { float(cloth.triangles[t + std::size_t((k + 1) % 3)]), float(cloth.triangles[t + std::size_t((k + 2) % 3)]), 0.0f, 0.0f });
+		surface.Create(width, height, lists);
+		mesh_normal = Program(kPassVertex, gpu_shaders::kCommonMeshNormals);
+	}
+
 	// deletes the textures, framebuffers, programs and buffers
 	void Release() {
+		if (mesh_normal) {
+			surface.Release();
+			glDeleteProgram(mesh_normal);
+		}
 		for (Target* t : { &prev, &cur, &spare, &spare2, &normals, &pins, &held }) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
@@ -525,6 +581,13 @@ struct GpuCloth {
 	// 3. the normals for drawing
 	void Normals() {
 		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
+		if (mesh_normal) {		// a body: from its surface triangles
+			Use(mesh_normal);
+			glUniform2i(loc(mesh_normal, "grid"), width, height);
+			Pass(mesh_normal, normals, { { "x_tex", cur.texture }, { "heads_tex", surface.heads.texture }, { "items_tex", surface.items.texture } });
+			BindFramebuffer(0);
+			return;
+		}
 		Use(normal);
 		glUniform2i(loc(normal, "grid"), width, rows);
 		Pass(normal, normals, { { "x_tex", cur.texture } });
@@ -533,7 +596,7 @@ struct GpuCloth {
 
 	// the positions, back on the CPU (to pick a particle, and for --check)
 	void Read(ParticleData& p) const {
-		std::vector<float> x(4 * p.size());
+		std::vector<float> x(4 * std::size_t(width) * std::size_t(height));
 		glBindFramebuffer(GL_FRAMEBUFFER, cur.framebuffer);
 		glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, x.data());
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);

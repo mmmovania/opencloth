@@ -13,7 +13,7 @@ method N. Its methods include the GPU methods (`web/app/gpu_method.js`), as in t
 each also has a page of its own: `web/WebGLOpenClothGPU.html`, `web/WebGLOpenClothGPUMassSpring.html`,
 `web/WebGLOpenClothGPUImplicit.html`, `web/WebGLOpenClothGPUExplicit.html`,
 `web/WebGLOpenClothGPUSemiImplicit.html`, `web/WebGLOpenClothGPUMidpoint.html`, `web/WebGLOpenClothGPURK4.html`,
-`web/WebGLOpenClothGPUIMEX.html`, `web/WebGLOpenClothGPUXPBD.html`, `web/WebGLOpenClothGPUSBD.html`, `web/WebGLOpenClothGPUPD.html`, `web/WebGLOpenClothGPUVBD.html`, `web/WebGLOpenClothGPUAVBD.html` and `web/WebGLOpenClothGPUFEM.html`.
+`web/WebGLOpenClothGPUIMEX.html`, `web/WebGLOpenClothGPUXPBD.html`, `web/WebGLOpenClothGPUSBD.html`, `web/WebGLOpenClothGPUPD.html`, `web/WebGLOpenClothGPUVBD.html`, `web/WebGLOpenClothGPUAVBD.html`, `web/WebGLOpenClothGPUFEM.html` and `web/WebGLOpenClothGPUMeshless.html`.
 
 The methods are the four solvers of the core library and the GPU methods in
 GLSL fragment shaders, with the 0.1 demos' scene (a 4 m cloth held
@@ -52,6 +52,7 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
 | GPU VBD (GLSL) | vertex block descent (Chen et al. 2024) in GLSL fragment shaders (#79), the CPU VBD's energies (the springs with Rayleigh damping, or StVK triangles with the bending springs): y (GPU PBD's prediction pass), each particle's contact at y, then each iteration five passes, one a colour ((i + 2j) mod 5), each particle of the colour a Newton step on its 3 x 3 block with the mouse and its penalty contact with friction; pushed out after the last; GPU PBD's self-collision (`opencloth::GridVbd` on the CPU) | as VBD: 10 substeps of 2 iterations, the springs 500/500/600 N/m with kd -0.25; StVK: 1000 N/m, 0.3, beta 0.0005 s; contacts 10^4 N/m |
 | GPU AVBD (GLSL) | augmented VBD (Giles, Diaz and Yuksel 2025) in GLSL fragment shaders (#79), as AVBD: GPU VBD's passes with the structural and shear springs hard (l <= rest), the bending springs ramped, the contacts hard with the friction cone; each constraint's penalty and multiplier in textures, warm started once a substep and updated after each iteration by passes of their own; the push out after the iterations (`opencloth::GridVbd` with `augmented` on the CPU) | as AVBD: 20 substeps of 2 iterations, alpha 0.9, beta 10, gamma 0.99, k start 1 |
 | GPU Corotated FEM (GLSL) | corotated linear finite elements for cloth (Etzmuss et al. 2003) in GLSL fragment shaders (#52), on GPU Implicit Euler's solver (Rodriguez-Navarro and Susin, VRIPHYS 2006): each triangle's rotation once a step, the membranes' forces and products gathered by each particle from its 6 triangles, the bending springs; plain conjugate gradients, no strain limiting (`opencloth::GridImplicitEuler` with `fem` on the CPU) | as Corotated FEM's cloth: 1000 N/m, Poisson's ratio 0.3, mass damping 0.5 /s, bending 600 N/m, 4 substeps of 50 iterations |
+| GPU Meshless FEM (GLSL) | meshless finite elements (Mueller et al. 2004) in GLSL fragment shaders on the soft body (#81): the phyxels a texel each, each one's neighbours and each particle's holders in index textures; each force evaluation a pass for the phyxels' F and a pass where each particle gathers its forces; leapfrog (`opencloth::ListMeshlessFem` on the CPU) | as Meshless FEM: 16 substeps (or the stable ones), Young's modulus 30 kPa, Poisson's ratio 0.33, kv 100, mass damping 1 /s, 10 neighbours |
 
 ## Using it
 
@@ -243,4 +244,4 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
 `OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
-_Last modified: 24 December 2026_
+_Last modified: 26 December 2026_

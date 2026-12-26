@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 26 December 2026
 // opencloth/meshless_fem.h: meshless finite elements (#58), after Mueller,
 // Keiser, Nealen, Pauly, Gross and Alexa, "Point Based Animation of Elastic,
 // Plastic and Melting Objects", Symposium on Computer Animation 2004, and
@@ -59,6 +59,11 @@ namespace opencloth {
 // choice: the 0.1 demo took them in whatever order std::sort left them.
 std::vector<std::vector<std::uint32_t>> NearestNeighbours(const ParticleData& p, int k);
 
+// sigma = C e for an isotropic material (Young's modulus, Poisson's ratio),
+// e symmetric, as the 0.1 demo's D: shared with the GPU's twin
+// (opencloth/list_meshless_fem.h)
+Mat3 IsotropicStress(const Mat3& e, Real young, Real poisson);
+
 class MeshlessFem {
 public:
 	Real young = Real(1.5e6);		// Pa
@@ -103,6 +108,11 @@ public:
 
 	// each phyxel's neighbours, for drawing them
 	const std::vector<std::uint32_t>& Neighbours(std::size_t i) const { return neighbours_[i]; }
+	// the rest shape and the moving least squares' vectors, for the GPU's
+	// twin: phyxel i's rest position, d_j of its m-th neighbour, its own d_i
+	const Vec3& Rest(std::size_t i) const { return rest_[i]; }
+	const Vec3& D(std::size_t i, std::size_t m) const { return d_[i][m]; }
+	const Vec3& Di(std::size_t i) const { return di_[i]; }
 	std::size_t NumPhyxels() const { return rest_.size(); }
 	Real Volume(std::size_t i) const { return volume_[i]; }
 

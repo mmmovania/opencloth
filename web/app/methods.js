@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -1297,6 +1297,41 @@ export class MeshlessFem extends ClothMethod {
 
 // ---------------------------------------------------------------- position based dynamics
 
+
+// The CPU version of the GPU Meshless FEM method (gpu_method.js, #81): the
+// Meshless FEM method's phyxels and material, stepped as the GPU steps them
+// (core.ListMeshlessFem: the forces gathered from index lists), the
+// obstacles pushing the phyxels out with the scene's friction.
+export class GpuMeshlessFemReference extends MeshlessFem {
+	constructor() {
+		super();
+		this.twin = new core.ListMeshlessFem();
+	}
+	get name() { return 'GPU Meshless FEM (CPU reference)'; }
+	get description() { return 'Meshless finite elements (Mueller et al. 2004) as fragment shaders compute them: each phyxel\'s F from its neighbours\' list, each particle gathering its forces from its holders\' list; leapfrog steps.'; }
+	canRunContactScenes() { return false; }
+	hasWind() { return false; }
+	initSolver() {
+		super.initSolver();
+		this.twin.init(this.solver, this.particles);
+	}
+	syncSolver() { this.settings(); }		// before each step (gpu_method.js)
+	settings() {
+		super.settings();
+		const m = this.material, t = this.twin;
+		Object.assign(t, { young: m.young, poisson: m.poisson, volumeStiffness: m.volumeStiffness, damping: 0, massDamping: m.massDamping,
+			friction: ClothMethod.scene.friction });
+	}
+	step(dt) {
+		const p = this.particles, substeps = this.effectiveSubsteps(), h = dt / substeps;
+		this.settings();
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		for (let s = 0; s < substeps; s++) this.twin.step(p, [0, this.gravity, 0], mouse, h, (x) => this.collideScene(x, () => {}));
+	}
+	render(view) { ClothMethod.prototype.render.call(this, view); }		// no phyxel view
+	get displayTitle() { return null; }
+	drawDisplayUI() {}
+}
 export class Pbd extends ClothMethod {
 	constructor() {
 		super();

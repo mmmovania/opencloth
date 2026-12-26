@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -60,9 +60,11 @@
 // the CPU (core.js); check(steps) compares the two.
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
-	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference } from './methods.js';
+	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference, GpuMeshlessFemReference } from './methods.js';
 import * as S from './gpu_shaders.js';
 import { GRID_SPRING_DIRECTIONS, GridPd, gridTriangleRests, lameFromYoung } from './core.js';
+// index lists' items a texel row (shaders/common/lists.glsl's kItemsWidth)
+const ITEMS_WIDTH = 256;
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
 
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
@@ -305,16 +307,30 @@ const gpuMethod = (Reference) => class extends Reference {
 		// the textures: 'width' particles a row (the grid's columns), 'height'
 		// rows; each layer 'rows' of them (contact scene 5's three cloths one
 		// above the other; the ribbon a rectangle)
+		// A body that is not a grid (#81: bodyColumns, the soft body's
+		// particles) fills its texels row by row, the last row padded with
+		// pinned texels of mass 0, its normals from its surface triangles
 		const s = this.inContactScene() ? this.contactScene : null;
-		this.width = s ? s.columns : ClothMethod.scene.quads + 1;
-		this.rows = s ? s.rows : ClothMethod.scene.quads + 1;
-		this.height = p.n / this.width;
+		this.width = this.bodyColumns || (s ? s.columns : ClothMethod.scene.quads + 1);
+		this.height = Math.ceil(p.n / this.width);
+		this.rows = this.bodyColumns ? this.height : s ? s.rows : ClothMethod.scene.quads + 1;
 		for (const t of this.targets || []) t.dispose();
 		this.targets = [];
 		if (this.normalTarget) this.normalTarget.dispose();
 		this.normalTarget = this.target();
 		// the initial positions; the pinned particles (r = 1) and the masses (g), as data textures
-		const data = new Float32Array(4 * p.n), pins = new Float32Array(4 * p.n), held = new Float32Array(4 * p.n);
+		const texels = this.width * this.height;
+		const data = new Float32Array(4 * texels), pins = new Float32Array(4 * texels), held = new Float32Array(4 * texels);
+		for (let i = p.n; i < texels; i++) pins[4 * i] = 1;		// the padding: pinned, mass 0
+		if (this.bodyColumns) {		// each particle's surface triangles (the next and the previous corner), for its normals
+			const lists = Array.from({ length: p.n }, () => []), t3 = this.cloth.triangles;
+			for (let t = 0; t + 2 < t3.length; t += 3)
+				for (let k = 0; k < 3; k++) lists[t3[t + k]].push([t3[t + (k + 1) % 3], t3[t + (k + 2) % 3], 0, 0]);
+			for (const t of Object.values(this.surfaceLists || {})) t.dispose();
+			this.surfaceLists = this.indexLists(lists);
+			if (!this.meshNormals) this.meshNormals = this.pass(S.COMMON_MESH_NORMALS, { x_tex: { value: null }, heads_tex: { value: null },
+				items_tex: { value: null }, grid: { value: [1, 1] } });
+		}
 		for (let i = 0; i < p.n; i++) {
 			data.set([p.x[i], p.y[i], p.z[i], 1], 4 * i);
 			pins[4 * i] = p.invMass[i] === 0 ? 1 : 0;
@@ -348,7 +364,38 @@ const gpuMethod = (Reference) => class extends Reference {
 		r.setRenderTarget(before);
 	}
 
+	// index lists (#81, shaders/common/lists.glsl): one list per particle of
+	// 4-number items ([index, a, b, c]); heads at each particle's texel (first
+	// item, count), items one after another, item k at (k % 256, k / 256):
+	// two data textures (demos/common/gpu_cloth.h's IndexLists)
+	indexLists(lists) {
+		const w = this.width, h = this.height, heads = new Float32Array(4 * w * h), items = [];
+		lists.forEach((list, i) => {
+			if (i >= w * h) return;
+			heads[4 * i] = items.length / 4;
+			heads[4 * i + 1] = list.length;
+			for (const it of list) items.push(it[0], it[1], it[2], it[3]);
+		});
+		const rows = Math.max(1, Math.ceil(items.length / 4 / ITEMS_WIDTH)), data = new Float32Array(4 * ITEMS_WIDTH * rows);
+		data.set(items);
+		const texture = (array, tw, th) => {
+			const t = new THREE.DataTexture(array, tw, th, THREE.RGBAFormat, THREE.FloatType);
+			t.needsUpdate = true;
+			return t;
+		};
+		return { heads: texture(heads, w, h), items: texture(data, ITEMS_WIDTH, rows) };
+	}
+
 	computeNormals() {
+		if (this.bodyColumns) {		// a body: from its surface triangles (common/mesh_normals.frag)
+			const m = this.meshNormals.uniforms;
+			m.x_tex.value = this.positionTexture();
+			m.heads_tex.value = this.surfaceLists.heads;
+			m.items_tex.value = this.surfaceLists.items;
+			m.grid.value = [this.width, this.height];
+			this.run(this.meshNormals, this.normalTarget);
+			return;
+		}
 		const n = this.passes.normals.uniforms;
 		n.x_tex.value = this.positionTexture();
 		n.grid.value = [this.width, this.rows];
@@ -418,7 +465,7 @@ const gpuMethod = (Reference) => class extends Reference {
 	// ---------------------------------------------------------------- reading back
 	// the positions into the CPU copy (this.particles), for picking
 	readBack() {
-		const p = this.particles, buffer = new Float32Array(4 * p.n), c = this.current;
+		const p = this.particles, buffer = new Float32Array(4 * this.width * this.height), c = this.current;
 		this.renderer.readRenderTargetPixels(c.target, 0, 0, this.width, this.height, buffer, undefined, c.index);
 		for (let i = 0; i < p.n; i++) { p.x[i] = buffer[4 * i]; p.y[i] = buffer[4 * i + 1]; p.z[i] = buffer[4 * i + 2]; }
 	}
@@ -2130,6 +2177,127 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 // GPU AVBD (#79): GpuVbd with 'augmented' (Giles, Diaz and Yuksel 2025)
 export class GpuAvbd extends GpuVbd {
 	constructor(renderer) { super(renderer, true); }
+}
+
+// ---------------------------------------------------------------- GPU Meshless FEM
+// Meshless finite elements (Mueller et al. 2004) on the soft body (#81), as
+// demos/common/gpu_meshless.h: the first GPU method that is not on a grid
+// (bodyColumns: the particles a texel each, row by row). Each phyxel's
+// neighbours and each particle's holders (the phyxels it is a neighbour of)
+// are index lists with the moving least squares' vectors in their items
+// (from core.ListMeshlessFem, the CPU version). A substep is leapfrog:
+// meshless/stress.frag (each phyxel's F, three outputs) and forces.frag
+// (each particle gathers its forces: a0), move.frag (x'), the two again (a1),
+// velocity.frag (v' and the obstacles: x, v, one render target of two).
+export class GpuMeshlessFem extends gpuMethod(GpuMeshlessFemReference) {
+	constructor(renderer) {
+		super(renderer);
+		this.bodyColumns = 16;
+		const u = (value) => ({ value });
+		const V3 = () => u(new THREE.Vector3());
+		const lists = () => ({ heads_tex: u(null), items_tex: u(null), grid: u([1, 1]) });
+		this.passes = {
+			stress: this.pass(S.MESHLESS_STRESS, { x_tex: u(null), rest_tex: u(null), material: V3(), ...lists() }),
+			forces: this.pass(S.MESHLESS_FORCES, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), f0_tex: u(null), f1_tex: u(null), f2_tex: u(null),
+				di_tex: u(null), gravity: V3(), damping: u(new THREE.Vector2()), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), ...lists() }),
+			move: this.pass(S.MESHLESS_MOVE, { x_tex: u(null), v_tex: u(null), a_tex: u(null), pin_tex: u(null), h: u(0) }),
+			velocity: this.pass(S.MESHLESS_VELOCITY, { x_tex: u(null), v_tex: u(null), a0_tex: u(null), a1_tex: u(null), pin_tex: u(null), h: u(0) }),
+			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
+		};
+		this.passCount = 0;
+	}
+	get name() { return 'GPU Meshless FEM (GLSL)'; }
+	get description() {
+		return 'Meshless finite elements (Mueller et al. 2004) in GLSL fragment shaders: the soft body\'s phyxels a texel each, their neighbours in index textures, ' +
+			'each particle gathering its forces; leapfrog steps. Solids only.';
+	}
+	drawUI(folder) {
+		super.drawUI(folder);
+		folder.add(this, 'passCount').name('passes a step').listen().disable();
+	}
+	solverTextures() {
+		return [
+			this.shownTexture('velocities', this.state, 1, 3, 'v (m/s) at the end of the last substep'),
+			this.shownTexture('a0', this.a0, 0, 3, 'the accelerations at the substep\'s start (m/s²)'),
+			this.shownTexture('F (column 0)', this.f, 0, 3, 'each phyxel\'s -2 V J sigma - V kv (det J - 1) cof J, its first column'),
+		];
+	}
+	// the state (x, v) twice, x' after the move, the phyxels' F (three), a0 and
+	// a1; the rest data and the two index lists as data textures
+	createState(start) {
+		this.state = this.target(2); this.spare = this.target(2);
+		this.moved = this.target(); this.f = this.target(3); this.a0 = this.target(); this.a1 = this.target();
+		this.targets = [this.state, this.spare, this.moved, this.f, this.a0, this.a1];
+		const t = this.twin, n = this.width * this.height, rest = new Float32Array(4 * n), di = new Float32Array(4 * n);
+		for (let i = 0; i < this.particles.n; i++) {
+			rest.set([t.rest.x[i], t.rest.y[i], t.rest.z[i], t.volume[i]], 4 * i);
+			di.set([t.di[i][0], t.di[i][1], t.di[i][2], 0], 4 * i);
+		}
+		for (const x of this.dataTextures || []) x.dispose();
+		const texture = (array) => {
+			const x = new THREE.DataTexture(array, this.width, this.height, THREE.RGBAFormat, THREE.FloatType);
+			x.needsUpdate = true;
+			return x;
+		};
+		const items = (list) => list.map((l) => l.map((it) => [it.index, it.d[0], it.d[1], it.d[2]]));
+		this.neighbourLists = this.indexLists(items(t.neighbours));
+		this.holderLists = this.indexLists(items(t.holders));
+		this.restTexture = texture(rest);
+		this.diTexture = texture(di);
+		this.dataTextures = [this.restTexture, this.diTexture, this.neighbourLists.heads, this.neighbourLists.items, this.holderLists.heads, this.holderLists.items];
+		this.passes.copy.uniforms.src.value = start;
+		this.run(this.passes.copy, this.state);
+		this.current = { target: this.state, index: 0 };
+	}
+	gpuStep(dt) {
+		const substeps = this.effectiveSubsteps(), h = dt / substeps, P = this.passes, t = this.twin;
+		const drag = { index: this.mouseIndex(), target: this.dragTarget || [0, 0, 0] }, texel = this.dragTexel(drag);
+		const S1 = P.stress.uniforms, F = P.forces.uniforms, M = P.move.uniforms, V = P.velocity.uniforms;
+		for (const U of [S1, F]) U.grid.value = [this.width, this.height];
+		S1.material.value.set(t.young, t.poisson, t.volumeStiffness);
+		S1.rest_tex.value = this.restTexture;
+		S1.heads_tex.value = this.neighbourLists.heads; S1.items_tex.value = this.neighbourLists.items;
+		F.heads_tex.value = this.holderLists.heads; F.items_tex.value = this.holderLists.items;
+		F.gravity.value.set(0, this.gravity, 0);
+		F.damping.value.set(t.damping, t.massDamping);
+		F.mouse.value.set(this.mouseSpring.ks, this.mouseSpring.kd, this.mouseSpring.maxForce);
+		F.drag_texel.value.set(texel[0], texel[1]);
+		F.drag_target.value.fromArray(drag.target);
+		[F.f0_tex.value, F.f1_tex.value, F.f2_tex.value] = this.f.textures;
+		F.di_tex.value = this.diTexture;
+		F.pin_tex.value = M.pin_tex.value = V.pin_tex.value = this.pinTexture;
+		M.h.value = V.h.value = h;
+		setObstacles(V, this.sceneObstacles(dt, t.friction));
+		this.passCount = 0;
+		// passes 1 and 2: the accelerations into 'a' at the positions x, velocities v
+		const accelerations = (x, v, a) => {
+			S1.x_tex.value = x;
+			this.run(P.stress, this.f);
+			F.x_tex.value = x; F.v_tex.value = v;
+			this.run(P.forces, a);
+			this.passCount += 2;
+		};
+		for (let s = 0; s < substeps; s++) {
+			const x = this.state.textures[0], v = this.state.textures[1];
+			accelerations(x, v, this.a0);
+			M.x_tex.value = x; M.v_tex.value = v; M.a_tex.value = this.a0.texture;
+			this.run(P.move, this.moved);
+			accelerations(this.moved.texture, v, this.a1);
+			V.x_tex.value = this.moved.texture; V.v_tex.value = v; V.a0_tex.value = this.a0.texture; V.a1_tex.value = this.a1.texture;
+			this.run(P.velocity, this.spare);
+			[this.state, this.spare] = [this.spare, this.state];
+			this.passCount += 2;
+		}
+		this.current = { target: this.state, index: 0 };
+	}
+	makeReference() {
+		const ref = new GpuMeshlessFemReference();
+		Object.assign(ref.material, this.material);
+		Object.assign(ref.mouseSpring, this.mouseSpring);
+		ref.gravity = this.gravity;
+		ref.autoSubsteps = this.autoSubsteps;
+		return ref;
+	}
 }
 
 // ---------------------------------------------------------------- compiling shaders

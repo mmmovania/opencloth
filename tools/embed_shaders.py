@@ -1,4 +1,4 @@
-# Last modified: 24 December 2026
+# Last modified: 26 December 2026
 # tools/embed_shaders.py: the GPU methods' GLSL is written once, in shaders/,
 # and used by both apps: this turns the folder into
 #   demos/common/gpu_shaders.h   C++ strings for OpenGL 3.3 (#version 330 core first)
@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHADERS = os.path.join(ROOT, 'shaders')
 CPP = os.path.join(ROOT, 'demos', 'common', 'gpu_shaders.h')
 JS = os.path.join(ROOT, 'web', 'app', 'gpu_shaders.js')
-DATE = '24 December 2026'
+DATE = '26 December 2026'
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"\s*$', re.M)
 
 

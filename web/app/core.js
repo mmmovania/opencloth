@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -2964,6 +2964,91 @@ export class CorotatedFem {
 }
 // the mouse spring's force (velocity included) and Jacobians at particle i
 // ---------------------------------------------------------------- meshless finite elements
+// opencloth::ListMeshlessFem (#81): meshless FEM as the GPU computes it
+// (gpu_method.js's GpuMeshlessFem), operation for operation, from an
+// initialised MeshlessFem: each particle's neighbours (j, d_j) and holders
+// (the phyxels k that have it as a neighbour, (k, d of k's fit), increasing
+// k) as lists; each force evaluation every phyxel's F (meshless/stress.frag)
+// then each particle's gathered force (meshless/forces.frag); leapfrog, the
+// obstacles after (pushed out, contactVelocity with 'friction').
+export class ListMeshlessFem {
+	init(fem, p) {
+		const n = p.n;
+		Object.assign(this, { young: fem.young, poisson: fem.poisson, volumeStiffness: fem.volumeStiffness, damping: fem.damping,
+			massDamping: fem.massDamping, friction: 0.2 });
+		this.rest = fem.rest; this.volume = fem.volume; this.di = fem.di;
+		this.neighbours = fem.neighbours.map((list, k) => list.map((j, m) => ({ index: j, d: fem.d[k][m] })));
+		this.holders = Array.from({ length: n }, () => []);
+		this.neighbours.forEach((list, k) => list.forEach((it) => this.holders[it.index].push({ index: k, d: it.d })));
+		this.stress = new Array(n);
+		this.a0 = new Float64Array(3 * n); this.a1 = new Float64Array(3 * n);
+	}
+	accelerations(p, gravity, mouse, a) {
+		const n = p.n, r = this.rest, v = this.volume;
+		const d15 = this.young / (1 + this.poisson) / (1 - 2 * this.poisson);
+		const c0 = (1 - this.poisson) * d15, c1 = this.poisson * d15, c2 = this.young / 2 / (1 + this.poisson);
+		for (let k = 0; k < n; k++) {		// 1. each phyxel's F (row-major)
+			const ux = p.x[k] - r.x[k], uy = p.y[k] - r.y[k], uz = p.z[k] - r.z[k];
+			const j = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+			for (const it of this.neighbours[k]) {
+				const q = it.index, dx = p.x[q] - r.x[q] - ux, dy = p.y[q] - r.y[q] - uy, dz = p.z[q] - r.z[q] - uz, d = it.d;
+				j[0] += dx * d[0]; j[1] += dx * d[1]; j[2] += dx * d[2];
+				j[3] += dy * d[0]; j[4] += dy * d[1]; j[5] += dy * d[2];
+				j[6] += dz * d[0]; j[7] += dz * d[1]; j[8] += dz * d[2];
+			}
+			const [a0, a1, a2, a3, a4, a5, a6, a7, a8] = j;
+			const exx = a0 * a0 + a3 * a3 + a6 * a6 - 1, eyy = a1 * a1 + a4 * a4 + a7 * a7 - 1, ezz = a2 * a2 + a5 * a5 + a8 * a8 - 1;
+			const exy = a0 * a1 + a3 * a4 + a6 * a7, eyz = a1 * a2 + a4 * a5 + a7 * a8, exz = a0 * a2 + a3 * a5 + a6 * a8;
+			const sxx = c0 * exx + c1 * eyy + c1 * ezz, syy = c1 * exx + c0 * eyy + c1 * ezz, szz = c1 * exx + c1 * eyy + c0 * ezz;
+			const sxy = c2 * exy, syz = c2 * eyz, sxz = c2 * exz;
+			const det = a0 * (a4 * a8 - a5 * a7) - a1 * (a3 * a8 - a5 * a6) + a2 * (a3 * a7 - a4 * a6);
+			const ke = -2 * v[k], kv = -v[k] * this.volumeStiffness * (det - 1);
+			this.stress[k] = [
+				ke * (a0 * sxx + a1 * sxy + a2 * sxz) + kv * (a4 * a8 - a5 * a7), ke * (a0 * sxy + a1 * syy + a2 * syz) + kv * (a5 * a6 - a3 * a8),
+				ke * (a0 * sxz + a1 * syz + a2 * szz) + kv * (a3 * a7 - a4 * a6), ke * (a3 * sxx + a4 * sxy + a5 * sxz) + kv * (a2 * a7 - a1 * a8),
+				ke * (a3 * sxy + a4 * syy + a5 * syz) + kv * (a0 * a8 - a2 * a6), ke * (a3 * sxz + a4 * syz + a5 * szz) + kv * (a1 * a6 - a0 * a7),
+				ke * (a6 * sxx + a7 * sxy + a8 * sxz) + kv * (a1 * a5 - a2 * a4), ke * (a6 * sxy + a7 * syy + a8 * syz) + kv * (a2 * a3 - a0 * a5),
+				ke * (a6 * sxz + a7 * syz + a8 * szz) + kv * (a0 * a4 - a1 * a3)];
+		}
+		const fd = (t, d) => [t[0] * d[0] + t[1] * d[1] + t[2] * d[2], t[3] * d[0] + t[4] * d[1] + t[5] * d[2], t[6] * d[0] + t[7] * d[1] + t[8] * d[2]];
+		for (let i = 0; i < n; i++) {		// 2. each particle's force, gathered
+			if (p.invMass[i] === 0) { a[3 * i] = a[3 * i + 1] = a[3 * i + 2] = 0; continue; }
+			const m = p.mass[i], c = this.damping + this.massDamping * m, own = fd(this.stress[i], this.di[i]);
+			let fx = m * gravity[0] - c * p.vx[i] + own[0], fy = m * gravity[1] - c * p.vy[i] + own[1], fz = m * gravity[2] - c * p.vz[i] + own[2];
+			for (const it of this.holders[i]) { const g = fd(this.stress[it.index], it.d); fx += g[0]; fy += g[1]; fz += g[2]; }
+			if (mouse && i === mouse.index) {
+				const f = { x: [0], y: [0], z: [0] };
+				addMouseForce(mouse, p.x[i], p.y[i], p.z[i], p.vx[i], p.vy[i], p.vz[i], f, 0);
+				fx += f.x[0]; fy += f.y[0]; fz += f.z[0];
+			}
+			a[3 * i] = fx / m; a[3 * i + 1] = fy / m; a[3 * i + 2] = fz / m;
+		}
+	}
+	// one leapfrog substep of h; collide(x) pushes x = { x, y, z } out of the obstacles
+	step(p, gravity, mouse, h, collide) {
+		const n = p.n, a0 = this.a0, a1 = this.a1;
+		this.accelerations(p, gravity, mouse, a0);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			p.x[i] += h * p.vx[i] + a0[3 * i] * (h * h * 0.5);
+			p.y[i] += h * p.vy[i] + a0[3 * i + 1] * (h * h * 0.5);
+			p.z[i] += h * p.vz[i] + a0[3 * i + 2] * (h * h * 0.5);
+		}
+		this.accelerations(p, gravity, mouse, a1);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			p.vx[i] += (a0[3 * i] + a1[3 * i]) * (h * 0.5); p.vy[i] += (a0[3 * i + 1] + a1[3 * i + 1]) * (h * 0.5); p.vz[i] += (a0[3 * i + 2] + a1[3 * i + 2]) * (h * 0.5);
+		}
+		const x0 = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		collide(p);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) { p.x[i] = x0.x[i]; p.y[i] = x0.y[i]; p.z[i] = x0.z[i]; continue; }
+			const px = p.x[i] - x0.x[i], py = p.y[i] - x0.y[i], pz = p.z[i] - x0.z[i], len = Math.hypot(px, py, pz);
+			if (len > 0) [p.vx[i], p.vy[i], p.vz[i]] = contactVelocity(p.vx[i], p.vy[i], p.vz[i], px / len, py / len, pz / len, this.friction);
+		}
+	}
+}
+
 // opencloth::MeshlessFem (#58), after Mueller et al., "Point Based Animation
 // of Elastic, Plastic and Melting Objects", SCA 2004: each particle (phyxel)
 // fits the displacements of its k nearest neighbours by moving least

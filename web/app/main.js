@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, compilingNotice, afterPaint } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -432,7 +432,7 @@ Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
 	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer), new GpuImplicit(renderer), new GpuExplicitEuler(renderer), new GpuSemiImplicitEuler(renderer),
-		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer)],
+		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer), new GpuMeshlessFem(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -1226,13 +1226,13 @@ renderer.setAnimationLoop((timestamp) => {
 // for testing: the app's state, and the GPU methods against their CPU versions:
 // checkGpu(steps) for GPU PBD, checkGpu(steps, 'springs') for GPU Mass Spring
 // Verlet, checkGpu(steps, 'implicit') for GPU Implicit Euler, 'explicit',
-// 'semi', 'midpoint', 'rk4', 'imex', 'xpbd', 'sbd', 'pd', 'vbd', 'avbd' and 'fem'
-// for GPU Explicit Euler, Semi-implicit Euler, Midpoint, RK4, IMEX, XPBD, SBD, PD,
-// VBD, AVBD and Corotated FEM
+// 'semi', 'midpoint', 'rk4', 'imex', 'xpbd', 'sbd', 'pd', 'vbd', 'avbd', 'fem' and
+// 'meshless' for GPU Explicit Euler, Semi-implicit Euler, Midpoint, RK4, IMEX, XPBD,
+// SBD, PD, VBD, AVBD, Corotated FEM and Meshless FEM
 window.openclothApp = app;
 app.checkGpu = (steps, which = 'pbd') => {
 	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler,
-		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem }[which] || GpuPbd));
+		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, meshless: GpuMeshlessFem }[which] || GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);
 };

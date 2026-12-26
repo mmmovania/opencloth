@@ -4,9 +4,10 @@ The GLSL of the GPU methods, written once for both apps: the C++ app and demos (
 
 | Folder | What | Used by |
 |---|---|---|
-| `common/` | how the cloth lies in its textures and its springs (`grid.glsl`), the dragged particle (`drag.glsl`); the grid's triangles (`triangles.glsl`) and their rotations (`rotation.glsl`); the normals for drawing; copying textures | every GPU method |
+| `common/` | how the cloth lies in its textures and its springs (`grid.glsl`), the dragged particle (`drag.glsl`); the grid's triangles (`triangles.glsl`) and their rotations (`rotation.glsl`); index lists for bodies beyond the grid (`lists.glsl`) and their normals (`mesh_normals.frag`); the normals for drawing; copying textures | every GPU method |
 | `linear_algebra/` | conjugate gradients (start, update) and the reductions to one texel (the dot products, or the sum of a texture), in two passes or 2 x 2 texels a pass (`demos/common/gpu_reduce.h`) | GPU Implicit Euler, GPU IMEX, GPU Corotated FEM |
 | `pbd/` | GPU PBD (Green, GDC 2003, after Jakobsen 2001): Verlet integration, one Jacobi pass of the distance constraints, Coulomb friction with the obstacles | GPU PBD; its integration and friction also GPU XPBD, GPU SBD and GPU PD; its integration GPU VBD |
+| `meshless/` | GPU Meshless FEM: each phyxel's F from its neighbours' list (`stress.frag`), each particle's force gathered from its holders' list (`forces.frag`), leapfrog's position and velocity with the obstacles (`move.frag`, `velocity.frag`) | GPU Meshless FEM (#81) |
 | `mass_spring/` | the mass-spring force on one particle (`forces.glsl`, as `opencloth::ComputeForces`); GPU Mass Spring Verlet (the 0.1 demo `OpenCloth_Verlet_GLSL(GPGPU)`): Verlet, strain limiting and contact | GPU Mass Spring Verlet, and the mass-spring methods of 0.6 (#77) |
 | `fem/` | GPU Corotated FEM: each triangle's rotation once a step (`rotation.frag`); a particle's corotated membranes, their forces and their part of A w (`membrane.glsl`, included by `implicit_euler/b.frag` and `multiply.frag` compiled with `FEM`) | GPU Corotated FEM (#52) |
 | `imex/` | GPU IMEX (Desbrun, Schröder and Barr, GI 1999): the forces, the springs' damping one group of springs a pass, A w for the filter M + h² L, the corrector's moments and rotation, the positions and contact | GPU IMEX (#77) |
@@ -20,7 +21,7 @@ The GLSL of the GPU methods, written once for both apps: the C++ app and demos (
 | `blocks/` | the building blocks of 0.6 (#74): scatter-add (by blending, or by sorting and gathering), the bitonic sort, its lower bounds | the self-collision of 0.6 (#76) |
 | `debug/` | the GPU textures window's colouring; the checks of `demos/gpu_checks` and `web/test_gpu_blocks.html` | |
 
-Each later GPU method gets a folder of its own as it comes (`meshless/`, ...; see the [Roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
+Each later GPU method gets a folder of its own as it comes (`tet/`, ...; see the [Roadmap](https://github.com/mmmovania/opencloth/wiki/Roadmap)).
 
 ## How the apps get them
 
@@ -45,4 +46,4 @@ python3 tools/embed_shaders.py
 - Uniforms in snake_case, as the apps set them (`x_tex`, `drag_texel`).
 - What is particular to one app stays there: the full-screen pass's vertex shader (the C++ app draws one triangle from `gl_VertexID`, three.js a quad) and the cloth's drawing (the C++ renderer, three.js's materials).
 
-_Last modified: 24 December 2026_
+_Last modified: 26 December 2026_

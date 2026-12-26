@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 26 December 2026
 // opencloth/meshless_fem.cpp: see opencloth/meshless_fem.h. The numbers in
 // comments are the equations of Mueller et al. 2004.
 #include "opencloth/meshless_fem.h"
@@ -17,9 +17,11 @@ inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Vec3(p.x[i], p.y[
 inline Vec3 Vel(const ParticleData& p, std::size_t i) { return Vec3(p.vx[i], p.vy[i], p.vz[i]); }
 const Real kPi = Real(3.14159265358979323846);
 
+}	// namespace
+
 // sigma = C e for an isotropic material: d0 = (1 - nu) E / ((1 + nu)(1 - 2 nu)),
 // d1 = nu E / ((1 + nu)(1 - 2 nu)), d2 = E / (2 (1 + nu)), as the demo's D
-Mat3 Stress(const Mat3& e, Real young, Real poisson) {
+Mat3 IsotropicStress(const Mat3& e, Real young, Real poisson) {
 	const Real d15 = young / (1 + poisson) / (1 - 2 * poisson);
 	const Real d0 = (1 - poisson) * d15, d1 = poisson * d15, d2 = young / 2 / (1 + poisson);
 	const Real exx = e.c[0].x, eyy = e.c[1].y, ezz = e.c[2].z;
@@ -32,7 +34,6 @@ Mat3 Stress(const Mat3& e, Real young, Real poisson) {
 	s.c[2].x = s.c[0].z = d2 * e.c[2].x;
 	return s;
 }
-}	// namespace
 
 std::vector<std::vector<std::uint32_t>> NearestNeighbours(const ParticleData& p, int k) {
 	const std::size_t n = p.size();
@@ -155,7 +156,7 @@ void MeshlessFem::Forces(const ParticleData& p, const Vec3& gravity, const Mouse
 	for (std::size_t i = 0; i < n; i++) {
 		const Mat3 j = Jacobian(p, i);
 		const Mat3 e = Transpose(j) * j - Mat3(Real(1.0));		// equation 3
-		const Mat3 sigma = Stress(e, young, poisson);
+		const Mat3 sigma = IsotropicStress(e, young, poisson);
 		const Mat3 fe = (-2 * volume_[i]) * (j * sigma);		// equation 18
 		// volume conservation (equation 22): F_v = -V k_v (det J - 1) cof J, the
 		// gradient of V k_v (det J - 1)^2 / 2. cof J's columns are the cross
@@ -251,7 +252,7 @@ void MeshlessFem::PhyxelStates(const ParticleData& p, std::vector<PhyxelState>& 
 		Real norm = 0;
 		for (int c = 0; c < 3; c++) norm += Dot(e.c[c], e.c[c]);
 		st.strain = Real(0.5) * std::sqrt(norm);
-		const Mat3 s = Stress(e, young, poisson);
+		const Mat3 s = IsotropicStress(e, young, poisson);
 		const Real vm2 = s.c[0].x * s.c[0].x + s.c[1].y * s.c[1].y + s.c[2].z * s.c[2].z - s.c[0].x * s.c[1].y - s.c[1].y * s.c[2].z -
 		                 s.c[2].z * s.c[0].x + 3 * (s.c[1].x * s.c[1].x + s.c[2].y * s.c[2].y + s.c[0].z * s.c[0].z);
 		st.stress = std::sqrt(std::fmax(vm2, Real(0.0)));

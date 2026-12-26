@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 26 December 2026
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -49,6 +49,7 @@
 #include "../../demos/common/gpu_debug.h"
 #include "../../demos/common/gpu_explicit.h"
 #include "../../demos/common/gpu_implicit.h"
+#include "../../demos/common/gpu_meshless.h"
 #include "../../demos/common/gpu_self_collision.h"
 #include "../../demos/common/gpu_imex.h"
 #include "../../demos/common/gpu_pd.h"
@@ -60,6 +61,8 @@
 #include "opencloth/energy.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
+#include "opencloth/list_meshless_fem.h"
+#include "opencloth/meshless_fem.h"
 
 #include <imgui.h>
 
@@ -1146,6 +1149,118 @@ private:
 	bool scene_substeps_ = false;
 };
 
+// GPU Meshless FEM (#81): meshless finite elements (Mueller et al. 2004, the
+// CPU Meshless FEM's: opencloth/meshless_fem.h) on the soft body, the first
+// GPU method that is not on a grid (demos/common/gpu_meshless.h): the
+// particles a texel each, each phyxel's neighbours and holders in index
+// lists, each force evaluation a pass for the phyxels' F and a pass where
+// each particle gathers its forces; leapfrog substeps as the CPU's, the
+// material and the stable substeps (found on the CPU, MeshlessFem::Rates)
+// too. opencloth::ListMeshlessFem computes the same on the CPU.
+class GpuMeshlessFemMethod : public GpuMethod {
+public:
+	const char* Name() const override { return "GPU Meshless FEM (GLSL)"; }
+	const char* Description() const override {
+		return "Meshless finite elements (Mueller et al. 2004) in GLSL fragment shaders: the soft body's phyxels a texel each, their "
+		       "neighbours in index textures, each particle gathering its forces; leapfrog steps. Solids only.";
+	}
+
+protected:
+	bool CanSimulateCloth() const override { return false; }
+	bool CanSimulateSoftBody() const override { return true; }
+	bool CanRunContactScenes() const override { return false; }
+	bool ForceBased() const override { return false; }		// no self-collision on a body yet
+
+	void InitSolver() override {
+		Settings();
+		// the masses from the scene's density, scaled to the beam's weight (as the CPU's)
+		opencloth::Real total = 0;
+		for (opencloth::Real m : cloth_.particles.mass) total += m;
+		fem_.Init(cloth_.particles, opencloth::Real(scene.density), neighbours_, total);
+		twin_.Init(fem_, cloth_.particles);
+		rated_ = false;
+		CreateGpu();
+	}
+	void CreateGpu() override {
+		meshless_.Release();
+		if (gpu_.width)
+			gpu_.Release();
+		gpu_.CreateBody(cloth_, 16);
+		if (!query_)
+			glGenQueries(1, &query_);
+		meshless_.Create(gpu_, twin_, cloth_.particles);
+	}
+	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
+		Settings();
+		const int substeps = EffectiveSubsteps(auto_substeps_, substeps_, Required());
+		twin_.friction = opencloth::Real(scene.friction);
+		meshless_.Step(gpu_, twin_, opencloth::Vec3(0, gravity_, 0), mouse_spring_, substeps, float(dt), MouseIndex(), MouseTarget(), o);
+	}
+	void DebugTextures(std::vector<gpu_debug::Shown>& out) const override {
+		GpuMethod::DebugTextures(out);
+		const int w = gpu_.width, h = gpu_.height;
+		out.push_back({ "velocities", meshless_.vel.texture, w, h, 0, 3, "v (m/s) at the end of the last substep" });
+		out.push_back({ "a0", meshless_.a0.texture, w, h, 0, 3, "the accelerations at the substep's start (m/s^2)" });
+		out.push_back({ "F (column 0)", meshless_.f[0].texture, w, h, 0, 3, "each phyxel's -2 V J sigma - V kv (det J - 1) cof J, its first column" });
+		out.push_back({ "rest", meshless_.rest.texture, w, h, 0, 4, "each phyxel's rest position; w its volume (m^3)" });
+		out.push_back({ "neighbours' heads", meshless_.neighbours.heads.texture, w, h, 0, 2, "each phyxel's list of neighbours: first item, count" });
+		out.push_back({ "holders' heads", meshless_.holders.heads.texture, w, h, 0, 2, "each particle's list of the phyxels it is a neighbour of" });
+	}
+	void DrawSolverUI() override {
+		if (scene.body == 0)
+			ImGui::TextDisabled("Solids only: this method shows the soft body.");
+		ImGui::SliderInt("substeps", &substeps_, 1, 64);
+		AutoSubstepsUI(auto_substeps_, substeps_, Required());
+		ImGui::SliderFloat("Young's modulus (Pa)", &young_, 5e3f, 1e6f, "%.3g", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat("Poisson's ratio", &poisson_, 0.0f, 0.49f, "%.2f");
+		ImGui::SliderFloat("volume stiffness kv", &kv_, 0.0f, 1e4f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat("mass damping (1/s)", &mass_damping_, 0.0f, 10.0f, "%.2f");
+		if (ImGui::SliderInt("neighbours", &neighbours_, 4, 26))
+			Init();		// a new rest shape: restarts
+		ImGui::TextDisabled("%d phyxels; %d passes a step (6 a substep).", int(fem_.NumPhyxels()), meshless_.passes);
+		ImGui::SliderFloat("gravity (m/s^2)", &gravity_, -20.0f, 0.0f, "%.2f");
+		MouseSliders(mouse_spring_);
+	}
+
+private:
+	// the CPU Meshless FEM's (meshless_fem_method.cpp)
+	int substeps_ = 16, neighbours_ = 10;
+	bool auto_substeps_ = true, rated_ = false;
+	int required_ = 1;
+	float rated_for_[4] = { 0, 0, 0, 0 };
+	float young_ = 3e4f, poisson_ = 0.33f, kv_ = 100.0f, mass_damping_ = 1.0f, gravity_ = -9.81f;
+	opencloth::MouseSpring mouse_spring_;
+	opencloth::MeshlessFem fem_;		// the rest shape and the moving least squares (on the CPU, once)
+	opencloth::ListMeshlessFem twin_;	// its lists, and the material for the passes
+	gpu_cloth::GpuMeshless meshless_;
+
+	void Settings() {
+		fem_.young = young_;
+		fem_.poisson = poisson_;
+		fem_.volume_stiffness = kv_;
+		fem_.damping = 0;
+		fem_.mass_damping = mass_damping_;
+		twin_.young = young_;
+		twin_.poisson = poisson_;
+		twin_.volume_stiffness = kv_;
+		twin_.damping = 0;
+		twin_.mass_damping = mass_damping_;
+	}
+	// the substeps the material needs, as the CPU's (its rates at the rest shape, on the CPU)
+	int Required() {
+		const float now[4] = { young_, poisson_, kv_, mass_damping_ };
+		if (!rated_ || !std::equal(now, now + 4, rated_for_)) {
+			Settings();
+			opencloth::Cloth rest = cloth_;
+			const double stable = double(opencloth::SemiImplicitStableStep(fem_.Rates(rest.particles)));
+			required_ = std::max(1, int(std::ceil((1.5 / 60) / stable)));
+			std::copy(now, now + 4, rated_for_);
+			rated_ = true;
+		}
+		return required_;
+	}
+};
+
 }	// namespace
 
 std::unique_ptr<Method> MakeGpuExplicitEuler() { return std::unique_ptr<Method>(new GpuExplicitMethod(opencloth::GridExplicitEuler::kExplicitEuler)); }
@@ -1157,6 +1272,7 @@ std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
 std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
+std::unique_ptr<Method> MakeGpuMeshlessFem() { return std::unique_ptr<Method>(new GpuMeshlessFemMethod()); }
 
 namespace {
 gpu_cloth::Precompiler& ThePrecompiler() {

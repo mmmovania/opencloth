@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 24 December 2026 -->
+<!-- Last modified: 26 December 2026 -->
 <!-- The OpenCloth showcase app (app\). It links the core, GLFW and Dear ImGui with ImPlot,
      each built once by its own project in visual_studio_project\. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -113,6 +113,7 @@
     <ClInclude Include="..\demos\common\gpu_cloth.h" />
     <ClInclude Include="..\demos\common\gpu_debug.h" />
     <ClInclude Include="..\demos\common\gpu_shaders.h" />
+    <ClInclude Include="..\demos\common\gpu_meshless.h" />
     <ClInclude Include="..\demos\common\gpu_precompile.h" />
     <ClInclude Include="..\demos\common\gpu_vbd.h" />
     <ClInclude Include="..\demos\common\gpu_explicit.h" />
@@ -181,6 +182,12 @@
     <None Include="..\shaders\common\rotation.glsl" />
     <None Include="..\shaders\fem\membrane.glsl" />
     <None Include="..\shaders\fem\rotation.frag" />
+    <None Include="..\shaders\common\lists.glsl" />
+    <None Include="..\shaders\common\mesh_normals.frag" />
+    <None Include="..\shaders\meshless\forces.frag" />
+    <None Include="..\shaders\meshless\move.frag" />
+    <None Include="..\shaders\meshless\stress.frag" />
+    <None Include="..\shaders\meshless\velocity.frag" />
     <None Include="..\shaders\implicit_euler\b.frag" />
     <None Include="..\shaders\implicit_euler\init.frag" />
     <None Include="..\shaders\implicit_euler\integrate.frag" />
