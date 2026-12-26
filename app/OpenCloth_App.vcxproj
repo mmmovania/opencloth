@@ -90,6 +90,7 @@
     <ClCompile Include="methods\imex_method.cpp" />
     <ClCompile Include="methods\corotated_fem_method.cpp" />
     <ClCompile Include="methods\meshless_fem_method.cpp" />
+    <ClCompile Include="methods\meshless_cloth_method.cpp" />
     <ClCompile Include="methods\pbd_method.cpp" />
     <ClCompile Include="methods\xpbd_method.cpp" />
     <ClCompile Include="methods\sbd_method.cpp" />

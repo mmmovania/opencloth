@@ -181,7 +181,7 @@ if(OPENCLOTH_APP)
 	set(app ${CMAKE_SOURCE_DIR}/app)
 	add_executable(OpenCloth_App
 		${app}/main.cpp ${app}/renderer.cpp ${app}/cloth_method.cpp
-		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp ${app}/methods/corotated_fem_method.cpp ${app}/methods/meshless_fem_method.cpp
+		${app}/methods/explicit_euler_method.cpp ${app}/methods/verlet_method.cpp ${app}/methods/imex_method.cpp ${app}/methods/corotated_fem_method.cpp ${app}/methods/meshless_fem_method.cpp ${app}/methods/meshless_cloth_method.cpp
 		${app}/methods/implicit_euler_method.cpp ${app}/methods/pbd_method.cpp ${app}/methods/xpbd_method.cpp ${app}/methods/sbd_method.cpp ${app}/methods/vbd_method.cpp ${app}/methods/pd_method.cpp ${app}/methods/esic_method.cpp ${app}/methods/ipc_method.cpp
 		${app}/methods/gpu_verlet_method.cpp ${CMAKE_SOURCE_DIR}/demos/common/gpu_cloth.h
 		${CMAKE_SOURCE_DIR}/demos/common/gpu_implicit.h ${CMAKE_SOURCE_DIR}/demos/common/gpu_debug.h ${CMAKE_SOURCE_DIR}/demos/common/gpu_shaders.h
@@ -207,7 +207,7 @@ if(OPENCLOTH_DEMOS)
 	# in Visual Studio, but CMake target names cannot contain brackets
 	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler semi_implicit_euler=OpenCloth_Demo_semi_implicit_euler
 		verlet=OpenCloth_Demo_verlet
-		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd xpbd=OpenCloth_Demo_xpbd sbd=OpenCloth_Demo_sbd vbd=OpenCloth_Demo_vbd avbd=OpenCloth_Demo_avbd pd=OpenCloth_Demo_pd esic=OpenCloth_Demo_esic pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
+		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem meshless_cloth=OpenCloth_Demo_meshless_cloth wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd xpbd=OpenCloth_Demo_xpbd sbd=OpenCloth_Demo_sbd vbd=OpenCloth_Demo_vbd avbd=OpenCloth_Demo_avbd pd=OpenCloth_Demo_pd esic=OpenCloth_Demo_esic pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
 		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
 		explicit_glsl=OpenCloth_ExplicitEuler_GLSL_GPGPU imex_glsl=OpenCloth_IMEX_GLSL_GPGPU xpbd_glsl=OpenCloth_XPBD_GLSL_GPGPU sbd_glsl=OpenCloth_SBD_GLSL_GPGPU pd_glsl=OpenCloth_PD_GLSL_GPGPU vbd_glsl=OpenCloth_VBD_GLSL_GPGPU meshless_glsl=OpenCloth_MeshlessFEM_GLSL_GPGPU fem_tets_glsl=OpenCloth_CorotatedFEMTets_GLSL_GPGPU
 		self_collision=OpenCloth_Demo_self_collision gpu_checks=OpenCloth_GpuChecks)

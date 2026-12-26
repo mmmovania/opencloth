@@ -1295,6 +1295,71 @@ export class MeshlessFem extends ClothMethod {
 	}
 }
 
+// The meshless cloth (#90; core.MeshlessCloth, opencloth::MeshlessCloth in
+// C++), after Yuan, Chen and Gagalowicz, "Meshless Virtual Cloth" (MIRAGE
+// 2009): a Kirchhoff-Love thin shell interpolated by radial basis functions
+// with a quadratic polynomial in the cloth's (u, v) plane, corotated by each
+// node's rotation; implicit Euler with conjugate gradients. Cloth only.
+export class MeshlessCloth extends ClothMethod {
+	constructor() {
+		super();
+		this.solver = new core.MeshlessCloth();
+		// the Corotated FEM cloth's membrane, 1 mm thick for bending, two substeps
+		this.material = { substeps: 2, young: 1000, thicknessMm: 1, poisson: 0.3, support: 2.5, massDamping: 0.5, stiffnessDamping: 0 };
+		this.gravity = -9.81;
+		this.mouseSpring = { ks: 200, kd: -1, maxForce: 100 };
+	}
+	get name() { return 'Meshless Cloth'; }
+	get description() {
+		return 'Meshless cloth (Yuan et al. 2009): a Kirchhoff-Love thin shell interpolated by radial basis functions with a quadratic polynomial in the ' +
+			'cloth\'s (u, v) plane, its stiffness from each node\'s sub-domain (MLPG), corotated by each node\'s rotation; implicit Euler with conjugate gradients.';
+	}
+	canSimulateSoftBody() { return false; }		// a shell: Meshless FEM has the soft body
+	initSolver() {
+		// sixteen substeps in the contact scenes (its contacts are outside its solve)
+		this.sceneSubsteps(this.material, 'substeps', 16, 2);
+		const m = this.material, sv = this.solver, s = this.inContactScene() ? this.contactScene : null;
+		sv.young = m.young;
+		sv.thickness = m.thicknessMm * 0.001 * Math.sqrt(this.sceneBending(1));		// a contact scene's softer bending: D goes as t^2
+		sv.poisson = m.poisson;
+		sv.support = m.support;
+		const columns = s ? s.columns : ClothMethod.scene.quads + 1, rows = s ? s.rows : ClothMethod.scene.quads + 1;
+		sv.init(this.particles, columns, rows, this.spacing());
+	}
+	stepSolver(dt) {
+		const p = this.particles, m = this.material, h = dt / m.substeps, sv = this.solver;
+		sv.massDamping = m.massDamping; sv.stiffnessDamping = m.stiffnessDamping;
+		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
+		this.advanceWind(dt);
+		for (let s = 0; s < m.substeps; s++) {
+			this.substepStart(h);
+			sv.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
+			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
+			this.collideSelf(h);
+		}
+		if (this.updateInfo) this.updateInfo();
+	}
+	drawUI(folder) {
+		const m = this.material, rebuild = () => this.initSolver();
+		folder.add(m, 'substeps', 1, 20, 1);
+		folder.add(m, 'young', 10, 1e5).name("Young's modulus × thickness (N/m)").onFinishChange(rebuild);
+		folder.add(m, 'thicknessMm', 0.05, 10, 0.01).name('thickness (mm, bending)').onFinishChange(rebuild);
+		folder.add(m, 'poisson', 0, 0.49, 0.01).name("Poisson's ratio").onFinishChange(rebuild);
+		folder.add(m, 'support', 1.5, 4, 0.1).name('support (spacings)').onFinishChange(rebuild);
+		folder.add(m, 'massDamping', 0, 10, 0.01).name('mass damping (1/s)');
+		folder.add(m, 'stiffnessDamping', 0, 0.1, 0.0001).name('stiffness damping (s)');
+		folder.add(this.solver, 'corotated');
+		folder.add(this.solver, 'maxIterations', 1, 1000, 1).name('CG iterations (max)');
+		folder.add(this.solver, 'tolerance', 1e-6, 0.1).name('CG tolerance');
+		folder.add(this, 'gravity', -20, 0, 0.01).name('gravity (m/s²)');
+		const info = document.createElement('div');
+		info.className = 'note';
+		folder.$children.appendChild(info);
+		this.updateInfo = () => { info.textContent = `${this.solver.pattern ? this.solver.pattern.col.length : 0} blocks in K; ${this.solver.iterations} CG iterations last step. The thickness sets the bending stiffness D = E t³ / (12 (1 − ν²)). Corotated off: linear, which treats a rotation as a deformation.`; };
+		this.updateInfo();
+	}
+}
+
 // ---------------------------------------------------------------- position based dynamics
 
 
@@ -2733,5 +2798,5 @@ export class GpuVbdReference extends ClothMethod {
 }
 
 export function makeMethods() {
-	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc()];
+	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc(), new MeshlessCloth()];
 }

@@ -17,6 +17,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_imex", "..\d
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_corotated_fem", "..\demos\corotated_fem\OpenCloth_Demo_corotated_fem.vcxproj", "{2F51A411-F053-577C-A2CB-2C5FBDAE3026}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_meshless_cloth", "..\demos\meshless_cloth\OpenCloth_Demo_meshless_cloth.vcxproj", "{D00166B9-DEBF-5847-B1C8-887272C60F97}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_meshless_fem", "..\demos\meshless_fem\OpenCloth_Demo_meshless_fem.vcxproj", "{73903688-B4F7-52B6-AF86-E730290F11A3}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_wind", "..\demos\wind\OpenCloth_Demo_wind.vcxproj", "{EE7ECF73-7C8E-587E-91A6-F2E095F552AF}"
@@ -233,6 +235,10 @@ Global
 		{9311A7BD-1407-58A6-AD84-056AED02A771}.Debug|x64.Build.0 = Debug|x64
 		{9311A7BD-1407-58A6-AD84-056AED02A771}.Release|x64.ActiveCfg = Release|x64
 		{9311A7BD-1407-58A6-AD84-056AED02A771}.Release|x64.Build.0 = Release|x64
+		{D00166B9-DEBF-5847-B1C8-887272C60F97}.Debug|x64.ActiveCfg = Debug|x64
+		{D00166B9-DEBF-5847-B1C8-887272C60F97}.Debug|x64.Build.0 = Debug|x64
+		{D00166B9-DEBF-5847-B1C8-887272C60F97}.Release|x64.ActiveCfg = Release|x64
+		{D00166B9-DEBF-5847-B1C8-887272C60F97}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -72,6 +72,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakePd());
 	m.push_back(MakeEsic());
 	m.push_back(MakeIpc());
+	m.push_back(MakeMeshlessCloth());
 	m.push_back(MakeGpuPbd());
 	m.push_back(MakeGpuMassSpring());
 	m.push_back(MakeGpuImplicit());

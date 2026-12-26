@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 26 December 2026
 // opencloth/corotated_fem.cpp: see opencloth/corotated_fem.h.
 #include "opencloth/corotated_fem.h"
 
@@ -16,12 +16,6 @@ inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Vec3(p.x[i], p.y[
 inline Vec3 Vel(const ParticleData& p, std::size_t i) { return Vec3(p.vx[i], p.vy[i], p.vz[i]); }
 inline Vec3 Row(const Mat3& m, int r) {
 	return r == 0 ? Vec3(m.c[0].x, m.c[1].x, m.c[2].x) : r == 1 ? Vec3(m.c[0].y, m.c[1].y, m.c[2].y) : Vec3(m.c[0].z, m.c[1].z, m.c[2].z);
-}
-inline Real Sum(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
-	Real s = 0;
-	for (std::size_t i = 0; i < a.size(); i++)
-		s += Dot(a[i], b[i]);
-	return s;
 }
 }	// namespace
 
@@ -106,8 +100,6 @@ void CorotatedFem::InitTriangles(const Cloth& cloth, Real young_thickness, Real 
 
 void CorotatedFem::BuildPattern(std::size_t n) {
 	std::vector<std::set<std::uint32_t>> cols(n);
-	for (std::size_t i = 0; i < n; i++)
-		cols[i].insert(std::uint32_t(i));
 	for (const Element& e : elements_)
 		for (int i = 0; i < e.n; i++)
 			for (int j = 0; j < e.n; j++)
@@ -116,31 +108,18 @@ void CorotatedFem::BuildPattern(std::size_t n) {
 		cols[s.a].insert(std::uint32_t(s.b));
 		cols[s.b].insert(std::uint32_t(s.a));
 	}
-	start_.assign(n + 1, 0);
-	col_.clear();
-	for (std::size_t i = 0; i < n; i++) {
-		start_[i] = std::uint32_t(col_.size());
-		col_.insert(col_.end(), cols[i].begin(), cols[i].end());
-	}
-	start_[n] = std::uint32_t(col_.size());
-	auto slot = [&](std::uint32_t i, std::uint32_t j) {
-		const auto first = col_.begin() + start_[i], last = col_.begin() + start_[i + 1];
-		return std::uint32_t(std::lower_bound(first, last, j) - col_.begin());
-	};
-	diag_.resize(n);
-	for (std::size_t i = 0; i < n; i++)
-		diag_[i] = slot(std::uint32_t(i), std::uint32_t(i));
+	pattern_.Build(cols);
 	for (Element& e : elements_)
 		for (int i = 0; i < e.n; i++)
 			for (int j = 0; j < e.n; j++)
-				e.slot[i][j] = slot(e.v[i], e.v[j]);
+				e.slot[i][j] = pattern_.Slot(e.v[i], e.v[j]);
 	bend_slot_.clear();
 	for (const Spring& s : bend_) {
 		const std::uint32_t a = std::uint32_t(s.a), b = std::uint32_t(s.b);
-		bend_slot_.insert(bend_slot_.end(), { slot(a, a), slot(a, b), slot(b, a), slot(b, b) });
+		bend_slot_.insert(bend_slot_.end(), { pattern_.Slot(a, a), pattern_.Slot(a, b), pattern_.Slot(b, a), pattern_.Slot(b, b) });
 	}
-	kmat_.assign(col_.size(), Mat3());
-	dmat_.assign(col_.size(), Mat3());
+	kmat_.assign(pattern_.Blocks(), Mat3());
+	dmat_.assign(pattern_.Blocks(), Mat3());
 	f0_.assign(n, Vec3(0, 0, 0));
 }
 
@@ -228,17 +207,6 @@ void CorotatedFem::AddPlasticity(const ParticleData& p, Real h, std::vector<Vec3
 	}
 }
 
-void CorotatedFem::MultiplyA(const ParticleData& p, const std::vector<Vec3>& x, std::vector<Vec3>& y) const {
-	const std::size_t n = p.size();
-	for (std::size_t i = 0; i < n; i++) {
-		Vec3 s(0, 0, 0);
-		if (p.inv_mass[i] > 0)
-			for (std::uint32_t k = start_[i]; k < start_[i + 1]; k++)
-				s += dmat_[k] * x[col_[k]];		// dmat_ holds all of A by now
-		y[i] = s;
-	}
-}
-
 void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
 	const std::size_t n = p.size();
 	UpdateRotations(p);
@@ -253,8 +221,8 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 		if (external && p.inv_mass[i] > 0)
 			f[i] += Vec3(external->x[i], external->y[i], external->z[i]);
 		Vec3 kx(0, 0, 0);
-		for (std::uint32_t k = start_[i]; k < start_[i + 1]; k++)
-			kx += kmat_[k] * Pos(p, col_[k]);
+		for (std::uint32_t k = pattern_.start[i]; k < pattern_.start[i + 1]; k++)
+			kx += kmat_[k] * Pos(p, pattern_.col[k]);
 		f[i] -= kx + f0_[i];
 	}
 	if (plasticity && tets_)
@@ -265,9 +233,9 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 	for (std::size_t k = 0; k < kmat_.size(); k++)
 		dmat_[k] = c * kmat_[k];
 	for (std::size_t i = 0; i < n; i++)
-		dmat_[diag_[i]] += Mat3(p.mass[i] * (1 + h * mass_damping));
+		dmat_[pattern_.diag[i]] += Mat3(p.mass[i] * (1 + h * mass_damping));
 	// bending springs: force, A += -h D - h^2 J (J = -H, the clamped Hessian)
-	std::vector<Vec3>& dv = z_;		// -h D v of the springs and the mouse, for b
+	std::vector<Vec3>& dv = dv_;		// -h D v of the springs and the mouse, for b
 	dv.assign(n, Vec3(0, 0, 0));
 	for (std::size_t s = 0; s < bend_.size(); s++) {
 		const Spring& sp = bend_[s];
@@ -292,7 +260,7 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 		f[m] += mouse.spring.Force(Pos(p, m), Vel(p, m), mouse.target);
 		Mat3 kx, kv;
 		MouseJacobians(mouse, Pos(p, m), kx, kv);
-		dmat_[diag_[m]] -= h * kv + h * h * kx;
+		dmat_[pattern_.diag[m]] -= h * kv + h * h * kx;
 		dv[m] -= h * (kv * Vel(p, m));
 	}
 	// b = M v + h f - h D v, over the free particles
@@ -301,39 +269,10 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 		b[i] = p.inv_mass[i] > 0 ? p.mass[i] * Vel(p, i) + h * f[i] + dv[i] : Vec3(0, 0, 0);
 
 	// preconditioned conjugate gradients for v, from the current velocities
-	pre_.resize(n);
-	for (std::size_t i = 0; i < n; i++)
-		pre_[i] = p.inv_mass[i] > 0 ? Inverse(dmat_[diag_[i]]) : Mat3();
 	v_.resize(n);
 	for (std::size_t i = 0; i < n; i++)
 		v_[i] = p.inv_mass[i] > 0 ? Vel(p, i) : Vec3(0, 0, 0);
-	r_.resize(n); z_.resize(n); d_.resize(n); q_.resize(n);
-	MultiplyA(p, v_, q_);
-	for (std::size_t i = 0; i < n; i++) {
-		r_[i] = b[i] - q_[i];
-		z_[i] = pre_[i] * r_[i];
-		d_[i] = z_[i];
-	}
-	const Real bb = Sum(b, b), limit = tolerance * tolerance * bb;
-	Real rz = Sum(r_, z_);
-	iterations_ = 0;
-	while (iterations_ < max_iterations && Sum(r_, r_) > limit) {
-		MultiplyA(p, d_, q_);
-		const Real dq = Sum(d_, q_);
-		if (!(std::fabs(dq) > 0)) break;
-		const Real alpha = rz / dq;
-		for (std::size_t i = 0; i < n; i++) {
-			v_[i] += alpha * d_[i];
-			r_[i] -= alpha * q_[i];
-			z_[i] = pre_[i] * r_[i];
-		}
-		const Real rz_new = Sum(r_, z_);
-		const Real beta = rz_new / rz;
-		rz = rz_new;
-		for (std::size_t i = 0; i < n; i++)
-			d_[i] = z_[i] + beta * d_[i];
-		iterations_++;
-	}
+	iterations_ = BlockJacobiPcg(pattern_, dmat_, p.inv_mass, b, v_, tolerance, max_iterations, pcg_);
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] == 0) continue;
 		p.vx[i] = v_[i].x; p.vy[i] = v_[i].y; p.vz[i] = v_[i].z;
@@ -348,8 +287,8 @@ void CorotatedFem::ElasticForces(const ParticleData& p, Vec3Array& f) {
 	f.resize(n);
 	for (std::size_t i = 0; i < n; i++) {
 		Vec3 kx(0, 0, 0);
-		for (std::uint32_t k = start_[i]; k < start_[i + 1]; k++)
-			kx += kmat_[k] * Pos(p, col_[k]);
+		for (std::uint32_t k = pattern_.start[i]; k < pattern_.start[i + 1]; k++)
+			kx += kmat_[k] * Pos(p, pattern_.col[k]);
 		const Vec3 fi = -(kx + f0_[i]);
 		f.x[i] = fi.x; f.y[i] = fi.y; f.z[i] = fi.z;
 	}

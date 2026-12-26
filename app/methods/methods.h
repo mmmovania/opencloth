@@ -22,6 +22,7 @@ std::unique_ptr<Method> MakeAvbd();		// augmented vertex block descent, Giles et
 std::unique_ptr<Method> MakePd();		// projective dynamics, Liu et al. 2013, Bouaziz et al. 2014 (#33)
 std::unique_ptr<Method> MakeEsic();		// inextensible cloth by fast projection, Goldenthal et al. 2007
 std::unique_ptr<Method> MakeIpc();		// incremental potential contact, Li et al. 2020 (#66)
+std::unique_ptr<Method> MakeMeshlessCloth();	// a meshless Kirchhoff-Love shell, Yuan et al. 2009 (#90)
 std::unique_ptr<Method> MakeGpuPbd();		// GPU PBD (GLSL), after Green, GDC 2003
 std::unique_ptr<Method> MakeGpuMassSpring();	// GPU Mass Spring Verlet (GLSL), the 0.1 demo Verlet_GLSL(GPGPU)
 std::unique_ptr<Method> MakeGpuImplicit();	// GPU Implicit Euler (GLSL), after Rodriguez-Navarro and Susin, VRIPHYS 2006

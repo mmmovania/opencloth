@@ -2706,6 +2706,66 @@ export function polarRotation2(f0, f1) {
 	return [v3.sub(v3.scale(u0, c), v3.scale(u1, s)), v3.add(v3.scale(u0, s), v3.scale(u1, c))];
 }
 
+// A sparse matrix of 3 x 3 blocks, a row of blocks per particle
+// (opencloth/block_sparse.h): blockPattern(cols) from each row's columns (sets;
+// the row's own column added) gives { start, col, diag, slot(i, j) }, the
+// values a Float64Array of 9 per block (row-major); blockJacobiPcg solves
+// A x = b over the free rows (invMass > 0) by conjugate gradients
+// preconditioned with the diagonal blocks' inverses, from x, until
+// |r| <= tolerance |b| or maxIterations, and returns the iterations
+// (CorotatedFem's and MeshlessCloth's implicit steps).
+export function blockPattern(cols) {
+	const n = cols.length, start = new Int32Array(n + 1), col = [];
+	for (let i = 0; i < n; i++) { cols[i].add(i); start[i] = col.length; col.push(...[...cols[i]].sort((a, b) => a - b)); }
+	start[n] = col.length;
+	const pat = { start, col: Int32Array.from(col) };
+	pat.slot = (i, j) => {
+		let lo = start[i], hi = start[i + 1];
+		while (lo < hi) { const m = (lo + hi) >> 1; if (pat.col[m] < j) lo = m + 1; else hi = m; }
+		return lo < start[i + 1] && pat.col[lo] === j ? lo : -1;
+	};
+	pat.diag = Int32Array.from({ length: n }, (_, i) => pat.slot(i, i));
+	return pat;
+}
+export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations) {
+	const n = pat.diag.length, pre = new Array(n);
+	for (let i = 0; i < n; i++) pre[i] = invMass[i] > 0 ? m3.inv(Array.from(A.subarray(9 * pat.diag[i], 9 * pat.diag[i] + 9))) : null;
+	const mulA = (x, y) => {
+		for (let i = 0; i < n; i++) {
+			let s0 = 0, s1 = 0, s2 = 0;
+			if (invMass[i] > 0)
+				for (let k = pat.start[i]; k < pat.start[i + 1]; k++) {
+					const j = 3 * pat.col[k], o = 9 * k;
+					s0 += A[o] * x[j] + A[o + 1] * x[j + 1] + A[o + 2] * x[j + 2];
+					s1 += A[o + 3] * x[j] + A[o + 4] * x[j + 1] + A[o + 5] * x[j + 2];
+					s2 += A[o + 6] * x[j] + A[o + 7] * x[j + 1] + A[o + 8] * x[j + 2];
+				}
+			y[3 * i] = s0; y[3 * i + 1] = s1; y[3 * i + 2] = s2;
+		}
+	};
+	const precond = (r, z) => { for (let i = 0; i < n; i++) { if (!pre[i]) { z[3 * i] = z[3 * i + 1] = z[3 * i + 2] = 0; continue; } const q = m3.vec(pre[i], [r[3 * i], r[3 * i + 1], r[3 * i + 2]]); z[3 * i] = q[0]; z[3 * i + 1] = q[1]; z[3 * i + 2] = q[2]; } };
+	const dot = (a, c) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * c[k]; return s; };
+	const q = new Float64Array(3 * n), r = new Float64Array(3 * n), z = new Float64Array(3 * n), d = new Float64Array(3 * n);
+	mulA(v, q);
+	for (let k = 0; k < 3 * n; k++) r[k] = b[k] - q[k];
+	precond(r, z); d.set(z);
+	const limit = tolerance * tolerance * dot(b, b);
+	let rz = dot(r, z), iterations = 0;
+	while (iterations < maxIterations && dot(r, r) > limit) {
+		mulA(d, q);
+		const dq = dot(d, q);
+		if (!(Math.abs(dq) > 0)) break;
+		const alpha = rz / dq;
+		for (let k = 0; k < 3 * n; k++) { v[k] += alpha * d[k]; r[k] -= alpha * q[k]; }
+		precond(r, z);
+		const rzNew = dot(r, z), beta = rzNew / rz;
+		rz = rzNew;
+		for (let k = 0; k < 3 * n; k++) d[k] = z[k] + beta * d[k];
+		iterations++;
+	}
+	return iterations;
+}
+
 export class CorotatedFem {
 	constructor() {
 		this.massDamping = 1; this.stiffnessDamping = 0; this.stiffnessWarping = true;
@@ -2763,14 +2823,12 @@ export class CorotatedFem {
 		this.elements.push(e);
 	}
 	buildPattern(n) {
-		const cols = Array.from({ length: n }, (_, i) => new Set([i]));
+		const cols = Array.from({ length: n }, () => new Set());
 		for (const e of this.elements) for (const i of e.v) for (const j of e.v) cols[i].add(j);
 		for (const s of this.bend) { cols[s.a].add(s.b); cols[s.b].add(s.a); }
-		this.start = new Int32Array(n + 1); const col = [];
-		for (let i = 0; i < n; i++) { this.start[i] = col.length; col.push(...[...cols[i]].sort((a, b) => a - b)); }
-		this.start[n] = col.length; this.col = Int32Array.from(col);
-		const slot = (i, j) => { for (let k = this.start[i]; k < this.start[i + 1]; k++) if (this.col[k] === j) return k; return -1; };
-		this.diag = Int32Array.from({ length: n }, (_, i) => slot(i, i));
+		this.pattern = blockPattern(cols);
+		const col = this.pattern.col, slot = this.pattern.slot;
+		this.start = this.pattern.start; this.col = col; this.diag = this.pattern.diag;
 		for (const e of this.elements) e.slot = e.v.map((i) => e.v.map((j) => slot(i, j)));
 		for (const s of this.bend) s.slot = [slot(s.a, s.a), slot(s.a, s.b), slot(s.b, s.a), slot(s.b, s.b)];
 		this.kmat = new Float64Array(9 * col.length); this.amat = new Float64Array(9 * col.length);
@@ -2858,49 +2916,15 @@ export class CorotatedFem {
 			const vi = [p.vx[i], p.vy[i], p.vz[i]], kvv = m3.vec(m.kv, vi);
 			for (let r = 0; r < 3; r++) dv[3 * i + r] -= h * kvv[r];
 		}
-		const b = new Float64Array(3 * n), v = new Float64Array(3 * n), pre = new Array(n);
+		const b = new Float64Array(3 * n), v = new Float64Array(3 * n);
 		for (let i = 0; i < n; i++) {
-			if (p.invMass[i] === 0) { pre[i] = null; continue; }
+			if (p.invMass[i] === 0) continue;
 			b[3 * i] = p.mass[i] * p.vx[i] + h * f[3 * i] + dv[3 * i];
 			b[3 * i + 1] = p.mass[i] * p.vy[i] + h * f[3 * i + 1] + dv[3 * i + 1];
 			b[3 * i + 2] = p.mass[i] * p.vz[i] + h * f[3 * i + 2] + dv[3 * i + 2];
 			v[3 * i] = p.vx[i]; v[3 * i + 1] = p.vy[i]; v[3 * i + 2] = p.vz[i];
-			pre[i] = m3.inv(Array.from(A.subarray(9 * this.diag[i], 9 * this.diag[i] + 9)));
 		}
-		const mulA = (x, y) => {
-			for (let i = 0; i < n; i++) {
-				let s0 = 0, s1 = 0, s2 = 0;
-				if (p.invMass[i] > 0)
-					for (let k = this.start[i]; k < this.start[i + 1]; k++) {
-						const j = 3 * this.col[k], o = 9 * k;
-						s0 += A[o] * x[j] + A[o + 1] * x[j + 1] + A[o + 2] * x[j + 2];
-						s1 += A[o + 3] * x[j] + A[o + 4] * x[j + 1] + A[o + 5] * x[j + 2];
-						s2 += A[o + 6] * x[j] + A[o + 7] * x[j + 1] + A[o + 8] * x[j + 2];
-					}
-				y[3 * i] = s0; y[3 * i + 1] = s1; y[3 * i + 2] = s2;
-			}
-		};
-		const precond = (r, z) => { for (let i = 0; i < n; i++) { if (!pre[i]) { z[3 * i] = z[3 * i + 1] = z[3 * i + 2] = 0; continue; } const q = m3.vec(pre[i], [r[3 * i], r[3 * i + 1], r[3 * i + 2]]); z[3 * i] = q[0]; z[3 * i + 1] = q[1]; z[3 * i + 2] = q[2]; } };
-		const dot = (a, c) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * c[k]; return s; };
-		const q = new Float64Array(3 * n), r = new Float64Array(3 * n), z = new Float64Array(3 * n), d = new Float64Array(3 * n);
-		mulA(v, q);
-		for (let k = 0; k < 3 * n; k++) r[k] = b[k] - q[k];
-		precond(r, z); d.set(z);
-		const limit = this.tolerance * this.tolerance * dot(b, b);
-		let rz = dot(r, z);
-		this.iterations = 0;
-		while (this.iterations < this.maxIterations && dot(r, r) > limit) {
-			mulA(d, q);
-			const dq = dot(d, q);
-			if (!(Math.abs(dq) > 0)) break;
-			const alpha = rz / dq;
-			for (let k = 0; k < 3 * n; k++) { v[k] += alpha * d[k]; r[k] -= alpha * q[k]; }
-			precond(r, z);
-			const rzNew = dot(r, z), beta = rzNew / rz;
-			rz = rzNew;
-			for (let k = 0; k < 3 * n; k++) d[k] = z[k] + beta * d[k];
-			this.iterations++;
-		}
+		this.iterations = blockJacobiPcg(this.pattern, A, p.invMass, b, v, this.tolerance, this.maxIterations);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] === 0) continue;
 			p.vx[i] = v[3 * i]; p.vy[i] = v[3 * i + 1]; p.vz[i] = v[3 * i + 2];
@@ -3061,6 +3085,280 @@ export class ListMeshlessFem {
 			if (p.invMass[i] === 0) { p.x[i] = x0.x[i]; p.y[i] = x0.y[i]; p.z[i] = x0.z[i]; continue; }
 			const px = p.x[i] - x0.x[i], py = p.y[i] - x0.y[i], pz = p.z[i] - x0.z[i], len = Math.hypot(px, py, pz);
 			if (len > 0) [p.vx[i], p.vy[i], p.vz[i]] = contactVelocity(p.vx[i], p.vy[i], p.vz[i], px / len, py / len, pz / len, this.friction);
+		}
+	}
+}
+
+// ---------------------------------------------------------------- meshless cloth
+// opencloth::MeshlessCloth (#90), after Yuan, Chen and Gagalowicz, "Meshless
+// Virtual Cloth" (MIRAGE 2009) and Yuan et al.'s MLPG paper (CMES 2008): the
+// cloth a Kirchhoff-Love thin shell, interpolated by radial basis functions
+// (multiquadric) with a quadratic polynomial in its (u, v) plane; K from each
+// node's cell (MLPG sub-domain) by Gauss points, the cell turned by its node's
+// rotation (Higham's iteration); implicit Euler with block-Jacobi PCG. The
+// header core/include/opencloth/meshless_cloth.h has the equations.
+
+// the shape functions at 'at' of the nodes uv ([u0, v0, u1, ...]), the
+// multiquadric's c: { phi, d1 (u, v per node), d2 (uu, uv, vv per node) }, or null
+export function meshlessShapeFunctions(uv, at, c) {
+	const n = uv.length / 2, size = n + 6, k = 6, m = new Float64Array(size * size), b = new Float64Array(size * k), l = c;
+	for (let i = 0; i < n; i++) {
+		const ui = uv[2 * i], vi = uv[2 * i + 1];
+		for (let j = 0; j < n; j++) { const du = ui - uv[2 * j], dv = vi - uv[2 * j + 1]; m[i * size + j] = Math.sqrt(du * du + dv * dv + c * c); }
+		const x = (ui - at[0]) / l, y = (vi - at[1]) / l, pi = [1, x, y, x * x, x * y, y * y];
+		for (let q = 0; q < 6; q++) { m[i * size + n + q] = pi[q]; m[(n + q) * size + i] = pi[q]; }
+		const du = at[0] - ui, dv = at[1] - vi, r = Math.sqrt(du * du + dv * dv + c * c), r3 = r * r * r;
+		b.set([r, du / r, dv / r, 1 / r - du * du / r3, -du * dv / r3, 1 / r - dv * dv / r3], i * k);
+	}
+	b[n * k] = 1; b[(n + 1) * k + 1] = 1 / l; b[(n + 2) * k + 2] = 1 / l;
+	b[(n + 3) * k + 3] = 2 / (l * l); b[(n + 4) * k + 4] = 1 / (l * l); b[(n + 5) * k + 5] = 2 / (l * l);
+	for (let col = 0; col < size; col++) {		// Gaussian elimination, partial pivoting
+		let pv = col;
+		for (let r = col + 1; r < size; r++) if (Math.abs(m[r * size + col]) > Math.abs(m[pv * size + col])) pv = r;
+		const big = m[pv * size + col];
+		if (!(Math.abs(big) > 1e-300)) return null;
+		if (pv !== col) {
+			for (let j = 0; j < size; j++) { const t = m[col * size + j]; m[col * size + j] = m[pv * size + j]; m[pv * size + j] = t; }
+			for (let j = 0; j < k; j++) { const t = b[col * k + j]; b[col * k + j] = b[pv * k + j]; b[pv * k + j] = t; }
+		}
+		for (let r = col + 1; r < size; r++) {
+			const f = m[r * size + col] / big;
+			if (f === 0) continue;
+			for (let j = col; j < size; j++) m[r * size + j] -= f * m[col * size + j];
+			for (let j = 0; j < k; j++) b[r * k + j] -= f * b[col * k + j];
+		}
+	}
+	for (let col = size - 1; col >= 0; col--)
+		for (let j = 0; j < k; j++) {
+			let s = b[col * k + j];
+			for (let r = col + 1; r < size; r++) s -= m[col * size + r] * b[r * k + j];
+			b[col * k + j] = s / m[col * size + col];
+		}
+	const phi = new Float64Array(n), d1 = new Float64Array(2 * n), d2 = new Float64Array(3 * n);
+	for (let i = 0; i < n; i++) {
+		phi[i] = b[i * k]; d1[2 * i] = b[i * k + 1]; d1[2 * i + 1] = b[i * k + 2];
+		d2[3 * i] = b[i * k + 3]; d2[3 * i + 1] = b[i * k + 4]; d2[3 * i + 2] = b[i * k + 5];
+	}
+	return { phi, d1, d2 };
+}
+
+const GAUSS_RULES = {
+	1: [[0], [2]], 2: [[-0.5773502691896258, 0.5773502691896258], [1, 1]],
+	3: [[-0.7745966692414834, 0, 0.7745966692414834], [5 / 9, 8 / 9, 5 / 9]],
+	4: [[-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526], [0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538]],
+};
+// the polar decomposition's rotation by Higham's iteration R <- (R + R^-T) / 2
+function highamRotation(f) {
+	let r = f;
+	for (let it = 0; it < 40; it++) {
+		const ri = m3.t(m3.inv(r)), next = r.map((x, k) => 0.5 * (x + ri[k]));
+		let d = 0;
+		for (let k = 0; k < 9; k++) d += (next[k] - r[k]) * (next[k] - r[k]);
+		r = next;
+		if (d < 1e-24) break;
+	}
+	return r;
+}
+
+export class MeshlessCloth {
+	constructor() {
+		Object.assign(this, { young: 1000, poisson: 0.3, thickness: 0.001, massDamping: 0.5, stiffnessDamping: 0, corotated: true,
+			tolerance: 0.001, maxIterations: 200, support: 2.5, shape: 1, gauss: 3, iterations: 0 });
+	}
+	// the rest shape (the positions now) of the grids of columns x rows particles, 'spacing' apart
+	init(p, columns, rows, spacing) {
+		const n = p.n, perLayer = columns * rows;
+		if (columns < 3 || rows < 3 || n % perLayer !== 0) throw new Error('MeshlessCloth: the particles are not grids of columns x rows');
+		const c = this.shape * spacing, uOf = (i) => (i % columns) * spacing, vOf = (i) => (Math.floor(i / columns) % rows) * spacing;
+		this.rest = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+		const X = (i) => [this.rest.x[i], this.rest.y[i], this.rest.z[i]];
+		this.supportOf = [];
+		for (let i = 0; i < n; i++) {
+			const layer = Math.floor(i / perLayer), ci = i % columns, cj = Math.floor(i / columns) % rows;
+			let s = [];
+			for (let radius = this.support; s.length < 10; radius += 0.5) {
+				s = [];
+				const reach = Math.floor(radius);
+				for (let dj = -reach; dj <= reach; dj++)
+					for (let di = -reach; di <= reach; di++) {
+						const ni = ci + di, nj = cj + dj;
+						if (ni < 0 || nj < 0 || ni >= columns || nj >= rows || di * di + dj * dj > radius * radius + 1e-9) continue;
+						s.push(layer * perLayer + nj * columns + ni);
+					}
+			}
+			this.supportOf.push(Int32Array.from(s));
+		}
+		const uvOf = (i) => { const uv = []; for (const j of this.supportOf[i]) uv.push(uOf(j), vOf(j)); return uv; };
+		this.grad = []; this.restFrameInv = [];
+		for (let i = 0; i < n; i++) {
+			const sf = meshlessShapeFunctions(uvOf(i), [uOf(i), vOf(i)], c), s = this.supportOf[i];
+			if (!sf) throw new Error('MeshlessCloth: singular shape functions');
+			this.grad.push(sf.d1);
+			let a1 = [0, 0, 0], a2 = [0, 0, 0];
+			s.forEach((j, q) => { a1 = v3.add(a1, v3.scale(X(j), sf.d1[2 * q])); a2 = v3.add(a2, v3.scale(X(j), sf.d1[2 * q + 1])); });
+			const nrm = v3.cross(a1, a2);
+			this.restFrameInv.push(m3.inv(m3.cols(a1, a2, v3.scale(nrm, 1 / v3.len(nrm)))));
+		}
+		const cols = Array.from({ length: n }, () => new Set());
+		for (let i = 0; i < n; i++) for (const a of this.supportOf[i]) for (const q of this.supportOf[i]) cols[a].add(q);
+		this.pattern = blockPattern(cols);
+		this.A = new Float64Array(9 * this.pattern.col.length);
+		const dm = this.young / (1 - this.poisson * this.poisson), db = dm * this.thickness * this.thickness / 12;
+		const [gx, gw] = GAUSS_RULES[this.gauss] || GAUSS_RULES[3];
+		const umax = (columns - 1) * spacing, vmax = (rows - 1) * spacing;
+		this.cellK = []; this.cellSlot = [];
+		for (let i = 0; i < n; i++) {
+			const s = this.supportOf[i], ns = s.length, uv = uvOf(i), kc = new Float64Array(9 * ns * ns), slot = new Int32Array(ns * ns);
+			for (let a = 0; a < ns; a++) for (let q = 0; q < ns; q++) slot[a * ns + q] = this.pattern.slot(s[a], s[q]);
+			const u0 = Math.max(0, uOf(i) - spacing / 2), u1 = Math.min(umax, uOf(i) + spacing / 2);
+			const v0 = Math.max(0, vOf(i) - spacing / 2), v1 = Math.min(vmax, vOf(i) + spacing / 2);
+			for (let gu = 0; gu < gx.length; gu++)
+				for (let gv = 0; gv < gx.length; gv++) {
+					const at = [(u0 + u1) / 2 + gx[gu] * (u1 - u0) / 2, (v0 + v1) / 2 + gx[gv] * (v1 - v0) / 2];
+					const weight = gw[gu] * gw[gv] * (u1 - u0) * (v1 - v0) / 4, sf = meshlessShapeFunctions(uv, at, c);
+					if (!sf) throw new Error('MeshlessCloth: singular shape functions');
+					const { d1, d2 } = sf;
+					let a1 = [0, 0, 0], a2 = [0, 0, 0], a11 = [0, 0, 0], a12 = [0, 0, 0], a22 = [0, 0, 0];
+					for (let q = 0; q < ns; q++) {
+						const x = X(s[q]);
+						a1 = v3.add(a1, v3.scale(x, d1[2 * q])); a2 = v3.add(a2, v3.scale(x, d1[2 * q + 1]));
+						a11 = v3.add(a11, v3.scale(x, d2[3 * q])); a12 = v3.add(a12, v3.scale(x, d2[3 * q + 1])); a22 = v3.add(a22, v3.scale(x, d2[3 * q + 2]));
+					}
+					const nrm = v3.cross(a1, a2), j = v3.len(nrm), a3 = v3.scale(nrm, 1 / j);
+					const g11 = v3.dot(a1, a1), g12 = v3.dot(a1, a2), g22 = v3.dot(a2, a2), det = g11 * g22 - g12 * g12;
+					const gi = [[g22 / det, -g12 / det], [-g12 / det, g11 / det]], ia = [0, 1, 0], ib = [0, 1, 1], h = [];
+					for (let x = 0; x < 3; x++) {
+						h.push([]);
+						for (let y = 0; y < 3; y++) {
+							const A = ia[x], B = ib[x], C = ia[y], D = ib[y];
+							h[x].push(this.poisson * gi[A][B] * gi[C][D] + (1 - this.poisson) / 2 * (gi[A][C] * gi[B][D] + gi[A][D] * gi[B][C]));
+						}
+					}
+					const aab = [a11, a22, a12], t1 = v3.cross(a2, a3), t2 = v3.cross(a3, a1), bm = [], bb = [];
+					for (let q = 0; q < ns; q++) {
+						const p1 = d1[2 * q], p2 = d1[2 * q + 1];
+						bm.push(v3.scale(a1, p1), v3.scale(a2, p2), v3.add(v3.scale(a2, p1), v3.scale(a1, p2)));
+						for (let x = 0; x < 3; x++) {
+							const ab = aab[x], second = d2[3 * q + (x === 0 ? 0 : x === 1 ? 2 : 1)];
+							let row = v3.add(v3.scale(a3, second), v3.scale(v3.add(v3.scale(v3.cross(a2, ab), p1), v3.scale(v3.cross(ab, a1), p2)), 1 / j));
+							row = v3.sub(row, v3.scale(v3.add(v3.scale(t1, p1), v3.scale(t2, p2)), v3.dot(ab, a3) / j));
+							bb.push(x === 2 ? v3.scale(row, 2) : row);
+						}
+					}
+					const wj = weight * j;
+					for (let a = 0; a < ns; a++)
+						for (let q = 0; q < ns; q++) {
+							const o = 9 * (a * ns + q);
+							for (let x = 0; x < 3; x++)
+								for (let y = 0; y < 3; y++) {
+									const cm = wj * h[x][y] * dm, cb = wj * h[x][y] * db, m1 = bm[3 * a + x], m2 = bm[3 * q + y], b1 = bb[3 * a + x], b2 = bb[3 * q + y];
+									for (let r = 0; r < 3; r++) for (let cc = 0; cc < 3; cc++) kc[o + 3 * r + cc] += cm * m1[r] * m2[cc] + cb * b1[r] * b2[cc];
+								}
+						}
+				}
+			this.cellK.push(kc); this.cellSlot.push(slot);
+		}
+		this.rot = Array.from({ length: n }, () => [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+	}
+	updateRotations(p) {
+		for (let i = 0; i < this.rot.length; i++) {
+			if (!this.corotated) { this.rot[i] = [1, 0, 0, 0, 1, 0, 0, 0, 1]; continue; }
+			let a1 = [0, 0, 0], a2 = [0, 0, 0];
+			const s = this.supportOf[i], g = this.grad[i];
+			s.forEach((j, q) => { const x = [p.x[j], p.y[j], p.z[j]]; a1 = v3.add(a1, v3.scale(x, g[2 * q])); a2 = v3.add(a2, v3.scale(x, g[2 * q + 1])); });
+			const nrm = v3.cross(a1, a2), l = v3.len(nrm);
+			if (!(l > 1e-12 * (v3.dot(a1, a1) + v3.dot(a2, a2)))) continue;
+			this.rot[i] = highamRotation(m3.mul(m3.cols(a1, a2, v3.scale(nrm, 1 / l)), this.restFrameInv[i]));
+		}
+	}
+	// the elastic forces (3 n) at the positions of p, each cell turned by its node's rotation
+	elasticForces(p) {
+		this.updateRotations(p);
+		const n = p.n, f = new Float64Array(3 * n), X = this.rest;
+		for (let i = 0; i < n; i++) {
+			const s = this.supportOf[i], ns = s.length, r = this.rot[i], kc = this.cellK[i], u = this.uScratch && this.uScratch.length >= 3 * ns ? this.uScratch : (this.uScratch = new Float64Array(3 * ns));
+			const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = r;
+			for (let q = 0; q < ns; q++) {		// u_q = R^T (x_q - x_i) - (X_q - X_i)
+				const j = s[q], dx = p.x[j] - p.x[i], dy = p.y[j] - p.y[i], dz = p.z[j] - p.z[i];
+				u[3 * q] = r0 * dx + r3 * dy + r6 * dz - (X.x[j] - X.x[i]);
+				u[3 * q + 1] = r1 * dx + r4 * dy + r7 * dz - (X.y[j] - X.y[i]);
+				u[3 * q + 2] = r2 * dx + r5 * dy + r8 * dz - (X.z[j] - X.z[i]);
+			}
+			for (let a = 0; a < ns; a++) {
+				let s0 = 0, s1 = 0, s2 = 0;
+				for (let q = 0; q < ns; q++) {
+					const o = 9 * (a * ns + q), u0 = u[3 * q], u1 = u[3 * q + 1], u2 = u[3 * q + 2];
+					s0 += kc[o] * u0 + kc[o + 1] * u1 + kc[o + 2] * u2;
+					s1 += kc[o + 3] * u0 + kc[o + 4] * u1 + kc[o + 5] * u2;
+					s2 += kc[o + 6] * u0 + kc[o + 7] * u1 + kc[o + 8] * u2;
+				}
+				const k3 = 3 * s[a];
+				f[k3] -= r0 * s0 + r1 * s1 + r2 * s2; f[k3 + 1] -= r3 * s0 + r4 * s1 + r5 * s2; f[k3 + 2] -= r6 * s0 + r7 * s1 + r8 * s2;
+			}
+		}
+		return f;
+	}
+	// the corotated elastic energy, 1/2 sum over the cells of u^T K u (u in each cell's frame)
+	elasticEnergy(p) {
+		this.updateRotations(p);
+		const X = this.rest;
+		let e = 0;
+		for (let i = 0; i < p.n; i++) {
+			const s = this.supportOf[i], ns = s.length, rt = m3.t(this.rot[i]), kc = this.cellK[i], u = [];
+			for (const j of s) {
+				const d = m3.vec(rt, [p.x[j] - p.x[i], p.y[j] - p.y[i], p.z[j] - p.z[i]]);
+				u.push([d[0] - (X.x[j] - X.x[i]), d[1] - (X.y[j] - X.y[i]), d[2] - (X.z[j] - X.z[i])]);
+			}
+			for (let a = 0; a < ns; a++)
+				for (let q = 0; q < ns; q++) {
+					const o = 9 * (a * ns + q), ua = u[a], uq = u[q];
+					for (let r = 0; r < 3; r++) e += 0.5 * ua[r] * (kc[o + 3 * r] * uq[0] + kc[o + 3 * r + 1] * uq[1] + kc[o + 3 * r + 2] * uq[2]);
+				}
+		}
+		return e;
+	}
+	// one implicit step of h (CorotatedFem's: gravity, the mouse, external forces)
+	step(p, gravity, mouse, h, external = null) {
+		const n = p.n, f = this.elasticForces(p), A = this.A, pat = this.pattern;
+		for (let i = 0; i < n; i++) if (p.invMass[i] > 0) for (let r = 0; r < 3; r++) f[3 * i + r] += p.mass[i] * gravity[r];
+		if (external) for (let i = 0; i < n; i++) if (p.invMass[i] > 0) { f[3 * i] += external.x[i]; f[3 * i + 1] += external.y[i]; f[3 * i + 2] += external.z[i]; }
+		const c = h * this.stiffnessDamping + h * h;
+		A.fill(0);
+		for (let i = 0; i < n; i++) {		// (h beta + h^2) R_i K_cell R_i^T, each cell
+			const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = this.rot[i], kc = this.cellK[i], slot = this.cellSlot[i];
+			for (let k = 0; k < slot.length; k++) {
+				const e = 9 * k, o = 9 * slot[k];
+				// T = R K, then A += c T R^T (inline: this is most of the step's time)
+				const t0 = r0 * kc[e] + r1 * kc[e + 3] + r2 * kc[e + 6], t1 = r0 * kc[e + 1] + r1 * kc[e + 4] + r2 * kc[e + 7], t2 = r0 * kc[e + 2] + r1 * kc[e + 5] + r2 * kc[e + 8];
+				const t3 = r3 * kc[e] + r4 * kc[e + 3] + r5 * kc[e + 6], t4 = r3 * kc[e + 1] + r4 * kc[e + 4] + r5 * kc[e + 7], t5 = r3 * kc[e + 2] + r4 * kc[e + 5] + r5 * kc[e + 8];
+				const t6 = r6 * kc[e] + r7 * kc[e + 3] + r8 * kc[e + 6], t7 = r6 * kc[e + 1] + r7 * kc[e + 4] + r8 * kc[e + 7], t8 = r6 * kc[e + 2] + r7 * kc[e + 5] + r8 * kc[e + 8];
+				A[o] += c * (t0 * r0 + t1 * r1 + t2 * r2); A[o + 1] += c * (t0 * r3 + t1 * r4 + t2 * r5); A[o + 2] += c * (t0 * r6 + t1 * r7 + t2 * r8);
+				A[o + 3] += c * (t3 * r0 + t4 * r1 + t5 * r2); A[o + 4] += c * (t3 * r3 + t4 * r4 + t5 * r5); A[o + 5] += c * (t3 * r6 + t4 * r7 + t5 * r8);
+				A[o + 6] += c * (t6 * r0 + t7 * r1 + t8 * r2); A[o + 7] += c * (t6 * r3 + t7 * r4 + t8 * r5); A[o + 8] += c * (t6 * r6 + t7 * r7 + t8 * r8);
+			}
+		}
+		for (let i = 0; i < n; i++) { const m = p.mass[i] * (1 + h * this.massDamping), o = 9 * pat.diag[i]; A[o] += m; A[o + 4] += m; A[o + 8] += m; }
+		const dv = new Float64Array(3 * n);
+		if (mouse.index !== -1) {
+			const i = mouse.index, m = core_mouse(mouse, p, i);
+			for (let r = 0; r < 3; r++) f[3 * i + r] += m.f[r];
+			for (let k = 0; k < 9; k++) A[9 * pat.diag[i] + k] -= h * m.kv[k] + h * h * m.kx[k];
+			const kvv = m3.vec(m.kv, [p.vx[i], p.vy[i], p.vz[i]]);
+			for (let r = 0; r < 3; r++) dv[3 * i + r] -= h * kvv[r];
+		}
+		const b = new Float64Array(3 * n), v = new Float64Array(3 * n);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			b[3 * i] = p.mass[i] * p.vx[i] + h * f[3 * i] + dv[3 * i];
+			b[3 * i + 1] = p.mass[i] * p.vy[i] + h * f[3 * i + 1] + dv[3 * i + 1];
+			b[3 * i + 2] = p.mass[i] * p.vz[i] + h * f[3 * i + 2] + dv[3 * i + 2];
+			v[3 * i] = p.vx[i]; v[3 * i + 1] = p.vy[i]; v[3 * i + 2] = p.vz[i];
+		}
+		this.iterations = blockJacobiPcg(pat, A, p.invMass, b, v, this.tolerance, this.maxIterations);
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
+			p.vx[i] = v[3 * i]; p.vy[i] = v[3 * i + 1]; p.vz[i] = v[3 * i + 2];
+			p.x[i] += h * p.vx[i]; p.y[i] += h * p.vy[i]; p.z[i] += h * p.vz[i];
 		}
 	}
 }

@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 26 December 2026
 // test_stability.mjs: the web app's methods run without a window, checked for
 // NaNs and bounded energy, as core/tests/test_stability.cpp checks the C++
 // core (issue #24). Run with Node.js 18 or later:
@@ -25,7 +25,7 @@
 // self-collision and CCD (#50, ClothMethod.collision) must have none, for the
 // other methods it is for information.
 import { countIntersections } from './core.js';
-import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, Pbd, Xpbd, Sbd, Vbd, Avbd, Pd, Esic, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
+import { ClothMethod, ExplicitEuler, SemiImplicitEuler, Verlet, ImplicitEuler, Imex, CorotatedFem, MeshlessCloth, Pbd, Xpbd, Sbd, Vbd, Avbd, Pd, Esic, GpuVerletReference, GpuSpringReference, GpuImplicitReference } from './methods.js';
 
 const STEP = 1 / 60, STEPS = 600, MAX_STEPS = 1200, DRAG_START = 120, DRAG_END = 300, CORNER = 420;
 const PATH = [[1.5, 1.0, 2.0], [0.5, 0.3, 1.2], [-0.5, 0.4, -0.8], [-1.5, 1.2, -1.5]];
@@ -125,6 +125,7 @@ for (const [contact, margin] of [['slide', 0.05], ['stop (0.1 demos)', 0]]) {
 		methods.splice(1, 0,
 			['midpoint (RK2)', () => { const m = new ExplicitEuler(); m.integrator = 'midpoint (RK2)'; return m; }],
 			['Runge-Kutta (RK4)', () => { const m = new ExplicitEuler(); m.integrator = 'Runge-Kutta (RK4)'; return m; }]);
+	if (label === 'slide') methods.push(['meshless cloth', () => new MeshlessCloth()]);		// slow in JavaScript: one contact mode
 	if (label === 'slide') methods.push(['GPU PBD (CPU version)', () => new GpuVerletReference()]);
 	methods.push(['GPU Mass Spring Verlet (CPU version)', () => new GpuSpringReference()]);
 	methods.push(['GPU Implicit Euler (CPU version)', () => new GpuImplicitReference()]);

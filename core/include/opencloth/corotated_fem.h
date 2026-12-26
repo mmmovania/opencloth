@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 26 December 2026
 // opencloth/corotated_fem.h: corotated linear finite elements (#57), for
 // soft bodies of tetrahedra (the 0.1 demo OpenCloth_CoRotated_Linear_FEM,
 // after Erleben et al., "Physics-Based Animation", chapter 10) and for cloth
@@ -40,6 +40,7 @@
 // plastic strain, at most 'max_plastic', that the element then keeps.
 #pragma once
 
+#include "opencloth/block_sparse.h"
 #include "opencloth/cloth.h"
 #include "opencloth/energy.h"
 #include "opencloth/mass_spring.h"
@@ -120,13 +121,12 @@ private:
 	// bending springs (cloth)
 	std::vector<Spring> bend_;
 	std::vector<std::uint32_t> bend_slot_;		// 4 per spring: (a,a), (a,b), (b,a), (b,b)
-	// the block matrix, rows by particle: row i holds blocks start_[i] .. start_[i+1]
-	std::vector<std::uint32_t> start_, col_;
+	// the block matrix, rows by particle (opencloth/block_sparse.h)
+	BlockPattern pattern_;
 	std::vector<Mat3> kmat_;		// K' of the elements
 	std::vector<Mat3> dmat_;		// the system matrix A of the step
-	std::vector<std::uint32_t> diag_;	// the diagonal block of each row
-	std::vector<Vec3> f0_, rhs_, r_, z_, d_, q_, v_;
-	std::vector<Mat3> pre_;		// inverse diagonal blocks of A
+	std::vector<Vec3> f0_, rhs_, dv_, v_;
+	PcgScratch pcg_;
 	int iterations_ = 0;
 
 	void AddElement(const std::uint32_t* v, int n, const ParticleData& p, Real young, Real poisson);
@@ -134,8 +134,6 @@ private:
 	void UpdateRotations(const ParticleData& p);
 	void Assemble(const ParticleData& p);
 	void AddPlasticity(const ParticleData& p, Real h, std::vector<Vec3>& f);
-	// y = A x over the free particles (A is in dmat_ during a step)
-	void MultiplyA(const ParticleData& p, const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
 };
 
 }	// namespace opencloth

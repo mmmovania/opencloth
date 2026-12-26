@@ -3,16 +3,16 @@ rem bench_gpu.bat: the GPU checks and the GPU methods' contact benchmarks
 rem (#74 to #76), from the repository's root after building:
 rem
 rem   bench_gpu.bat            every GPU method in every contact scene
-rem   bench_gpu.bat 15         GPU PBD only (16 Mass Spring, 17 Implicit Euler, 18 Explicit Euler, 19 Semi-implicit Euler, 20 Midpoint, 21 RK4, 22 IMEX, 23 XPBD, 24 SBD, 25 PD, 26 VBD, 27 AVBD, 28 Corotated FEM, 29 Meshless FEM)
-rem   bench_gpu.bat 15 5       GPU PBD in scene 5 only
-rem   bench_gpu.bat "16 17 18" "3 5"   several methods and scenes: each list in quotes
+rem   bench_gpu.bat 16         GPU PBD only (17 Mass Spring, 18 Implicit Euler, 19 Explicit Euler, 20 Semi-implicit Euler, 21 Midpoint, 22 RK4, 23 IMEX, 24 XPBD, 25 SBD, 26 PD, 27 VBD, 28 AVBD, 29 Corotated FEM, 30 Meshless FEM)
+rem   bench_gpu.bat 16 5       GPU PBD in scene 5 only
+rem   bench_gpu.bat "17 18 19" "3 5"   several methods and scenes: each list in quotes
 rem
 rem Writes everything to gpu_bench.md (and shows it as it goes).
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 set OUT=gpu_bench.md
 set METHODS=%~1
-if "%METHODS%"=="" set METHODS=15 16 17 18 19 20 21 22 23 24 25 26 27 28 29
+if "%METHODS%"=="" set METHODS=16 17 18 19 20 21 22 23 24 25 26 27 28 29 30
 set SCENES=%~2
 if "%SCENES%"=="" set SCENES=1 2 3 4 5
 

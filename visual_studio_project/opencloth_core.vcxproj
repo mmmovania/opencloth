@@ -68,6 +68,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="$(OpenClothRoot)core\src\banded_cholesky.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\block_sparse.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\broad_phase.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\ccd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\cloth.cpp" />
@@ -91,6 +92,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\mesh_collider.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\list_corotated_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\list_meshless_fem.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\meshless_cloth.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\meshless_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pbd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\fast_projection.cpp" />
@@ -105,6 +107,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\banded_cholesky.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\block_sparse.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\broad_phase.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ccd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\cloth.h" />
@@ -130,6 +133,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\mesh_collider.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\list_corotated_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\list_meshless_fem.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_cloth.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\meshless_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pbd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\fast_projection.h" />

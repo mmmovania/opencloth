@@ -69,6 +69,9 @@
     <ClCompile Include="methods\meshless_fem_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>
+    <ClCompile Include="methods\meshless_cloth_method.cpp">
+      <Filter>Methods</Filter>
+    </ClCompile>
     <ClCompile Include="methods\pbd_method.cpp">
       <Filter>Methods</Filter>
     </ClCompile>
