@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 27 December 2026
 // src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
 // OpenCloth_PBD_SelfCollision_CCD, in double.
 #include "opencloth/ccd.h"
@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace opencloth {
@@ -413,16 +414,41 @@ void SelfCollision::Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad) 
 	broad_ = broad ? std::move(broad) : std::unique_ptr<BroadPhase>(new BvhBroadPhase());
 }
 
+namespace {
+// the same bits (a position that has not moved; -0 and 0 differ, NaN is itself)
+inline bool Same(Real a, Real b) { return std::memcmp(&a, &b, sizeof(Real)) == 0; }
+}	// namespace
+
 void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin,
                            std::vector<Contact>& out) {
 	out.clear();
+	const std::size_t n = mesh_.num_particles;
 	if (candidates) {
-		ParticleBoxes(x0, &x1, mesh_.num_particles, margin, boxes_);
+		ParticleBoxes(x0, &x1, n, margin, boxes_);
 		broad_->Find(mesh_, boxes_, candidates_);
+		KeepCandidates(x1, margin);
 	}
+	// The last detection's results, per candidate pair, are taken again for a
+	// pair none of whose particles has moved since, when the candidates are
+	// the same (a detection in the same Resolve() that did not run the broad
+	// phase): the test would give the same answer. Without the proximity
+	// test a pair finds a contact only if it found one with it, so a pair
+	// that found none with it finds none again; one that found one is
+	// tested again.
+	const bool reuse = !candidates && kept_valid_ && (kept_proximity_ == proximity || kept_proximity_);
+	if (reuse)
+		for (std::size_t i = 0; i < n; i++)
+			moved_[i] = !Same(x1.x[i], kept_x1_.x[i]) || !Same(x1.y[i], kept_x1_.y[i]) || !Same(x1.z[i], kept_x1_.z[i]);
+	// a pair's kept result: its contact in kept_, -1 for none, or -2: test it
+	auto kept = [&](const std::vector<int>& found, std::size_t k, int a, int b, int c, int d) -> int {
+		if (!reuse || moved_[std::size_t(a)] || moved_[std::size_t(b)] || moved_[std::size_t(c)] || moved_[std::size_t(d)]) return -2;
+		const int j = found[k];
+		if (j < -1) return -2;		// (FailSafeCandidates(): a pair not tested yet)
+		return j >= 0 && kept_proximity_ != proximity ? -2 : j;
+	};
 	// the motion now, grown by the thickness: a pair whose boxes are apart
 	// cannot meet, so it skips the narrow phase
-	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness, tight_);
+	ParticleBoxes(x0, &x1, n, thickness, tight_);
 	const std::vector<Box>& b = tight_;
 	tight_triangles_.resize(mesh_.num_triangles());
 	for (std::size_t t = 0; t < tight_triangles_.size(); t++) {
@@ -439,23 +465,132 @@ void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, b
 	}
 	Contact c;
 	const std::vector<int>& vt = candidates_.vt;
+	found_vt_.resize(vt.size() / 2);
 	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
 		const std::size_t t = std::size_t(vt[k + 1]);
-		if (!tight_triangles_[t].Overlaps(b[std::size_t(vt[k])]))
+		const int p = vt[k], ta = int(mesh_.triangles[3 * t]), tb = int(mesh_.triangles[3 * t + 1]), tc = int(mesh_.triangles[3 * t + 2]);
+		int& found = found_vt_[k / 2];
+		const int j = kept(found_vt_, k / 2, p, ta, tb, tc);
+		if (j != -2) {
+			found = j >= 0 ? int(out.size()) : -1;
+			if (j >= 0) out.push_back(kept_[std::size_t(j)]);
 			continue;
-		if (VertexTriangleCcd(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]),
-		                      x0, x1, thickness, proximity, c))
+		}
+		found = -1;
+		if (!tight_triangles_[t].Overlaps(b[std::size_t(p)]))
+			continue;
+		if (VertexTriangleCcd(p, ta, tb, tc, x0, x1, thickness, proximity, c)) {
+			found = int(out.size());
 			out.push_back(c);
+		}
 	}
 	const std::vector<int>& ee = candidates_.ee;
+	found_ee_.resize(ee.size() / 2);
 	for (std::size_t k = 0; k + 1 < ee.size(); k += 2) {
 		const std::size_t e = std::size_t(ee[k]), f = std::size_t(ee[k + 1]);
+		const int e1 = int(mesh_.edges[2 * e]), e2 = int(mesh_.edges[2 * e + 1]), f1 = int(mesh_.edges[2 * f]), f2 = int(mesh_.edges[2 * f + 1]);
+		int& found = found_ee_[k / 2];
+		const int j = kept(found_ee_, k / 2, e1, e2, f1, f2);
+		if (j != -2) {
+			found = j >= 0 ? int(out.size()) : -1;
+			if (j >= 0) out.push_back(kept_[std::size_t(j)]);
+			continue;
+		}
+		found = -1;
 		if (!tight_edges_[e].Overlaps(tight_edges_[f]))
 			continue;
-		if (EdgeEdgeCcd(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
-		                x0, x1, thickness, proximity, c))
+		if (EdgeEdgeCcd(e1, e2, f1, f2, x0, x1, thickness, proximity, c)) {
+			found = int(out.size());
 			out.push_back(c);
+		}
 	}
+	// kept for the next detection
+	kept_ = out;
+	kept_x1_.resize(n);
+	std::copy(x1.x, x1.x + n, kept_x1_.x.begin());
+	std::copy(x1.y, x1.y + n, kept_x1_.y.begin());
+	std::copy(x1.z, x1.z + n, kept_x1_.z.begin());
+	moved_.resize(n);
+	kept_proximity_ = proximity;
+	kept_valid_ = true;
+}
+
+void SelfCollision::KeepCandidates(const Points& x1, Real margin) {
+	const std::size_t n = mesh_.num_particles;
+	candidates_x1_.resize(n);
+	std::copy(x1.x, x1.x + n, candidates_x1_.x.begin());
+	std::copy(x1.y, x1.y + n, candidates_x1_.y.begin());
+	std::copy(x1.z, x1.z + n, candidates_x1_.z.begin());
+	candidates_margin_ = margin;
+	candidates_valid_ = true;
+}
+
+// The fail-safe's candidates (Resolve(), 3.): the pairs whose boxes (the
+// motion from x0 to x1, grown by the thickness) overlap, the broad phase's,
+// but not in its order: the fail-safe puts back every particle of every
+// contact it finds, round after round, so the order of the pairs does not
+// change what it does. A pair none of whose particles has moved since the
+// last broad phase (from the same x0, with the same margin) overlaps now if
+// and only if it did then, so it is taken from that broad phase's pairs,
+// with the result Detect() kept for it; the broad phase is asked again for
+// the vertex-triangle pairs (the smaller part of its work) and for the edge
+// pairs with an edge that moved, instead of for all of them.
+void SelfCollision::FailSafeCandidates(const Points& x0, const Points& x1) {
+	const std::size_t n = mesh_.num_particles;
+	ParticleBoxes(x0, &x1, n, thickness, boxes_);
+	broad_->Update(mesh_, boxes_);		// (the trees refitted, or built again, as Find() does)
+	moved_.resize(n);
+	for (std::size_t i = 0; i < n; i++)
+		moved_[i] = !Same(x1.x[i], candidates_x1_.x[i]) || !Same(x1.y[i], candidates_x1_.y[i]) || !Same(x1.z[i], candidates_x1_.z[i]);
+	// the vertex-triangle pairs; those that have not moved keep their result,
+	// found among the last pairs of their vertex (in the order of the vertices)
+	const std::vector<int>& old_vt = candidates_.vt;
+	vt_start_.assign(n + 1, 0);
+	for (std::size_t k = 0; k + 1 < old_vt.size(); k += 2) vt_start_[std::size_t(old_vt[k]) + 1] += 2;
+	for (std::size_t i = 0; i < n; i++) vt_start_[i + 1] += vt_start_[i];
+	vt_.clear();
+	broad_->VertexTriangles(mesh_, boxes_, vt_);
+	found_.resize(vt_.size() / 2);
+	for (std::size_t k = 0; k + 1 < vt_.size(); k += 2) {
+		const int v = vt_[k], t = vt_[k + 1];
+		int& found = found_[k / 2];
+		found = -3;		// (not tested yet)
+		if (moved_[std::size_t(v)] || moved_[mesh_.triangles[3 * std::size_t(t)]] || moved_[mesh_.triangles[3 * std::size_t(t) + 1]] ||
+		    moved_[mesh_.triangles[3 * std::size_t(t) + 2]])
+			continue;
+		for (int j = vt_start_[std::size_t(v)]; j < vt_start_[std::size_t(v) + 1]; j += 2)
+			if (old_vt[std::size_t(j) + 1] == t) { found = found_vt_[std::size_t(j) / 2]; break; }
+	}
+	candidates_.vt.swap(vt_);
+	found_vt_.swap(found_);
+	// the edge pairs: those of the last broad phase whose edges have not
+	// moved, then those with an edge that moved (each once)
+	edge_moved_.resize(mesh_.num_edges());
+	for (std::size_t e = 0; e < edge_moved_.size(); e++)
+		edge_moved_[e] = moved_[mesh_.edges[2 * e]] || moved_[mesh_.edges[2 * e + 1]];
+	const std::vector<int>& old_ee = candidates_.ee;
+	ee_.clear();
+	found_.clear();
+	for (std::size_t k = 0; k + 1 < old_ee.size(); k += 2)
+		if (!edge_moved_[std::size_t(old_ee[k])] && !edge_moved_[std::size_t(old_ee[k + 1])]) {
+			ee_.push_back(old_ee[k]);
+			ee_.push_back(old_ee[k + 1]);
+			found_.push_back(found_ee_[k / 2]);
+		}
+	for (std::size_t e = 0; e < edge_moved_.size(); e++) {
+		if (!edge_moved_[e]) continue;
+		partners_.clear();
+		broad_->EdgePartners(mesh_, int(e), partners_);
+		for (int f : partners_)
+			if (!edge_moved_[std::size_t(f)] || int(e) < f) {
+				ee_.push_back(std::min(int(e), f));
+				ee_.push_back(std::max(int(e), f));
+				found_.push_back(-3);
+			}
+	}
+	candidates_.ee.swap(ee_);
+	found_ee_.swap(found_);
+	KeepCandidates(x1, thickness);
 }
 
 std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margin) {
@@ -702,15 +837,25 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
                                           std::vector<char>* frozen) {
 	SelfCollisionStats stats;
 	const Points x1{ x, y, z };
+	kept_valid_ = candidates_valid_ = false;		// (Detect(): nothing kept from another step)
 	// 1. resolve: push the pairs apart, a few passes. The broad phase runs
 	// once, its boxes grown by what a pass may move a particle; the later
 	// passes check the same pairs (the fail-safe looks at all of them again)
+	// (clean: the last detection found nothing and nothing has moved since,
+	// so a detection without the proximity test on the same candidates finds
+	// nothing either; fresh: and its candidates were the broad phase's of the
+	// positions as they are, so running it again finds nothing too. Those
+	// detections are skipped.)
+	bool clean = false, fresh = false;
 	for (int pass = 0; pass < passes; pass++) {
 		Detect(x0, x1, true, pass == 0, thickness, contacts_);
 		if (pass == 0)
 			stats.contacts = contacts_.size();
-		if (contacts_.empty())
+		if (contacts_.empty()) {
+			clean = true;
+			fresh = pass == 0;
 			break;
+		}
 		stats.passes = pass + 1;
 		// the contacts keep their particles, weights and normal; every sweep
 		// pushes apart the pairs still closer than the thickness, so that a
@@ -722,14 +867,17 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
 	}
 	// 2. rigid impact zones: the particles of each crossing pair join one
 	// zone, every zone moves rigidly; until nothing crosses
-	if (impact_zones) {
+	if (impact_zones && !clean) {
 		zone_.resize(mesh_.num_particles);
 		for (std::size_t i = 0; i < zone_.size(); i++) zone_[i] = int(i);
 		for (int it = 0; it < zone_iterations; it++) {
 			// the zones' rigid motion can leave the first broad phase's boxes
-			Detect(x0, x1, false, it > 0 || passes <= 0, thickness, contacts_);
-			if (contacts_.empty())
+			const bool again = it > 0 || passes <= 0;
+			Detect(x0, x1, false, again, thickness, contacts_);
+			if (contacts_.empty()) {
+				fresh = again;
 				break;
+			}
 			for (const Contact& c : contacts_)
 				for (int k = 1; k < c.count; k++) {
 					const int a = Zone(c.i[0]), b = Zone(c.i[k]);
@@ -759,8 +907,13 @@ SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Re
 		frozen->assign(mesh_.num_particles, 0);
 	std::vector<char> back(mesh_.num_particles, 0);
 	// (putting particles back only shrinks their motion: the first broad phase covers the rest)
-	for (bool first = true;; first = false) {
-		Detect(x0, x1, false, first, thickness, contacts_);
+	for (bool first = true; !fresh; first = false) {
+		// (the first round's candidates from the last broad phase's, when it
+		// ran in this Resolve() with the same margin: FailSafeCandidates())
+		const bool update = first && kept_valid_ && candidates_valid_ && candidates_margin_ == thickness;
+		if (update)
+			FailSafeCandidates(x0, x1);
+		Detect(x0, x1, false, first && !update, thickness, contacts_);
 		bool changed = false;
 		for (const Contact& c : contacts_)
 			for (int k = 0; k < c.count; k++) {

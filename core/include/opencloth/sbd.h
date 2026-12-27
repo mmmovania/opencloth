@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // opencloth/sbd.h: strain based dynamics (#61), after Mueller, Chentanez, Kim
 // and Macklin, "Strain Based Dynamics" (SCA 2014), and M. M. Movania,
 // "Simulating Soft Bodies Using Strain Based Dynamics", Game Engine Gems 3
@@ -93,7 +93,6 @@ public:
 
 private:
 	Real k_stretch_[3] = { 0, 0, 0 }, k_shear_[3] = { 0, 0, 0 }, k_area_ = 0;	// per iteration
-	void Solve(const ParticleData& p, const SbdElement& e, Real c, const Vec3* grad, Real k);
 };
 
 }	// namespace opencloth

@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 27 December 2026
 // opencloth/pd.cpp: see opencloth/pd.h.
 #include "opencloth/pd.h"
 
@@ -155,35 +155,44 @@ void PdSolver::Project(const Vec3Array& x) {
 	const std::size_t n = x.size();
 	bx_.assign(n, 0); by_.assign(n, 0); bz_.assign(n, 0);
 	auto add = [&](int i, const Vec3& v) { bx_[std::size_t(i)] += v.x; by_[std::size_t(i)] += v.y; bz_[std::size_t(i)] += v.z; };
-	for (const PdSpring& s : springs) {
+	for (std::size_t k = 0; k < springs.size(); k++) {
+		const PdSpring& s = springs[k];
 		const Vec3 d = Get(x, std::size_t(s.a)) - Get(x, std::size_t(s.b));
 		const Real l = Length(d);
 		const Vec3 target = l > Real(1e-12) ? (s.rest / l) * d : Vec3(s.rest, 0, 0);
-		const Vec3 r = s.weight * (target - (Get(y_, std::size_t(s.a)) - Get(y_, std::size_t(s.b))));
+		const Vec3 r = s.weight * (target - spring_ay_[k]);
 		add(s.a, r);
 		add(s.b, -r);
 	}
-	for (const PdElement& e : elements) {
-		Vec3 f[3], r[3], fy[3];
+	for (std::size_t k = 0; k < elements.size(); k++) {
+		const PdElement& e = elements[k];
+		const Vec3* fy = &element_ay_[3 * k];
+		Vec3 f[3], r[3];
 		Columns(e, x, f);
-		Columns(e, y_, fy);
 		if (e.corners == 3) {
 			PolarRotation(f, r);
 		} else {
 			const Mat3 rot = PolarRotation(Mat3(f[0], f[1], f[2]));
 			for (int j = 0; j < 3; j++) r[j] = rot.c[j];
 		}
-		for (int k = 0; k < e.corners; k++) {
+		for (int c = 0; c < e.corners; c++) {
 			Vec3 sum(0, 0, 0);
-			for (int j = 0; j < e.corners - 1; j++) sum += e.c[k][j] * (r[j] - fy[j]);
-			add(e.v[k], e.weight * sum);
+			for (int j = 0; j < e.corners - 1; j++) sum += e.c[c][j] * (r[j] - fy[j]);
+			add(e.v[c], e.weight * sum);
 		}
 	}
 }
 
 void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 	const std::size_t n = p.size(), m = particle_.size();
-	std::vector<Real> rx(m), ry(m), rz(m);
+	rx_.resize(m); ry_.resize(m); rz_.resize(m);
+	// A y, for every iteration's right-hand side
+	spring_ay_.resize(springs.size());
+	for (std::size_t k = 0; k < springs.size(); k++)
+		spring_ay_[k] = Get(y_, std::size_t(springs[k].a)) - Get(y_, std::size_t(springs[k].b));
+	element_ay_.resize(3 * elements.size());
+	for (std::size_t k = 0; k < elements.size(); k++)
+		Columns(elements[k], y_, &element_ay_[3 * k]);
 	const bool chebyshev = rho > 0;
 	if (chebyshev) { prev1_ = positions; prev2_ = positions; }
 	Real omega = 1;
@@ -191,15 +200,13 @@ void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 		Project(positions);
 		for (std::size_t r = 0; r < m; r++) {
 			const std::size_t i = std::size_t(particle_[r]);
-			rx[r] = bx_[i]; ry[r] = by_[i]; rz[r] = bz_[i];
+			rx_[r] = bx_[i]; ry_[r] = by_[i]; rz_[r] = bz_[i];
 		}
 		// (M / h^2 + L) (x - y) = sum w A^T (p - A y)
-		matrix_.Solve(rx.data());
-		matrix_.Solve(ry.data());
-		matrix_.Solve(rz.data());
+		matrix_.Solve(rx_.data(), ry_.data(), rz_.data());
 		for (std::size_t r = 0; r < m; r++) {
 			const std::size_t i = std::size_t(particle_[r]);
-			positions.x[i] = y_.x[i] + rx[r]; positions.y[i] = y_.y[i] + ry[r]; positions.z[i] = y_.z[i] + rz[r];
+			positions.x[i] = y_.x[i] + rx_[r]; positions.y[i] = y_.y[i] + ry_[r]; positions.z[i] = y_.z[i] + rz_[r];
 		}
 		if (!chebyshev) continue;
 		const int k = it - chebyshev_delay;		// Wang 2015: from the delay on

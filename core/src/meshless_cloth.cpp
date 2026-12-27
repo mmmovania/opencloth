@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 27 December 2026
 // opencloth/meshless_cloth.cpp: see opencloth/meshless_cloth.h.
 #include "opencloth/meshless_cloth.h"
 
@@ -72,6 +72,40 @@ Mat3 HighamRotation(const Mat3& f) {
 			break;
 	}
 	return r;
+}
+
+// the cells' K in packets of kPacket blocks (see cell_k_ in the header):
+// element e of a cell's block k is at Element(k, e) from the cell's start
+const std::size_t kPacket = 4;
+inline std::size_t Element(std::size_t k, std::size_t e) { return 9 * kPacket * (k / kPacket) + kPacket * e + k % kPacket; }
+inline std::size_t Padded(std::size_t ns) { return (ns + kPacket - 1) / kPacket * kPacket; }
+// the block whose first element is at b
+inline Mat3 Block(const Real* b) {
+	return Mat3(b[0], b[kPacket], b[2 * kPacket], b[3 * kPacket], b[4 * kPacket], b[5 * kPacket], b[6 * kPacket], b[7 * kPacket],
+	            b[8 * kPacket]);
+}
+
+// t = c R K R^T for the 'blocks' blocks (a multiple of kPacket) of a cell's K
+// kc, both in packets: operation for operation as c * (r * k * Transpose(r))
+// with Mat3's. kc and t do not overlap (__restrict), so the compiler
+// vectorises the packets' loop without checking.
+void TurnBlocks(const Real* __restrict kc, Real* __restrict t, std::size_t blocks, const Mat3& r, Real c) {
+	Real rm[3][3];		// rm[m][l]: R's row m, column l
+	for (int l = 0; l < 3; l++) { rm[0][l] = r.c[l].x; rm[1][l] = r.c[l].y; rm[2][l] = r.c[l].z; }
+	for (std::size_t k0 = 0; k0 < blocks; k0 += kPacket) {
+		const Real* kp = kc + 9 * k0;
+		Real* tp = t + 9 * k0;
+		for (std::size_t w = 0; w < kPacket; w++) {
+			Real km[3][3], rk[3][3];		// K's and R K's [row][column]
+			for (int j = 0; j < 3; j++)
+				for (int l = 0; l < 3; l++) km[l][j] = kp[kPacket * std::size_t(3 * j + l) + w];
+			for (int m = 0; m < 3; m++)
+				for (int j = 0; j < 3; j++) rk[m][j] = rm[m][0] * km[0][j] + rm[m][1] * km[1][j] + rm[m][2] * km[2][j];
+			for (int m = 0; m < 3; m++)
+				for (int j = 0; j < 3; j++)		// (R K R^T)[m][j], R^T[l][j] = R[j][l]
+					tp[kPacket * std::size_t(3 * j + m) + w] = c * (rk[m][0] * rm[j][0] + rk[m][1] * rm[j][1] + rk[m][2] * rm[j][2]);
+		}
+	}
 }
 }	// namespace
 
@@ -178,8 +212,17 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 			cols[a].insert(support_[i].begin(), support_[i].end());
 	pattern_.Build(cols);
 	a_.assign(pattern_.Blocks(), Mat3());
-	cell_k_.assign(n, {});
-	cell_slot_.assign(n, {});
+	cell_start_.assign(n + 1, 0);
+	std::size_t most = 0, most_support = 0;		// the most blocks of a cell, the largest support
+	for (std::size_t i = 0; i < n; i++) {
+		const std::size_t nb = support_[i].size() * Padded(support_[i].size());
+		cell_start_[i + 1] = cell_start_[i] + nb;
+		most = std::max(most, nb);
+		most_support = std::max(most_support, support_[i].size());
+	}
+	cell_k_.assign(9 * cell_start_[n], Real(0));		// the padding's blocks stay 0
+	cell_slot_.assign(cell_start_[n], 0);
+	turned_.assign(9 * most, Real(0));
 
 	// K: over each node's cell, its Gauss points
 	const Real dm = young / (1 - poisson * poisson), db = dm * thickness * thickness / 12;
@@ -187,16 +230,12 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 	GaussRule(gauss, gx, gw);
 	const Real umax = Real(columns - 1) * spacing, vmax = Real(rows - 1) * spacing;
 	std::vector<Vec3> bm, bb;
+	std::vector<Mat3> kc;		// a cell's K, row-major, before it goes into its packets
 	for (std::size_t i = 0; i < n; i++) {
 		const std::vector<std::uint32_t>& s = support_[i];
 		const std::size_t ns = s.size();
 		const std::vector<Real> uv = support_uv(i);
-		std::vector<std::uint32_t>& slot = cell_slot_[i];
-		std::vector<Mat3>& kc = cell_k_[i];
-		slot.resize(ns * ns);
 		kc.assign(ns * ns, Mat3());
-		for (std::size_t a = 0; a < ns; a++)
-			for (std::size_t q = 0; q < ns; q++) slot[a * ns + q] = pattern_.Slot(s[a], s[q]);
 		const Real u0 = std::max(Real(0), u_of(i) - spacing / 2), u1 = std::min(umax, u_of(i) + spacing / 2);
 		const Real v0 = std::max(Real(0), v_of(i) - spacing / 2), v1 = std::min(vmax, v_of(i) + spacing / 2);
 		for (std::size_t gu = 0; gu < gx.size(); gu++)
@@ -253,7 +292,23 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 						kc[a * ns + q] += block;
 					}
 			}
+		// into its packets (see cell_k_), block (a, q) at q Padded(ns) + a
+		const std::size_t nsp = Padded(ns);
+		Real* packets = &cell_k_[9 * cell_start_[i]];
+		std::uint32_t* slot = &cell_slot_[cell_start_[i]];
+		for (std::size_t a = 0; a < ns; a++)
+			for (std::size_t q = 0; q < ns; q++) {
+				const Mat3& m = kc[a * ns + q];
+				const std::size_t k = q * nsp + a;
+				for (std::size_t col = 0; col < 3; col++) {
+					packets[Element(k, 3 * col)] = m.c[col].x;
+					packets[Element(k, 3 * col + 1)] = m.c[col].y;
+					packets[Element(k, 3 * col + 2)] = m.c[col].z;
+				}
+				slot[k] = pattern_.Slot(s[a], s[q]);
+			}
 	}
+	sum_.assign(3 * Padded(most_support), Real(0));
 	rot_.assign(n, Mat3(Real(1.0)));
 	f_.assign(n, Vec3(0, 0, 0));
 	cells_.assign(n, {});
@@ -293,12 +348,27 @@ void MeshlessCloth::ElasticForces(const ParticleData& p, std::vector<Vec3>& f) {
 		const Vec3 xi = Pos(p, i), ri = rest_[i];
 		u.resize(ns);
 		for (std::size_t q = 0; q < ns; q++) u[q] = rt * (Pos(p, s[q]) - xi) - (rest_[s[q]] - ri);
-		const std::vector<Mat3>& kc = cell_k_[i];
-		for (std::size_t a = 0; a < ns; a++) {
-			Vec3 sum(0, 0, 0);
-			for (std::size_t q = 0; q < ns; q++) sum += kc[a * ns + q] * u[q];
-			f[s[a]] -= r * sum;
+		// K u, row a summed over q in order (as sum += K_aq u_q), all the rows
+		// at once: row q's blocks (a, q) are a's packets, from 9 q nsp on
+		const std::size_t nsp = Padded(ns);
+		const Real* kc = &cell_k_[9 * cell_start_[i]];
+		Real* sx = sum_.data();
+		Real* sy = sx + nsp;
+		Real* sz = sy + nsp;
+		std::fill(sx, sx + 3 * nsp, Real(0));
+		for (std::size_t q = 0; q < ns; q++) {
+			const Real ux = u[q].x, uy = u[q].y, uz = u[q].z;
+			for (std::size_t a0 = 0; a0 < nsp; a0 += kPacket) {
+				const Real* k = kc + 9 * (q * nsp + a0);		// the packet of blocks (a0 .. a0 + 3, q)
+				for (std::size_t w = 0; w < kPacket; w++) {
+					sx[a0 + w] += k[w] * ux + k[3 * kPacket + w] * uy + k[6 * kPacket + w] * uz;
+					sy[a0 + w] += k[kPacket + w] * ux + k[4 * kPacket + w] * uy + k[7 * kPacket + w] * uz;
+					sz[a0 + w] += k[2 * kPacket + w] * ux + k[5 * kPacket + w] * uy + k[8 * kPacket + w] * uz;
+				}
+			}
 		}
+		for (std::size_t a = 0; a < ns; a++)
+			f[s[a]] -= r * Vec3(sx[a], sy[a], sz[a]);
 	}
 }
 
@@ -313,12 +383,23 @@ void MeshlessCloth::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& 
 	const Real c = h * stiffness_damping + h * h;
 	std::fill(a_.begin(), a_.end(), Mat3());
 	for (std::size_t i = 0; i < n; i++) {
-		const Mat3& r = rot_[i];
-		const Mat3 rt = Transpose(r);
-		const std::vector<Mat3>& kc = cell_k_[i];
-		const std::vector<std::uint32_t>& slot = cell_slot_[i];
-		for (std::size_t k = 0; k < kc.size(); k++)
-			a_[slot[k]] += c * (r * kc[k] * rt);
+		// c (R K R^T) for each of the cell's blocks into turned_ (in packets as
+		// the cell's K), then added to A
+		const std::size_t ns = support_[i].size(), nsp = Padded(ns);
+		const Real* t = turned_.data();
+		const std::uint32_t* slot = &cell_slot_[cell_start_[i]];
+		TurnBlocks(&cell_k_[9 * cell_start_[i]], turned_.data(), cell_start_[i + 1] - cell_start_[i], rot_[i], c);
+		for (std::size_t q = 0; q < ns; q++)
+			for (std::size_t a0 = 0; a0 < ns; a0 += kPacket) {
+				const std::size_t k0 = q * nsp + a0;		// the packet of blocks (a0 .. a0 + 3, q)
+				for (std::size_t w = 0; w < kPacket && a0 + w < ns; w++) {		// not the padding
+					const Real* b = t + 9 * k0 + w;
+					Mat3& d = a_[slot[k0 + w]];
+					d.c[0].x += b[0];           d.c[0].y += b[kPacket];     d.c[0].z += b[2 * kPacket];
+					d.c[1].x += b[3 * kPacket]; d.c[1].y += b[4 * kPacket]; d.c[1].z += b[5 * kPacket];
+					d.c[2].x += b[6 * kPacket]; d.c[2].y += b[7 * kPacket]; d.c[2].z += b[8 * kPacket];
+				}
+			}
 	}
 	for (std::size_t i = 0; i < n; i++)
 		a_[pattern_.diag[i]] += Mat3(p.mass[i] * (1 + h * mass_damping));
@@ -346,6 +427,15 @@ void MeshlessCloth::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& 
 	}
 }
 
+std::vector<Mat3> MeshlessCloth::CellStiffness(std::size_t i) const {
+	const std::size_t ns = support_[i].size(), nsp = Padded(ns);
+	const Real* kc = &cell_k_[9 * cell_start_[i]];
+	std::vector<Mat3> out(ns * ns);
+	for (std::size_t a = 0; a < ns; a++)
+		for (std::size_t q = 0; q < ns; q++) out[a * ns + q] = Block(kc + Element(q * nsp + a, 0));
+	return out;
+}
+
 Vec3 MeshlessCloth::Gather(const ParticleData& p, std::size_t j, const std::vector<Vec3>* w) const {
 	Vec3 sum(0, 0, 0);
 	for (const Holder& hd : cells_[j]) {
@@ -355,12 +445,14 @@ Vec3 MeshlessCloth::Gather(const ParticleData& p, std::size_t j, const std::vect
 		const Mat3& r = rot_[i];
 		const Mat3 rt = Transpose(r);
 		const Vec3 xi = Pos(p, i), ri = rest_[i];
-		const Mat3* row = &cell_k_[i][hd.place * ns];
+		// K (place, q): block q nsp + place, 9 nsp values after K (place, q - 1)
+		const std::size_t nsp = Padded(ns);
+		const Real* row = &cell_k_[9 * cell_start_[i] + Element(hd.place, 0)];
 		Vec3 acc(0, 0, 0);
 		for (std::size_t q = 0; q < ns; q++) {
 			const std::uint32_t k = s[q];
 			const Vec3 u = w ? rt * (*w)[k] : rt * (Pos(p, k) - xi) - (rest_[k] - ri);
-			acc += row[q] * u;
+			acc += Block(row + 9 * nsp * q) * u;
 		}
 		sum += r * acc;
 	}

@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 27 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -87,6 +87,10 @@ private:
 	BandedCholesky filter_;
 	std::vector<Real> bx_, by_, bz_;	// the filtered forces per kg, then as forces
 	Vec3Array force_;				// f without the springs' damping (implicit_damping)
+	// per link, for the exact damping: its direction this step (on: kd and
+	// the length not 0) and exp(-kd h w) - 1 for the h and w it was computed at
+	struct Damp { bool on = false; Vec3 u; Real h = 0, w = -1, decay = 0; };
+	std::vector<Damp> damp_;
 	Vec3 last_w_;
 	void Build();
 };

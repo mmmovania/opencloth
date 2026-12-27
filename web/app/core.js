@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 27 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -158,15 +158,23 @@ function fixedStart(n) {
 // ('stiffness') from v, which ends as the last unit vector; the last norm
 function powerIterate(p, springs, which, v, iterations) {
 	const n = p.n, w = new Float64Array(3 * n);
+	// the springs' unit directions (none for zero length), the same in every iteration
+	const dir = new Float64Array(3 * springs.count), hasDir = new Uint8Array(springs.count);
+	for (let s = 0; s < springs.count; s++) {
+		const a = springs.a[s], b = springs.b[s];
+		const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+		const l = len3(dx, dy, dz);
+		if (l === 0) continue;
+		hasDir[s] = 1;
+		dir[3 * s] = dx / l; dir[3 * s + 1] = dy / l; dir[3 * s + 2] = dz / l;
+	}
 	let lambda = 0;
 	for (let it = 0; it < iterations; it++) {
 		w.fill(0);
 		for (let s = 0; s < springs.count; s++) {
+			if (!hasDir[s]) continue;
+			const dx = dir[3 * s], dy = dir[3 * s + 1], dz = dir[3 * s + 2];
 			const a = springs.a[s], b = springs.b[s];
-			let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
-			const l = len3(dx, dy, dz);
-			if (l === 0) continue;
-			dx /= l; dy /= l; dz /= l;
 			const c = which === 'damping' ? Math.abs(springs.kd[s]) : springs.ks[s];
 			const t = c * (dx * (v[3 * a] - v[3 * b]) + dy * (v[3 * a + 1] - v[3 * b + 1]) + dz * (v[3 * a + 2] - v[3 * b + 2]));
 			w[3 * a] += t * dx; w[3 * a + 1] += t * dy; w[3 * a + 2] += t * dz;
@@ -254,26 +262,30 @@ function addMouseForce(mouse, px, py, pz, vx, vy, vz, f, i) {
 // mouse: { index, target: [x, y, z], ks, kd, maxForce } (index -1: none).
 export function computeForces(p, v, springs, forces, mouse, f) {
 	const g = forces.gravity, d = forces.damping, e = forces.external;
+	// the arrays in locals: the loops run a few hundred thousand times a second
+	const X = p.x, Y = p.y, Z = p.z, VX = v.x, VY = v.y, VZ = v.z, mass = p.mass, invMass = p.invMass;
+	const FX = f.x, FY = f.y, FZ = f.z;
 	for (let i = 0; i < p.n; i++) {
-		const m = p.mass[i];
+		const m = mass[i];
 		let fx = 0, fy = 0, fz = 0;
-		if (p.invMass[i] > 0) { fx = g[0] * m; fy = g[1] * m; fz = g[2] * m; }
-		if (d !== 0) { fx += d * m * v.x[i]; fy += d * m * v.y[i]; fz += d * m * v.z[i]; }
-		if (e && p.invMass[i] > 0) { fx += e.x[i]; fy += e.y[i]; fz += e.z[i]; }
-		f.x[i] = fx; f.y[i] = fy; f.z[i] = fz;
+		if (invMass[i] > 0) { fx = g[0] * m; fy = g[1] * m; fz = g[2] * m; }
+		if (d !== 0) { fx += d * m * VX[i]; fy += d * m * VY[i]; fz += d * m * VZ[i]; }
+		if (e && invMass[i] > 0) { fx += e.x[i]; fy += e.y[i]; fz += e.z[i]; }
+		FX[i] = fx; FY[i] = fy; FZ[i] = fz;
 	}
+	const sa = springs.a, sb = springs.b, ks = springs.ks, kd = springs.kd, rest = springs.rest;
 	for (let s = 0; s < springs.count; s++) {
-		const a = springs.a[s], b = springs.b[s];
-		const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
-		const dvx = v.x[a] - v.x[b], dvy = v.y[a] - v.y[b], dvz = v.z[a] - v.z[b];
+		const a = sa[s], b = sb[s];
+		const dx = X[a] - X[b], dy = Y[a] - Y[b], dz = Z[a] - Z[b];
+		const dvx = VX[a] - VX[b], dvy = VY[a] - VY[b], dvz = VZ[a] - VZ[b];
 		const dist = len3(dx, dy, dz);
 		if (dist === 0) continue;
-		const left = -springs.ks[s] * (dist - springs.rest[s]);
-		const right = springs.kd[s] * ((dvx * dx + dvy * dy + dvz * dz) / dist);
+		const left = -ks[s] * (dist - rest[s]);
+		const right = kd[s] * ((dvx * dx + dvy * dy + dvz * dz) / dist);
 		const k = (left + right) / dist;	// along the unit vector
 		const fx = k * dx, fy = k * dy, fz = k * dz;
-		if (p.invMass[a] > 0) { f.x[a] += fx; f.y[a] += fy; f.z[a] += fz; }
-		if (p.invMass[b] > 0) { f.x[b] -= fx; f.y[b] -= fy; f.z[b] -= fz; }
+		if (invMass[a] > 0) { FX[a] += fx; FY[a] += fy; FZ[a] += fz; }
+		if (invMass[b] > 0) { FX[b] -= fx; FY[b] -= fy; FZ[b] -= fz; }
 	}
 	if (mouse.index !== -1) {
 		const i = mouse.index;
@@ -410,12 +422,13 @@ export class ImplicitEuler {
 		const n = p.n, ns = springs.count;
 		if (!this.kx || this.kx.length !== 9 * ns) {
 			this.kx = new Float64Array(9 * ns); this.kv = new Float64Array(9 * ns);
+			this.off = new Float64Array(9 * ns);
 		}
 		if (!this.diag || this.diag.length !== 9 * n) {
 			this.diag = new Float64Array(9 * n);
 			for (const name of ['b', 'r', 'd', 'q', 'v']) this[name] = new Float64Array(3 * n);
 		}
-		const { kx, kv, diag, b, r, d, q, v } = this;
+		const { kx, kv, off, diag, b, r, d, q, v } = this;
 
 		// spring Jacobians: K = -ks (n n^T + t (I - n n^T)), t = max(0, 1 - rest/len); D = kd n n^T
 		for (let s = 0; s < ns; s++) {
@@ -424,14 +437,17 @@ export class ImplicitEuler {
 			const len = len3(dx, dy, dz);
 			const o = 9 * s;
 			if (len < 1e-6) { kx.fill(0, o, o + 9); kv.fill(0, o, o + 9); continue; }
-			const nv = [dx / len, dy / len, dz / len];
+			const n0 = dx / len, n1 = dy / len, n2 = dz / len;
 			const t = Math.max(0, 1 - springs.rest[s] / len);	// no term under compression
-			for (let i = 0; i < 3; i++)
+			const ks = springs.ks[s], kd = springs.kd[s];
+			for (let i = 0; i < 3; i++) {
+				const ni = i === 0 ? n0 : i === 1 ? n1 : n2;
 				for (let j = 0; j < 3; j++) {
-					const nn = nv[i] * nv[j], id = i === j ? 1 : 0;
-					kx[o + 3 * i + j] = -springs.ks[s] * (nn + t * (id - nn));
-					kv[o + 3 * i + j] = springs.kd[s] * nn;
+					const nn = ni * (j === 0 ? n0 : j === 1 ? n1 : n2), id = i === j ? 1 : 0;
+					kx[o + 3 * i + j] = -ks * (nn + t * (id - nn));
+					kv[o + 3 * i + j] = kd * nn;
 				}
+			}
 		}
 
 		// diagonal blocks and b = M v + h f - h D v
@@ -447,6 +463,7 @@ export class ImplicitEuler {
 			const a = springs.a[s], c = springs.b[s], o = 9 * s;
 			for (let k = 0; k < 9; k++) {
 				const blk = h * kv[o + k] + h * h * kx[o + k];
+				off[o + k] = blk;		// block (a,c) = block (c,a), for multiply
 				diag[9 * a + k] -= blk;
 				diag[9 * c + k] -= blk;
 			}
@@ -481,6 +498,7 @@ export class ImplicitEuler {
 		for (let i = 0; i < n; i++) if (p.invMass[i] === 0) b[3 * i] = b[3 * i + 1] = b[3 * i + 2] = 0;
 
 		// conjugate gradients from the current velocities
+		const sa = springs.a, sb = springs.b, invMass = p.invMass;
 		const multiply = (x, y) => {
 			for (let i = 0; i < n; i++) {
 				const o = 9 * i, x0 = x[3 * i], x1 = x[3 * i + 1], x2 = x[3 * i + 2];
@@ -489,19 +507,19 @@ export class ImplicitEuler {
 				y[3 * i + 2] = diag[o + 6] * x0 + diag[o + 7] * x1 + diag[o + 8] * x2;
 			}
 			for (let s = 0; s < ns; s++) {
-				const a = springs.a[s], c = springs.b[s], o = 9 * s;
+				const a = sa[s], c = sb[s], o = 9 * s;
+				const xa0 = x[3 * a], xa1 = x[3 * a + 1], xa2 = x[3 * a + 2];
+				const xc0 = x[3 * c], xc1 = x[3 * c + 1], xc2 = x[3 * c + 2];
 				for (let i = 0; i < 3; i++) {
+					const o0 = off[o + 3 * i], o1 = off[o + 3 * i + 1], o2 = off[o + 3 * i + 2];
 					let ya = 0, yc = 0;
-					for (let j = 0; j < 3; j++) {
-						const off = h * kv[o + 3 * i + j] + h * h * kx[o + 3 * i + j];	// block (a,c) = block (c,a)
-						ya += off * x[3 * c + j];
-						yc += off * x[3 * a + j];
-					}
+					ya += o0 * xc0; ya += o1 * xc1; ya += o2 * xc2;
+					yc += o0 * xa0; yc += o1 * xa1; yc += o2 * xa2;
 					y[3 * a + i] += ya;
 					y[3 * c + i] += yc;
 				}
 			}
-			for (let i = 0; i < n; i++) if (p.invMass[i] === 0) y[3 * i] = y[3 * i + 1] = y[3 * i + 2] = 0;
+			for (let i = 0; i < n; i++) if (invMass[i] === 0) y[3 * i] = y[3 * i + 1] = y[3 * i + 2] = 0;
 		};
 		const dot = (x, y) => { let sum = 0; for (let i = 0; i < x.length; i++) sum += x[i] * y[i]; return sum; };
 
@@ -536,21 +554,23 @@ export class ImplicitEuler {
 // length has its ends moved back (only the free end when the other is fixed);
 // with velocities, they change by the same amount per unit time dt.
 export function limitStrain(p, springs, dt, maxStretch = 1.1, velocities = true) {
+	const X = p.x, Y = p.y, Z = p.z, invMass = p.invMass, sa = springs.a, sb = springs.b, rest = springs.rest;
+	// moves particle i by sign (dx, dy, dz), and its velocity by that over dt
+	const move = (i, sign, dx, dy, dz) => {
+		X[i] += sign * dx; Y[i] += sign * dy; Z[i] += sign * dz;
+		if (velocities) { p.vx[i] += (sign * dx) / dt; p.vy[i] += (sign * dy) / dt; p.vz[i] += (sign * dz) / dt; }
+	};
 	for (let s = 0; s < springs.count; s++) {
-		const a = springs.a[s], b = springs.b[s];
-		let dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b];
+		const a = sa[s], b = sb[s];
+		let dx = X[a] - X[b], dy = Y[a] - Y[b], dz = Z[a] - Z[b];
 		const dist = len3(dx, dy, dz);
-		const maxLength = springs.rest[s] * maxStretch;
+		const maxLength = rest[s] * maxStretch;
 		if (!(dist > maxLength)) continue;
 		const k = (dist - maxLength) / 2 / dist;	// half the excess, along the spring
 		dx *= k; dy *= k; dz *= k;
-		const move = (i, sign) => {
-			p.x[i] += sign * dx; p.y[i] += sign * dy; p.z[i] += sign * dz;
-			if (velocities) { p.vx[i] += (sign * dx) / dt; p.vy[i] += (sign * dy) / dt; p.vz[i] += (sign * dz) / dt; }
-		};
-		if (p.invMass[a] === 0) move(b, 2);
-		else if (p.invMass[b] === 0) move(a, -2);
-		else { move(a, -1); move(b, 1); }
+		if (invMass[a] === 0) move(b, 2, dx, dy, dz);
+		else if (invMass[b] === 0) move(a, -2, dx, dy, dz);
+		else { move(a, -1, dx, dy, dz); move(b, 1, dx, dy, dz); }
 	}
 }
 
@@ -2404,6 +2424,24 @@ export class BandedCholesky {
 			b[i] = sum / a[i * W + bw];
 		}
 	}
+	// solve() for three right-hand sides at once (x, y and z), with the same
+	// results: one pass over the factor instead of three (IMEX and PD)
+	solve3(bx, by, bz) {
+		const a = this.a, bw = this.bw, n = this.n, W = bw + 1;
+		for (let i = 0; i < n; i++) {
+			const oi = i * W + bw - i;
+			let sx = bx[i], sy = by[i], sz = bz[i];
+			for (let k = Math.max(0, i - bw); k < i; k++) { const l = a[oi + k]; sx -= l * bx[k]; sy -= l * by[k]; sz -= l * bz[k]; }
+			const d = a[oi + i];
+			bx[i] = sx / d; by[i] = sy / d; bz[i] = sz / d;
+		}
+		for (let i = n - 1; i >= 0; i--) {
+			let sx = bx[i], sy = by[i], sz = bz[i];
+			for (let k = i + 1, last = Math.min(n - 1, i + bw); k <= last; k++) { const l = a[k * W + bw - k + i]; sx -= l * bx[k]; sy -= l * by[k]; sz -= l * bz[k]; }
+			const d = a[i * W + bw];
+			bx[i] = sx / d; by[i] = sy / d; bz[i] = sz / d;
+		}
+	}
 	// back to zeros, to be filled again
 	clear() { this.a.fill(0); }
 }
@@ -2453,7 +2491,7 @@ export class Imex {
 		const n = p.n, fx = this.fx, fy = this.fy, fz = this.fz;
 		if (this.implicitDamping) f = this.dampExactly(p, f, h);
 		fx.set(f.x); fy.set(f.y); fz.set(f.z);
-		this.filter.solve(fx); this.filter.solve(fy); this.filter.solve(fz);
+		this.filter.solve3(fx, fy, fz);
 		for (let i = 0; i < n; i++) {
 			const m = p.invMass[i] === 0 ? 0 : p.mass[i];
 			fx[i] *= m; fy[i] *= m; fz[i] *= m;
@@ -2502,27 +2540,37 @@ export class Imex {
 	// start velocities, one spring after another (before the filtered step,
 	// so that it damps the motion the cloth has, not this step's spring pull)
 	dampExactly(p, f, h) {
-		const sp = this.springs, n = p.n;
+		const sp = this.springs, n = p.n, m = sp.count;
 		const g = (this.g = this.g && this.g.x.length === n ? this.g : { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) });
 		g.x.set(f.x); g.y.set(f.y); g.z.set(f.z);
-		for (let s = 0; s < sp.count; s++) {
+		// per spring: its unit direction this step (the positions do not change
+		// in here; on: kd and the length not 0), and exp(-kd h w) - 1 kept while
+		// its kd, h and w stay the same
+		if (!this.damp || this.damp.u.length !== 3 * m)
+			this.damp = { u: new Float64Array(3 * m), on: new Uint8Array(m), kd: new Float64Array(m), h: new Float64Array(m), w: new Float64Array(m).fill(-1), decay: new Float64Array(m) };
+		const D = this.damp, U = D.u;
+		for (let s = 0; s < m; s++) {
+			D.on[s] = 0;
 			const kd = sp.kd[s] < 0 ? -sp.kd[s] : 0;
 			if (kd === 0) continue;
-			const a = sp.a[s], b = sp.b[s], dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], len = Math.hypot(dx, dy, dz);
+			const a = sp.a[s], b = sp.b[s], dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], len = len3(dx, dy, dz);		// as the C++ Length (Math.hypot: slow)
 			if (len < 1e-12) continue;
 			const ux = dx / len, uy = dy / len, uz = dz / len;
+			D.on[s] = 1; U[3 * s] = ux; U[3 * s + 1] = uy; U[3 * s + 2] = uz;
 			const along = (p.vx[a] - p.vx[b]) * ux + (p.vy[a] - p.vy[b]) * uy + (p.vz[a] - p.vz[b]) * uz, c = -kd * along;
 			if (p.invMass[a] > 0) { g.x[a] -= c * ux; g.y[a] -= c * uy; g.z[a] -= c * uz; }
 			if (p.invMass[b] > 0) { g.x[b] += c * ux; g.y[b] += c * uy; g.z[b] += c * uz; }
 		}
-		for (let s = 0; s < sp.count; s++) {
-			const kd = sp.kd[s] < 0 ? -sp.kd[s] : 0, a = sp.a[s], b = sp.b[s], wa = p.invMass[a], wb = p.invMass[b], w = wa + wb;
-			if (kd === 0 || w <= 0) continue;
-			const dx = p.x[a] - p.x[b], dy = p.y[a] - p.y[b], dz = p.z[a] - p.z[b], len = Math.hypot(dx, dy, dz);
-			if (len < 1e-12) continue;
-			const ux = dx / len, uy = dy / len, uz = dz / len;
+		for (let s = 0; s < m; s++) {
+			const a = sp.a[s], b = sp.b[s], wa = p.invMass[a], wb = p.invMass[b], w = wa + wb;
+			if (!D.on[s] || w <= 0) continue;
+			const ux = U[3 * s], uy = U[3 * s + 1], uz = U[3 * s + 2];
+			const kd = -sp.kd[s];		// on: kd < 0
+			if (D.kd[s] !== kd || D.h[s] !== h || D.w[s] !== w) {
+				D.kd[s] = kd; D.h[s] = h; D.w[s] = w; D.decay[s] = Math.exp(-kd * h * w) - 1;
+			}
 			const along = (p.vx[a] - p.vx[b]) * ux + (p.vy[a] - p.vy[b]) * uy + (p.vz[a] - p.vz[b]) * uz;
-			const change = along * (Math.exp(-kd * h * w) - 1), ca = (wa / w) * change, cb = (wb / w) * change;
+			const change = along * D.decay[s], ca = (wa / w) * change, cb = (wb / w) * change;
 			p.vx[a] += ca * ux; p.vy[a] += ca * uy; p.vz[a] += ca * uz;
 			p.vx[b] -= cb * ux; p.vy[b] -= cb * uy; p.vz[b] -= cb * uz;
 		}
@@ -2728,22 +2776,38 @@ export function blockPattern(cols) {
 	return pat;
 }
 export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations) {
-	const n = pat.diag.length, pre = new Array(n);
-	for (let i = 0; i < n; i++) pre[i] = invMass[i] > 0 ? m3.inv(Array.from(A.subarray(9 * pat.diag[i], 9 * pat.diag[i] + 9))) : null;
+	// the preconditioner's blocks in one array (free[i]: row i is free), the
+	// products written out: the arithmetic of m3.inv and m3.vec, without
+	// their arrays
+	const n = pat.diag.length, pre = new Float64Array(9 * n), free = new Uint8Array(n), start = pat.start, col = pat.col;
+	for (let i = 0; i < n; i++) {
+		if (!(invMass[i] > 0)) continue;
+		free[i] = 1;
+		pre.set(m3.inv(A.subarray(9 * pat.diag[i], 9 * pat.diag[i] + 9)), 9 * i);
+	}
 	const mulA = (x, y) => {
 		for (let i = 0; i < n; i++) {
 			let s0 = 0, s1 = 0, s2 = 0;
-			if (invMass[i] > 0)
-				for (let k = pat.start[i]; k < pat.start[i + 1]; k++) {
-					const j = 3 * pat.col[k], o = 9 * k;
-					s0 += A[o] * x[j] + A[o + 1] * x[j + 1] + A[o + 2] * x[j + 2];
-					s1 += A[o + 3] * x[j] + A[o + 4] * x[j + 1] + A[o + 5] * x[j + 2];
-					s2 += A[o + 6] * x[j] + A[o + 7] * x[j + 1] + A[o + 8] * x[j + 2];
+			if (free[i])
+				for (let k = start[i], end = start[i + 1]; k < end; k++) {
+					const j = 3 * col[k], o = 9 * k, x0 = x[j], x1 = x[j + 1], x2 = x[j + 2];
+					s0 += A[o] * x0 + A[o + 1] * x1 + A[o + 2] * x2;
+					s1 += A[o + 3] * x0 + A[o + 4] * x1 + A[o + 5] * x2;
+					s2 += A[o + 6] * x0 + A[o + 7] * x1 + A[o + 8] * x2;
 				}
 			y[3 * i] = s0; y[3 * i + 1] = s1; y[3 * i + 2] = s2;
 		}
 	};
-	const precond = (r, z) => { for (let i = 0; i < n; i++) { if (!pre[i]) { z[3 * i] = z[3 * i + 1] = z[3 * i + 2] = 0; continue; } const q = m3.vec(pre[i], [r[3 * i], r[3 * i + 1], r[3 * i + 2]]); z[3 * i] = q[0]; z[3 * i + 1] = q[1]; z[3 * i + 2] = q[2]; } };
+	const precond = (r, z) => {
+		for (let i = 0; i < n; i++) {
+			const k = 3 * i, o = 9 * i;
+			if (!free[i]) { z[k] = z[k + 1] = z[k + 2] = 0; continue; }
+			const r0 = r[k], r1 = r[k + 1], r2 = r[k + 2];
+			z[k] = pre[o] * r0 + pre[o + 1] * r1 + pre[o + 2] * r2;
+			z[k + 1] = pre[o + 3] * r0 + pre[o + 4] * r1 + pre[o + 5] * r2;
+			z[k + 2] = pre[o + 6] * r0 + pre[o + 7] * r1 + pre[o + 8] * r2;
+		}
+	};
 	const dot = (a, c) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * c[k]; return s; };
 	const q = new Float64Array(3 * n), r = new Float64Array(3 * n), z = new Float64Array(3 * n), d = new Float64Array(3 * n);
 	mulA(v, q);
@@ -2820,6 +2884,18 @@ export class CorotatedFem {
 				e.k[i].push(k);
 			}
 		}
+		// sum_j K_ij rest_j, constant: f0's (as v3.add and m3.vec would sum it)
+		e.krest = [];
+		for (let i = 0; i < n; i++) {
+			let k0 = 0, k1 = 0, k2 = 0;
+			for (let j = 0; j < n; j++) {
+				const k = e.k[i][j], x = e.rest[j];
+				k0 += k[0] * x[0] + k[1] * x[1] + k[2] * x[2];
+				k1 += k[3] * x[0] + k[4] * x[1] + k[5] * x[2];
+				k2 += k[6] * x[0] + k[7] * x[1] + k[8] * x[2];
+			}
+			e.krest.push([k0, k1, k2]);
+		}
 		this.elements.push(e);
 	}
 	buildPattern(n) {
@@ -2843,8 +2919,10 @@ export class CorotatedFem {
 				const ds = m3.cols(v3.sub(pos(e.v[1]), x0), v3.sub(pos(e.v[2]), x0), v3.sub(pos(e.v[3]), x0));
 				e.r = polarRotation(m3.mul(ds, e.dmInv));
 			} else {
-				const d1 = v3.sub(pos(e.v[1]), x0), d2 = v3.sub(pos(e.v[2]), x0), di = e.dmInv;
-				const f0 = v3.add(v3.scale(d1, di[0]), v3.scale(d2, di[3])), f1 = v3.add(v3.scale(d1, di[1]), v3.scale(d2, di[4]));
+				const a = e.v[0], b = e.v[1], c = e.v[2], di = e.dmInv;
+				const d1x = p.x[b] - p.x[a], d1y = p.y[b] - p.y[a], d1z = p.z[b] - p.z[a], d2x = p.x[c] - p.x[a], d2y = p.y[c] - p.y[a], d2z = p.z[c] - p.z[a];
+				const f0 = [d1x * di[0] + d2x * di[3], d1y * di[0] + d2y * di[3], d1z * di[0] + d2z * di[3]];
+				const f1 = [d1x * di[1] + d2x * di[4], d1y * di[1] + d2y * di[4], d1z * di[1] + d2z * di[4]];
 				const [r0, r1] = polarRotation2(f0, f1);
 				e.r = m3.cols(r0, r1, [0, 0, 0]);
 			}
@@ -2852,19 +2930,37 @@ export class CorotatedFem {
 	}
 	// K' = R K R^T into kmat, f0 = -R K x_rest
 	assemble() {
-		this.kmat.fill(0);
-		this.f0 = new Float64Array(3 * this.n);
+		const K = this.kmat;
+		K.fill(0);
+		if (!this.f0 || this.f0.length !== 3 * this.n) this.f0 = new Float64Array(3 * this.n);
+		const f0 = this.f0;
+		f0.fill(0);
 		for (const e of this.elements) {
-			const rt = m3.t(e.r);
+			// R K R^T written out, as m3.mul(m3.mul(r, k), m3.t(r)); a triangle's
+			// R (third column 0) and K (third row and column 0) without the terms
+			// that are 0 (the same values, but for the sign of a zero)
+			const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = e.r, tet = e.n === 4;
 			for (let i = 0; i < e.n; i++) {
-				let kx = [0, 0, 0];
 				for (let j = 0; j < e.n; j++) {
-					kx = v3.add(kx, m3.vec(e.k[i][j], e.rest[j]));
-					const blk = m3.mul(m3.mul(e.r, e.k[i][j]), rt), o = 9 * e.slot[i][j];
-					for (let k = 0; k < 9; k++) this.kmat[o + k] += blk[k];
+					const k = e.k[i][j], o = 9 * e.slot[i][j];
+					if (tet) {
+						const k0 = k[0], k1 = k[1], k2 = k[2], k3 = k[3], k4 = k[4], k5 = k[5], k6 = k[6], k7 = k[7], k8 = k[8];
+						const t0 = r0 * k0 + r1 * k3 + r2 * k6, t1 = r0 * k1 + r1 * k4 + r2 * k7, t2 = r0 * k2 + r1 * k5 + r2 * k8;
+						const t3 = r3 * k0 + r4 * k3 + r5 * k6, t4 = r3 * k1 + r4 * k4 + r5 * k7, t5 = r3 * k2 + r4 * k5 + r5 * k8;
+						const t6 = r6 * k0 + r7 * k3 + r8 * k6, t7 = r6 * k1 + r7 * k4 + r8 * k7, t8 = r6 * k2 + r7 * k5 + r8 * k8;
+						K[o] += t0 * r0 + t1 * r1 + t2 * r2; K[o + 1] += t0 * r3 + t1 * r4 + t2 * r5; K[o + 2] += t0 * r6 + t1 * r7 + t2 * r8;
+						K[o + 3] += t3 * r0 + t4 * r1 + t5 * r2; K[o + 4] += t3 * r3 + t4 * r4 + t5 * r5; K[o + 5] += t3 * r6 + t4 * r7 + t5 * r8;
+						K[o + 6] += t6 * r0 + t7 * r1 + t8 * r2; K[o + 7] += t6 * r3 + t7 * r4 + t8 * r5; K[o + 8] += t6 * r6 + t7 * r7 + t8 * r8;
+					} else {
+						const k0 = k[0], k1 = k[1], k3 = k[3], k4 = k[4];
+						const t0 = r0 * k0 + r1 * k3, t1 = r0 * k1 + r1 * k4, t3 = r3 * k0 + r4 * k3, t4 = r3 * k1 + r4 * k4, t6 = r6 * k0 + r7 * k3, t7 = r6 * k1 + r7 * k4;
+						K[o] += t0 * r0 + t1 * r1; K[o + 1] += t0 * r3 + t1 * r4; K[o + 2] += t0 * r6 + t1 * r7;
+						K[o + 3] += t3 * r0 + t4 * r1; K[o + 4] += t3 * r3 + t4 * r4; K[o + 5] += t3 * r6 + t4 * r7;
+						K[o + 6] += t6 * r0 + t7 * r1; K[o + 7] += t6 * r3 + t7 * r4; K[o + 8] += t6 * r6 + t7 * r7;
+					}
 				}
-				const f = m3.vec(e.r, kx), o = 3 * e.v[i];
-				this.f0[o] -= f[0]; this.f0[o + 1] -= f[1]; this.f0[o + 2] -= f[2];
+				const [x0, x1, x2] = e.krest[i], o = 3 * e.v[i];		// f0 -= R K rest
+				f0[o] -= r0 * x0 + r1 * x1 + r2 * x2; f0[o + 1] -= r3 * x0 + r4 * x1 + r5 * x2; f0[o + 2] -= r6 * x0 + r7 * x1 + r8 * x2;
 			}
 		}
 	}
@@ -3346,10 +3442,15 @@ export class MeshlessCloth {
 	updateRotations(p) {
 		for (let i = 0; i < this.rot.length; i++) {
 			if (!this.corotated) { this.rot[i] = [1, 0, 0, 0, 1, 0, 0, 0, 1]; continue; }
-			let a1 = [0, 0, 0], a2 = [0, 0, 0];
+			// a1, a2 = sum_q g_q x_q (v3.add and v3.scale written out)
+			let a1x = 0, a1y = 0, a1z = 0, a2x = 0, a2y = 0, a2z = 0;
 			const s = this.supportOf[i], g = this.grad[i];
-			s.forEach((j, q) => { const x = [p.x[j], p.y[j], p.z[j]]; a1 = v3.add(a1, v3.scale(x, g[2 * q])); a2 = v3.add(a2, v3.scale(x, g[2 * q + 1])); });
-			const nrm = v3.cross(a1, a2), l = v3.len(nrm);
+			for (let q = 0; q < s.length; q++) {
+				const j = s[q], g1 = g[2 * q], g2 = g[2 * q + 1], x = p.x[j], y = p.y[j], z = p.z[j];
+				a1x += x * g1; a1y += y * g1; a1z += z * g1;
+				a2x += x * g2; a2y += y * g2; a2z += z * g2;
+			}
+			const a1 = [a1x, a1y, a1z], a2 = [a2x, a2y, a2z], nrm = v3.cross(a1, a2), l = v3.len(nrm);
 			if (!(l > 1e-12 * (v3.dot(a1, a1) + v3.dot(a2, a2)))) continue;
 			this.rot[i] = highamRotation(m3.mul(m3.cols(a1, a2, v3.scale(nrm, 1 / l)), this.restFrameInv[i]));
 		}
@@ -3411,10 +3512,11 @@ export class MeshlessCloth {
 			const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = this.rot[i], kc = this.cellK[i], slot = this.cellSlot[i];
 			for (let k = 0; k < slot.length; k++) {
 				const e = 9 * k, o = 9 * slot[k];
+				const k0 = kc[e], k1 = kc[e + 1], k2 = kc[e + 2], k3 = kc[e + 3], k4 = kc[e + 4], k5 = kc[e + 5], k6 = kc[e + 6], k7 = kc[e + 7], k8 = kc[e + 8];
 				// T = R K, then A += c T R^T (inline: this is most of the step's time)
-				const t0 = r0 * kc[e] + r1 * kc[e + 3] + r2 * kc[e + 6], t1 = r0 * kc[e + 1] + r1 * kc[e + 4] + r2 * kc[e + 7], t2 = r0 * kc[e + 2] + r1 * kc[e + 5] + r2 * kc[e + 8];
-				const t3 = r3 * kc[e] + r4 * kc[e + 3] + r5 * kc[e + 6], t4 = r3 * kc[e + 1] + r4 * kc[e + 4] + r5 * kc[e + 7], t5 = r3 * kc[e + 2] + r4 * kc[e + 5] + r5 * kc[e + 8];
-				const t6 = r6 * kc[e] + r7 * kc[e + 3] + r8 * kc[e + 6], t7 = r6 * kc[e + 1] + r7 * kc[e + 4] + r8 * kc[e + 7], t8 = r6 * kc[e + 2] + r7 * kc[e + 5] + r8 * kc[e + 8];
+				const t0 = r0 * k0 + r1 * k3 + r2 * k6, t1 = r0 * k1 + r1 * k4 + r2 * k7, t2 = r0 * k2 + r1 * k5 + r2 * k8;
+				const t3 = r3 * k0 + r4 * k3 + r5 * k6, t4 = r3 * k1 + r4 * k4 + r5 * k7, t5 = r3 * k2 + r4 * k5 + r5 * k8;
+				const t6 = r6 * k0 + r7 * k3 + r8 * k6, t7 = r6 * k1 + r7 * k4 + r8 * k7, t8 = r6 * k2 + r7 * k5 + r8 * k8;
 				A[o] += c * (t0 * r0 + t1 * r1 + t2 * r2); A[o + 1] += c * (t0 * r3 + t1 * r4 + t2 * r5); A[o + 2] += c * (t0 * r6 + t1 * r7 + t2 * r8);
 				A[o + 3] += c * (t3 * r0 + t4 * r1 + t5 * r2); A[o + 4] += c * (t3 * r3 + t4 * r4 + t5 * r5); A[o + 5] += c * (t3 * r6 + t4 * r7 + t5 * r8);
 				A[o + 6] += c * (t6 * r0 + t7 * r1 + t8 * r2); A[o + 7] += c * (t6 * r3 + t7 * r4 + t8 * r5); A[o + 8] += c * (t6 * r6 + t7 * r7 + t8 * r8);
@@ -3800,6 +3902,8 @@ export class SbdSolver {
 		this.pbd = new PbdSolver();
 		this.elements = [];
 		this.afterIteration = null;		// after each iteration (not pbd's): predictive contacts (#34)
+		this.F = new Float64Array(9);	// scratch: an element's columns and gradients (columnsInto, gradientInto)
+		this.G = new Float64Array(12);
 	}
 	get predicted() { return this.pbd.predicted; }
 	// k: { stretchU, stretchV, stretchW, shearUV, shearUW, shearVW, area, bend } (0..1 a step); warp: the cloth's first material axis
@@ -3852,79 +3956,115 @@ export class SbdSolver {
 			if (this.afterIteration) this.afterIteration();
 		}
 	}
+	// one element's F columns at the predicted positions, f[0..corners-2]
 	columns(e) {
-		const q = this.pbd.predicted, d = e.corners - 1, v = e.v;
-		const edges = [];
-		for (let k = 1; k <= d; k++) edges.push([q.x[v[k]] - q.x[v[0]], q.y[v[k]] - q.y[v[0]], q.z[v[k]] - q.z[v[0]]]);
-		const f = [];
-		for (let i = 0; i < d; i++) {
-			const fi = [0, 0, 0];
-			for (let k = 0; k < d; k++) for (let r = 0; r < 3; r++) fi[r] += e.c[i][k] * edges[k][r];
-			f.push(fi);
-		}
+		const F = this.columnsInto(e, new Float64Array(9)), f = [];
+		for (let i = 0; i < e.corners - 1; i++) f.push([F[3 * i], F[3 * i + 1], F[3 * i + 2]]);
 		return f;
 	}
-	solve(p, e, c, grad, k) {
+	// The element's arithmetic works in scratch arrays, F (the columns, f_i at
+	// 3 i) and G (the gradients, corner j at 3 j), with the numbers of the
+	// former small arrays: allocating them for each constraint was more than
+	// half of SBD's time. The operations and their order are those of the vector
+	// helpers (v3) they replace.
+	// f_i = P c_i = sum_k (p_k - p_0) c_i[k]
+	columnsInto(e, F) {
+		const q = this.pbd.predicted, d = e.corners - 1, v = e.v, X = q.x, Y = q.y, Z = q.z, v0 = v[0];
+		for (let i = 0; i < d; i++) {
+			const c = e.c[i];
+			let fx = 0, fy = 0, fz = 0;
+			for (let k = 0; k < d; k++) {
+				const vk = v[k + 1];
+				fx += c[k] * (X[vk] - X[v0]); fy += c[k] * (Y[vk] - Y[v0]); fz += c[k] * (Z[vk] - Z[v0]);
+			}
+			F[3 * i] = fx; F[3 * i + 1] = fy; F[3 * i + 2] = fz;
+		}
+		return F;
+	}
+	// grad_k C = ga c_a[k] + gb c_b[k] (k = 1..d), grad_0 = -sum, into G
+	gradientInto(e, a, gax, gay, gaz, b, gbx, gby, gbz) {
+		const G = this.G, d = e.corners - 1, ca = e.c[a], cb = e.c[b];
+		let x0 = 0, y0 = 0, z0 = 0;
+		for (let k = 0; k < d; k++) {
+			const x = gax * ca[k] + gbx * cb[k], y = gay * ca[k] + gby * cb[k], z = gaz * ca[k] + gbz * cb[k];
+			G[3 * k + 3] = x; G[3 * k + 4] = y; G[3 * k + 5] = z;
+			x0 -= x; y0 -= y; z0 -= z;
+		}
+		G[0] = x0; G[1] = y0; G[2] = z0;
+	}
+	// dp_j = -k C / (sum w |grad C|^2) w_j grad_j C, the gradients in G
+	solve(p, e, c, k) {
 		if (k <= 0) return;
-		const W = p.invMass, q = this.pbd.predicted;
+		const W = p.invMass, q = this.pbd.predicted, G = this.G;
 		let sum = 0;
-		for (let j = 0; j < e.corners; j++) sum += W[e.v[j]] * v3.dot(grad[j], grad[j]);
+		for (let j = 0; j < e.corners; j++) sum += W[e.v[j]] * (G[3 * j] * G[3 * j] + G[3 * j + 1] * G[3 * j + 1] + G[3 * j + 2] * G[3 * j + 2]);
 		if (!(sum > 1e-12)) return;
 		const s = (-k * c) / sum;
 		for (let j = 0; j < e.corners; j++) {
 			const i = e.v[j], w = W[i];
 			if (w <= 0) continue;
-			q.x[i] += s * w * grad[j][0]; q.y[i] += s * w * grad[j][1]; q.z[i] += s * w * grad[j][2];
+			q.x[i] += s * w * G[3 * j]; q.y[i] += s * w * G[3 * j + 1]; q.z[i] += s * w * G[3 * j + 2];
 		}
 	}
 	projectElement(p, e) {
-		const d = e.corners - 1;
-		// grad_k C = ga c_a[k] + gb c_b[k] (k = 1..d), grad_0 = -sum
-		const gradient = (a, ga, b, gb) => {
-			const g = [[0, 0, 0]];
-			for (let k = 0; k < d; k++) {
-				const gk = v3.add(v3.scale(ga, e.c[a][k]), v3.scale(gb, e.c[b][k]));
-				g.push(gk);
-				g[0] = v3.sub(g[0], gk);
-			}
-			return g;
-		};
-		const zero = [0, 0, 0];
+		const d = e.corners - 1, F = this.F, G = this.G;
 		for (let i = 0; i < d; i++) {
-			const f = this.columns(e), len = v3.len(f[i]);
+			this.columnsInto(e, F);
+			const fx = F[3 * i], fy = F[3 * i + 1], fz = F[3 * i + 2], len = len3(fx, fy, fz);
 			if (!(len > 1e-12)) continue;
-			if (this.modifiedStretch) this.solve(p, e, len - 1, gradient(i, v3.scale(f[i], 1 / len), i, zero), this.kStretch[i]);
-			else this.solve(p, e, len * len - 1, gradient(i, v3.scale(f[i], 2), i, zero), this.kStretch[i]);
+			if (this.modifiedStretch) {
+				const r = 1 / len;
+				this.gradientInto(e, i, fx * r, fy * r, fz * r, i, 0, 0, 0);
+				this.solve(p, e, len - 1, this.kStretch[i]);
+			} else {
+				this.gradientInto(e, i, fx * 2, fy * 2, fz * 2, i, 0, 0, 0);
+				this.solve(p, e, len * len - 1, this.kStretch[i]);
+			}
 		}
 		const pairs = [[0, 1], [0, 2], [1, 2]];
 		for (let s = 0; s < (d === 3 ? 3 : 1); s++) {
-			const [a, b] = pairs[s], f = this.columns(e), sab = v3.dot(f[a], f[b]);
+			const a = pairs[s][0], b = pairs[s][1];
+			this.columnsInto(e, F);
+			const ax = F[3 * a], ay = F[3 * a + 1], az = F[3 * a + 2], bx = F[3 * b], by = F[3 * b + 1], bz = F[3 * b + 2];
+			const sab = ax * bx + ay * by + az * bz;
 			if (this.normalizedShear) {
-				const la = v3.len(f[a]), lb = v3.len(f[b]);
+				const la = len3(ax, ay, az), lb = len3(bx, by, bz);
 				if (!(la > 1e-12 && lb > 1e-12)) continue;
-				const c = sab / (la * lb);
-				this.solve(p, e, c, gradient(a, v3.sub(v3.scale(f[b], 1 / (la * lb)), v3.scale(f[a], c / (la * la))), b,
-					v3.sub(v3.scale(f[a], 1 / (la * lb)), v3.scale(f[b], c / (lb * lb)))), this.kShear[s]);
-			} else this.solve(p, e, sab, gradient(a, f[b], b, f[a]), this.kShear[s]);
+				const c = sab / (la * lb), r = 1 / (la * lb), ra = c / (la * la), rb = c / (lb * lb);
+				this.gradientInto(e, a, bx * r - ax * ra, by * r - ay * ra, bz * r - az * ra, b, ax * r - bx * rb, ay * r - by * rb, az * r - bz * rb);
+				this.solve(p, e, c, this.kShear[s]);
+			} else {
+				this.gradientInto(e, a, bx, by, bz, b, ax, ay, az);
+				this.solve(p, e, sab, this.kShear[s]);
+			}
 		}
 		if (this.kArea > 0) {
-			const f = this.columns(e);
+			this.columnsInto(e, F);
+			const ax = F[0], ay = F[1], az = F[2], bx = F[3], by = F[4], bz = F[5];
 			if (d === 2) {
-				const m = v3.cross(f[0], f[1]), len = v3.len(m);
+				// m = f_1 x f_2, n = m / |m|; d|m|/df_1 = f_2 x n, d|m|/df_2 = n x f_1
+				const mx = ay * bz - az * by, my = az * bx - ax * bz, mz = ax * by - ay * bx, len = len3(mx, my, mz);
 				if (len > 1e-12) {
-					const n = v3.scale(m, 1 / len);
-					this.solve(p, e, len - 1, gradient(0, v3.cross(f[1], n), 1, v3.cross(n, f[0])), this.kArea);
+					const r = 1 / len, nx = mx * r, ny = my * r, nz = mz * r;
+					this.gradientInto(e, 0, by * nz - bz * ny, bz * nx - bx * nz, bx * ny - by * nx, 1, ny * az - nz * ay, nz * ax - nx * az, nx * ay - ny * ax);
+					this.solve(p, e, len - 1, this.kArea);
 				}
 			} else {
-				const det = v3.dot(f[0], v3.cross(f[1], f[2])), gs = [v3.cross(f[1], f[2]), v3.cross(f[2], f[0]), v3.cross(f[0], f[1])];
-				const g = [[0, 0, 0]];
+				// det F = f_1 . (f_2 x f_3): d/df_1 = f_2 x f_3, d/df_2 = f_3 x f_1, d/df_3 = f_1 x f_2
+				const cx = F[6], cy = F[7], cz = F[8];
+				const g1x = by * cz - bz * cy, g1y = bz * cx - bx * cz, g1z = bx * cy - by * cx;
+				const g2x = cy * az - cz * ay, g2y = cz * ax - cx * az, g2z = cx * ay - cy * ax;
+				const g3x = ay * bz - az * by, g3y = az * bx - ax * bz, g3z = ax * by - ay * bx;
+				const det = ax * g1x + ay * g1y + az * g1z;
+				let x0 = 0, y0 = 0, z0 = 0;
 				for (let k = 0; k < 3; k++) {
-					let gk = [0, 0, 0];
-					for (let i = 0; i < 3; i++) gk = v3.add(gk, v3.scale(gs[i], e.c[i][k]));
-					g.push(gk);
-					g[0] = v3.sub(g[0], gk);
+					const c0 = e.c[0][k], c1 = e.c[1][k], c2 = e.c[2][k];
+					const x = 0 + g1x * c0 + g2x * c1 + g3x * c2, y = 0 + g1y * c0 + g2y * c1 + g3y * c2, z = 0 + g1z * c0 + g2z * c1 + g3z * c2;
+					G[3 * k + 3] = x; G[3 * k + 4] = y; G[3 * k + 5] = z;
+					x0 -= x; y0 -= y; z0 -= z;
 				}
-				this.solve(p, e, det - 1, g, this.kArea);
+				G[0] = x0; G[1] = y0; G[2] = z0;
+				this.solve(p, e, det - 1, this.kArea);
 			}
 		}
 	}
@@ -3977,44 +4117,69 @@ export class XpbdSolver {
 				q.x[i] = p.x[i] + h * p.vx[i]; q.y[i] = p.y[i] + h * p.vy[i]; q.z[i] = p.z[i] + h * p.vz[i];
 			} else { q.x[i] = p.x[i]; q.y[i] = p.y[i]; q.z[i] = p.z[i]; }
 		}
-		this.lambdaDistance = new Float64Array(this.distance.length);
-		this.lambdaBending = new Float64Array(this.bending.length);
+		// the multipliers start at 0 (the buffers kept from step to step)
+		if (!this.lambdaDistance || this.lambdaDistance.length !== this.distance.length) this.lambdaDistance = new Float64Array(this.distance.length);
+		else this.lambdaDistance.fill(0);
+		if (!this.lambdaBending || this.lambdaBending.length !== this.bending.length) this.lambdaBending = new Float64Array(this.bending.length);
+		else this.lambdaBending.fill(0);
 		this.lambdaMouse = 0;
 	}
 	// mouse: { index, target, ks, maxForce } (index -1: none); groundHeight or null
 	project(p, mouse, groundHeight, h) {
 		const q = this.predicted, h2 = h * h, w = p.invMass;
-		const solve = (idx, g, c, compliance, beta, lambdas, k) => {
-			const alpha = compliance / h2, gamma = beta / h;
-			let wsum = 0, drift = 0;
-			for (let m = 0; m < idx.length; m++) {
-				const i = idx[m], gm = g[m];
-				wsum += w[i] * (gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
-				drift += gm[0] * (q.x[i] - p.x[i]) + gm[1] * (q.y[i] - p.y[i]) + gm[2] * (q.z[i] - p.z[i]);
-			}
-			const denom = (1 + gamma) * wsum + alpha;
-			if (!(denom > 0)) return;
-			const dl = (-c - alpha * lambdas[k] - gamma * drift) / denom;
-			lambdas[k] += dl;
-			for (let m = 0; m < idx.length; m++) {
-				const i = idx[m];
-				if (w[i] > 0) { const s = w[i] * dl; q.x[i] += s * g[m][0]; q.y[i] += s * g[m][1]; q.z[i] += s * g[m][2]; }
-			}
-		};
+		const X = q.x, Y = q.y, Z = q.z, X0 = p.x, Y0 = p.y, Z0 = p.z;
+		// The XPBD update of each constraint written out with its gradients as
+		// numbers: the closures and the small arrays made per constraint cost
+		// about 40 % of XPBD's time, most of it in the garbage collector. The
+		// same operations in the same order as the generic update
+		//   wsum = sum w_i |g_i|^2, drift = sum g_i . (q_i - x_i),
+		//   dlambda = (-C - alpha lambda - gamma drift) / ((1 + gamma) wsum + alpha), q_i += w_i dlambda g_i
 		for (let it = 0; it < this.iterations; it++) {
-			this.distance.forEach((d, k) => {
-				const dx = q.x[d.a] - q.x[d.b], dy = q.y[d.a] - q.y[d.b], dz = q.z[d.a] - q.z[d.b], l = len3(dx, dy, dz);
-				if (!(l > 1e-9)) return;
-				const n = [dx / l, dy / l, dz / l];
-				solve([d.a, d.b], [n, [-n[0], -n[1], -n[2]]], l - d.rest, d.compliance, d.damping, this.lambdaDistance, k);
-			});
-			this.bending.forEach((b, k) => {
-				const ux = q.x[b.c] - (q.x[b.a] + q.x[b.b] + q.x[b.c]) / 3, uy = q.y[b.c] - (q.y[b.a] + q.y[b.b] + q.y[b.c]) / 3,
-					uz = q.z[b.c] - (q.z[b.a] + q.z[b.b] + q.z[b.c]) / 3, l = len3(ux, uy, uz);
-				if (!(l > 0)) return;
-				const n = [ux / l, uy / l, uz / l], e = n.map((v) => -v / 3), mid = n.map((v) => (2 * v) / 3);
-				solve([b.a, b.b, b.c], [e, e, mid], l - b.rest, b.compliance, b.damping, this.lambdaBending, k);
-			});
+			const LD = this.lambdaDistance;
+			for (let k = 0; k < this.distance.length; k++) {
+				const d = this.distance[k], i = d.a, j = d.b;
+				const dx = X[i] - X[j], dy = Y[i] - Y[j], dz = Z[i] - Z[j], l = len3(dx, dy, dz);
+				if (!(l > 1e-9)) continue;
+				// g_a = n, g_b = -n
+				const nx = dx / l, ny = dy / l, nz = dz / l, mx = -nx, my = -ny, mz = -nz;
+				const alpha = d.compliance / h2, gamma = d.damping / h;
+				let wsum = 0, drift = 0;
+				wsum += w[i] * (nx * nx + ny * ny + nz * nz);
+				drift += nx * (X[i] - X0[i]) + ny * (Y[i] - Y0[i]) + nz * (Z[i] - Z0[i]);
+				wsum += w[j] * (mx * mx + my * my + mz * mz);
+				drift += mx * (X[j] - X0[j]) + my * (Y[j] - Y0[j]) + mz * (Z[j] - Z0[j]);
+				const denom = (1 + gamma) * wsum + alpha;
+				if (!(denom > 0)) continue;
+				const dl = (-(l - d.rest) - alpha * LD[k] - gamma * drift) / denom;
+				LD[k] += dl;
+				if (w[i] > 0) { const s = w[i] * dl; X[i] += s * nx; Y[i] += s * ny; Z[i] += s * nz; }
+				if (w[j] > 0) { const s = w[j] * dl; X[j] += s * mx; Y[j] += s * my; Z[j] += s * mz; }
+			}
+			const LB = this.lambdaBending;
+			for (let k = 0; k < this.bending.length; k++) {
+				const b = this.bending[k], ia = b.a, ib = b.b, ic = b.c;
+				const ux = X[ic] - (X[ia] + X[ib] + X[ic]) / 3, uy = Y[ic] - (Y[ia] + Y[ib] + Y[ic]) / 3, uz = Z[ic] - (Z[ia] + Z[ib] + Z[ic]) / 3;
+				const l = len3(ux, uy, uz);
+				if (!(l > 0)) continue;
+				// g_a = g_b = e = -n / 3, g_c = 2 n / 3
+				const nx = ux / l, ny = uy / l, nz = uz / l;
+				const ex = -nx / 3, ey = -ny / 3, ez = -nz / 3, cx = (2 * nx) / 3, cy = (2 * ny) / 3, cz = (2 * nz) / 3;
+				const alpha = b.compliance / h2, gamma = b.damping / h;
+				let wsum = 0, drift = 0;
+				wsum += w[ia] * (ex * ex + ey * ey + ez * ez);
+				drift += ex * (X[ia] - X0[ia]) + ey * (Y[ia] - Y0[ia]) + ez * (Z[ia] - Z0[ia]);
+				wsum += w[ib] * (ex * ex + ey * ey + ez * ez);
+				drift += ex * (X[ib] - X0[ib]) + ey * (Y[ib] - Y0[ib]) + ez * (Z[ib] - Z0[ib]);
+				wsum += w[ic] * (cx * cx + cy * cy + cz * cz);
+				drift += cx * (X[ic] - X0[ic]) + cy * (Y[ic] - Y0[ic]) + cz * (Z[ic] - Z0[ic]);
+				const denom = (1 + gamma) * wsum + alpha;
+				if (!(denom > 0)) continue;
+				const dl = (-(l - b.rest) - alpha * LB[k] - gamma * drift) / denom;
+				LB[k] += dl;
+				if (w[ia] > 0) { const s = w[ia] * dl; X[ia] += s * ex; Y[ia] += s * ey; Z[ia] += s * ez; }
+				if (w[ib] > 0) { const s = w[ib] * dl; X[ib] += s * ex; Y[ib] += s * ey; Z[ib] += s * ez; }
+				if (w[ic] > 0) { const s = w[ic] * dl; X[ic] += s * cx; Y[ic] += s * cy; Z[ic] += s * cz; }
+			}
 			if (mouse && mouse.index !== -1 && w[mouse.index] > 0) {
 				const m = mouse.index, dx = q.x[m] - mouse.target[0], dy = q.y[m] - mouse.target[1], dz = q.z[m] - mouse.target[2], l = len3(dx, dy, dz);
 				if (l > 1e-9) {
@@ -4207,7 +4372,9 @@ export class VbdSolver {
 	addSprings(springs) {
 		for (let s = 0; s < springs.count; s++) {
 			const ks = springs.ks[s];
-			this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks, beta: ks > 0 ? -springs.kd[s] / ks : 0 });
+			// every field from the start (AVBD's hard, k, lambda and c0 too), so that
+			// all the springs have one shape for the engine's inline caches
+			this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks, beta: ks > 0 ? -springs.kd[s] / ks : 0, hard: false, k: 0, lambda: 0, c0: 0 });
 		}
 	}
 	// lame: { mu, lambda }; the rest shape from the particles' positions
@@ -4228,12 +4395,22 @@ export class VbdSolver {
 	// each particle's energies, and the colours (greedy, in the particles' order)
 	build(n) {
 		this.n = n;
-		this.refs = Array.from({ length: n }, () => []);
+		const refs = Array.from({ length: n }, () => []);
 		const nb = Array.from({ length: n }, () => []);
-		const add = (kind, index, v) => v.forEach((a, k) => { this.refs[a].push([kind, index, k]); for (const b of v) if (b !== a) nb[a].push(b); });
+		const add = (kind, index, v) => v.forEach((a, k) => { refs[a].push([kind, index, k]); for (const b of v) if (b !== a) nb[a].push(b); });
 		this.springs.forEach((s, i) => add(0, i, [s.a, s.b]));
 		this.triangles.forEach((e, i) => add(1, i, e.v));
 		this.tets.forEach((e, i) => add(2, i, e.v));
+		// particle i's energies (kind 0 spring, 1 triangle, 2 tetrahedron; index;
+		// corner) at refStart[i] .. refStart[i + 1], in typed arrays for updateVertex()
+		const count = refs.reduce((sum, r) => sum + r.length, 0);
+		this.refStart = new Int32Array(n + 1);
+		this.refKind = new Int32Array(count); this.refIndex = new Int32Array(count); this.refCorner = new Int32Array(count);
+		for (let i = 0, r = 0; i < n; i++) {
+			this.refStart[i] = r;
+			for (const [kind, index, corner] of refs[i]) { this.refKind[r] = kind; this.refIndex[r] = index; this.refCorner[r] = corner; r++; }
+			this.refStart[i + 1] = r;
+		}
 		this.colour = new Int32Array(n).fill(-1);
 		this.colours = [];
 		for (let i = 0; i < n; i++) {
@@ -4273,7 +4450,8 @@ export class VbdSolver {
 			}
 			q.x[i] = ix + h2 * s * ax; q.y[i] = iy + h2 * s * ay; q.z[i] = iz + h2 * s * az;
 		}
-		this.lastV = { x: Float64Array.from(p.vx), y: Float64Array.from(p.vy), z: Float64Array.from(p.vz) };
+		if (!this.lastV || this.lastV.x.length !== n) this.lastV = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		this.lastV.x.set(p.vx); this.lastV.y.set(p.vy); this.lastV.z.set(p.vz);
 		if (!this.augmented) return;
 		// AVBD's warm start: lambda = alpha gamma lambda, k = max(gamma k, k_start m/h^2)
 		const av = this.avbd;
@@ -4369,9 +4547,9 @@ export class VbdSolver {
 		f[0] = -inertia * (x[0] - this.y.x[i]); f[1] = -inertia * (x[1] - this.y.y[i]); f[2] = -inertia * (x[2] - this.y.z[i]);
 		H.fill(0);
 		H[0] = H[4] = H[8] = inertia;
-		const refs = this.refs[i], augmented = this.augmented;
-		for (let r = 0; r < refs.length; r++) {
-			const ref = refs[r], kind = ref[0], index = ref[1], corner = ref[2];
+		const augmented = this.augmented, refKind = this.refKind, refIndex = this.refIndex, refCorner = this.refCorner;
+		for (let r = this.refStart[i], end = this.refStart[i + 1]; r < end; r++) {
+			const kind = refKind[r], index = refIndex[r], corner = refCorner[r];
 			if (kind === 0) {
 				const s = this.springs[index], o = corner === 0 ? s.b : s.a;
 				const ux = x[0] - q.x[o], uy = x[1] - q.y[o], uz = x[2] - q.z[o], l = len3(ux, uy, uz);
@@ -4434,6 +4612,7 @@ export class VbdSolver {
 				}
 			}
 		}
+		// the contacts, in scalars as the springs (no small arrays per contact)
 		if (contacts && this.augmented)
 			for (const c of contacts) {
 				// AVBD: hard, lambda <= 0 pushing out; friction in the cone, its Hessian
@@ -4442,37 +4621,39 @@ export class VbdSolver {
 				const cn = nrm[0] * (x[0] - c.target[0]) + nrm[1] * (x[1] - c.target[1]) + nrm[2] * (x[2] - c.target[2]) - this.avbd.alpha * st.c0;
 				const lamN = st.kN * cn + st.lambdaN;
 				if (!(lamN < 0)) continue;
-				let lt = [0, 0, 0], kt = 0;
+				let ltx = 0, lty = 0, ltz = 0, kt = 0;
 				if (c.friction > 0 || c.stop) {
-					const sv = c.velocity || [0, 0, 0], rel = [dx[0] - h * sv[0], dx[1] - h * sv[1], dx[2] - h * sv[2]];
-					const dn = v3.dot(rel, nrm), u = v3.sub(rel, v3.scale(nrm, dn));
-					lt = v3.add(v3.scale(u, st.kT), st.lambdaT);
-					const bound = c.stop ? 1e30 : -c.friction * lamN, ll = v3.len(lt), ul = v3.len(u);
+					const sv = c.velocity, rx = dx[0] - h * (sv ? sv[0] : 0), ry = dx[1] - h * (sv ? sv[1] : 0), rz = dx[2] - h * (sv ? sv[2] : 0);
+					const dn = rx * nrm[0] + ry * nrm[1] + rz * nrm[2], ux = rx - nrm[0] * dn, uy = ry - nrm[1] * dn, uz = rz - nrm[2] * dn;
+					ltx = ux * st.kT + st.lambdaT[0]; lty = uy * st.kT + st.lambdaT[1]; ltz = uz * st.kT + st.lambdaT[2];
+					const bound = c.stop ? 1e30 : -c.friction * lamN, ll = len3(ltx, lty, ltz), ul = len3(ux, uy, uz);
 					kt = st.kT;
-					if (ll > bound) { lt = v3.scale(lt, bound / ll); kt = ul > 1e-12 ? Math.min(st.kT, bound / ul) : st.kT; }
+					if (ll > bound) {
+						const s = bound / ll;
+						ltx *= s; lty *= s; ltz *= s;
+						kt = ul > 1e-12 ? Math.min(st.kT, bound / ul) : st.kT;
+					}
 				}
-				for (let r = 0; r < 3; r++) {
-					f[r] += -lamN * nrm[r] - lt[r];
+				f[0] += -lamN * nrm[0] - ltx; f[1] += -lamN * nrm[1] - lty; f[2] += -lamN * nrm[2] - ltz;
+				for (let r = 0; r < 3; r++)
 					for (let col = 0; col < 3; col++) H[3 * r + col] += st.kN * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
-				}
 			}
 		else if (contacts)
 			for (const c of contacts) {
 				const nrm = c.n, depth = nrm[0] * (c.target[0] - x[0]) + nrm[1] * (c.target[1] - x[1]) + nrm[2] * (c.target[2] - x[2]);
 				if (!(depth > 0)) continue;
 				const kc = this.contactStiffness, lambda = kc * depth;
-				const sv = c.velocity || [0, 0, 0], rx = dx[0] - h * sv[0], ry = dx[1] - h * sv[1], rz = dx[2] - h * sv[2];
-				const dn = rx * nrm[0] + ry * nrm[1] + rz * nrm[2], u = [rx - dn * nrm[0], ry - dn * nrm[1], rz - dn * nrm[2]];
+				const sv = c.velocity, rx = dx[0] - h * (sv ? sv[0] : 0), ry = dx[1] - h * (sv ? sv[1] : 0), rz = dx[2] - h * (sv ? sv[2] : 0);
+				const dn = rx * nrm[0] + ry * nrm[1] + rz * nrm[2], ux = rx - dn * nrm[0], uy = ry - dn * nrm[1], uz = rz - dn * nrm[2];
 				let kt = 0;
 				if (c.stop) kt = kc;
 				else if (c.friction > 0) {
-					const ul = v3.len(u), eps = this.frictionEpsilon * h;
+					const ul = len3(ux, uy, uz), eps = this.frictionEpsilon * h;
 					kt = c.friction * lambda * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
 				}
-				for (let r = 0; r < 3; r++) {
-					f[r] += lambda * nrm[r] - kt * u[r];
+				f[0] += lambda * nrm[0] - kt * ux; f[1] += lambda * nrm[1] - kt * uy; f[2] += lambda * nrm[2] - kt * uz;
+				for (let r = 0; r < 3; r++)
 					for (let col = 0; col < 3; col++) H[3 * r + col] += kc * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
-				}
 			}
 		// H^-1 f by the cofactors (H is symmetric)
 		const c00 = H[4] * H[8] - H[5] * H[7], c01 = H[5] * H[6] - H[3] * H[8], c02 = H[3] * H[7] - H[4] * H[6];
@@ -4603,37 +4784,51 @@ export class PdSolver {
 		const r = polarRotation(m3.cols(f[0], f[1], f[2]));
 		return [m3.col(r, 0), m3.col(r, 1), m3.col(r, 2)];
 	}
+	// The hot loop of PD (the local step and three solves a step's iteration):
+	// its buffers are kept from step to step, the springs written out as
+	// scalars, A y (the same in every iteration) found once a step, and the
+	// three solves made in one pass over the factor (BandedCholesky.solve3)
 	solve(p) {
-		const n = p.n, m = this.particle.length, q = this.positions, y = this.y;
-		const b = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+		const n = p.n, m = this.particle.length, q = this.positions, y = this.y, particle = this.particle;
+		if (!this.bx || this.bx.length !== n) { this.bx = new Float64Array(n); this.by = new Float64Array(n); this.bz = new Float64Array(n); }
+		if (!this.rx || this.rx.length !== m) { this.rx = new Float64Array(m); this.ry = new Float64Array(m); this.rz = new Float64Array(m); }
+		const bx = this.bx, by = this.by, bz = this.bz, b = [bx, by, bz], rx = this.rx, ry = this.ry, rz = this.rz;
 		const cheb = this.rho > 0, rho2 = this.rho * this.rho;
 		let prev1, prev2, omega = 1;
 		if (cheb) { prev1 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; prev2 = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }; }
-		const r = [new Float64Array(m), new Float64Array(m), new Float64Array(m)];
+		// A y: each spring's y_a - y_b, each element's F at y
+		const springs = this.springs, ns = springs.length, elements = this.elements;
+		if (!this.springAy || this.springAy.length !== 3 * ns) this.springAy = new Float64Array(3 * ns);
+		const say = this.springAy;
+		for (let k = 0; k < ns; k++) {
+			const s = springs[k];
+			say[3 * k] = y.x[s.a] - y.x[s.b]; say[3 * k + 1] = y.y[s.a] - y.y[s.b]; say[3 * k + 2] = y.z[s.a] - y.z[s.b];
+		}
+		const elementAy = elements.map((e) => this.columns(e, y));
 		for (let it = 0; it < this.iterations; it++) {
 			// local: w A^T (p - A y) for each constraint's projection p at the positions
-			for (const a of b) a.fill(0);
-			for (const s of this.springs) {
-				const dx = q.x[s.a] - q.x[s.b], dy = q.y[s.a] - q.y[s.b], dz = q.z[s.a] - q.z[s.b], l = len3(dx, dy, dz), k = l > 1e-12 ? s.rest / l : 0;
-				const t = [s.weight * (k * dx - (y.x[s.a] - y.x[s.b])), s.weight * (k * dy - (y.y[s.a] - y.y[s.b])), s.weight * (k * dz - (y.z[s.a] - y.z[s.b]))];
-				for (let d = 0; d < 3; d++) { b[d][s.a] += t[d]; b[d][s.b] -= t[d]; }
+			bx.fill(0); by.fill(0); bz.fill(0);
+			for (let k = 0; k < ns; k++) {
+				const s = springs[k], a = s.a, c = s.b, w = s.weight;
+				const dx = q.x[a] - q.x[c], dy = q.y[a] - q.y[c], dz = q.z[a] - q.z[c], l = len3(dx, dy, dz), r = l > 1e-12 ? s.rest / l : 0;
+				const tx = w * (r * dx - say[3 * k]), ty = w * (r * dy - say[3 * k + 1]), tz = w * (r * dz - say[3 * k + 2]);
+				bx[a] += tx; bx[c] -= tx; by[a] += ty; by[c] -= ty; bz[a] += tz; bz[c] -= tz;
 			}
-			for (const e of this.elements) {
-				const rot = this.rotation(this.columns(e, q)), fy = this.columns(e, y);
-				e.v.forEach((i, k) => {
+			for (let k = 0; k < elements.length; k++) {
+				const e = elements[k], rot = this.rotation(this.columns(e, q)), fy = elementAy[k];
+				for (let c = 0; c < e.v.length; c++) {
+					const i = e.v[c], ec = e.c[c];
 					for (let d = 0; d < 3; d++) {
 						let sum = 0;
-						for (let j = 0; j < rot.length; j++) sum += e.c[k][j] * (rot[j][d] - fy[j][d]);
+						for (let j = 0; j < rot.length; j++) sum += ec[j] * (rot[j][d] - fy[j][d]);
 						b[d][i] += e.weight * sum;
 					}
-				});
+				}
 			}
-			// global: three solves with the one factored matrix
-			for (let d = 0; d < 3; d++) {
-				this.particle.forEach((i, row) => { r[d][row] = b[d][i]; });
-				this.matrix.solve(r[d]);
-			}
-			this.particle.forEach((i, row) => { q.x[i] = y.x[i] + r[0][row]; q.y[i] = y.y[i] + r[1][row]; q.z[i] = y.z[i] + r[2][row]; });
+			// global: the three solves with the one factored matrix
+			for (let row = 0; row < m; row++) { const i = particle[row]; rx[row] = bx[i]; ry[row] = by[i]; rz[row] = bz[i]; }
+			this.matrix.solve3(rx, ry, rz);
+			for (let row = 0; row < m; row++) { const i = particle[row]; q.x[i] = y.x[i] + rx[row]; q.y[i] = y.y[i] + ry[row]; q.z[i] = y.z[i] + rz[row]; }
 			if (!cheb) continue;
 			const k = it - this.chebyshevDelay;
 			omega = k < 0 ? 1 : k === 0 ? 2 / (2 - rho2) : 4 / (4 - rho2 * omega);

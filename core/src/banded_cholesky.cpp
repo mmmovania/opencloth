@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 27 December 2026
 // opencloth/banded_cholesky.cpp: see opencloth/banded_cholesky.h.
 #include "opencloth/banded_cholesky.h"
 
@@ -54,6 +54,34 @@ void BandedCholesky::Solve(Real* b) const {
 		for (std::size_t k = i + 1; k <= last; k++)
 			sum -= At(k, i) * b[k];
 		b[i] = sum / At(i, i);
+	}
+}
+
+void BandedCholesky::Solve(Real* bx, Real* by, Real* bz) const {
+	// Solve()'s loops, each L(i, k) loaded once for the three; row i of the
+	// storage holds L(i, j) at (i + 1) bw + j (see At())
+	const Real* a = a_.data();
+	// L y = b
+	for (std::size_t i = 0; i < n_; i++) {
+		const Real* row = a + (i + 1) * bw_;
+		Real sx = bx[i], sy = by[i], sz = bz[i];
+		for (std::size_t k = i > bw_ ? i - bw_ : 0; k < i; k++) {
+			const Real l = row[k];
+			sx -= l * bx[k]; sy -= l * by[k]; sz -= l * bz[k];
+		}
+		const Real d = row[i];
+		bx[i] = sx / d; by[i] = sy / d; bz[i] = sz / d;
+	}
+	// L^T x = y
+	for (std::size_t i = n_; i-- > 0;) {
+		Real sx = bx[i], sy = by[i], sz = bz[i];
+		const std::size_t last = std::min(n_ - 1, i + bw_);
+		for (std::size_t k = i + 1; k <= last; k++) {
+			const Real l = a[(k + 1) * bw_ + i];
+			sx -= l * bx[k]; sy -= l * by[k]; sz -= l * bz[k];
+		}
+		const Real d = a[(i + 1) * bw_ + i];
+		bx[i] = sx / d; by[i] = sy / d; bz[i] = sz / d;
 	}
 }
 

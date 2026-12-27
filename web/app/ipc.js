@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // ipc.js: incremental potential contact (#66) for the web app, as
 // opencloth/ipc.h: after Li, Ferguson, Schneider, Langlois, Zorin, Panozzo,
 // Jiang and Kaufman, "Incremental Potential Contact" (SIGGRAPH 2020), and its
@@ -95,14 +95,16 @@ export class IpcSolver {
 	}
 	// a point's first-order distance to ellipsoid k and its direction, or null
 	ellipsoidDistance(k, x) {
-		const e = this.ellipsoids[k], M = e.inverse;
-		const q = [0, 1, 2].map((r) => M[r] * x[0] + M[4 + r] * x[1] + M[8 + r] * x[2] + M[12 + r]), len = Math.hypot(...q);
+		const e = this.ellipsoids[k], M = e.inverse, x0 = x[0], x1 = x[1], x2 = x[2];		// (in scalars: it runs for every particle)
+		const q0 = M[0] * x0 + M[4] * x1 + M[8] * x2 + M[12], q1 = M[1] * x0 + M[5] * x1 + M[9] * x2 + M[13], q2 = M[2] * x0 + M[6] * x1 + M[10] * x2 + M[14];
+		const len = Math.hypot(q0, q1, q2);
 		if (len < 1e-12) return null;
-		const u = q.map((c) => c / len);
+		const u0 = q0 / len, u1 = q1 / len, u2 = q2 / len;
 		// grad (|q| - radius) = J^T u, J the inverse's linear part (its columns)
-		const g = [0, 1, 2].map((c) => u[0] * M[4 * c] + u[1] * M[4 * c + 1] + u[2] * M[4 * c + 2]), gl = Math.hypot(...g);
+		const g0 = u0 * M[0] + u1 * M[1] + u2 * M[2], g1 = u0 * M[4] + u1 * M[5] + u2 * M[6], g2 = u0 * M[8] + u1 * M[9] + u2 * M[10];
+		const gl = Math.hypot(g0, g1, g2);
 		if (gl < 1e-12) return null;
-		return { d: (len - e.radius) / gl, n: g.map((c) => c / gl) };
+		return { d: (len - e.radius) / gl, n: [g0 / gl, g1 / gl, g2 / gl] };
 	}
 	// the mesh's triangles whose boxes meet the box of a and b grown by r: f(closest point)
 	meshQuery(a, b, r, f) {
@@ -234,11 +236,13 @@ export class IpcSolver {
 	// the Hessian's parts at X, once a Newton iteration
 	prepare(X) {
 		const s = this.springs;
-		this.springU = new Float64Array(3 * s.count);
-		this.springAcross = new Float64Array(s.count);
+		if (!this.springU || this.springU.length !== 3 * s.count) { this.springU = new Float64Array(3 * s.count); this.springAcross = new Float64Array(s.count); }
 		for (let k = 0; k < s.count; k++) {
 			const a = s.a[k], b = s.b[k], dx = X.x[a] - X.x[b], dy = X.y[a] - X.y[b], dz = X.z[a] - X.z[b], len = Math.hypot(dx, dy, dz);
-			if (len < 1e-12) continue;
+			if (len < 1e-12) {
+				this.springU[3 * k] = this.springU[3 * k + 1] = this.springU[3 * k + 2] = this.springAcross[k] = 0;
+				continue;
+			}
 			this.springU[3 * k] = dx / len; this.springU[3 * k + 1] = dy / len; this.springU[3 * k + 2] = dz / len;
 			this.springAcross[k] = Math.max(0, 1 - s.rest[k] / len);
 		}
@@ -263,19 +267,25 @@ export class IpcSolver {
 			out.x[a] += fx; out.y[a] += fy; out.z[a] += fz;
 			out.x[b] -= fx; out.y[b] -= fy; out.z[b] -= fz;
 		}
-		this.pairs.forEach((c, j) => {
+		// (the contacts and the friction in scalars: this runs every CG iteration)
+		const pairs = this.pairs, pairK = this.pairK;
+		for (let j = 0; j < pairs.length; j++) {
+			const c = pairs[j], n0 = c.n[0], n1 = c.n[1], n2 = c.n[2];
 			let gv = 0;
-			for (let m = 0; m < c.count; m++) { const i = c.i[m]; gv += c.w[m] * (c.n[0] * v.x[i] + c.n[1] * v.y[i] + c.n[2] * v.z[i]); }
-			const k = this.pairK[j] * gv;
-			for (let m = 0; m < c.count; m++) { const i = c.i[m], w = k * c.w[m]; out.x[i] += w * c.n[0]; out.y[i] += w * c.n[1]; out.z[i] += w * c.n[2]; }
-		});
-		this.friction.forEach((f, j) => {
-			const fp = this.frictionParts[j], sv = [0, 0, 0];
-			for (let m = 0; m < f.count; m++) { const i = f.i[m]; sv[0] += f.w[m] * v.x[i]; sv[1] += f.w[m] * v.y[i]; sv[2] += f.w[m] * v.z[i]; }
-			const sn = sv[0] * f.n[0] + sv[1] * f.n[1] + sv[2] * f.n[2], pv = [sv[0] - sn * f.n[0], sv[1] - sn * f.n[1], sv[2] - sn * f.n[2]], e = fp.dir;
-			const ed = (fp.along - fp.k) * (e[0] * pv[0] + e[1] * pv[1] + e[2] * pv[2]), t = [0, 1, 2].map((c) => fp.k * pv[c] + ed * e[c]);
-			for (let m = 0; m < f.count; m++) { const i = f.i[m], w = f.w[m]; out.x[i] += w * t[0]; out.y[i] += w * t[1]; out.z[i] += w * t[2]; }
-		});
+			for (let m = 0; m < c.count; m++) { const i = c.i[m]; gv += c.w[m] * (n0 * v.x[i] + n1 * v.y[i] + n2 * v.z[i]); }
+			const k = pairK[j] * gv;
+			for (let m = 0; m < c.count; m++) { const i = c.i[m], w = k * c.w[m]; out.x[i] += w * n0; out.y[i] += w * n1; out.z[i] += w * n2; }
+		}
+		const friction = this.friction, parts = this.frictionParts;
+		for (let j = 0; j < friction.length; j++) {
+			const f = friction[j], fp = parts[j], fn = f.n;
+			let s0 = 0, s1 = 0, s2 = 0;
+			for (let m = 0; m < f.count; m++) { const i = f.i[m]; s0 += f.w[m] * v.x[i]; s1 += f.w[m] * v.y[i]; s2 += f.w[m] * v.z[i]; }
+			const sn = s0 * fn[0] + s1 * fn[1] + s2 * fn[2], p0 = s0 - sn * fn[0], p1 = s1 - sn * fn[1], p2 = s2 - sn * fn[2], e = fp.dir;
+			const ed = (fp.along - fp.k) * (e[0] * p0 + e[1] * p1 + e[2] * p2);
+			const t0 = fp.k * p0 + ed * e[0], t1 = fp.k * p1 + ed * e[1], t2 = fp.k * p2 + ed * e[2];
+			for (let m = 0; m < f.count; m++) { const i = f.i[m], w = f.w[m]; out.x[i] += w * t0; out.y[i] += w * t1; out.z[i] += w * t2; }
+		}
 		for (let i = 0; i < n; i++) if (p.invMass[i] <= 0) out.x[i] = out.y[i] = out.z[i] = 0;
 	}
 	diagonal(p, X, dg) {
@@ -284,10 +294,10 @@ export class IpcSolver {
 		for (let k = 0; k < s.count; k++) {
 			const a = s.a[k], b = s.b[k], dx = X.x[a] - X.x[b], dy = X.y[a] - X.y[b], dz = X.z[a] - X.z[b], len = Math.hypot(dx, dy, dz);
 			if (len < 1e-12) continue;
-			const u = [dx / len, dy / len, dz / len], t = Math.max(0, 1 - s.rest[k] / len), ks = s.ks[k];
-			const kk = u.map((c) => ks * (c * c + t * (1 - c * c)));
-			dg.x[a] += kk[0]; dg.y[a] += kk[1]; dg.z[a] += kk[2];
-			dg.x[b] += kk[0]; dg.y[b] += kk[1]; dg.z[b] += kk[2];
+			const ux = dx / len, uy = dy / len, uz = dz / len, t = Math.max(0, 1 - s.rest[k] / len), ks = s.ks[k];
+			const kx = ks * (ux * ux + t * (1 - ux * ux)), ky = ks * (uy * uy + t * (1 - uy * uy)), kz = ks * (uz * uz + t * (1 - uz * uz));
+			dg.x[a] += kx; dg.y[a] += ky; dg.z[a] += kz;
+			dg.x[b] += kx; dg.y[b] += ky; dg.z[b] += kz;
 		}
 		for (const c of this.pairs) {
 			const k = this.kappaUsed * barrier2(c.d, this.dhat);
@@ -341,7 +351,7 @@ export class IpcSolver {
 	maxStep(p, X, dir) {
 		const n = p.n;
 		let alpha = 1;
-		const speed = new Float64Array(n);
+		const speed = (this.speed = this.speed && this.speed.length === n ? this.speed : new Float64Array(n));
 		for (let i = 0; i < n; i++) speed[i] = Math.hypot(dir.x[i], dir.y[i], dir.z[i]);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] <= 0 || speed[i] <= 0) continue;

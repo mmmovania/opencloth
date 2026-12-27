@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 27 December 2026
 // opencloth/broad_phase.h: the broad phase of self-collision (#25, #26). Out
 // of all vertex-triangle and edge-edge pairs of a cloth, it finds the few
 // whose boxes overlap; the narrow phase (opencloth/proximity.h, and the CCD of
@@ -87,22 +87,30 @@ public:
 	// the same tree, the nodes' boxes from new primitive boxes (same count)
 	void Refit(const std::vector<Box>& boxes);
 	// calls f(primitive) for every primitive whose box overlaps 'box'
+	// (a node goes on the stack only if its box overlaps, and the last one a
+	// node would push is taken next without pushing it: the order of testing
+	// every node as it comes off the stack, with less work)
 	template <class F>
 	void Query(const Box& box, F f) const {
-		if (nodes_.empty())
+		if (nodes_.empty() || !nodes_[0].box.Overlaps(box))
 			return;
 		int stack[64], top = 0;
-		stack[top++] = 0;
-		while (top > 0) {
-			const Node& n = nodes_[stack[--top]];
-			if (!n.box.Overlaps(box))
-				continue;
+		int node = 0;
+		for (;;) {
+			const Node& n = nodes_[std::size_t(node)];
 			if (n.primitive >= 0) {
 				f(n.primitive);
 			} else {
-				stack[top++] = n.left;
-				stack[top++] = n.right;
+				const bool left = nodes_[std::size_t(n.left)].box.Overlaps(box), right = nodes_[std::size_t(n.right)].box.Overlaps(box);
+				if (left && right) stack[top++] = n.left;
+				if (left || right) {
+					node = right ? n.right : n.left;
+					continue;
+				}
 			}
+			if (top == 0)
+				break;
+			node = stack[--top];
 		}
 	}
 	// the nearest primitive to p: distance(primitive) gives its distance; boxes
@@ -138,38 +146,60 @@ public:
 		return std::sqrt(dx * dx + dy * dy + dz * dz);
 	}
 	// calls f(a, b) once for every two primitives whose boxes overlap (a != b):
-	// the tree against itself, each pair found once
+	// the tree against itself, each pair found once. (Two different nodes go
+	// on the stack only if their boxes overlap, and the last pair a step
+	// would push is taken next without pushing it: the same pairs in the
+	// same order as testing every pair as it comes off the stack, with less
+	// work; the stack is kept between calls.)
 	template <class F>
 	void SelfPairs(F f) const {
 		if (nodes_.empty())
 			return;
 		std::vector<std::pair<int, int>>& stack = pair_stack_;
-		stack.clear();
-		stack.emplace_back(0, 0);
-		while (!stack.empty()) {
-			const std::pair<int, int> top = stack.back();
-			stack.pop_back();
-			const Node& a = nodes_[std::size_t(top.first)];
-			if (top.first == top.second) {		// a node against itself
+		std::size_t top = 0;
+		auto push = [&](int a, int b) {
+			if (top == stack.size()) stack.resize(top ? 2 * top : 256);
+			stack[top++] = std::make_pair(a, b);
+		};
+		auto overlap = [&](int a, int b) { return nodes_[std::size_t(a)].box.Overlaps(nodes_[std::size_t(b)].box); };
+		// the two pairs a node splits into, those whose boxes overlap: the
+		// first pushed, the second (or the only one) next
+		std::pair<int, int> pair(0, 0);
+		auto split = [&](int a1, int b1, int a2, int b2) {
+			const bool first = overlap(a1, b1), second = overlap(a2, b2);
+			if (first && second) push(a1, b1);
+			if (second) pair = std::make_pair(a2, b2);
+			else if (first) pair = std::make_pair(a1, b1);
+			return first || second;
+		};
+		for (;;) {
+			const Node& a = nodes_[std::size_t(pair.first)];
+			bool next = false;		// 'pair' is the next to look at
+			if (pair.first == pair.second) {		// a node against itself
 				if (a.primitive < 0) {
-					stack.emplace_back(a.left, a.left);
-					stack.emplace_back(a.right, a.right);
-					stack.emplace_back(a.left, a.right);
+					push(a.left, a.left);
+					if (overlap(a.left, a.right)) {
+						push(a.right, a.right);
+						pair = std::make_pair(a.left, a.right);
+					} else {
+						pair = std::make_pair(a.right, a.right);
+					}
+					next = true;
 				}
-				continue;
-			}
-			const Node& b = nodes_[std::size_t(top.second)];
-			if (!a.box.Overlaps(b.box))
-				continue;
-			if (a.primitive >= 0 && b.primitive >= 0) {
-				f(a.primitive, b.primitive);
-			} else if (b.primitive >= 0 || (a.primitive < 0 && a.count >= b.count)) {
-				stack.emplace_back(a.left, top.second);
-				stack.emplace_back(a.right, top.second);
 			} else {
-				stack.emplace_back(top.first, b.left);
-				stack.emplace_back(top.first, b.right);
+				const Node& b = nodes_[std::size_t(pair.second)];		// (their boxes overlap)
+				if (a.primitive >= 0 && b.primitive >= 0)
+					f(a.primitive, b.primitive);
+				else if (b.primitive >= 0 || (a.primitive < 0 && a.count >= b.count))
+					next = split(a.left, pair.second, a.right, pair.second);
+				else
+					next = split(pair.first, b.left, pair.first, b.right);
 			}
+			if (next)
+				continue;
+			if (top == 0)
+				break;
+			pair = stack[--top];
 		}
 	}
 	std::size_t num_nodes() const { return nodes_.size(); }
@@ -254,7 +284,21 @@ class BroadPhase {
 public:
 	virtual ~BroadPhase() {}
 	virtual const char* Name() const = 0;
-	virtual void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) = 0;
+	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {
+		Update(mesh, particle_boxes);
+		out.clear();
+		VertexTriangles(mesh, particle_boxes, out.vt);
+		EdgeEdges(mesh, out.ee);
+	}
+	// Find() in parts: Update() takes the boxes (the BVH refits its trees,
+	// or builds them again; the hash enters them into its cells); then the
+	// vertex-triangle pairs and the edge-edge pairs, appended to 'out'
+	virtual void Update(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes) = 0;
+	virtual void VertexTriangles(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, std::vector<int>& out) = 0;
+	virtual void EdgeEdges(const CollisionMesh& mesh, std::vector<int>& out) = 0;
+	// after Update(): the edges whose boxes overlap edge e's and that share
+	// no particle with it, appended to 'out' (in no particular order)
+	virtual void EdgePartners(const CollisionMesh& mesh, int e, std::vector<int>& out) = 0;
 
 protected:
 	std::vector<Box> triangle_boxes_, edge_boxes_;
@@ -265,7 +309,10 @@ protected:
 class BvhBroadPhase : public BroadPhase {
 public:
 	const char* Name() const override { return "BVH"; }
-	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) override;
+	void Update(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes) override;
+	void VertexTriangles(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, std::vector<int>& out) override;
+	void EdgeEdges(const CollisionMesh& mesh, std::vector<int>& out) override;
+	void EdgePartners(const CollisionMesh& mesh, int e, std::vector<int>& out) override;
 	void Rebuild() { built_ = false; }
 	const Bvh& triangle_tree() const { return triangles_; }
 	const Bvh& edge_tree() const { return edges_; }
@@ -286,12 +333,16 @@ class HashBroadPhase : public BroadPhase {
 public:
 	explicit HashBroadPhase(Real cell) : cell_(cell) {}
 	const char* Name() const override { return "spatial hash"; }
-	void Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) override;
+	void Update(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes) override;
+	void VertexTriangles(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, std::vector<int>& out) override;
+	void EdgeEdges(const CollisionMesh& mesh, std::vector<int>& out) override;
+	void EdgePartners(const CollisionMesh& mesh, int e, std::vector<int>& out) override;
 	void set_cell(Real cell) { cell_ = cell; }
 
 private:
 	Real cell_;
 	SpatialHash triangles_, edges_;
+	int key_ = 0;		// SpatialHash::Query()'s key: new for every query since Update()
 };
 
 // every pair whose boxes overlap, by testing all of them: for the tests

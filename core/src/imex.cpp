@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 27 December 2026
 // opencloth/imex.cpp: see opencloth/imex.h.
 #include "opencloth/imex.h"
 
@@ -10,6 +10,7 @@ namespace opencloth {
 
 void Imex::Init(const ParticleData& p, const std::vector<Spring>& springs, Real h) {
 	links_.clear();
+	damp_.clear();		// the cached decays are for the old springs' kd
 	for (const Spring& s : springs)
 		links_.push_back(Link{ s.a, s.b, s.ks, s.kd < 0 ? -s.kd : Real(0) });
 	mass_ = p.mass;
@@ -57,12 +58,18 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 	const Vec3Array* forces = &f;
 	if (implicit_damping) {
 		force_ = f;
-		for (const Link& l : links_) {
+		damp_.resize(links_.size());
+		for (std::size_t k = 0; k < links_.size(); k++) {
+			const Link& l = links_[k];
+			Damp& dk = damp_[k];
+			dk.on = false;
 			if (l.kd == 0) continue;
 			const Vec3 d = Vec3(p.x[l.a] - p.x[l.b], p.y[l.a] - p.y[l.b], p.z[l.a] - p.z[l.b]);
 			const Real len = Length(d);
 			if (len < Real(1e-12)) continue;
 			const Vec3 u = d / len;
+			dk.on = true;
+			dk.u = u;		// the positions do not change before the loop below
 			const Vec3 dv(p.vx[l.a] - p.vx[l.b], p.vy[l.a] - p.vy[l.b], p.vz[l.a] - p.vz[l.b]);
 			const Vec3 damp = -l.kd * Dot(dv, u) * u;		// the force ComputeForces put on a
 			if (p.inv_mass[l.a] > 0) { force_.x[l.a] -= damp.x; force_.y[l.a] -= damp.y; force_.z[l.a] -= damp.z; }
@@ -77,15 +84,20 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 	// spring forces' impulse of this step (after it, it took the springs'
 	// pull back too, and a light cloth stretched without bound)
 	if (implicit_damping)
-		for (const Link& l : links_) {
+		for (std::size_t k = 0; k < links_.size(); k++) {
+			const Link& l = links_[k];
+			Damp& dk = damp_[k];
 			const Real wa = p.inv_mass[l.a], wb = p.inv_mass[l.b], w = wa + wb;
-			if (l.kd == 0 || w <= 0) continue;
-			const Vec3 d = Vec3(p.x[l.a] - p.x[l.b], p.y[l.a] - p.y[l.b], p.z[l.a] - p.z[l.b]);
-			const Real len = Length(d);
-			if (len < Real(1e-12)) continue;
-			const Vec3 u = d / len;
+			if (!dk.on || w <= 0) continue;		// dk.on: kd and the length not 0
+			const Vec3 u = dk.u;
+			// exp(-kd h w), kept while h and w stay the same
+			if (dk.h != h || dk.w != w) {
+				dk.h = h;
+				dk.w = w;
+				dk.decay = std::exp(-l.kd * h * w) - Real(1.0);
+			}
 			const Real along = (p.vx[l.a] - p.vx[l.b]) * u.x + (p.vy[l.a] - p.vy[l.b]) * u.y + (p.vz[l.a] - p.vz[l.b]) * u.z;
-			const Real change = along * (std::exp(-l.kd * h * w) - Real(1.0));
+			const Real change = along * dk.decay;
 			const Vec3 ca = (wa / w) * change * u, cb = (wb / w) * change * u;
 			p.vx[l.a] += ca.x; p.vy[l.a] += ca.y; p.vz[l.a] += ca.z;
 			p.vx[l.b] -= cb.x; p.vy[l.b] -= cb.y; p.vz[l.b] -= cb.z;
@@ -93,9 +105,7 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 	const Vec3Array& g = *forces;
 	// predictor: the forces filtered over the cloth, f' = M A^-1 f
 	bx_ = g.x; by_ = g.y; bz_ = g.z;
-	filter_.Solve(bx_.data());
-	filter_.Solve(by_.data());
-	filter_.Solve(bz_.data());
+	filter_.Solve(bx_.data(), by_.data(), bz_.data());		// x, y and z in one pass over the factor
 	for (std::size_t i = 0; i < n; i++) {
 		const bool fixed = p.inv_mass[i] == 0;
 		bx_[i] = fixed ? Real(0.0) : p.mass[i] * bx_[i];

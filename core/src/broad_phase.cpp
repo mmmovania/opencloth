@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 27 December 2026
 // src/broad_phase.cpp: see opencloth/broad_phase.h
 #include "opencloth/broad_phase.h"
 
@@ -189,8 +189,7 @@ inline bool ShareParticle(const CollisionMesh& m, int e, int f) {
 }
 }	// namespace
 
-void BvhBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {
-	out.clear();
+void BvhBroadPhase::Update(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes) {
 	PrimitiveBoxes(mesh, particle_boxes);
 	if (built_) {
 		triangles_.Refit(triangle_boxes_);
@@ -206,28 +205,52 @@ void BvhBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& part
 		built_ = true;
 		rebuilds_++;
 	}
+}
+
+void BvhBroadPhase::VertexTriangles(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, std::vector<int>& out) {
 	for (std::size_t v = 0; v < mesh.num_particles; v++)
 		triangles_.Query(particle_boxes[v], [&](int t) {
-			if (!InTriangle(mesh, int(v), t)) { out.vt.push_back(int(v)); out.vt.push_back(t); }
+			if (!InTriangle(mesh, int(v), t)) { out.push_back(int(v)); out.push_back(t); }
 		});
+}
+
+void BvhBroadPhase::EdgeEdges(const CollisionMesh& mesh, std::vector<int>& out) {
 	edges_.SelfPairs([&](int e, int f) {
-		if (!ShareParticle(mesh, e, f)) { out.ee.push_back(e < f ? e : f); out.ee.push_back(e < f ? f : e); }
+		if (!ShareParticle(mesh, e, f)) { out.push_back(e < f ? e : f); out.push_back(e < f ? f : e); }
 	});
 }
 
-void HashBroadPhase::Find(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {
-	out.clear();
+void BvhBroadPhase::EdgePartners(const CollisionMesh& mesh, int e, std::vector<int>& out) {
+	edges_.Query(edge_boxes_[std::size_t(e)], [&](int f) {
+		if (f != e && !ShareParticle(mesh, e, f)) out.push_back(f);
+	});
+}
+
+void HashBroadPhase::Update(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes) {
 	PrimitiveBoxes(mesh, particle_boxes);
 	triangles_.Build(triangle_boxes_, cell_);
 	edges_.Build(edge_boxes_, cell_);
+	key_ = 0;
+}
+
+void HashBroadPhase::VertexTriangles(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, std::vector<int>& out) {
 	for (std::size_t v = 0; v < mesh.num_particles; v++)
-		triangles_.Query(particle_boxes[v], triangle_boxes_, int(v), [&](int t) {
-			if (!InTriangle(mesh, int(v), t)) { out.vt.push_back(int(v)); out.vt.push_back(t); }
+		triangles_.Query(particle_boxes[v], triangle_boxes_, key_++, [&](int t) {
+			if (!InTriangle(mesh, int(v), t)) { out.push_back(int(v)); out.push_back(t); }
 		});
+}
+
+void HashBroadPhase::EdgeEdges(const CollisionMesh& mesh, std::vector<int>& out) {
 	for (std::size_t e = 0; e < mesh.num_edges(); e++)
-		edges_.Query(edge_boxes_[e], edge_boxes_, int(e), [&](int f) {
-			if (f > int(e) && !ShareParticle(mesh, int(e), f)) { out.ee.push_back(int(e)); out.ee.push_back(f); }
+		edges_.Query(edge_boxes_[e], edge_boxes_, key_++, [&](int f) {
+			if (f > int(e) && !ShareParticle(mesh, int(e), f)) { out.push_back(int(e)); out.push_back(f); }
 		});
+}
+
+void HashBroadPhase::EdgePartners(const CollisionMesh& mesh, int e, std::vector<int>& out) {
+	edges_.Query(edge_boxes_[std::size_t(e)], edge_boxes_, key_++, [&](int f) {
+		if (f != e && !ShareParticle(mesh, e, f)) out.push_back(f);
+	});
 }
 
 void FindCandidatesBruteForce(const CollisionMesh& mesh, const std::vector<Box>& particle_boxes, Candidates& out) {

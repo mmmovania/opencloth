@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
 // order of the PositionBasedDynamics demo's GLM code.
 #include "opencloth/pbd.h"
@@ -19,6 +19,49 @@ inline Vec3 Vel(const ParticleData& p, std::size_t i) { return At(p.vx, p.vy, p.
 inline Vec3 Get(const Vec3Array& a, std::size_t i) { return At(a.x, a.y, a.z, i); }
 inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[i] = v.y; a.z[i] = v.z; }
 inline void SetVel(ParticleData& p, std::size_t i, const Vec3& v) { p.vx[i] = v.x; p.vy[i] = v.y; p.vz[i] = v.z; }
+
+// The two projections on raw arrays (the predicted positions x, y, z and the
+// inverse masses w), inlined into Project()'s loops: the call per constraint,
+// which reloaded the vectors' pointers each time, was about a fifth of PBD's
+// instructions.
+// The arithmetic is ProjectDistance's and ProjectBending's, operation for
+// operation.
+inline Vec3 At(const Real* x, const Real* y, const Real* z, int i) { return Vec3(x[i], y[i], z[i]); }
+inline void Put(Real* x, Real* y, Real* z, int i, const Vec3& v) { x[i] = v.x; y[i] = v.y; z[i] = v.z; }
+
+inline void DistanceStep(Real* x, Real* y, Real* z, const Real* w, const DistanceConstraint& c, Real epsilon) {
+	// C = |x_a - x_b| - rest, dC/dx_a = n, dC/dx_b = -n (opencloth/energy.h)
+	const DistanceTerm t = EvalDistance(At(x, y, z, c.a) - At(x, y, z, c.b), c.rest);
+	if (t.length <= epsilon)
+		return;
+	const Real w1 = w[c.a];
+	const Real w2 = w[c.b];
+	const Real inv_mass = w1 + w2;
+	if (inv_mass <= epsilon)
+		return;
+	const Vec3 dp = (Real(1.0) / inv_mass) * t.c * t.n * c.k_prime;
+	if (w1 > Real(0.0))
+		Put(x, y, z, c.a, At(x, y, z, c.a) - dp * w1);
+	if (w2 > Real(0.0))
+		Put(x, y, z, c.b, At(x, y, z, c.b) + dp * w2);
+}
+
+inline void BendingStep(Real* x, Real* y, Real* z, const Real* w, const BendingConstraint& c, Real epsilon) {
+	const Real global_k = 0;	// a fraction of the global damping, unused
+	const Vec3 centre = (At(x, y, z, c.a) + At(x, y, z, c.b) + At(x, y, z, c.c)) / Real(3.0);
+	const Vec3 dir_centre = At(x, y, z, c.c) - centre;
+	const Real dist_centre = Length(dir_centre);
+	if (dist_centre < epsilon)
+		return;
+	const Real diff = Real(1.0) - ((global_k + c.rest) / dist_centre);
+	const Vec3 dir_force = dir_centre * diff;
+	if (w[c.a] > Real(0.0))
+		Put(x, y, z, c.a, At(x, y, z, c.a) + c.k_prime * ((Real(2.0) * w[c.a]) / c.w) * dir_force);
+	if (w[c.b] > Real(0.0))
+		Put(x, y, z, c.b, At(x, y, z, c.b) + c.k_prime * ((Real(2.0) * w[c.b]) / c.w) * dir_force);
+	if (w[c.c] > Real(0.0))
+		Put(x, y, z, c.c, At(x, y, z, c.c) + -c.k_prime * ((Real(4.0) * w[c.c]) / c.w) * dir_force);
+}
 }	// namespace
 
 Real IterationStiffness(Real k, int iterations) {
@@ -140,48 +183,23 @@ void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
 }
 
 void PbdSolver::ProjectDistance(const ParticleData& p, const DistanceConstraint& c) {
-	// C = |x_a - x_b| - rest, dC/dx_a = n, dC/dx_b = -n (opencloth/energy.h)
-	const DistanceTerm t = EvalDistance(Get(predicted, c.a) - Get(predicted, c.b), c.rest);
-	if (t.length <= epsilon)
-		return;
-	const Real w1 = p.inv_mass[c.a];
-	const Real w2 = p.inv_mass[c.b];
-	const Real inv_mass = w1 + w2;
-	if (inv_mass <= epsilon)
-		return;
-	const Vec3 dp = (Real(1.0) / inv_mass) * t.c * t.n * c.k_prime;
-	if (w1 > Real(0.0))
-		Set(predicted, c.a, Get(predicted, c.a) - dp * w1);
-	if (w2 > Real(0.0))
-		Set(predicted, c.b, Get(predicted, c.b) + dp * w2);
+	DistanceStep(predicted.x.data(), predicted.y.data(), predicted.z.data(), p.inv_mass.data(), c, epsilon);
 }
 
 void PbdSolver::ProjectBending(const ParticleData& p, const BendingConstraint& c) {
-	const Real global_k = 0;	// a fraction of the global damping, unused
-	const Vec3 centre = (Get(predicted, c.a) + Get(predicted, c.b) + Get(predicted, c.c)) / Real(3.0);
-	const Vec3 dir_centre = Get(predicted, c.c) - centre;
-	const Real dist_centre = Length(dir_centre);
-	if (dist_centre < epsilon)
-		return;
-	const Real diff = Real(1.0) - ((global_k + c.rest) / dist_centre);
-	const Vec3 dir_force = dir_centre * diff;
-	const Vec3 fa = c.k_prime * ((Real(2.0) * p.inv_mass[c.a]) / c.w) * dir_force;
-	const Vec3 fb = c.k_prime * ((Real(2.0) * p.inv_mass[c.b]) / c.w) * dir_force;
-	const Vec3 fc = -c.k_prime * ((Real(4.0) * p.inv_mass[c.c]) / c.w) * dir_force;
-	if (p.inv_mass[c.a] > Real(0.0))
-		Set(predicted, c.a, Get(predicted, c.a) + fa);
-	if (p.inv_mass[c.b] > Real(0.0))
-		Set(predicted, c.b, Get(predicted, c.b) + fb);
-	if (p.inv_mass[c.c] > Real(0.0))
-		Set(predicted, c.c, Get(predicted, c.c) + fc);
+	BendingStep(predicted.x.data(), predicted.y.data(), predicted.z.data(), p.inv_mass.data(), c, epsilon);
 }
 
 void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground) {
+	const Real* w = p.inv_mass.data();
 	for (int it = 0; it < iterations; it++) {
-		for (std::size_t i = 0; i < distance.size(); i++)
-			ProjectDistance(p, distance[i]);
-		for (std::size_t i = 0; i < bending.size(); i++)
-			ProjectBending(p, bending[i]);
+		Real* x = predicted.x.data();
+		Real* y = predicted.y.data();
+		Real* z = predicted.z.data();
+		for (const DistanceConstraint& c : distance)
+			DistanceStep(x, y, z, w, c, epsilon);
+		for (const BendingConstraint& c : bending)
+			BendingStep(x, y, z, w, c, epsilon);
 		if (mouse.index != -1 && p.inv_mass[mouse.index] > Real(0.0)) {
 			const std::size_t m = (std::size_t)mouse.index;
 			Vec3 x = Get(predicted, m);

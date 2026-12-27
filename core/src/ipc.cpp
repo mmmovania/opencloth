@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // opencloth/ipc.cpp: see opencloth/ipc.h.
 #include "opencloth/ipc.h"
 
@@ -280,7 +280,7 @@ void IpcSolver::Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Ar
 	const std::size_t n = p.size();
 	out.resize(n);
 	for (std::size_t i = 0; i < n; i++)
-		if (p.inv_mass[i] > 0) Set(out, i, (p.mass[i] / h2_) * Get(v, i));
+		if (p.inv_mass[i] > 0) Set(out, i, mass_h2_[i] * Get(v, i));
 	(void)x;		// (its parts are Prepare()'s)
 	for (std::size_t k = 0; k < springs_.size(); k++) {
 		const Spring& s = springs_[k];
@@ -346,6 +346,8 @@ void IpcSolver::Diagonal(const ParticleData& p, const Vec3Array& x, Vec3Array& d
 int IpcSolver::Solve(const ParticleData& p, const Vec3Array& x, const Vec3Array& g, Vec3Array& dir) {
 	const std::size_t n = p.size();
 	Prepare(x);
+	mass_h2_.resize(n);		// (Multiply()'s m / h^2, once)
+	for (std::size_t i = 0; i < n; i++) mass_h2_[i] = p.mass[i] / h2_;
 	Diagonal(p, x, diag_);
 	dir.resize(n);
 	r_.resize(n);
@@ -387,7 +389,8 @@ int IpcSolver::Solve(const ParticleData& p, const Vec3Array& x, const Vec3Array&
 Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Array& dir) {
 	const std::size_t n = p.size();
 	Real alpha = 1;
-	std::vector<Real> speed(n);
+	std::vector<Real>& speed = speed_;
+	speed.resize(n);
 	for (std::size_t i = 0; i < n; i++) speed[i] = Length(Get(dir, i));
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] <= 0 || speed[i] <= 0) continue;

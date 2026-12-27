@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // opencloth/ipc.h: incremental potential contact (#66), after Li, Ferguson,
 // Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, "Incremental
 // Potential Contact: Intersection- and Inversion-free, Large-Deformation
@@ -167,6 +167,7 @@ private:
 	std::vector<Vec3> spring_u_;
 	std::vector<Real> spring_across_, pair_k_, friction_k_, friction_along_;
 	std::vector<Vec3> friction_dir_;
+	std::vector<Real> mass_h2_, speed_;		// Solve(): m / h^2 per particle; MaxStep(): each particle's motion
 	Real EnergyAt(const ParticleData& p, const Vec3Array& x);		// with pairs_ found at x
 	void Gradient(const ParticleData& p, const Vec3Array& x, Vec3Array& g);
 	void Multiply(const ParticleData& p, const Vec3Array& x, const Vec3Array& v, Vec3Array& out);

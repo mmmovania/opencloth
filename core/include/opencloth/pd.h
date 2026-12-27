@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 27 December 2026
 // opencloth/pd.h: projective dynamics (#33), after T. Liu, A. W. Bargteil,
 // J. F. O'Brien and L. Kavan, "Fast Simulation of Mass-Spring Systems", ACM
 // Transactions on Graphics 32(6) (SIGGRAPH Asia 2013), and S. Bouaziz,
@@ -130,10 +130,15 @@ private:
 	bool dirty_ = true;
 	int factorizations_ = 0;
 	Vec3Array y_, prev1_, prev2_;
-	std::vector<Real> bx_, by_, bz_;
+	std::vector<Real> bx_, by_, bz_;		// the right-hand side, per particle
+	std::vector<Real> rx_, ry_, rz_;		// and per row, solved in place
+	// A y, the same in every iteration of a step: each spring's y_a - y_b, and
+	// each element's F at y (three columns)
+	std::vector<Vec3> spring_ay_, element_ay_;
 
 	bool Factor(const ParticleData& p, Real h);
-	// the local step: the right-hand side sum w A^T (p - A y) for the projections at x
+	// the local step: the right-hand side sum w A^T (p - A y) for the
+	// projections at x (A y from spring_ay_ and element_ay_)
 	void Project(const Vec3Array& x);
 	// F's columns of an element at x
 	void Columns(const PdElement& e, const Vec3Array& x, Vec3 f[3]) const;

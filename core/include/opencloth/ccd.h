@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 27 December 2026
 // opencloth/ccd.h: continuous collision detection for self-collision (#28),
 // moved from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD.
 //
@@ -175,6 +175,24 @@ private:
 	int Zone(int i);
 	// moves every zone of two or more particles rigidly from x0; how many zones
 	std::size_t MoveZones(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass, std::size_t& particles);
+	// Detect()'s results kept for the next one on the same candidates: per
+	// candidate pair its contact in kept_ (-1: none), the positions x1 they
+	// were found at, the proximity test's setting
+	std::vector<int> found_vt_, found_ee_;
+	std::vector<Contact> kept_;
+	Vec3Array kept_x1_;
+	std::vector<char> moved_;		// per particle: moved since then
+	bool kept_proximity_ = false, kept_valid_ = false;
+	// the positions x1 the last broad phase (in this Resolve()) ran on, its margin
+	Vec3Array candidates_x1_;
+	Real candidates_margin_ = 0;
+	bool candidates_valid_ = false;
+	void KeepCandidates(const Points& x1, Real margin);
+	// the fail-safe's candidates, from the last broad phase's and the edges
+	// that moved since (see ccd.cpp)
+	void FailSafeCandidates(const Points& x0, const Points& x1);
+	std::vector<int> vt_, ee_, found_, partners_, vt_start_;
+	std::vector<char> edge_moved_;
 	// candidates: true to run the broad phase again (boxes grown by 'margin'),
 	// false to keep its last pairs
 	void Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin, std::vector<Contact>& out);

@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 27 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -427,20 +427,30 @@ export class Bvh {
 		}
 		return leaves > 0 ? inner / leaves : 0;
 	}
-	// f(primitive) for every primitive whose box overlaps box q of Q
+	// f(primitive) for every primitive whose box overlaps box q of Q (a node
+	// goes on the stack only if its box overlaps, and the last one a node
+	// would push is taken next without pushing it: the order of testing
+	// every node as it comes off the stack, with less work)
 	query(Q, q, f) {
-		if (!this.count) return;
-		const s = this.stack, B = this.box;
-		let top = 0;
-		s[top++] = 0;
-		while (top > 0) {
-			const k = s[--top];
-			if (!overlaps(B, 6 * k, Q, q)) continue;
-			if (this.primitive[k] >= 0) f(this.primitive[k]);
-			else { s[top++] = this.left[k]; s[top++] = this.right[k]; }
+		if (!this.count || !overlaps(this.box, 0, Q, q)) return;
+		const s = this.stack, B = this.box, P = this.primitive, L = this.left, R = this.right;
+		let top = 0, k = 0;
+		for (;;) {
+			if (P[k] >= 0) f(P[k]);
+			else {
+				const l = L[k], r = R[k], left = overlaps(B, 6 * l, Q, q), right = overlaps(B, 6 * r, Q, q);
+				if (left && right) s[top++] = l;
+				if (left || right) { k = right ? r : l; continue; }
+			}
+			if (top === 0) break;
+			k = s[--top];
 		}
 	}
-	// f(a, b) once for every two primitives whose boxes overlap: the tree against itself
+	// f(a, b) once for every two primitives whose boxes overlap: the tree
+	// against itself (two different nodes go on the stack only if their boxes
+	// overlap, and the last pair a step would push is taken next without
+	// pushing it: the same pairs in the same order as testing every pair as
+	// it comes off the stack, with less work)
 	selfPairs(f) {
 		if (!this.count) return;
 		const B = this.box, P = this.primitive, L = this.left, R = this.right, S = this.size;
@@ -449,17 +459,28 @@ export class Bvh {
 			if (top + 2 > stack.length) { const bigger = new Int32Array(2 * stack.length); bigger.set(stack); stack = this.pairStack = bigger; }
 			stack[top++] = a; stack[top++] = b;
 		};
-		push(0, 0);
-		while (top > 0) {
-			const b = stack[--top], a = stack[--top];
-			if (a === b) {
-				if (P[a] < 0) { push(L[a], L[a]); push(R[a], R[a]); push(L[a], R[a]); }
-				continue;
+		let a = 0, b = 0;
+		for (;;) {
+			let next = false;		// (a, b) is the next pair to look at
+			if (a === b) {		// a node against itself
+				if (P[a] < 0) {
+					const l = L[a], r = R[a];
+					push(l, l);
+					if (overlaps(B, 6 * l, B, 6 * r)) { push(r, r); a = l; b = r; } else { a = r; b = r; }
+					next = true;
+				}
+			} else if (P[a] >= 0 && P[b] >= 0) f(P[a], P[b]);		// (their boxes overlap)
+			else {
+				// the two pairs it splits into, those whose boxes overlap: the first pushed, the second (or the only one) next
+				let a1 = a, b1 = b, a2 = a, b2 = b;
+				if (P[b] >= 0 || (P[a] < 0 && S[a] >= S[b])) { a1 = L[a]; a2 = R[a]; } else { b1 = L[b]; b2 = R[b]; }
+				const first = overlaps(B, 6 * a1, B, 6 * b1), second = overlaps(B, 6 * a2, B, 6 * b2);
+				if (first && second) push(a1, b1);
+				if (second) { a = a2; b = b2; next = true; } else if (first) { a = a1; b = b1; next = true; }
 			}
-			if (!overlaps(B, 6 * a, B, 6 * b)) continue;
-			if (P[a] >= 0 && P[b] >= 0) f(P[a], P[b]);
-			else if (P[b] >= 0 || (P[a] < 0 && S[a] >= S[b])) { push(L[a], b); push(R[a], b); }
-			else { push(a, L[b]); push(a, R[b]); }
+			if (next) continue;
+			if (top === 0) break;
+			b = stack[--top]; a = stack[--top];
 		}
 	}
 	// f(boxes, offset, depth, leaf) for every node, the root at depth 0
@@ -546,6 +567,18 @@ function shareParticle(m, e, f) {
 	return a === c || a === d || b === c || b === d;
 }
 
+// find() in parts: update(mesh, pb) takes the boxes (the BVH refits its
+// trees, or builds them again; the hash enters them into its cells); then
+// vertexTriangles(mesh, pb, vt) and edgeEdges(mesh, ee) append the pairs;
+// edgePartners(mesh, e, out), after update(): the edges whose boxes overlap
+// edge e's and that share no particle with it (in no particular order)
+function findAll(bp, mesh, pb, out) {
+	out.vt.length = 0; out.ee.length = 0;
+	bp.update(mesh, pb);
+	bp.vertexTriangles(mesh, pb, out.vt);
+	bp.edgeEdges(mesh, out.ee);
+}
+
 // builds its trees the first time (or after rebuild()), refits them afterwards
 export class BvhBroadPhase {
 	// the trees are built again when the refitted triangle tree has become
@@ -553,8 +586,8 @@ export class BvhBroadPhase {
 	constructor() { this.triangles = new Bvh(); this.edges = new Bvh(); this.built = false; this.rebuildLooseness = 1.5; this.rebuilds = -1; }
 	get name() { return 'BVH'; }
 	rebuild() { this.built = false; }
-	find(mesh, pb, out) {
-		out.vt.length = 0; out.ee.length = 0;
+	find(mesh, pb, out) { findAll(this, mesh, pb, out); }
+	update(mesh, pb) {
 		primitiveBoxes(this, mesh, pb);
 		if (this.built) {
 			this.triangles.refit(this.triangleBoxes);
@@ -568,10 +601,16 @@ export class BvhBroadPhase {
 			this.built = true;
 			this.rebuilds++;
 		}
-		const vt = out.vt, ee = out.ee;
+	}
+	vertexTriangles(mesh, pb, vt) {
 		for (let v = 0; v < mesh.numParticles; v++)
 			this.triangles.query(pb, 6 * v, (t) => { if (!inTriangle(mesh, v, t)) vt.push(v, t); });
+	}
+	edgeEdges(mesh, ee) {
 		this.edges.selfPairs((e, f) => { if (!shareParticle(mesh, e, f)) ee.push(e < f ? e : f, e < f ? f : e); });
+	}
+	edgePartners(mesh, e, out) {
+		this.edges.query(this.edgeBoxes, 6 * e, (f) => { if (f !== e && !shareParticle(mesh, e, f)) out.push(f); });
 	}
 }
 
@@ -579,16 +618,23 @@ export class BvhBroadPhase {
 export class HashBroadPhase {
 	constructor(cell) { this.cell = cell; this.triangles = new SpatialHash(); this.edges = new SpatialHash(); }
 	get name() { return 'spatial hash'; }
-	find(mesh, pb, out) {
-		out.vt.length = 0; out.ee.length = 0;
+	find(mesh, pb, out) { findAll(this, mesh, pb, out); }
+	update(mesh, pb) {
 		primitiveBoxes(this, mesh, pb);
 		this.triangles.build(this.triangleBoxes, mesh.numTriangles, this.cell);
 		this.edges.build(this.edgeBoxes, mesh.numEdges, this.cell);
-		const vt = out.vt, ee = out.ee;
+		this.key = 0;		// SpatialHash.query()'s key: new for every query since update()
+	}
+	vertexTriangles(mesh, pb, vt) {
 		for (let v = 0; v < mesh.numParticles; v++)
-			this.triangles.query(pb, 6 * v, this.triangleBoxes, v, (t) => { if (!inTriangle(mesh, v, t)) vt.push(v, t); });
+			this.triangles.query(pb, 6 * v, this.triangleBoxes, this.key++, (t) => { if (!inTriangle(mesh, v, t)) vt.push(v, t); });
+	}
+	edgeEdges(mesh, ee) {
 		for (let e = 0; e < mesh.numEdges; e++)
-			this.edges.query(this.edgeBoxes, 6 * e, this.edgeBoxes, e, (f) => { if (f > e && !shareParticle(mesh, e, f)) ee.push(e, f); });
+			this.edges.query(this.edgeBoxes, 6 * e, this.edgeBoxes, this.key++, (f) => { if (f > e && !shareParticle(mesh, e, f)) ee.push(e, f); });
+	}
+	edgePartners(mesh, e, out) {
+		this.edges.query(this.edgeBoxes, 6 * e, this.edgeBoxes, this.key++, (f) => { if (f !== e && !shareParticle(mesh, e, f)) out.push(f); });
 	}
 }
 
@@ -817,6 +863,14 @@ export function edgeEdgeCcd(e1, e2, f1, f2, X0, X1, thickness, proximity) {
 }
 
 // ---------------------------------------------------------------- self-collision
+// an Int32Array of n (the one given, if it has that size)
+const sized = (a, n) => (a && a.length === n ? a : new Int32Array(n));
+// a copy of the first n of 'from' in 'to' (a new array of from's kind unless 'to' is one of n)
+function copyInto(to, from, n) {
+	if (!to || to.length !== n || to.constructor !== from.constructor) to = new from.constructor(n);
+	for (let i = 0; i < n; i++) to[i] = from[i];
+	return to;
+}
 // One step of self-collision (opencloth::SelfCollision). init(cloth, broad)
 // (a refitted BVH unless another broad phase is given), then
 // resolve(X0, X, invMass): from the start positions X0 to the end positions
@@ -831,6 +885,8 @@ export class SelfCollision {
 		this.sweeps = 4;
 		this.maxCorrection = 0.1;
 		this.candidates = { vt: [], ee: [] };
+		this.kept = { valid: false };				// detect()'s results, for the next one (see there)
+		this.candidatesAt = { valid: false };		// the positions of the last broad phase in resolve()
 		this.contacts = [];
 		this.gathered = [];
 		this.backwards = false;
@@ -851,14 +907,32 @@ export class SelfCollision {
 		this.broadPhase = broad || new BvhBroadPhase();
 	}
 
+	// The last detection's results, per candidate pair, are taken again for
+	// a pair none of whose particles has moved since, when the candidates
+	// are the same (a detection in the same resolve() that did not run the
+	// broad phase): the test would give the same answer. Without the
+	// proximity test a pair finds a contact only if it found one with it, so
+	// a pair that found none with it finds none again; one that found one is
+	// tested again. (opencloth::SelfCollision::Detect)
 	detect(X0, X1, proximity, candidates, margin) {
-		const m = this.mesh, out = [];
+		const m = this.mesh, out = [], np = m.numParticles;
 		if (candidates) {
-			this.boxes = particleBoxes(X0, X1, m.numParticles, margin, this.boxes);
+			this.boxes = particleBoxes(X0, X1, np, margin, this.boxes);
 			this.broadPhase.find(m, this.boxes, this.candidates);
+			this.keepCandidates(X1, margin);
 		}
+		const kept = this.kept, reuse = !candidates && kept.valid && (kept.proximity === proximity || kept.proximity);
+		const moved = (this.moved = this.moved && this.moved.length === np ? this.moved : new Uint8Array(np));
+		if (reuse) for (let i = 0; i < np; i++) moved[i] = Object.is(X1.x[i], kept.x[i]) && Object.is(X1.y[i], kept.y[i]) && Object.is(X1.z[i], kept.z[i]) ? 0 : 1;
+		// the contact kept for a pair (null: none; undefined: test it)
+		const keptContact = (found, k, a, b, c, d) => {
+			if (!reuse || moved[a] || moved[b] || moved[c] || moved[d]) return undefined;
+			const j = found[k];
+			if (j < -1) return undefined;		// (failSafeCandidates(): not tested yet)
+			return j < 0 ? null : kept.proximity !== proximity ? undefined : kept.contacts[j];
+		};
 		// the motion now, grown by the thickness: a pair whose boxes are apart cannot meet
-		const b = (this.tight = particleBoxes(X0, X1, m.numParticles, this.thickness, this.tight));
+		const b = (this.tight = particleBoxes(X0, X1, np, this.thickness, this.tight));
 		const tb = (this.tightTriangles = this.tightTriangles && this.tightTriangles.length === 6 * m.numTriangles ? this.tightTriangles : new Float64Array(6 * m.numTriangles));
 		const eb = (this.tightEdges = this.tightEdges && this.tightEdges.length === 6 * m.numEdges ? this.tightEdges : new Float64Array(6 * m.numEdges));
 		const T = m.triangles, E = m.edges;
@@ -874,19 +948,85 @@ export class SelfCollision {
 			addBox(eb, o, b, 6 * E[2 * e + 1]);
 		}
 		const vt = this.candidates.vt, ee = this.candidates.ee;
+		const foundVt = (this.foundVt = sized(this.foundVt, vt.length >> 1)), foundEe = (this.foundEe = sized(this.foundEe, ee.length >> 1));
 		for (let k = 0; k + 1 < vt.length; k += 2) {
-			const v = vt[k], t = vt[k + 1];
-			if (!overlaps(tb, 6 * t, b, 6 * v)) continue;
-			const c = vertexTriangleCcd(v, T[3 * t], T[3 * t + 1], T[3 * t + 2], X0, X1, this.thickness, proximity);
+			const v = vt[k], t = vt[k + 1], ta = T[3 * t], tb_ = T[3 * t + 1], tc = T[3 * t + 2];
+			let c = keptContact(foundVt, k >> 1, v, ta, tb_, tc);
+			if (c === undefined) c = overlaps(tb, 6 * t, b, 6 * v) ? vertexTriangleCcd(v, ta, tb_, tc, X0, X1, this.thickness, proximity) : null;
+			foundVt[k >> 1] = c ? out.length : -1;
 			if (c) out.push(c);
 		}
 		for (let k = 0; k + 1 < ee.length; k += 2) {
-			const e = ee[k], f = ee[k + 1];
-			if (!overlaps(eb, 6 * e, eb, 6 * f)) continue;
-			const c = edgeEdgeCcd(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X0, X1, this.thickness, proximity);
+			const e = ee[k], f = ee[k + 1], e1 = E[2 * e], e2 = E[2 * e + 1], f1 = E[2 * f], f2 = E[2 * f + 1];
+			let c = keptContact(foundEe, k >> 1, e1, e2, f1, f2);
+			if (c === undefined) c = overlaps(eb, 6 * e, eb, 6 * f) ? edgeEdgeCcd(e1, e2, f1, f2, X0, X1, this.thickness, proximity) : null;
+			foundEe[k >> 1] = c ? out.length : -1;
 			if (c) out.push(c);
 		}
+		// kept for the next detection
+		kept.contacts = out;
+		kept.x = copyInto(kept.x, X1.x, np); kept.y = copyInto(kept.y, X1.y, np); kept.z = copyInto(kept.z, X1.z, np);
+		kept.proximity = proximity;
+		kept.valid = true;
 		return out;
+	}
+	// the positions the last broad phase (in this resolve()) ran on, and its margin
+	keepCandidates(X1, margin) {
+		const c = this.candidatesAt, np = this.mesh.numParticles;
+		c.x = copyInto(c.x, X1.x, np); c.y = copyInto(c.y, X1.y, np); c.z = copyInto(c.z, X1.z, np);
+		c.margin = margin;
+		c.valid = true;
+	}
+	// The fail-safe's candidates (resolve(), its last part): the pairs whose
+	// boxes (the motion from X0 to X1, grown by the thickness) overlap, the
+	// broad phase's, but not in its order: the fail-safe puts back every
+	// particle of every contact it finds, round after round, so the order of
+	// the pairs does not change what it does. A pair none of whose particles
+	// has moved since the last broad phase (from the same X0, with the same
+	// margin) overlaps now if and only if it did then, so it is taken from
+	// that broad phase's pairs, with the result detect() kept for it; the
+	// broad phase is asked again for the vertex-triangle pairs (the smaller
+	// part of its work) and for the edge pairs with an edge that moved,
+	// instead of for all of them. (opencloth::SelfCollision::FailSafeCandidates)
+	failSafeCandidates(X0, X1) {
+		const m = this.mesh, np = m.numParticles, T = m.triangles, E = m.edges, at = this.candidatesAt, bp = this.broadPhase;
+		this.boxes = particleBoxes(X0, X1, np, this.thickness, this.boxes);
+		bp.update(m, this.boxes);		// (the trees refitted, or built again, as find() does)
+		const moved = (this.moved = this.moved && this.moved.length === np ? this.moved : new Uint8Array(np));
+		for (let i = 0; i < np; i++) moved[i] = Object.is(X1.x[i], at.x[i]) && Object.is(X1.y[i], at.y[i]) && Object.is(X1.z[i], at.z[i]) ? 0 : 1;
+		// the vertex-triangle pairs; those that have not moved keep their
+		// result, found among the last pairs of their vertex (in the order of the vertices)
+		const oldVt = this.candidates.vt, start = new Int32Array(np + 1);
+		for (let k = 0; k + 1 < oldVt.length; k += 2) start[oldVt[k] + 1] += 2;
+		for (let i = 0; i < np; i++) start[i + 1] += start[i];
+		const vt = [];
+		bp.vertexTriangles(m, this.boxes, vt);
+		const foundVt = new Int32Array(vt.length >> 1);
+		for (let k = 0; k + 1 < vt.length; k += 2) {
+			const v = vt[k], t = vt[k + 1];
+			foundVt[k >> 1] = -3;		// (not tested yet)
+			if (moved[v] || moved[T[3 * t]] || moved[T[3 * t + 1]] || moved[T[3 * t + 2]]) continue;
+			for (let j = start[v]; j < start[v + 1]; j += 2)
+				if (oldVt[j + 1] === t) { foundVt[k >> 1] = this.foundVt[j >> 1]; break; }
+		}
+		// the edge pairs: those of the last broad phase whose edges have not
+		// moved, then those with an edge that moved (each once)
+		const edgeMoved = new Uint8Array(m.numEdges);
+		for (let e = 0; e < m.numEdges; e++) edgeMoved[e] = moved[E[2 * e]] | moved[E[2 * e + 1]];
+		const oldEe = this.candidates.ee, ee = [], foundEe = [], partners = [];
+		for (let k = 0; k + 1 < oldEe.length; k += 2)
+			if (!edgeMoved[oldEe[k]] && !edgeMoved[oldEe[k + 1]]) { ee.push(oldEe[k], oldEe[k + 1]); foundEe.push(this.foundEe[k >> 1]); }
+		for (let e = 0; e < m.numEdges; e++) {
+			if (!edgeMoved[e]) continue;
+			partners.length = 0;
+			bp.edgePartners(m, e, partners);
+			for (const f of partners)
+				if (!edgeMoved[f] || e < f) { ee.push(Math.min(e, f), Math.max(e, f)); foundEe.push(-3); }
+		}
+		this.candidates = { vt, ee };
+		this.foundVt = foundVt;
+		this.foundEe = Int32Array.from(foundEe);
+		this.keepCandidates(X1, this.thickness);
 	}
 
 	// x0: the start of the step, free of intersections; X: the end, moved in
@@ -894,11 +1034,18 @@ export class SelfCollision {
 	// back (an impact zone's are not: their motion is the zone's)
 	resolve(X0, X, invMass) {
 		const stats = { contacts: 0, passes: 0, frozen: 0, zones: 0, zoneParticles: 0, zoneIterations: 0 };
+		this.kept.valid = this.candidatesAt.valid = false;		// (detect(): nothing kept from another step)
+		// (clean: the last detection found nothing and nothing has moved since,
+		// so a detection without the proximity test on the same candidates
+		// finds nothing either; fresh: and its candidates were the broad
+		// phase's of the positions as they are, so running it again finds
+		// nothing too. Those detections are skipped.)
+		let clean = false, fresh = false;
 		for (let pass = 0; pass < this.passes; pass++) {
 			const contacts = this.detect(X0, X, true, pass === 0, this.thickness);
 			if (pass === 0) stats.contacts = contacts.length;
 			this.contacts = contacts;
-			if (!contacts.length) break;
+			if (!contacts.length) { clean = true; fresh = pass === 0; break; }
 			stats.passes = pass + 1;
 			const n = contacts.length;
 			for (let sweep = 0; sweep < Math.max(1, this.sweeps); sweep++)		// forwards, backwards, ...
@@ -909,13 +1056,14 @@ export class SelfCollision {
 		// the particles of each crossing pair join one zone, every zone moves
 		// rigidly from its start; until nothing crosses
 		const np = this.mesh.numParticles;
-		if (this.impactZones) {
+		if (this.impactZones && !clean) {
 			const zone = (this.zone = this.zone && this.zone.length === np ? this.zone : new Int32Array(np));
 			for (let i = 0; i < np; i++) zone[i] = i;
 			for (let it = 0; it < this.zoneIterations; it++) {
 				// (the zones' rigid motion can leave the first broad phase's boxes)
-				const contacts = this.detect(X0, X, false, it > 0 || this.passes <= 0, this.thickness);
-				if (!contacts.length) break;
+				const again = it > 0 || this.passes <= 0;
+				const contacts = this.detect(X0, X, false, again, this.thickness);
+				if (!contacts.length) { fresh = again; break; }
 				for (const c of contacts)
 					for (let k = 1; k < c.count; k++) {
 						const a = this.root(c.i[0]), b = this.root(c.i[k]);
@@ -943,8 +1091,12 @@ export class SelfCollision {
 		// the last fail-safe: what still passes through the cloth goes back to
 		// its start (free of intersections), again until none is left
 		const back = new Uint8Array(np);
-		for (let first = true; ; first = false) {
-			const contacts = this.detect(X0, X, false, first, this.thickness);
+		for (let first = true; !fresh; first = false) {
+			// (the first round's candidates from the last broad phase's, when it
+			// ran in this resolve() with the same margin: failSafeCandidates())
+			const update = first && this.kept.valid && this.candidatesAt.valid && this.candidatesAt.margin === this.thickness;
+			if (update) this.failSafeCandidates(X0, X);
+			const contacts = this.detect(X0, X, false, first && !update, this.thickness);
 			let changed = false;
 			for (const c of contacts)
 				for (let k = 0; k < c.count; k++) {

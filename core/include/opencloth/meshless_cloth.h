@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 27 December 2026
 // opencloth/meshless_cloth.h: meshless cloth (#90), after W. Yuan, Y. Chen
 // and A. Gagalowicz, "Meshless Virtual Cloth", MIRAGE 2009 (LNCS 5496,
 // pp. 308-320), and W. Yuan, Y. Chen, A. Gagalowicz and K. Liu, "Application
@@ -126,12 +126,13 @@ public:
 	// what the GPU's textures hold: node i's support (its cell's nodes), the
 	// shape functions' gradients there (2 per support node), its rest frame
 	// [abar_1 abar_2 abar_3]^-1, its rest position, its cell's K (support x
-	// support blocks, row-major) and the cells that hold it
+	// support blocks, row-major; a copy, out of the packets below) and the
+	// cells that hold it
 	const std::vector<std::uint32_t>& Support(std::size_t i) const { return support_[i]; }
 	const std::vector<Real>& Gradients(std::size_t i) const { return grad_[i]; }
 	const Mat3& RestFrameInverse(std::size_t i) const { return rest_frame_inv_[i]; }
 	const Vec3& Rest(std::size_t i) const { return rest_[i]; }
-	const std::vector<Mat3>& CellStiffness(std::size_t i) const { return cell_k_[i]; }
+	std::vector<Mat3> CellStiffness(std::size_t i) const;
 	struct Holder { std::uint32_t cell, place; };
 	const std::vector<Holder>& Cells(std::size_t i) const { return cells_[i]; }
 
@@ -144,8 +145,20 @@ private:
 	std::vector<Vec3> rest_;
 	std::vector<Mat3> rot_;
 	BlockPattern pattern_;
-	std::vector<std::vector<Mat3>> cell_k_;			// each cell's K (its support's blocks, rest frame)
-	std::vector<std::vector<std::uint32_t>> cell_slot_;	// their places in the pattern
+	// Each cell's K (its support's ns x ns blocks, rest frame), all cells in
+	// one array, cell i's from 9 cell_start_[i] on. Block (a, q) is block
+	// number k = q nsp + a, nsp = ns rounded up to a multiple of 4 (the
+	// blocks a >= ns are zero padding); the blocks go in packets of four,
+	// element e (3 column + row, as Mat3's c[column].row) of block k at
+	// 36 (k / 4) + 4 e + k % 4. So the loops over a cell's blocks (the step's
+	// R K R^T, ElasticForces' rows a) run four blocks at a time over
+	// contiguous values, which the compiler vectorises; the arithmetic per
+	// block is unchanged.
+	std::vector<Real> cell_k_;
+	std::vector<std::size_t> cell_start_;			// cell i's first block, padding included (n + 1 of them)
+	std::vector<std::uint32_t> cell_slot_;			// each block's place in the pattern, in the same order
+	std::vector<Real> turned_;			// Step: a cell's c R K R^T, in its packets
+	std::vector<Real> sum_;				// ElasticForces: a cell's K u, its x, y and z (nsp each)
 	std::vector<Mat3> a_;			// the step's A
 	std::vector<Vec3> f_, b_, v_, dv_, u_, r_, p_, w_, vel_, x0_;
 	std::vector<std::vector<Holder>> cells_;

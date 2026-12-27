@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 27 December 2026
 // opencloth/energy.h: the elastic energies of the cloth (and of soft bodies),
 // written once for every solver. Each energy E(x) of a few particles gives
 //
@@ -128,8 +128,19 @@ inline Real DistanceEnergy(const Vec3& u, Real rest, Real k) {
 	return Real(0.5) * k * c * c;
 }
 // d2E/du2 = k (n n^T + (1 - rest/|u|) (I - n n^T)) [1]; clamped: the second
-// term only when stretched [2]. Zero when |u| < 1e-6.
-Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped);
+// term only when stretched [2]. Zero when |u| < 1e-6. Inline: VBD calls it
+// for every spring of every vertex it updates (#89).
+inline Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped) {
+	const Real l = Length(u);
+	if (l < Real(1e-6))
+		return Mat3(Real(0.0));
+	const Vec3 nrm = u / l;
+	const Mat3 nnt = OuterProduct(nrm, nrm);
+	Real t = Real(1.0) - rest / l;
+	if (clamped && t < Real(0.0))
+		t = Real(0.0);
+	return k * (nnt + t * (Mat3(Real(1.0)) - nnt));
+}
 
 // a spring between a and b: E = ks/2 (|a - b| - rest)^2
 inline Real SpringEnergy(const Vec3& a, const Vec3& b, Real rest, Real ks) { return DistanceEnergy(a - b, rest, ks); }

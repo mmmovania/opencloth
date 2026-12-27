@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 27 December 2026
 // opencloth/corotated_fem.h: corotated linear finite elements (#57), for
 // soft bodies of tetrahedra (the 0.1 demo OpenCloth_CoRotated_Linear_FEM,
 // after Erleben et al., "Physics-Based Animation", chapter 10) and for cloth
@@ -108,6 +108,7 @@ private:
 		Mat3 dm_inv;				// Dm^-1 (top-left 2x2 for a triangle)
 		Vec3 rest[4];				// rest positions in the element's frame (z = 0 for a triangle)
 		Mat3 k[4][4];				// K_ij (top-left 2x2 for a triangle)
+		Vec3 krest[4];				// sum_j K_ij rest_j (constant: for f0)
 		Vec3 b[4];					// shape function gradients
 		Real size;					// rest volume or area
 		Mat3 r;						// the rotation (two columns for a triangle)

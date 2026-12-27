@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 27 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
@@ -23,39 +23,52 @@ inline void SetPos(ParticleData& p, std::size_t i, const Vec3& v) { Put(p.x, p.y
 inline void SetVel(ParticleData& p, std::size_t i, const Vec3& v) { Put(p.vx, p.vy, p.vz, i, v); }
 inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { Put(a.x, a.y, a.z, i, v); }
 
-// velocities from an array or from the particles
-template <class VelocityOf>
-void ComputeForcesImpl(const ParticleData& p, VelocityOf vel, const std::vector<Spring>& springs,
-                       const ForceParams& params, const MouseDrag& mouse, Vec3Array& f) {
+// velocities (vx, vy, vz) from an array or from the particles. The arrays are
+// read and written through raw pointers, so that the spring loop does not
+// reload them after every store to f (the arithmetic is unchanged).
+void ComputeForcesImpl(const ParticleData& p, const Real* vx, const Real* vy, const Real* vz,
+                       const std::vector<Spring>& springs, const ForceParams& params, const MouseDrag& mouse,
+                       Vec3Array& f) {
 	const std::size_t n = p.size();
 	if (f.size() != n)
 		f.resize(n);
+	const Real* x = p.x.data();
+	const Real* y = p.y.data();
+	const Real* z = p.z.data();
+	const Real* mass = p.mass.data();
+	const Real* inv_mass = p.inv_mass.data();
+	Real* fx = f.x.data();
+	Real* fy = f.y.data();
+	Real* fz = f.z.data();
 	for (std::size_t i = 0; i < n; i++) {
 		Vec3 fi(0, 0, 0);
-		if (p.inv_mass[i] > 0)
-			fi += params.gravity * p.mass[i];
+		if (inv_mass[i] > 0)
+			fi += params.gravity * mass[i];
 		if (params.damping != Real(0.0))
-			fi += params.damping * p.mass[i] * vel(i);
-		if (params.external && p.inv_mass[i] > 0)
+			fi += params.damping * mass[i] * Vec3(vx[i], vy[i], vz[i]);
+		if (params.external && inv_mass[i] > 0)
 			fi += At(*params.external, i);
-		Set(f, i, fi);
+		fx[i] = fi.x; fy[i] = fi.y; fz[i] = fi.z;
 	}
-	for (std::size_t s = 0; s < springs.size(); s++) {
-		const int a = springs[s].a, b = springs[s].b;
-		const Vec3 delta_p = Pos(p, a) - Pos(p, b);
-		const Vec3 delta_v = vel(a) - vel(b);
+	for (const Spring& s : springs) {
+		const int a = s.a, b = s.b;
+		const Vec3 delta_p(x[a] - x[b], y[a] - y[b], z[a] - z[b]);
+		const Vec3 delta_v(vx[a] - vx[b], vy[a] - vy[b], vz[a] - vz[b]);
 		const Real dist = Length(delta_p);
-		const Real left = -springs[s].ks * (dist - springs[s].rest);
-		const Real right = springs[s].kd * (Dot(delta_v, delta_p) / dist);
-		const Vec3 force = (left + right) * Normalize(delta_p);
-		if (p.inv_mass[a] > 0)
-			Set(f, a, At(f, a) + force);
-		if (p.inv_mass[b] > 0)
-			Set(f, b, At(f, b) - force);
+		const Real left = -s.ks * (dist - s.rest);
+		const Real right = s.kd * (Dot(delta_v, delta_p) / dist);
+		// Normalize(delta_p), with the length it would compute again
+		const Vec3 force = (left + right) * (delta_p * (Real(1.0) / dist));
+		if (inv_mass[a] > 0) {
+			fx[a] += force.x; fy[a] += force.y; fz[a] += force.z;
+		}
+		if (inv_mass[b] > 0) {
+			fx[b] -= force.x; fy[b] -= force.y; fz[b] -= force.z;
+		}
 	}
 	if (mouse.index != -1) {
 		const std::size_t m = (std::size_t)mouse.index;
-		Set(f, m, At(f, m) + mouse.spring.Force(Pos(p, m), vel(m), mouse.target));
+		Set(f, m, At(f, m) + mouse.spring.Force(Pos(p, m), Vec3(vx[m], vy[m], vz[m]), mouse.target));
 	}
 }
 
@@ -88,12 +101,12 @@ std::vector<Spring> MakeSprings(const Cloth& cloth, const SpringStiffness& k) {
 
 void ComputeForces(const ParticleData& p, const Vec3Array& v, const std::vector<Spring>& springs,
                    const ForceParams& params, const MouseDrag& mouse, Vec3Array& f) {
-	ComputeForcesImpl(p, [&](std::size_t i) { return At(v, i); }, springs, params, mouse, f);
+	ComputeForcesImpl(p, v.x.data(), v.y.data(), v.z.data(), springs, params, mouse, f);
 }
 
 void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
                    const ForceParams& params, const MouseDrag& mouse, Vec3Array& f) {
-	ComputeForcesImpl(p, [&](std::size_t i) { return Vel(p, i); }, springs, params, mouse, f);
+	ComputeForcesImpl(p, p.vx.data(), p.vy.data(), p.vz.data(), springs, params, mouse, f);
 }
 
 // ---------------------------------------------------------------- explicit
@@ -212,16 +225,15 @@ void MouseJacobians(const MouseDrag& mouse, const Vec3& x, Mat3& kx, Mat3& kv) {
 	kv = s.kd * nnt;
 }
 
-void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, Real h,
+void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& springs,
                               const std::vector<Vec3>& x, std::vector<Vec3>& y) const {
 	const std::size_t n = p.size();
 	for (std::size_t i = 0; i < n; i++)
 		y[i] = diag_[i] * x[i];
 	for (std::size_t s = 0; s < springs.size(); s++) {
 		const int a = springs[s].a, b = springs[s].b;
-		const Mat3 off = h * kv_[s] + h * h * kx_[s];	// block (a,b) = block (b,a)
-		y[a] += off * x[b];
-		y[b] += off * x[a];
+		y[a] += off_[s] * x[b];		// block (a,b) = block (b,a)
+		y[b] += off_[s] * x[a];
 	}
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] == 0)
@@ -232,7 +244,7 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
                          const MouseDrag& mouse, Real h) {
 	const std::size_t n = p.size();
 	const std::size_t ns = springs.size();
-	kx_.resize(ns); kv_.resize(ns);
+	kx_.resize(ns); kv_.resize(ns); off_.resize(ns);
 	diag_.resize(n);
 	b_.resize(n); r_.resize(n); d_.resize(n); q_.resize(n); x_.resize(n);
 
@@ -255,9 +267,9 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 	}
 	for (std::size_t s = 0; s < ns; s++) {
 		const int a = springs[s].a, b = springs[s].b;
-		const Mat3 blk = h * kv_[s] + h * h * kx_[s];
-		diag_[a] -= blk;
-		diag_[b] -= blk;
+		off_[s] = h * kv_[s] + h * h * kx_[s];		// for MultiplyA
+		diag_[a] -= off_[s];
+		diag_[b] -= off_[s];
 		const Vec3 dv = kv_[s] * (Vel(p, a) - Vel(p, b));
 		b_[a] -= h * dv;
 		b_[b] += h * dv;
@@ -278,7 +290,7 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 	// conjugate gradients from the current velocities
 	for (std::size_t i = 0; i < n; i++)
 		x_[i] = (p.inv_mass[i] == 0) ? Vec3(0, 0, 0) : Vel(p, i);
-	MultiplyA(p, springs, h, x_, q_);
+	MultiplyA(p, springs, x_, q_);
 	for (std::size_t i = 0; i < n; i++) {
 		r_[i] = b_[i] - q_[i];
 		d_[i] = r_[i];
@@ -287,7 +299,7 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 	const Real delta0 = Sum(b_, b_);
 	const Real tol2 = tolerance * tolerance;
 	for (int it = 0; it < max_iterations && delta_new > tol2 * delta0; it++) {
-		MultiplyA(p, springs, h, d_, q_);
+		MultiplyA(p, springs, d_, q_);
 		const Real alpha = delta_new / Sum(d_, q_);
 		for (std::size_t i = 0; i < n; i++) {
 			x_[i] += alpha * d_[i];
@@ -311,28 +323,39 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 namespace {
 template <bool kVelocities>
 void LimitStrainImpl(ParticleData& p, const std::vector<Spring>& springs, Real dt, Real max_stretch) {
-	for (std::size_t s = 0; s < springs.size(); s++) {
-		const int a = springs[s].a, b = springs[s].b;
-		Vec3 delta_p = Pos(p, a) - Pos(p, b);
-		Real dist = Length(delta_p);
-		const Real max_length = springs[s].rest * max_stretch;
-		if (!(dist > max_length))
+	Real* x = p.x.data();
+	Real* y = p.y.data();
+	Real* z = p.z.data();
+	Real* vx = p.vx.data();
+	Real* vy = p.vy.data();
+	Real* vz = p.vz.data();
+	const Real* inv_mass = p.inv_mass.data();
+	// moves particle i by d (and its velocity by d / dt)
+	auto move = [&](int i, const Vec3& d) {
+		x[i] += d.x; y[i] += d.y; z[i] += d.z;
+		if (kVelocities) {
+			const Vec3 dv = d / dt;
+			vx[i] += dv.x; vy[i] += dv.y; vz[i] += dv.z;
+		}
+	};
+	for (const Spring& s : springs) {
+		const int a = s.a, b = s.b;
+		Vec3 delta_p(x[a] - x[b], y[a] - y[b], z[a] - z[b]);
+		const Real length = Length(delta_p);
+		const Real max_length = s.rest * max_stretch;
+		if (!(length > max_length))
 			continue;
-		dist -= max_length;
+		Real dist = length - max_length;
 		dist /= Real(2.0);
-		delta_p = Normalize(delta_p);
+		delta_p = delta_p * (Real(1.0) / length);	// Normalize(delta_p), with the length it would compute again
 		delta_p *= dist;
-		if (p.inv_mass[a] == 0) {
-			SetPos(p, b, Pos(p, b) + Real(2.0) * delta_p);
-			if (kVelocities) SetVel(p, b, Vel(p, b) + Real(2.0) * delta_p / dt);
-		} else if (p.inv_mass[b] == 0) {
-			SetPos(p, a, Pos(p, a) - Real(2.0) * delta_p);
-			if (kVelocities) SetVel(p, a, Vel(p, a) - Real(2.0) * delta_p / dt);
+		if (inv_mass[a] == 0) {
+			move(b, Real(2.0) * delta_p);
+		} else if (inv_mass[b] == 0) {
+			move(a, -(Real(2.0) * delta_p));
 		} else {
-			SetPos(p, a, Pos(p, a) - delta_p);
-			if (kVelocities) SetVel(p, a, Vel(p, a) - delta_p / dt);
-			SetPos(p, b, Pos(p, b) + delta_p);
-			if (kVelocities) SetVel(p, b, Vel(p, b) + delta_p / dt);
+			move(a, -delta_p);
+			move(b, delta_p);
 		}
 	}
 }
@@ -359,14 +382,22 @@ Vec3 FixedStart(std::size_t i) {
 Real PowerIterate(const ParticleData& p, const std::vector<Spring>& springs, int which, std::vector<Vec3>& v, int iterations) {
 	const std::size_t n = p.size();
 	std::vector<Vec3> w(n);
+	// the springs' unit directions (zero length: none), the same in every iteration
+	std::vector<Vec3> dir(springs.size());
+	std::vector<char> has_dir(springs.size());
+	for (std::size_t k = 0; k < springs.size(); k++) {
+		const Vec3 d = Pos(p, springs[k].a) - Pos(p, springs[k].b);
+		const Real l = Length(d);
+		has_dir[k] = l != 0;
+		if (has_dir[k]) dir[k] = d / l;
+	}
 	Real lambda = 0;
 	for (int it = 0; it < iterations; it++) {
 		for (Vec3& x : w) x = Vec3();
-		for (const Spring& s : springs) {
-			Vec3 d = Pos(p, s.a) - Pos(p, s.b);
-			const Real l = Length(d);
-			if (l == 0) continue;
-			d = d / l;
+		for (std::size_t k = 0; k < springs.size(); k++) {
+			if (!has_dir[k]) continue;
+			const Spring& s = springs[k];
+			const Vec3& d = dir[k];
 			const Real c = which == 0 ? std::fabs(s.kd) : s.ks;
 			const Vec3 f = (c * Dot(d, v[s.a] - v[s.b])) * d;
 			w[s.a] += f;

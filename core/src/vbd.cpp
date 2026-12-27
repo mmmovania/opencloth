@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 27 December 2026
 // opencloth/vbd.cpp: see opencloth/vbd.h.
 #include "opencloth/vbd.h"
 
@@ -13,13 +13,11 @@ inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { a.x[i] = v.x; a.y[
 inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Vec3(p.x[i], p.y[i], p.z[i]); }
 inline Vec3 Vel(const ParticleData& p, std::size_t i) { return Vec3(p.vx[i], p.vy[i], p.vz[i]); }
 
-// a spring's gradient (on its end a) and its clamped Hessian block
-inline void SpringTerms(const Vec3& a, const Vec3& b, Real rest, Real ks, Vec3& g, Mat3& h) {
-	const Vec3 u = a - b;
-	const DistanceTerm t = EvalDistance(u, rest);
-	g = (ks * t.c) * t.n;
-	h = DistanceHessian(u, rest, ks, true);
-}
+// std::fmax and std::fmin, inline (std:: calls the maths library for them,
+// a call each in the hot loops), with the same results: NaN gives the other
+// argument, and of two equal values (0 and -0) the first
+inline Real Fmax(Real a, Real b) { return (a >= b || b != b) ? a : b; }
+inline Real Fmin(Real a, Real b) { return (a <= b || b != b) ? a : b; }
 }	// namespace
 
 void VbdSolver::Clear() {
@@ -181,11 +179,11 @@ void VbdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external
 		const Real k0 = avbd.k_start * Real(0.5) * (p.mass[std::size_t(sp.a)] + p.mass[std::size_t(sp.b)]) / (h * h);
 		if (sp.hard) {
 			spring_lambda_[k] *= avbd.alpha * avbd.gamma;
-			spring_k_[k] = std::fmin(avbd.k_max, std::fmax(avbd.gamma * spring_k_[k], k0));
+			spring_k_[k] = Fmin(avbd.k_max, Fmax(avbd.gamma * spring_k_[k], k0));
 			spring_c0_[k] = Length(Pos(p, std::size_t(sp.a)) - Pos(p, std::size_t(sp.b))) - sp.rest;
 		} else {
 			spring_lambda_[k] = 0;
-			spring_k_[k] = std::fmin(sp.ks, std::fmax(avbd.gamma * spring_k_[k], k0));
+			spring_k_[k] = Fmin(sp.ks, Fmax(avbd.gamma * spring_k_[k], k0));
 		}
 	}
 }
@@ -197,23 +195,20 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 	Vec3 f = -inertia * (x - Get(y_, ui));
 	Mat3 hess(inertia);
 	const Vec3 dx = x - xt;
+	// each energy's gradient and Hessian block, added to f and H as they come
+	// (no zeroed temporaries per energy: this loop is most of VBD's time)
 	for (int r = start_[ui]; r < start_[ui + 1]; r++) {
 		const Ref& ref = refs_[std::size_t(r)];
-		Vec3 g;
-		Mat3 he, damp;		// the energy's block, and the damping's
-		Vec3 damp_dx;		// its damping matrix's row times this step's displacements
-		Real beta;
 		if (ref.kind == 0) {
 			const VbdSpring& s = springs[std::size_t(ref.index)];
 			const std::size_t other = std::size_t(ref.corner == 0 ? s.b : s.a);
 			const Vec3 xo = Get(positions, other);
-			beta = s.beta;
+			const Vec3 u = x - xo;
 			if (augmented && s.hard) {
 				// AVBD's hard constraint C = |x - x_o| - rest - alpha C_start, its
 				// energy k/2 C^2 + lambda C: the gradient (k C + lambda) n, the Hessian
 				// k n n^T plus the geometric term |k C + lambda| (I - n n^T) / l,
 				// each column replaced by its norm on the diagonal (eq. 17)
-				const Vec3 u = x - xo;
 				const Real l = Length(u);
 				if (!(l > Real(1e-9))) continue;
 				const Vec3 n = u / l;
@@ -221,53 +216,60 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 				const Real c = l - s.rest - avbd.alpha * spring_c0_[k];
 				const Real lam = spring_k_[k] * c + spring_lambda_[k];
 				if (!(lam > 0)) continue;		// it pulls only: slack, it lets the cloth buckle
-				g = lam * n;
-				he = spring_k_[k] * OuterProduct(n, n);
+				f -= lam * n;
+				Mat3 he = spring_k_[k] * OuterProduct(n, n);
 				const Real geo = std::fabs(lam) / l;
-				he.c[0].x += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.x * n.x));
-				he.c[1].y += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.y * n.y));
-				he.c[2].z += geo * std::sqrt(std::fmax(Real(0.0), 1 - n.z * n.z));
-				beta = 0;
-			} else {
-				// AVBD: a finite spring's stiffness ramps up to its ks (eq. 16)
-				SpringTerms(x, xo, s.rest, augmented ? spring_k_[std::size_t(ref.index)] : s.ks, g, he);
+				he.c[0].x += geo * std::sqrt(Fmax(Real(0.0), 1 - n.x * n.x));
+				he.c[1].y += geo * std::sqrt(Fmax(Real(0.0), 1 - n.y * n.y));
+				he.c[2].z += geo * std::sqrt(Fmax(Real(0.0), 1 - n.z * n.z));
+				hess += he;
+				continue;
 			}
-			if (beta > 0) {
-				// along the spring only, as the spring's own damping kd: beta ks n n^T
-				// on the two ends' relative displacement
-				const Vec3 u = x - xo;
-				const Real l = Length(u);
-				const Vec3 n = l > 0 ? u / l : Vec3(0, 0, 0);
-				damp = s.ks * OuterProduct(n, n);
-				damp_dx = damp * (dx - (xo - Pos(p, other)));
+			// the spring's gradient and its clamped Hessian block (AVBD: a finite
+			// spring's stiffness ramps up to its ks, eq. 16)
+			const DistanceTerm t = EvalDistance(u, s.rest);
+			const Real ks = augmented ? spring_k_[std::size_t(ref.index)] : s.ks;
+			f -= (ks * t.c) * t.n;
+			hess += DistanceHessian(u, s.rest, ks, true);
+			if (s.beta > 0) {
+				// Rayleigh damping along the spring only, as the spring's own damping
+				// kd: D = ks n n^T on the two ends' relative displacement this step,
+				// -beta/h D (dx - dx_o), and beta/h D in H_i
+				const Vec3 n = t.length > 0 ? t.n : Vec3(0, 0, 0);
+				const Mat3 damp = s.ks * OuterProduct(n, n);
+				const Real bh = s.beta / h;
+				f -= bh * (damp * (dx - (xo - Pos(p, other))));
+				hess += bh * damp;
 			}
-		} else {
-			const bool tri = ref.kind == 1;
-			const int corners = tri ? 3 : 4;
-			const int* v = tri ? triangles[std::size_t(ref.index)].v : tets[std::size_t(ref.index)].v;
-			beta = tri ? triangles[std::size_t(ref.index)].beta : tets[std::size_t(ref.index)].beta;
-			Vec3 xs[4], ds[4];
-			for (int k = 0; k < corners; k++) {
-				xs[k] = Get(positions, std::size_t(v[k]));
-				ds[k] = xs[k] - Pos(p, std::size_t(v[k]));
-			}
-			const Vec3* dxs = beta > 0 ? ds : nullptr;
-			if (tri) {
-				const VbdTriangle& e = triangles[std::size_t(ref.index)];
-				StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
-			} else {
-				const VbdTet& e = tets[std::size_t(ref.index)];
-				StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
-			}
-			if (project_hessians) he = ProjectPositiveSemidefinite(he);
+			continue;
 		}
+		const bool tri = ref.kind == 1;
+		const int corners = tri ? 3 : 4;
+		const int* v = tri ? triangles[std::size_t(ref.index)].v : tets[std::size_t(ref.index)].v;
+		const Real beta = tri ? triangles[std::size_t(ref.index)].beta : tets[std::size_t(ref.index)].beta;
+		Vec3 g, xs[4], ds[4];
+		Mat3 he, damp;		// the energy's block, and the damping's
+		Vec3 damp_dx;		// its damping matrix's row times this step's displacements
+		for (int k = 0; k < corners; k++) {
+			xs[k] = Get(positions, std::size_t(v[k]));
+			ds[k] = xs[k] - Pos(p, std::size_t(v[k]));
+		}
+		const Vec3* dxs = beta > 0 ? ds : nullptr;
+		if (tri) {
+			const VbdTriangle& e = triangles[std::size_t(ref.index)];
+			StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
+		} else {
+			const VbdTet& e = tets[std::size_t(ref.index)];
+			StvkVertex(e.rest, e.lame, xs, ref.corner, g, he, dxs, &damp_dx, &damp);
+		}
+		if (project_hessians) he = ProjectPositiveSemidefinite(he);
 		f -= g;
 		hess += he;
 		if (beta > 0) {
 			// Rayleigh damping of the relative motion: -beta/h D dx, D the
-			// material part of the energy's Hessian (a spring's ks n n^T), its
-			// row times every corner's displacement this step, so that a rigid
-			// motion is not damped; and its own block in H_i
+			// material part of the energy's Hessian, its row times every
+			// corner's displacement this step, so that a rigid motion is not
+			// damped; and its own block in H_i
 			f -= (beta / h) * damp_dx;
 			hess += (beta / h) * damp;
 		}
@@ -311,7 +313,7 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 				// step is not held back as if it were sticking
 				lam_t = (bound / lt) * lam_t;
 				const Real ul = Length(u);
-				kt = ul > Real(1e-12) ? std::fmin(st.k_t, bound / ul) : st.k_t;
+				kt = ul > Real(1e-12) ? Fmin(st.k_t, bound / ul) : st.k_t;
 			}
 			f -= lam_t;
 			hess += kt * tangent;
@@ -378,13 +380,13 @@ void VbdSolver::Solve(const ParticleData& p, const MouseDrag& mouse, Real h) {
 					// resting particle needs, so that it sinks until k C makes it up
 					st.lambda_n = avbd.gamma * o.lambda_n;
 					st.lambda_t = avbd.gamma * o.lambda_t;
-					st.k_n = std::fmax(avbd.gamma * o.k_n, k0);
-					st.k_t = std::fmax(avbd.gamma * o.k_t, k0);
+					st.k_n = Fmax(avbd.gamma * o.k_n, k0);
+					st.k_t = Fmax(avbd.gamma * o.k_t, k0);
 				} else {
 					st.k_n = st.k_t = k0;
 				}
 				const Contact& c = contacts[std::size_t(contact_list_[std::size_t(k)])];
-				st.c0 = std::fmin(Real(0.0), Dot(c.n, Pos(p, i) - c.target));		// already inside at the start
+				st.c0 = Fmin(Real(0.0), Dot(c.n, Pos(p, i) - c.target));		// already inside at the start
 			}
 	}
 	const bool chebyshev = rho > 0 && !augmented;
@@ -427,10 +429,10 @@ void VbdSolver::DualUpdate(const ParticleData& p, Real h) {
 			// an inequality, l <= rest: lambda >= 0, tension only
 			const Real c = l - sp.rest - avbd.alpha * spring_c0_[k];
 			const Real lam = spring_k_[k] * c + spring_lambda_[k];
-			spring_lambda_[k] = std::fmax(Real(0.0), lam);
-			if (lam > 0) spring_k_[k] = std::fmin(avbd.k_max, spring_k_[k] + avbd.beta * std::fabs(c));
+			spring_lambda_[k] = Fmax(Real(0.0), lam);
+			if (lam > 0) spring_k_[k] = Fmin(avbd.k_max, spring_k_[k] + avbd.beta * std::fabs(c));
 		} else if (spring_k_[k] < sp.ks) {
-			spring_k_[k] = std::fmin(sp.ks, spring_k_[k] + avbd.beta * std::fabs(l - sp.rest));
+			spring_k_[k] = Fmin(sp.ks, spring_k_[k] + avbd.beta * std::fabs(l - sp.rest));
 		}
 	}
 	const std::size_t n = p.size();
@@ -441,8 +443,8 @@ void VbdSolver::DualUpdate(const ParticleData& p, Real h) {
 			const Vec3 x = Get(positions, i);
 			const Real cn = Dot(c.n, x - c.target) - avbd.alpha * st.c0;
 			const Real lam_n = st.k_n * cn + st.lambda_n;
-			st.lambda_n = std::fmin(Real(0.0), lam_n);
-			if (lam_n < 0) st.k_n = std::fmin(avbd.k_max, st.k_n + avbd.beta * std::fabs(cn));
+			st.lambda_n = Fmin(Real(0.0), lam_n);
+			if (lam_n < 0) st.k_n = Fmin(avbd.k_max, st.k_n + avbd.beta * std::fabs(cn));
 			if (!(c.friction > 0) && !c.stop) continue;
 			const Mat3 tangent = Mat3(Real(1.0)) - OuterProduct(c.n, c.n);
 			const Vec3 u = tangent * (x - Pos(p, i) - h * c.velocity);
@@ -451,7 +453,7 @@ void VbdSolver::DualUpdate(const ParticleData& p, Real h) {
 			if (lt > bound) {
 				lam_t = lt > 0 ? (bound / lt) * lam_t : Vec3(0, 0, 0);		// sliding: on the cone
 			} else {
-				st.k_t = std::fmin(avbd.k_max, st.k_t + avbd.beta * Length(u));		// sticking
+				st.k_t = Fmin(avbd.k_max, st.k_t + avbd.beta * Length(u));		// sticking
 			}
 			st.lambda_t = lam_t;
 		}
@@ -525,7 +527,7 @@ void VbdSolver::PotentialGradient(const ParticleData& p, const Vec3Array& x, Rea
 Real VbdSolver::MaxStretch(const ParticleData& p) const {
 	Real most = 0;
 	for (const VbdSpring& s : springs)
-		if (s.rest > 0) most = std::fmax(most, (Length(Pos(p, std::size_t(s.a)) - Pos(p, std::size_t(s.b))) - s.rest) / s.rest);
+		if (s.rest > 0) most = Fmax(most, (Length(Pos(p, std::size_t(s.a)) - Pos(p, std::size_t(s.b))) - s.rest) / s.rest);
 	return most;
 }
 

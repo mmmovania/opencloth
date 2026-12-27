@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 27 December 2026
 // opencloth/energy.cpp: see opencloth/energy.h; the numbers in brackets are
 // its references.
 #include "opencloth/energy.h"
@@ -12,18 +12,6 @@ namespace opencloth {
 
 // the spring's Jacobian df/dx = -K of implicit cloth (Baraff and Witkin [1];
 // for springs, Choi and Ko [2]), clamped under compression as Choi and Ko do
-Mat3 DistanceHessian(const Vec3& u, Real rest, Real k, bool clamped) {
-	const Real l = Length(u);
-	if (l < Real(1e-6))
-		return Mat3(Real(0.0));
-	const Vec3 nrm = u / l;
-	const Mat3 nnt = OuterProduct(nrm, nrm);
-	Real t = Real(1.0) - rest / l;
-	if (clamped && t < Real(0.0))
-		t = Real(0.0);
-	return k * (nnt + t * (Mat3(Real(1.0)) - nnt));
-}
-
 void SpringGradient(const Vec3& a, const Vec3& b, Real rest, Real ks, Vec3 g[2]) {
 	const DistanceTerm t = EvalDistance(a - b, rest);
 	g[0] = (ks * t.c) * t.n;

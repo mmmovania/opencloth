@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 27 December 2026
 // opencloth/sbd.cpp: see opencloth/sbd.h. Equation numbers are those of
 // Mueller et al. 2014.
 #include "opencloth/sbd.h"
@@ -79,89 +79,120 @@ void SbdSolver::SetStiffness(const SbdStiffness& k) {
 	for (BendingConstraint& c : pbd.bending) c.k_prime = kb;
 }
 
-void SbdSolver::Columns(const SbdElement& e, const Real* x, const Real* y, const Real* z, Vec3 f[3]) {
-	const int d = e.corners - 1;
+namespace {
+
+// The element's operations for d = D (2: triangles, 3: tetrahedra) known at
+// compile time, on raw arrays (the predicted positions x, y, z and the inverse
+// masses w), so that the loops over the corners and the columns unroll; with
+// d a variable they were about a third of SBD's instructions. The arithmetic
+// is the same, operation for operation, whatever D.
+
+// f_i = P c_i = sum_k (p_k - p_0) c_i[k] (Eq. 7)
+template <int D>
+inline Vec3 Column(const SbdElement& e, const Real* x, const Real* y, const Real* z, int i) {
 	const Vec3 p0 = At(x, y, z, e.v[0]);
-	Vec3 edge[3];
-	for (int k = 0; k < d; k++) edge[k] = At(x, y, z, e.v[k + 1]) - p0;
-	// f_i = P c_i = sum_k (p_k - p_0) c_i[k] (Eq. 7)
-	for (int i = 0; i < d; i++) {
+	Vec3 f(0, 0, 0);
+	for (int k = 0; k < D; k++) f += Comp(e.c[i], k) * (At(x, y, z, e.v[k + 1]) - p0);
+	return f;
+}
+template <int D>
+inline void ColumnsOf(const SbdElement& e, const Real* x, const Real* y, const Real* z, Vec3 f[3]) {
+	const Vec3 p0 = At(x, y, z, e.v[0]);
+	Vec3 edge[D];
+	for (int k = 0; k < D; k++) edge[k] = At(x, y, z, e.v[k + 1]) - p0;
+	for (int i = 0; i < D; i++) {
 		f[i] = Vec3(0, 0, 0);
-		for (int k = 0; k < d; k++) f[i] += Comp(e.c[i], k) * edge[k];
+		for (int k = 0; k < D; k++) f[i] += Comp(e.c[i], k) * edge[k];
 	}
 }
 
 // dp_k = -k C / (sum_j w_j |grad_j C|^2) w_k grad_k C (Eqs. 32 to 35)
-void SbdSolver::Solve(const ParticleData& p, const SbdElement& e, Real c, const Vec3* grad, Real k) {
+template <int D>
+inline void Solve(Real* x, Real* y, Real* z, const Real* w, const SbdElement& e, Real c, const Vec3* grad, Real k) {
 	if (k <= 0) return;
 	Real sum = 0;
-	for (int j = 0; j < e.corners; j++) sum += p.inv_mass[std::size_t(e.v[j])] * Dot(grad[j], grad[j]);
+	for (int j = 0; j <= D; j++) sum += w[e.v[j]] * Dot(grad[j], grad[j]);
 	if (!(sum > kTiny)) return;
 	const Real s = -k * c / sum;
-	Vec3Array& q = pbd.predicted;
-	for (int j = 0; j < e.corners; j++) {
-		const std::size_t i = std::size_t(e.v[j]);
-		const Real w = p.inv_mass[i];
-		if (w <= 0) continue;
-		q.x[i] += s * w * grad[j].x; q.y[i] += s * w * grad[j].y; q.z[i] += s * w * grad[j].z;
+	for (int j = 0; j <= D; j++) {
+		const int i = e.v[j];
+		const Real wi = w[i];
+		if (wi <= 0) continue;
+		x[i] += s * wi * grad[j].x; y[i] += s * wi * grad[j].y; z[i] += s * wi * grad[j].z;
 	}
 }
 
-void SbdSolver::ProjectElement(const ParticleData& p, const SbdElement& e) {
-	const Vec3Array& q = pbd.predicted;
-	const int d = e.corners - 1;
+// the stiffness per iteration of each mode, and the forms of the constraints
+struct Modes {
+	const Real* k_stretch;
+	const Real* k_shear;
+	Real k_area;
+	bool modified_stretch, normalized_shear;
+};
+
+template <int D>
+void ProjectElementOf(Real* x, Real* y, Real* z, const Real* w, const SbdElement& e, const Modes& m) {
 	Vec3 f[3], grad[4];
 	// the gradient of a function of the columns, dC/df_a = ga, dC/df_b = gb:
 	// grad_k C = ga c_a[k] + gb c_b[k], grad_0 = -sum
 	auto gradient = [&](int a, const Vec3& ga, int b, const Vec3& gb) {
 		grad[0] = Vec3(0, 0, 0);
-		for (int k = 0; k < d; k++) {
+		for (int k = 0; k < D; k++) {
 			grad[k + 1] = Comp(e.c[a], k) * ga + Comp(e.c[b], k) * gb;
 			grad[0] -= grad[k + 1];
 		}
 	};
-	// stretch along each material axis (Eqs. 9, 14)
-	for (int i = 0; i < d; i++) {
-		Columns(e, q.x.data(), q.y.data(), q.z.data(), f);
-		const Real len = Length(f[i]);
+	// a function of column a alone: grad_k C = ga c_a[k] (the same numbers as
+	// gradient() with gb = 0, without adding its zeros)
+	auto gradient1 = [&](int a, const Vec3& ga) {
+		grad[0] = Vec3(0, 0, 0);
+		for (int k = 0; k < D; k++) {
+			grad[k + 1] = Comp(e.c[a], k) * ga;
+			grad[0] -= grad[k + 1];
+		}
+	};
+	// stretch along each material axis (Eqs. 9, 14): it needs f_i only
+	for (int i = 0; i < D; i++) {
+		const Vec3 fi = Column<D>(e, x, y, z, i);
+		const Real len = Length(fi);
 		if (!(len > kTiny)) continue;
-		if (modified_stretch) {
-			gradient(i, f[i] / len, i, Vec3(0, 0, 0));
-			Solve(p, e, len - 1, grad, k_stretch_[i]);
+		if (m.modified_stretch) {
+			gradient1(i, fi / len);
+			Solve<D>(x, y, z, w, e, len - 1, grad, m.k_stretch[i]);
 		} else {
-			gradient(i, 2 * f[i], i, Vec3(0, 0, 0));
-			Solve(p, e, len * len - 1, grad, k_stretch_[i]);
+			gradient1(i, 2 * fi);
+			Solve<D>(x, y, z, w, e, len * len - 1, grad, m.k_stretch[i]);
 		}
 	}
 	// shear between each pair of axes (Eqs. 10, 15)
 	const int pairs[3][2] = { { 0, 1 }, { 0, 2 }, { 1, 2 } };
-	for (int s = 0; s < (d == 3 ? 3 : 1); s++) {
+	for (int s = 0; s < (D == 3 ? 3 : 1); s++) {
 		const int a = pairs[s][0], b = pairs[s][1];
-		Columns(e, q.x.data(), q.y.data(), q.z.data(), f);
+		ColumnsOf<D>(e, x, y, z, f);
 		const Real sab = Dot(f[a], f[b]);
-		if (normalized_shear) {
+		if (m.normalized_shear) {
 			const Real la = Length(f[a]), lb = Length(f[b]);
 			if (!(la > kTiny && lb > kTiny)) continue;
 			const Real c = sab / (la * lb);
 			// dC/df_a = f_b / (|f_a||f_b|) - C f_a / |f_a|^2, and the same for b
 			gradient(a, f[b] / (la * lb) - (c / (la * la)) * f[a], b, f[a] / (la * lb) - (c / (lb * lb)) * f[b]);
-			Solve(p, e, c, grad, k_shear_[s]);
+			Solve<D>(x, y, z, w, e, c, grad, m.k_shear[s]);
 		} else {
 			gradient(a, f[b], b, f[a]);
-			Solve(p, e, sab, grad, k_shear_[s]);
+			Solve<D>(x, y, z, w, e, sab, grad, m.k_shear[s]);
 		}
 	}
 	// area (triangles) or volume (tetrahedra): Eqs. 16, 17
-	if (k_area_ > 0) {
-		Columns(e, q.x.data(), q.y.data(), q.z.data(), f);
-		if (d == 2) {
-			const Vec3 m = Cross(f[0], f[1]);
-			const Real len = Length(m);
+	if (m.k_area > 0) {
+		ColumnsOf<D>(e, x, y, z, f);
+		if (D == 2) {
+			const Vec3 mm = Cross(f[0], f[1]);
+			const Real len = Length(mm);
 			if (len > kTiny) {
-				const Vec3 n = m / len;
+				const Vec3 n = mm / len;
 				// d|f_1 x f_2|/df_1 = f_2 x n, /df_2 = n x f_1
 				gradient(0, Cross(f[1], n), 1, Cross(n, f[0]));
-				Solve(p, e, len - 1, grad, k_area_);
+				Solve<D>(x, y, z, w, e, len - 1, grad, m.k_area);
 			}
 		} else {
 			// det F = f_1 . (f_2 x f_3): d/df_1 = f_2 x f_3, d/df_2 = f_3 x f_1, d/df_3 = f_1 x f_2
@@ -172,15 +203,38 @@ void SbdSolver::ProjectElement(const ParticleData& p, const SbdElement& e) {
 				grad[k + 1] = Comp(e.c[0], k) * g1 + Comp(e.c[1], k) * g2 + Comp(e.c[2], k) * g3;
 				grad[0] -= grad[k + 1];
 			}
-			Solve(p, e, det - 1, grad, k_area_);
+			Solve<D>(x, y, z, w, e, det - 1, grad, m.k_area);
 		}
 	}
 }
 
+}	// namespace
+
+void SbdSolver::Columns(const SbdElement& e, const Real* x, const Real* y, const Real* z, Vec3 f[3]) {
+	if (e.corners == 4) ColumnsOf<3>(e, x, y, z, f);
+	else ColumnsOf<2>(e, x, y, z, f);
+}
+
+void SbdSolver::ProjectElement(const ParticleData& p, const SbdElement& e) {
+	Vec3Array& q = pbd.predicted;
+	const Modes m = { k_stretch_, k_shear_, k_area_, modified_stretch, normalized_shear };
+	if (e.corners == 4) ProjectElementOf<3>(q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data(), e, m);
+	else ProjectElementOf<2>(q.x.data(), q.y.data(), q.z.data(), p.inv_mass.data(), e, m);
+}
+
 void SbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground) {
 	pbd.iterations = 1;
+	const Modes m = { k_stretch_, k_shear_, k_area_, modified_stretch, normalized_shear };
+	const Real* w = p.inv_mass.data();
 	for (int it = 0; it < iterations; it++) {
-		for (const SbdElement& e : elements) ProjectElement(p, e);
+		Vec3Array& q = pbd.predicted;
+		Real* x = q.x.data();
+		Real* y = q.y.data();
+		Real* z = q.z.data();
+		for (const SbdElement& e : elements) {
+			if (e.corners == 4) ProjectElementOf<3>(x, y, z, w, e, m);
+			else ProjectElementOf<2>(x, y, z, w, e, m);
+		}
 		pbd.Project(p, mouse, ground);		// the bending, the mouse and the ground, once
 		if (after_iteration) after_iteration();
 	}

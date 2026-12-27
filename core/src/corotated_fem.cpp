@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 27 December 2026
 // opencloth/corotated_fem.cpp: see opencloth/corotated_fem.h.
 #include "opencloth/corotated_fem.h"
 
@@ -16,6 +16,20 @@ inline Vec3 Pos(const ParticleData& p, std::size_t i) { return Vec3(p.x[i], p.y[
 inline Vec3 Vel(const ParticleData& p, std::size_t i) { return Vec3(p.vx[i], p.vy[i], p.vz[i]); }
 inline Vec3 Row(const Mat3& m, int r) {
 	return r == 0 ? Vec3(m.c[0].x, m.c[1].x, m.c[2].x) : r == 1 ? Vec3(m.c[0].y, m.c[1].y, m.c[2].y) : Vec3(m.c[0].z, m.c[1].z, m.c[2].z);
+}
+// r k r^T for a triangle's r (third column 0) and k (third row and column
+// 0): r * k * Transpose(r) without the terms that are 0 (the same values,
+// but for the sign of a zero)
+inline Mat3 TurnPlanar(const Mat3& r, const Mat3& k) {
+	Vec3 rk[2];		// the columns of r k (its third is 0)
+	for (int j = 0; j < 2; j++)
+		rk[j] = Vec3(r.c[0].x * k.c[j].x + r.c[1].x * k.c[j].y, r.c[0].y * k.c[j].x + r.c[1].y * k.c[j].y,
+		             r.c[0].z * k.c[j].x + r.c[1].z * k.c[j].y);
+	Mat3 out;		// column n: rk's columns times row n of r^T, (r's row n)
+	out.c[0] = Vec3(rk[0].x * r.c[0].x + rk[1].x * r.c[1].x, rk[0].y * r.c[0].x + rk[1].y * r.c[1].x, rk[0].z * r.c[0].x + rk[1].z * r.c[1].x);
+	out.c[1] = Vec3(rk[0].x * r.c[0].y + rk[1].x * r.c[1].y, rk[0].y * r.c[0].y + rk[1].y * r.c[1].y, rk[0].z * r.c[0].y + rk[1].z * r.c[1].y);
+	out.c[2] = Vec3(rk[0].x * r.c[0].z + rk[1].x * r.c[1].z, rk[0].y * r.c[0].z + rk[1].y * r.c[1].z, rk[0].z * r.c[0].z + rk[1].z * r.c[1].z);
+	return out;
 }
 }	// namespace
 
@@ -67,6 +81,11 @@ void CorotatedFem::AddElement(const std::uint32_t* v, int n, const ParticleData&
 		for (int j = 0; j < n; j++)
 			e.k[i][j] = e.size * (m.lambda * OuterProduct(e.b[i], e.b[j]) + m.mu * OuterProduct(e.b[j], e.b[i]) +
 			                      (m.mu * Dot(e.b[i], e.b[j])) * id);
+	for (int i = 0; i < n; i++) {
+		e.krest[i] = Vec3(0, 0, 0);
+		for (int j = 0; j < n; j++)
+			e.krest[i] += e.k[i][j] * e.rest[j];
+	}
 	lame_ = m;
 	elements_.push_back(e);
 }
@@ -152,12 +171,9 @@ void CorotatedFem::Assemble(const ParticleData& p) {
 	for (const Element& e : elements_) {
 		const Mat3 rt = Transpose(e.r);
 		for (int i = 0; i < e.n; i++) {
-			Vec3 kx(0, 0, 0);
-			for (int j = 0; j < e.n; j++) {
-				kx += e.k[i][j] * e.rest[j];
-				kmat_[e.slot[i][j]] += e.r * e.k[i][j] * rt;
-			}
-			f0_[e.v[i]] -= e.r * kx;
+			for (int j = 0; j < e.n; j++)
+				kmat_[e.slot[i][j]] += e.n == 4 ? e.r * e.k[i][j] * rt : TurnPlanar(e.r, e.k[i][j]);
+			f0_[e.v[i]] -= e.r * e.krest[i];
 		}
 	}
 }

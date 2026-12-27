@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 27 December 2026
 // opencloth/banded_cholesky.h: a symmetric positive definite matrix whose
 // non-zeros lie within 'bandwidth' of the diagonal, factored once as L L^T
 // and then solved for any number of right-hand sides.
@@ -10,7 +10,7 @@
 // for a 20 x 20 cloth (n = 441, b = 42) a solve is about 37 000 operations
 // instead of 194 000, and the gap grows with the cloth.
 //
-// Used by IMEX (opencloth/imex.h).
+// Used by IMEX (opencloth/imex.h) and projective dynamics (opencloth/pd.h).
 #pragma once
 
 #include "opencloth/real.h"
@@ -30,6 +30,9 @@ public:
 	bool Factor();
 	// x = A^-1 b, in place, after Factor()
 	void Solve(Real* b) const;
+	// the same for three right-hand sides at once (x, y and z), with the same
+	// results as three Solve()s: one pass over L instead of three
+	void Solve(Real* bx, Real* by, Real* bz) const;
 
 	std::size_t size() const { return n_; }
 	std::size_t bandwidth() const { return bw_; }

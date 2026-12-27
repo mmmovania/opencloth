@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 27 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler,
 // semi-implicit Euler, Verlet and implicit Euler demos. Springs along the cloth's
 // edges and bending triples, forces from gravity, air drag, the springs and the
@@ -126,8 +126,10 @@ public:
 
 private:
 	std::vector<Mat3> kx_, kv_, diag_;
+	std::vector<Mat3> off_;		// per spring h kv + h^2 kx: A's blocks (a,b) and (b,a) (minus it on the diagonal)
 	std::vector<Vec3> b_, r_, d_, q_, x_;
-	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs, Real h,
+	// y = A x, from diag_ and off_ of this step
+	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs,
 	               const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
 };
 
