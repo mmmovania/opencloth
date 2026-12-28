@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 28 December 2026
 // test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
 // implicit Euler, IMEX and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
@@ -212,6 +212,7 @@ static Cloth RunImex() {
 	const Real h = kFrame / 8;
 	Imex imex;
 	imex.implicit_damping = false;		// the 0.1 demo: the springs' damping explicit
+	imex.pins_in_filter = true;			// and its pinned corners in the filter as free particles
 	imex.Init(p, springs, h);
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 8; s++) {

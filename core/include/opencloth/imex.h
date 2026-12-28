@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 28 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -62,6 +62,11 @@ public:
 	// step, stable for any kd h / m (above); false: explicitly in f, as the
 	// 0.1 demo (and Desbrun et al.) did
 	bool implicit_damping = true;
+	// The pinned particles in the filter as free ones, as the 0.1 demo had
+	// them (test_solvers compares with it); false: a pinned particle's springs
+	// hold the free one in full and nothing reaches the pinned one (the
+	// twisted ribbon's held ends blew up otherwise). Call Init after a change.
+	bool pins_in_filter = false;
 
 	// the filter A = M + h^2 L for these particles' masses and springs, at step h
 	void Init(const ParticleData& p, const std::vector<Spring>& springs, Real h);

@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 28 December 2026
 // opencloth/imex.cpp: see opencloth/imex.h.
 #include "opencloth/imex.h"
 
@@ -31,9 +31,10 @@ void Imex::Build() {
 	const Real c = h_ * h_;
 	for (const Link& l : links_) {
 		const Real k = c * l.ks;
-		const bool fa = fixed_[std::size_t(l.a)] != 0, fb = fixed_[std::size_t(l.b)] != 0;
+		const bool fa = !pins_in_filter && fixed_[std::size_t(l.a)] != 0, fb = !pins_in_filter && fixed_[std::size_t(l.b)] != 0;
 		// a fixed particle does not move: its spring holds the free one in
-		// full (on its diagonal), and nothing reaches the fixed one
+		// full (on its diagonal), and nothing reaches the fixed one (with
+		// pins_in_filter, as the 0.1 demo, it is in the filter as a free one)
 		if (!fa) filter_.Add(l.a, l.a, k);
 		if (!fb) filter_.Add(l.b, l.b, k);
 		if (!fa && !fb) filter_.Add(l.a, l.b, -k);

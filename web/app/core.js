@@ -2478,8 +2478,10 @@ export class Imex {
 		// above 2 blew the twisted ribbon up; in the filter, A = M + h^2 L + h D,
 		// it damped folding too). False: explicit, as the 0.1 demo.
 		// Pinned particles are fixed in the filter: their springs hold the free
-		// ones in full and none of the filtered force goes to them.
+		// ones in full and none of the filtered force goes to them; with
+		// pinsInFilter in it as free ones, as the 0.1 demo (opencloth::Imex).
 		this.implicitDamping = true;
+		this.pinsInFilter = false;
 	}
 	init(p, springs, h) {
 		this.springs = springs; this.h = h; this.n = p.n;
@@ -2490,7 +2492,7 @@ export class Imex {
 		for (let i = 0; i < p.n; i++) A.add(i, i, p.mass[i]);
 		for (let s = 0; s < springs.count; s++) {
 			const a = springs.a[s], b = springs.b[s];
-			const k = h * h * springs.ks[s], fa = this.fixed[a], fb = this.fixed[b];
+			const k = h * h * springs.ks[s], fa = !this.pinsInFilter && this.fixed[a], fb = !this.pinsInFilter && this.fixed[b];
 			// a fixed particle does not move: its spring holds the free one in
 			// full (on its diagonal), and nothing reaches the fixed one
 			if (!fa) A.add(a, a, k);
