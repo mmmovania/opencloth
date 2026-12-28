@@ -1214,6 +1214,7 @@ if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.len
 if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body = 'soft body (tetrahedra)'; showBody(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
 if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
+if (new URLSearchParams(window.location.search).get('broadphase') === 'bvh') ClothMethod.collision.gpuBroadPhase = 1;		// the GPU self-collision's linear BVH (#40)
 const setup = Number(new URLSearchParams(window.location.search).get('scene'));
 if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));

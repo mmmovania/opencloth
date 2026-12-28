@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- Last modified: 28 December 2026 -->
+<!-- The web counterpart of demos/bvh_glsl (#40): the GPU self-collision's
+     linear BVH (Karras 2012) on contact scene 5's layers with GPU XPBD. The
+     web app runs it (WebGLOpenClothApp.html with the method, the scene and
+     the broad phase in its address); its panel switches the broad phase
+     (box hash or linear BVH) under the method's self-collision settings. -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenCloth WebGL: the GPU self-collision's linear BVH</title>
+		<meta http-equiv="refresh" content="0; url=./WebGLOpenClothApp.html?method=24&amp;scene=5&amp;broadphase=bvh">
+		<style>
+			body { margin: 0; background: #2e333d; color: #ddd; font: 14px system-ui, sans-serif; }
+			p { margin: 40px auto; max-width: 640px; line-height: 1.5; }
+			a { color: #8cf; }
+		</style>
+	</head>
+	<body>
+		<p>The GPU self-collision's linear BVH (Karras 2012) on three layers of cloth falling onto a spinning sphere, with GPU XPBD:
+			<a href="./WebGLOpenClothApp.html?method=24&amp;scene=5&amp;broadphase=bvh">opening the web app</a>. Its panel
+			switches the broad phase between the box hash and the BVH, and shows the cloth's self-crossings live.</p>
+	</body>
+</html>

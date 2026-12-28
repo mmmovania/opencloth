@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // web/app/gpu_blocks.js: the building blocks of the GPU collision and solvers
 // of 0.6 (#74) in WebGL2, as demos/common/gpu_blocks.h in OpenGL 3.3:
 //   - scatterAdd: contributions added into the texels they name, drawn as
@@ -10,6 +10,10 @@
 //   - BoxHash (#76): the self-collision's broad phase (HashBroadPhase on the
 //     GPU): the cloth's vertices, triangles and edges in the cells their
 //     boxes overlap (shaders/collision/box_hash.glsl, box_keys.frag).
+//   - BoxBvh (#40): the other broad phase, a linear BVH over the same
+//     primitives built after Karras (HPG 2012): Morton codes, the sort, every
+//     internal node on its own, the nodes' boxes from a sparse table
+//     (shaders/collision/bvh.glsl, bvh_*.frag); refit() keeps the tree
 //   - SpatialHash (#76): the particles in cubic cells, hashed to slots, sorted
 //     by slot with each slot's first: for each particle the others near it, in
 //     the 27 cells around it (shaders/collision/hash.glsl)
@@ -305,5 +309,92 @@ export class BoxHash {
 		this.pairs.release();
 		this.starts.release();
 		this.gl.deleteProgram(this.keys);
+	}
+}
+
+// The self-collision's other broad phase (#40; gpu_blocks.h BoxBvh): a
+// linear BVH over the particles' boxes (as BoxHash's), the triangles' and
+// the edges', 6 leaves a particle: the leaves' Morton codes, the sort, the
+// internal nodes (Karras 2012), the sparse table of the sorted leaves'
+// boxes and the nodes' boxes; refit() gives the same tree new boxes
+export class BoxBvh {
+	constructor(gl, particles) {
+		const leaves = 6 * particles;
+		let levels = 1;
+		while ((1 << levels) <= leaves) levels++;
+		Object.assign(this, { gl, particles, leaves, levels, finalTable: 0 });
+		this.pairs = new Texture(gl, sideFor(leaves), sideFor(leaves), 2);
+		this.nodes = new Texture(gl, sideFor(leaves), sideFor(leaves), 4);
+		this.boxes = new Texture(gl, sideFor(2 * leaves), sideFor(2 * leaves), 4);
+		this.table = [0, 1].map(() => new Texture(gl, sideFor(2 * leaves * levels), sideFor(2 * leaves * levels), 4));
+		this.keys = program(gl, PASS_VERTEX, HEADER + S.COLLISION_BVH_KEYS);
+		this.build_ = program(gl, PASS_VERTEX, HEADER + S.COLLISION_BVH_NODES);
+		this.level = program(gl, PASS_VERTEX, HEADER + S.COLLISION_BVH_TABLE);
+		this.join = program(gl, PASS_VERTEX, HEADER + S.COLLISION_BVH_BOXES);
+	}
+	boxesOf(p, a, b, columns, rows, margin) {
+		const gl = this.gl;
+		bind(gl, p, 'box_a', 0, a);
+		bind(gl, p, 'box_b', 1, b);
+		gl.uniform1f(gl.getUniformLocation(p, 'box_margin'), margin);
+		gl.uniform2i(gl.getUniformLocation(p, 'grid'), columns, rows);
+	}
+	// the tree of the boxes of the positions in textures a and b (as
+	// BoxHash.build), the codes in cells of 'quantum'; returns the passes
+	build(blocks, a, b, columns, rows, margin, quantum) {
+		const gl = this.gl, k = this.keys, n = this.build_;
+		gl.useProgram(k);
+		this.boxesOf(k, a, b, columns, rows, margin);
+		gl.uniform1i(gl.getUniformLocation(k, 'particles'), this.particles);
+		gl.uniform1i(gl.getUniformLocation(k, 'pairs_w'), this.pairs.w);
+		gl.uniform1f(gl.getUniformLocation(k, 'bvh_quantum'), quantum);
+		blocks.pass(k, this.pairs);
+		const { sorted, passes } = blocks.sort(this.pairs);
+		this.pairs = sorted;
+		gl.useProgram(n);
+		bind(gl, n, 'bvh_pairs', 2, this.pairs.texture);
+		gl.uniform1i(gl.getUniformLocation(n, 'bvh_count'), this.leaves);
+		gl.uniform1i(gl.getUniformLocation(n, 'out_w'), this.nodes.w);
+		blocks.pass(n, this.nodes);
+		return 2 + passes + this.refit(blocks, a, b, columns, rows, margin);
+	}
+	// the same tree with the boxes of new positions; returns the passes
+	refit(blocks, a, b, columns, rows, margin) {
+		const gl = this.gl, l = this.level, j = this.join;
+		for (let k = 0; k < this.levels; k++) {
+			gl.useProgram(l);
+			this.boxesOf(l, a, b, columns, rows, margin);
+			bind(gl, l, 'bvh_pairs', 2, this.pairs.texture);
+			bind(gl, l, 'bvh_table', 3, this.table[(k + 1) % 2].texture);
+			gl.uniform1i(gl.getUniformLocation(l, 'bvh_count'), this.leaves);
+			gl.uniform1i(gl.getUniformLocation(l, 'level'), k);
+			gl.uniform1i(gl.getUniformLocation(l, 'out_w'), this.table[0].w);
+			blocks.pass(l, this.table[k % 2]);
+		}
+		this.finalTable = (this.levels - 1) % 2;
+		gl.useProgram(j);
+		bind(gl, j, 'bvh_nodes', 2, this.nodes.texture);
+		bind(gl, j, 'bvh_table', 3, this.table[this.finalTable].texture);
+		gl.uniform1i(gl.getUniformLocation(j, 'bvh_count'), this.leaves);
+		gl.uniform1i(gl.getUniformLocation(j, 'out_w'), this.boxes.w);
+		blocks.pass(j, this.boxes);
+		return this.levels + 1;
+	}
+	// its uniforms in 'prog' (in use): its textures on units 'unit' to
+	// 'unit' + 3, the boxes' textures on unitA and unitB (bound by the caller)
+	use(prog, unit, unitA, unitB, margin) {
+		const gl = this.gl;
+		bind(gl, prog, 'bvh_pairs', unit, this.pairs.texture);
+		bind(gl, prog, 'bvh_nodes', unit + 1, this.nodes.texture);
+		bind(gl, prog, 'bvh_table', unit + 2, this.table[this.finalTable].texture);
+		bind(gl, prog, 'bvh_boxes', unit + 3, this.boxes.texture);
+		gl.uniform1i(gl.getUniformLocation(prog, 'bvh_count'), this.leaves);
+		gl.uniform1i(gl.getUniformLocation(prog, 'box_a'), unitA);
+		gl.uniform1i(gl.getUniformLocation(prog, 'box_b'), unitB);
+		gl.uniform1f(gl.getUniformLocation(prog, 'box_margin'), margin);
+	}
+	release() {
+		for (const t of [this.pairs, this.nodes, this.boxes, ...this.table]) t.release();
+		for (const p of [this.keys, this.build_, this.level, this.join]) this.gl.deleteProgram(p);
 	}
 }

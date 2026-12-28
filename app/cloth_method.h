@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), or one of the contact benchmark
@@ -111,6 +111,7 @@ public:
 		// tightening twist crumpled
 		int regather = 8;
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
+		int gpu_broad_phase = 0;		// the GPU methods': 0 the box hash, 1 the linear BVH (#40)
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
 		// debug drawing: the close pairs (yellow), the rigid impact zones

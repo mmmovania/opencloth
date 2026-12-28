@@ -16,7 +16,8 @@
 // boxes overlap its own), as a triangle's corner (the vertices whose boxes
 // overlap its triangles') and as an edge's end (the edges whose boxes overlap
 // its edges'), the others found through the box hash (collision/box_hash.glsl,
-// opencloth::HashBroadPhase's broad phase), each pair once.
+// opencloth::HashBroadPhase's broad phase) or, with BVH defined, the linear
+// BVH (collision/bvh.glsl, #40; opencloth::BvhBroadPhase's), each pair once.
 //
 // The search (contacts) runs once a substep, in self_gather.frag, which
 // keeps each particle's contacts as codes (contact_code: the role, which of
@@ -68,7 +69,11 @@ int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) 
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/cloth_mesh.glsl"
 #include "collision/boxes.glsl"
+#ifdef BVH
+#include "collision/bvh.glsl"
+#else
 #include "collision/box_hash.glsl"
+#endif
 #include "collision/proximity.glsl"
 
 void vt(int v, ivec3 t, int p) {
@@ -128,6 +133,72 @@ void own_primitives(int p) {
 		}
 }
 
+// the three roles, for a pair the broad phase found: (1) p, the vertex,
+// against triangle 'id' (t); (2) p's own triangle m against vertex r; (3)
+// p's own edge a against edge 'id' (eb)
+void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p, t, p); }
+void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], p); }
+void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
+
+#ifdef BVH
+// the search through the BVH (#40, collision/bvh.glsl): one walk down the
+// tree with the box round p's own triangles (its own box and its edges' are
+// inside it), a stack of nodes still to look into; at each leaf whose box
+// overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
+// against p's triangles whose boxes overlap its own, a triangle against p,
+// the vertex, if their boxes overlap, an edge against p's edges whose boxes
+// overlap its own. Each leaf is reached once, so each pair once, with no
+// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
+// deeper than any Morton code gives) skips the subtree.
+const int kBvhStack = 64;
+void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q < n) {
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
+	} else if (q < 3 * n) {
+		ivec3 t;
+		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
+	} else {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!shares(own_edge[a], eb) && overlaps(be[a], b)) edge_role(p, q - 3 * n, eb, a);
+	}
+}
+void contacts(int p) {
+	searching = true;
+	own_primitives(p);
+	Box bp = particle_box(p), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(0), b, bp, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	// at most every internal node once (a tree read before it was built, as
+	// when the programs are first drawn to compile them, could send the walk
+	// round in a loop for ever: a hang, a lost device)
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(s), b, bp, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+	searching = false;
+}
+#else
 // the search: every contact particle p is in, through the box hash. One
 // scan of the cells its own triangles' boxes overlap (its own box and its
 // edges' are inside them): there, (1) p, the vertex, against the
@@ -161,8 +232,7 @@ void contacts(int p) {
 						if (in3(t, p)) continue;
 						Box b = triangle_box(t);
 						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
-						contact_code = (id * 8) * 4 + 1;
-						vt(p, t, p);
+						vertex_role(p, id, t);
 					}
 				}
 				// 2. its triangles against the vertices
@@ -173,8 +243,7 @@ void contacts(int p) {
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
-						contact_code = (r * 8 + m) * 4 + 2;
-						vt(r, own_tri[m], p);
+						triangle_role(p, r, m);
 					}
 				}
 				// 3. its edges against the edges
@@ -187,13 +256,13 @@ void contacts(int p) {
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int a = 0; a < own_edges; a++) {
 						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
-						contact_code = (id * 8 + a) * 4 + 3;
-						ee(own_edge[a], eb, p);
+						edge_role(p, id, eb, a);
 					}
 				}
 			}
 	searching = false;
 }
+#endif
 
 // the contacts self_gather.frag kept for particle p (its texel in the
 // layers of 'lists': the number, then the codes), each tested again as the

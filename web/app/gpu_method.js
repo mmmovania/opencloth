@@ -69,7 +69,14 @@ import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js'
 
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
 const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null },
-	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 } });
+	box_a: { value: null }, box_b: { value: null }, box_margin: { value: 0 },
+	bvh_pairs: { value: null }, bvh_nodes: { value: null }, bvh_table: { value: null }, bvh_boxes: { value: null }, bvh_count: { value: 1 } });
+// the self-collision's passes made for the linear BVH (#40): collision/bvh.glsl in self_contacts.glsl
+const BVH = '#define BVH\n';
+// the GPU self-collision's broad phase (ClothMethod.collision.gpuBroadPhase): the linear BVH, or the box hash
+const useBvh = () => ClothMethod.collision.gpuBroadPhase === 1;
+// the setting in a GPU method's panel
+const broadPhaseUI = (folder) => folder.add(ClothMethod.collision, 'gpuBroadPhase', { 'box hash': 0, 'linear BVH (Karras 2012)': 1 }).name('broad phase');
 // shaders/collision/self_contacts.glsl's contact lists here: four textures,
 // each particle's number of contacts then up to 15 codes (three.js draws no
 // texture array's layers; the desktop has 8 layers, 31 codes)
@@ -256,19 +263,88 @@ const gpuMethod = (Reference) => class extends Reference {
 		Object.assign(P.keys.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: [this.width, this.rows] },
 			particles: { value: this.width * this.height }, pairs_w: { value: side }, hash_cell: { value: cell }, hash_size: { value: slots } });
 		this.run(P.keys, this.boxPairs[0]);
-		const B = P.bitonic.uniforms;
-		let passes = 2;
-		for (let k = 2; k <= slots; k <<= 1)
-			for (let j = k >> 1; j > 0; j >>= 1) {
-				B.pairs.value = this.boxPairs[0].texture; B.k.value = k; B.j.value = j;
-				this.run(P.bitonic, this.boxPairs[1]);
-				this.boxPairs.reverse();
-				passes++;
-			}
+		const passes = 2 + this.sortPairs(this.boxPairs);
 		Object.assign(P.lowerBound.uniforms, { sorted: { value: this.boxPairs[0].texture }, count: { value: slots }, table_w: { value: this.boxStarts.width } });
 		this.run(P.lowerBound, this.boxStarts);
 		return { uniforms: { hash_pairs: { value: this.boxPairs[0].texture }, hash_starts: { value: this.boxStarts.texture }, box_a: { value: a }, box_b: { value: b },
 			box_margin: { value: margin }, hash_cell: { value: cell }, hash_size: { value: slots }, grid: { value: [this.width, this.rows] } }, passes };
+	}
+
+	// sorts the (key, value) pairs of targets[0] (a power of two texels) by
+	// key, then value, by the bitonic sort, ping-ponging with targets[1]
+	// (the sorted ones end in targets[0]); returns the passes
+	sortPairs(targets) {
+		const P = this.boxPasses, B = P.bitonic.uniforms, n = targets[0].width * targets[0].height;
+		let passes = 0;
+		for (let k = 2; k <= n; k <<= 1)
+			for (let j = k >> 1; j > 0; j >>= 1) {
+				B.pairs.value = targets[0].texture; B.k.value = k; B.j.value = j;
+				this.run(P.bitonic, targets[1]);
+				targets.reverse();
+				passes++;
+			}
+		return passes;
+	}
+	// the self-collision's linear BVH (#40; gpu_blocks.h BoxBvh), made the
+	// first time it is chosen (after makeBoxHash, whose sort it shares):
+	// buildBoxBvh() builds it over the boxes of the positions in a and b
+	// grown by 'margin', the codes in cells of 'quantum'; refitBoxBvh() gives
+	// the same tree the boxes of new positions; both return its uniforms
+	// (collision/bvh.glsl, boxes.glsl) and passes
+	makeBoxBvh() {
+		const u = (value) => ({ value });
+		const boxes = () => ({ box_a: u(null), box_b: u(null), box_margin: u(0), grid: u([1, 1]), bvh_pairs: u(null), bvh_nodes: u(null),
+			bvh_table: u(null), bvh_boxes: u(null), bvh_count: u(1), out_w: u(1) });
+		if (!this.bvhPasses) this.bvhPasses = {
+			keys: this.pass(S.COLLISION_BVH_KEYS, { ...boxes(), particles: u(0), pairs_w: u(1), bvh_quantum: u(1) }),
+			nodes: this.pass(S.COLLISION_BVH_NODES, boxes()),
+			table: this.pass(S.COLLISION_BVH_TABLE, { ...boxes(), level: u(0) }),
+			boxes: this.pass(S.COLLISION_BVH_BOXES, boxes()),
+		};
+		const sideFor = (n) => { let k = 1; while (k * k < n) k <<= 1; return k; };
+		const leaves = 6 * this.width * this.height;
+		let levels = 1;
+		while ((1 << levels) <= leaves) levels++;
+		const side = sideFor(leaves), boxSide = sideFor(2 * leaves), tableSide = sideFor(2 * leaves * levels);
+		this.bvh = { leaves, levels, pairs: [this.target(1, side, side), this.target(1, side, side)], nodes: this.target(1, side, side),
+			boxes: this.target(1, boxSide, boxSide), table: [this.target(1, tableSide, tableSide), this.target(1, tableSide, tableSide)], final: 0 };
+		this.targets.push(...this.bvh.pairs, this.bvh.nodes, this.bvh.boxes, ...this.bvh.table);
+	}
+	buildBoxBvh(a, b, margin, quantum) {
+		if (!this.bvh) this.makeBoxBvh();
+		const P = this.bvhPasses, T = this.bvh, grid = [this.width, this.rows];
+		Object.assign(P.keys.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: grid },
+			particles: { value: this.width * this.height }, pairs_w: { value: T.pairs[0].width }, bvh_quantum: { value: quantum } });
+		this.run(P.keys, T.pairs[0]);
+		const sorted = this.sortPairs(T.pairs);
+		Object.assign(P.nodes.uniforms, { bvh_pairs: { value: T.pairs[0].texture }, bvh_count: { value: T.leaves }, out_w: { value: T.nodes.width } });
+		this.run(P.nodes, T.nodes);
+		const refit = this.refitBoxBvh(a, b, margin);
+		return { uniforms: refit.uniforms, passes: 2 + sorted + refit.passes };
+	}
+	refitBoxBvh(a, b, margin) {
+		const P = this.bvhPasses, T = this.bvh, grid = [this.width, this.rows];
+		for (let k = 0; k < T.levels; k++) {
+			Object.assign(P.table.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: grid },
+				bvh_pairs: { value: T.pairs[0].texture }, bvh_table: { value: T.table[(k + 1) % 2].texture }, bvh_count: { value: T.leaves },
+				level: { value: k }, out_w: { value: T.table[0].width } });
+			this.run(P.table, T.table[k % 2]);
+		}
+		T.final = (T.levels - 1) % 2;
+		Object.assign(P.boxes.uniforms, { bvh_nodes: { value: T.nodes.texture }, bvh_table: { value: T.table[T.final].texture },
+			bvh_count: { value: T.leaves }, out_w: { value: T.boxes.width } });
+		this.run(P.boxes, T.boxes);
+		return { uniforms: { bvh_pairs: { value: T.pairs[0].texture }, bvh_nodes: { value: T.nodes.texture }, bvh_table: { value: T.table[T.final].texture },
+			bvh_boxes: { value: T.boxes.texture }, bvh_count: { value: T.leaves }, box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin },
+			grid: { value: grid } }, passes: T.levels + 1 };
+	}
+	// the self-collision's broad phase of the boxes from the positions in a to
+	// those in b, grown by 'margin': the box hash (cells 'cell' wide), or the
+	// linear BVH (codes in cells of 'quantum'), built at the frame's first
+	// (refit false) and refitted after
+	buildBroadPhase(a, b, margin, cell, quantum, refit) {
+		if (!useBvh()) return this.buildBoxHash(a, b, margin, cell);
+		return refit && this.bvh ? this.refitBoxBvh(a, b, margin) : this.buildBoxBvh(a, b, margin, quantum);
 	}
 
 	// the current positions into this.particles (for the springs' rates, followRates)
@@ -316,6 +392,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		this.rows = this.bodyColumns ? this.height : s ? s.rows : ClothMethod.scene.quads + 1;
 		for (const t of this.targets || []) t.dispose();
 		this.targets = [];
+		this.bvh = null;		// its targets were among them
 		if (this.normalTarget) this.normalTarget.dispose();
 		this.normalTarget = this.target();
 		// the initial positions; the pinned particles (r = 1) and the masses (g), as data textures
@@ -530,6 +607,7 @@ const gpuMethod = (Reference) => class extends Reference {
 			folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 			folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
 			folder.add(c, 'regather', 1, 32, 1).name('gather again every (substeps)');
+			broadPhaseUI(folder);
 		}
 		folder.add(this.gpu, 'time').name('GPU time per step (ms)').listen().disable();
 	}
@@ -572,12 +650,22 @@ const gpuMethod = (Reference) => class extends Reference {
 const positionSelf = (Base) => class extends Base {
 	selfPassesOf() {
 		const u = (value) => ({ value });
+		return { ...this.selfSearchPasses(''), selfLimit: this.pass(S.COLLISION_SELF_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), max_move: u(0) }) };
+	}
+	// the search, the pushes and the friction, for the box hash ('') or the BVH (BVH)
+	selfSearchPasses(variant) {
+		const u = (value) => ({ value });
 		return {
-			selfSearch: this.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
-			selfPush: this.pass(LIST_TEXTURES + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
-			selfFriction: this.pass(LIST_TEXTURES + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
-			selfLimit: this.pass(S.COLLISION_SELF_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), max_move: u(0) }),
+			selfSearch: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_GATHER, selfUniforms()),
+			selfPush: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
+			selfFriction: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
 		};
+	}
+	// those of the broad phase chosen (the BVH's made the first time)
+	selfSearchSet() {
+		if (!useBvh()) return this.passes;
+		if (!this.selfBvhPasses) this.selfBvhPasses = this.selfSearchPasses(BVH);
+		return this.selfBvhPasses;
 	}
 	// the self-collision's settings: the CPU methods' collision settings
 	drawUI(folder) {
@@ -587,6 +675,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
+		broadPhaseUI(folder);
 	}
 	// the box hash's pairs (twice, for the sort; 48 a particle) and each
 	// key's first, the positions where the pairs are gathered and the
@@ -605,6 +694,7 @@ const positionSelf = (Base) => class extends Base {
 	// at the step's start (substeps of h): the passes counted from here
 	selfBegin(h) {
 		this.selfH = h;
+		this.selfBuilt = false;		// the BVH: built at the first substep, refitted after
 		this.selfMaxSpeed = 10;		// the displacement limit (m/s; gpu_self_collision.h max_speed)
 		this.selfPasses = 0;
 	}
@@ -618,7 +708,7 @@ const positionSelf = (Base) => class extends Base {
 	// obstacles 'o' kept after each, then the friction between the layers
 	// (CollisionPass.apply, step 2)
 	selfSubstep(o) {
-		const P = this.passes, c = ClothMethod.collision, h = this.selfH;
+		const P = { ...this.passes, ...this.selfSearchSet() }, c = ClothMethod.collision, h = this.selfH;
 		Object.assign(P.selfLimit.uniforms, { x_tex: { value: this.cur.texture }, prev_tex: { value: this.prev.texture },
 			pin_tex: { value: this.pinTexture }, max_move: { value: this.selfMaxSpeed * h } });
 		this.run(P.selfLimit, this.spare);
@@ -626,7 +716,8 @@ const positionSelf = (Base) => class extends Base {
 		P.copy.uniforms.src.value = this.cur.texture;
 		this.run(P.copy, this.gather);
 		const t = this.selfThickness(), cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * (t + this.selfMaxSpeed * h);
-		const { uniforms, passes } = this.buildBoxHash(this.prev.texture, this.gather.texture, t, cell);
+		const { uniforms, passes } = this.buildBroadPhase(this.prev.texture, this.gather.texture, t, cell, 0.5 * this.selfSpacing, this.selfBuilt);
+		this.selfBuilt = true;
 		for (const U of [P.selfSearch.uniforms, P.selfPush.uniforms, P.selfFriction.uniforms])
 			Object.assign(U, uniforms, { gather_tex: { value: this.gather.texture }, pin_tex: { value: this.pinTexture },
 				thickness: { value: t }, reach: { value: t }, evaluate_now: { value: 0 } });
@@ -891,7 +982,7 @@ class VelocitySelf {
 	// the frame's first gather looks as far ahead as the others (twice the
 	// substeps to the next), not the whole frame, so the cells stay small
 	frame(dt, h, verlet) {
-		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0 });
+		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0, built: false });
 		this.gather(ClothMethod.collision.regather > 0 ? 2 * this.every() * h : dt);
 	}
 	// the substeps between gathers: collision.regather, at least eight times a frame
@@ -902,15 +993,29 @@ class VelocitySelf {
 	// where the pairs start and where they are 'span' seconds ahead, their box
 	// hash (boxes over the paths grown by twice the thickness; the cell allows
 	// paths maxSpeed x span long, as the last sweep keeps them), the search
+	// the search and the sweeps of the broad phase chosen (the BVH's made the first time)
+	searchSet() {
+		if (!useBvh()) return this.passes;
+		if (!this.bvhPasses) {
+			const u = (value) => ({ value });
+			this.bvhPasses = {
+				search: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_GATHER, selfUniforms()),
+				sweep: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
+					separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0) }),
+			};
+		}
+		return this.bvhPasses;
+	}
 	gather(span) {
-		const m = this.m, P = this.passes, A = P.ahead.uniforms;
+		const m = this.m, P = { ...this.passes, ...this.searchSet() }, A = P.ahead.uniforms;
 		A.x_tex.value = m.state.textures[0]; A.v_tex.value = m.state.textures[1]; A.prev_tex.value = m.state.textures[1];
 		A.span.value = span; A.h.value = this.h; A.verlet.value = this.verlet ? 1 : 0; A.max_speed.value = this.maxSpeed;
 		m.run(P.ahead, this.ahead);
 		const t = this.thickness(), reach = 2 * t;
 		const cell = 1.5 * Math.SQRT2 * this.spacing + 2 * (reach + this.maxSpeed * span);
 		const [start, ahead] = this.ahead.textures;
-		const { uniforms, passes } = m.buildBoxHash(start, ahead, reach, cell);
+		const { uniforms, passes } = m.buildBroadPhase(start, ahead, reach, cell, 0.5 * this.spacing, this.built);
+		this.built = true;
 		const common = { gather_tex: { value: ahead }, start_tex: { value: start }, thickness: { value: t }, reach: { value: reach }, pin_tex: { value: m.pinTexture } };
 		Object.assign(P.search.uniforms, uniforms, common, { evaluate_now: { value: 0 } });
 		m.run(P.search, this.lists);
@@ -930,7 +1035,7 @@ class VelocitySelf {
 	// after a substep: the sweeps on the state (x, v); Verlet's in the work
 	// targets, the last back into the state with its previous positions
 	end() {
-		const m = this.m, U = this.passes.sweep.uniforms;
+		const m = this.m, sweep = this.searchSet().sweep, U = sweep.uniforms;
 		U.h.value = this.h;
 		U.friction.value = ClothMethod.collision.selfFriction;
 		U.max_speed.value = this.maxSpeed;
@@ -945,7 +1050,7 @@ class VelocitySelf {
 			U.verlet_last.value = this.verlet && last ? 1 : 0;
 			U.limit.value = last ? 1 : 0;		// the displacement limit
 			const out = !this.verlet || last ? m.spare : this.work[k % 2];
-			m.run(this.passes.sweep, out);
+			m.run(sweep, out);
 			if (!this.verlet) [m.state, m.spare] = [m.spare, m.state];
 			src = this.verlet ? out : m.state;
 		}

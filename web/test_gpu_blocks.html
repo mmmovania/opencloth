@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 24 December 2026 -->
+<!-- Last modified: 28 December 2026 -->
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
@@ -17,7 +17,7 @@
 <body>
 <pre id="out"></pre>
 <script type="module">
-import { Blocks, Texture, Field3D, SpatialHash, BoxHash, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
+import { Blocks, Texture, Field3D, SpatialHash, BoxHash, BoxBvh, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
 // the contact lists as four textures (15 codes), as the app's (gpu_method.js)
 const LIST_TEXTURES = '#define LIST_TEXTURES\n';
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY } from './app/gpu_shaders.js';
@@ -148,7 +148,11 @@ function checkHash(gl, b, w, h, radius) {
 // 3 cm (x1); one push apart (shaders/collision/self_push.frag) and the
 // friction (self_friction.frag) on the GPU, against SelfCollision in Jacobi
 // form (collision.js: gather, applyGathered, applyGatheredFriction)
-function checkSelfCollision(gl, b) {
+// through the box hash, or with 'bvh' the linear BVH (#40), built about the
+// start and refitted to the boxes from the start to the end; returns the
+// search's lists (each particle's number of contacts, then its codes sorted;
+// the number alone when the lists cannot hold them all)
+function checkSelfCollision(gl, b, bvh) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(9);
 	const thickness = 0.01, spacing = 0.1, motion = 0.03, friction = 0.3, maxCorrection = 0.1;
 	const x0 = new Float32Array(4 * n), x1 = new Float32Array(4 * n), pins = new Float32Array(4 * n), invMass = new Float64Array(n);
@@ -163,10 +167,13 @@ function checkSelfCollision(gl, b) {
 	}
 	const start = new Texture(gl, w, h, 4, x0), now = new Texture(gl, w, h, 4, x1), pt = new Texture(gl, w, h, 4, pins);
 	// the box hash of the boxes from x0 to x1 grown by the thickness, as the CPU's gather makes them
-	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = new BoxHash(gl, n);
+	const pushed = new Texture(gl, w, h, 4), rubbed = new Texture(gl, w, h, 4), hash = bvh ? new BoxBvh(gl, n) : new BoxHash(gl, n);
 	const cell = 1.5 * Math.SQRT2 * spacing + 2 * thickness + 2 * motion;
-	hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
-	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER);
+	const passes = bvh ? hash.build(b, start.texture, start.texture, scene.columns, scene.rows, thickness, 0.5 * spacing) +
+		hash.refit(b, start.texture, now.texture, scene.columns, scene.rows, thickness)
+		: hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
+	const variant = bvh ? '#define BVH\n' : '';
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_GATHER);
 	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));		// the search's: each particle's number of contacts, then their codes
 	const listsFb = gl.createFramebuffer();
 	gl.bindFramebuffer(gl.FRAMEBUFFER, listsFb);
@@ -185,7 +192,7 @@ function checkSelfCollision(gl, b) {
 	b.pass(search, { framebuffer: listsFb, w, h });
 	let most = 0;
 	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
-	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_FRICTION);
+	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_FRICTION);
 	const run = (prog, x, out) => {
 		gl.useProgram(prog);
 		bind(gl, prog, 'x_tex', 0, x.texture);
@@ -222,7 +229,7 @@ function checkSelfCollision(gl, b) {
 		return { e, moved };
 	};
 	const a = worst(gotPush);
-	log(`self-collision of scene 5's layers: ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m (at most ${most} contacts a particle)`,
+	log(`self-collision of scene 5's layers (${bvh ? 'the linear BVH, built and refitted' : 'the box hash'}, ${passes} passes): ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m (at most ${most} contacts a particle)`,
 		a.e < 1e-5 && pairs > n / 20 && vt > 0 && pairs > vt);
 	cpu.applyGatheredFriction(S0, friction, X, invMass);
 	const f = worst(gotRub);
@@ -230,12 +237,19 @@ function checkSelfCollision(gl, b) {
 	let keptW = 0;
 	for (let k = 0; k < n; k++) if (gotRub[4 * k + 3] === x1[4 * k + 3]) keptW++;
 	log('self-collision: the pushes out of the obstacles (w) kept', keptW === n);
+	const layers = lists.map((t) => t.read()), codes = [];
+	for (let k = 0; k < n; k++) {
+		const count = layers[0][4 * k], own = [];
+		if (count <= 15) for (let c = 1; c <= count; c++) own.push(layers[c >> 2][4 * k + (c & 3)]);
+		codes.push([count, ...own.sort((u, v) => u - v)].join(' '));
+	}
 	gl.deleteProgram(search);
 	gl.deleteProgram(push);
 	gl.deleteProgram(rub);
 	gl.deleteFramebuffer(listsFb);
 	lists.forEach((t) => t.release());
 	for (const t of [start, now, pt, pushed, rubbed, hash]) t.release();
+	return codes;
 }
 
 // the force-based methods' self-collision on the velocities (#76): scene
@@ -395,7 +409,9 @@ try {
 	checkScatter(gl, b, 4 * size, size);
 	checkSort(gl, b, size, 4 * size);
 	checkHash(gl, b, 21, 63, 0.05);
-	checkSelfCollision(gl, b);
+	const byHash = checkSelfCollision(gl, b, false), byBvh = checkSelfCollision(gl, b, true);
+	const differ = byHash.filter((c, k) => c !== byBvh[k]).length;
+	log(`self-collision: the linear BVH finds the box hash's contacts for every particle (${differ} differ)`, differ === 0);
 	checkVelocitySelfCollision(gl, b);
 	checkField(gl, b, cell);
 	b.release();

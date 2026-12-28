@@ -53,6 +53,13 @@ struct GpuSelfCollision {
 	float spacing = 0.1f;
 	gpu_blocks::Blocks blocks;
 	gpu_blocks::BoxHash hash;
+	// the broad phase: 0 the box hash, 1 the linear BVH (#40; made and its
+	// programs compiled when first chosen); the search, the pushes, the
+	// friction and the sweeps for each (BVH defined in self_contacts.glsl)
+	int broad_phase = 0;
+	gpu_blocks::BoxBvh bvh;
+	bool bvh_built = false;			// this frame: refitted after the first build
+	GLuint variant[2][4] = {};
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
 	// each particle's contacts: their number, then up to 31 codes, in the 8
 	// layers of a texture array (the search draws them at once: 'lists_fb')
@@ -102,6 +109,7 @@ struct GpuSelfCollision {
 		search = Program(kPassVertex, gpu_shaders::kCollisionSelfGather);
 		push = Program(kPassVertex, gpu_shaders::kCollisionSelfPush);
 		rub = Program(kPassVertex, gpu_shaders::kCollisionSelfFriction);
+		variant[0][0] = search; variant[0][1] = push; variant[0][2] = rub; variant[0][3] = sweep;
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
 		limit = Program(kPassVertex, gpu_shaders::kCollisionSelfLimit);
 	}
@@ -118,14 +126,49 @@ struct GpuSelfCollision {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { search, push, rub, copy, ahead, sweep, limit }) glDeleteProgram(p);
+		for (GLuint p : { variant[0][0], variant[0][1], variant[0][2], variant[0][3], copy, ahead, limit }) glDeleteProgram(p);
+		if (variant[1][0]) {
+			for (GLuint p : variant[1]) glDeleteProgram(p);
+			bvh.Release();
+		}
 		*this = GpuSelfCollision();
 	}
 	// the thickness used: at most 0.2 of the spacing (CollisionPass::Thickness)
 	float Thickness() const { return std::fmin(thickness, 0.2f * spacing); }
 
 	// at the frame's start: the passes counted from here
-	void BeginFrame(GpuCloth&) { passes = 0; }
+	void BeginFrame(GpuCloth& gpu) {
+		passes = 0;
+		bvh_built = false;
+		SelectBroadPhase(gpu);
+	}
+	// the programs of the broad phase chosen (the BVH's made the first time)
+	void SelectBroadPhase(GpuCloth& gpu) {
+		const int b = broad_phase != 0 ? 1 : 0;
+		if (b == 1 && !variant[1][0]) {
+			const char* const sources[4] = { gpu_shaders::kCollisionSelfGather, gpu_shaders::kCollisionSelfPush,
+			                                 gpu_shaders::kCollisionSelfFriction, gpu_shaders::kCollisionSelfVelocity };
+			for (int k = 0; k < 4; k++) variant[1][k] = Program(kPassVertex, gpu_cloth::WithDefine(sources[k], "BVH").c_str());
+			bvh.Create(gpu.width * gpu.height);
+		}
+		search = variant[b][0]; push = variant[b][1]; rub = variant[b][2]; sweep = variant[b][3];
+	}
+	// the broad phase of the boxes from the positions in a to those in b,
+	// grown by 'margin', the hash's cells 'cell' wide; the BVH built once a
+	// frame and refitted after; returns its passes
+	int BuildBroadPhase(GLuint a, GLuint b) {
+		if (!broad_phase) return hash.Build(blocks, a, b, columns, rows, margin, cell);
+		if (bvh_built) return bvh.Refit(blocks, a, b, columns, rows, margin);
+		bvh_built = true;
+		return bvh.Build(blocks, a, b, columns, rows, margin, 0.5f * spacing);
+	}
+	// its uniforms in 'program' (in use): the hash's textures on units
+	// 'hash_unit' and the next, the BVH's on 7 to 10; the boxes' textures on
+	// 'unit_a' and 'unit_b' (bound by the caller)
+	void UseBroadPhase(GLuint program, int hash_unit, int unit_a, int unit_b) {
+		if (broad_phase) bvh.Use(program, 7, unit_a, unit_b, margin);
+		else hash.Use(program, hash_unit, unit_a, unit_b, margin);
+	}
 
 	// after a substep's solver, on gpu.cur (gpu.prev: the substep's start, h
 	// long): the displacement limit, the hash of the paths, the search, the
@@ -141,15 +184,15 @@ struct GpuSelfCollision {
 		margin = Thickness();
 		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * h);
 		gpu.Forget();
-		passes += 2 + hash.Build(blocks, gpu.prev.texture, gather.texture, columns, rows, margin, cell);
+		passes += 2 + BuildBroadPhase(gpu.prev.texture, gather.texture);
 		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 		for (GLuint p : { search, push, rub }) {
 			gpu.Use(p);
 			// units 4, 5; the boxes from start_tex to gather_tex: the search
 			// binds gather_tex on 0 and start_tex on 1, the pushes and the
 			// friction on 2 and 3; the field 15
-			if (p == search) hash.Use(p, 4, 1, 0, margin);
-			else hash.Use(p, 4, 3, 2, margin);
+			if (p == search) UseBroadPhase(p, 4, 1, 0);
+			else UseBroadPhase(p, 4, 3, 2);
 			glUniform2i(loc(p, "grid"), columns, rows);
 			glUniform1f(loc(p, "thickness"), Thickness());
 			glUniform1f(loc(p, "reach"), Thickness());		// a contact: within the thickness
@@ -202,6 +245,8 @@ struct GpuSelfCollision {
 	// substeps to the next), not the whole frame, so the cells stay small.
 	void BeginVelocityFrame(GpuCloth& gpu, GLuint v, float dt, float h) {
 		substep_count = 0;
+		bvh_built = false;
+		SelectBroadPhase(gpu);
 		GatherAhead(gpu, v, regather > 0 ? 2.0f * float(Every(dt, h)) * h : dt, h);
 	}
 	// the substeps between gathers: 'regather', at least eight times a frame
@@ -260,10 +305,10 @@ private:
 		const float reach = 2 * Thickness();
 		margin = reach;
 		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * span);
-		passes += 1 + hash.Build(blocks, hash_x.texture, gather.texture, columns, rows, margin, cell);
+		passes += 1 + BuildBroadPhase(hash_x.texture, gather.texture);
 		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 		gpu.Use(search);
-		hash.Use(search, 4, 1, 0, margin);		// the boxes from start_tex (1) to gather_tex (0)
+		UseBroadPhase(search, 4, 1, 0);		// the boxes from start_tex (1) to gather_tex (0)
 		glUniform2i(loc(search, "grid"), columns, rows);
 		glUniform1f(loc(search, "thickness"), Thickness());
 		glUniform1f(loc(search, "reach"), reach);
@@ -317,7 +362,7 @@ private:
 	// 15), the settings
 	void SweepUniforms(GpuCloth& gpu, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
-		hash.Use(sweep, 12, 5, 6, margin);
+		UseBroadPhase(sweep, 12, 5, 6);
 		BindLists(gpu, sweep);
 		glUniform2i(loc(sweep, "grid"), columns, rows);
 		glUniform1f(loc(sweep, "thickness"), Thickness());

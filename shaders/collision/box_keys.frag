@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // shaders/collision/box_keys.frag: the box hash's pairs (#76,
 // box_hash.glsl): texel e of the pairs texture ('pairs_w' wide) is corner
 // e % 8 of primitive q = e / 8, the vertices first (q < n), then the
@@ -15,24 +15,9 @@ layout(location = 0) out vec4 frag;
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
 	int e = c.y * pairs_w + c.x, q = e / 8, corner = e % 8, n = particles;
-	int kind = 0, prim = q;
-	bool ok = true;
-	Box b = Box(vec3(0.0), vec3(0.0));
-	if (q < n) {
-		b = particle_box(q);
-	} else if (q < 3 * n) {
-		kind = 1; prim = q - n;
-		ivec3 t;
-		ok = triangle_of(prim, t);
-		if (ok) b = triangle_box(t);
-	} else if (q < 6 * n) {
-		kind = 2; prim = q - 3 * n;
-		ivec2 edge;
-		ok = edge_of(prim, edge);
-		if (ok) b = edge_box(edge);
-	} else {
-		ok = false;
-	}
+	int kind, prim;
+	Box b;
+	bool ok = primitive_box(q, n, kind, prim, b);
 	ivec3 cell = hash_cell_of(b.lo) + box_corner(corner);
 	if (!ok || any(greaterThan(cell, hash_cell_of(b.hi)))) {
 		frag = vec4(1e30, float(e), 0.0, 0.0);

@@ -18,6 +18,8 @@
 //   --gpu-bench          run the start method through contact scene --scene N for
 //                        the scene's duration and print bench_solvers --part E's row
 //                        for it (app/contact_bench.h): the GPU methods' benchmark
+//   --gpu-broad-phase bvh  the GPU self-collision's broad phase: the linear BVH
+//                        (#40) instead of the box hash
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -428,13 +430,14 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
 		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
+		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "bvh") == 0 ? 1 : 0;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase hash|bvh]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -600,6 +603,7 @@ int main(int argc, char** argv) {
 	}
 	if (benched) {
 		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current(), benched->SceneTime());
+		std::printf("  broad phase: %s\n", ClothMethod::collision.gpu_broad_phase ? "linear BVH (#40)" : "box hash");
 		int most = 0, over = 0, capacity = 0;
 		if (benched->ContactCounts(most, over, capacity) && (most || over))
 			std::printf("  self-collision lists: at most %d contacts on a particle (they hold %d), at most %d particles over (searched again)\n",

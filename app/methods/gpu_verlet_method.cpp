@@ -211,12 +211,18 @@ protected:
 		vself_.thickness = collision.thickness;
 		vself_.friction = collision.self_friction;
 		vself_.regather = collision.regather;
+		vself_.broad_phase = collision.gpu_broad_phase;
 		const float h = float(dt / substeps), frame = float(dt);
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
 		hooks_.begin = [this, vel, h, frame](int) { vself_.SubstepBegin(gpu_, vel ? vel->texture : 0, h, frame); };
 		hooks_.end = [this, vel, vel_spare, h](int) { vself_.SubstepEnd(gpu_, vel, vel_spare, h, vel == nullptr); };
 		return &hooks_;
+	}
+	// the GPU self-collision's broad phase (#40), in both modes' settings
+	static void BroadPhaseUI() {
+		const char* const names[] = { "box hash", "linear BVH (Karras 2012)" };
+		ImGui::Combo("broad phase", &collision.gpu_broad_phase, names, 2);
 	}
 	// its settings in the panel
 	void SelfUI() {
@@ -225,6 +231,7 @@ protected:
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
+			BroadPhaseUI();
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
 			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep, the last");
 			ImGui::TextDisabled("keeping speeds to %.0f m/s (in place of CCD): %d passes", double(vself_.max_speed), vself_.passes);
@@ -419,6 +426,7 @@ protected:
 		self_.thickness = collision.thickness;
 		self_.iterations = collision.iterations;
 		self_.friction = collision.self_friction;
+		self_.broad_phase = collision.gpu_broad_phase;
 		self_.BeginFrame(gpu_);
 		const float hf = float(h);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
@@ -430,6 +438,7 @@ protected:
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+			BroadPhaseUI();
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
 			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (in", double(self_.max_speed));
 			ImGui::TextDisabled("place of CCD); the hash of the substep's paths");

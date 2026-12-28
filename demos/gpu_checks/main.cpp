@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -266,6 +266,30 @@ struct CodeLists {
 		glActiveTexture(GL_TEXTURE0);
 		glUniform1i(glGetUniformLocation(program, "lists"), 11);
 	}
+	// each particle's contacts: their number, then their codes sorted (only
+	// the number when the lists cannot hold them all: the codes kept then
+	// depend on the order the search found them in)
+	std::vector<std::vector<int>> Codes() const {
+		const std::size_t texels = std::size_t(w) * std::size_t(h);
+		std::vector<std::vector<float>> layer(8, std::vector<float>(4 * texels));
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		for (int k = 0; k < 8; k++) {
+			glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0 + k));
+			glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, layer[std::size_t(k)].data());
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		std::vector<std::vector<int>> out(texels);
+		for (std::size_t i = 0; i < texels; i++) {
+			const int count = int(layer[0][4 * i]);
+			out[i].push_back(count);
+			if (count > 31) continue;
+			std::vector<int> codes;
+			for (int k = 1; k <= count; k++) codes.push_back(int(layer[std::size_t(k / 4)][4 * i + std::size_t(k % 4)]));
+			std::sort(codes.begin(), codes.end());
+			out[i].insert(out[i].end(), codes.begin(), codes.end());
+		}
+		return out;
+	}
 	// the most contacts a particle has (layer 0's x)
 	int Most() const {
 		std::vector<float> first(4 * std::size_t(w) * std::size_t(h));
@@ -284,8 +308,9 @@ struct CodeLists {
 // up to 'motion' (x1); one push apart (shaders/collision/self_push.frag)
 // and the friction (self_friction.frag) on the GPU, against
 // opencloth::SelfCollision in Jacobi form on the CPU (Gather, ApplyGathered,
-// ApplyGatheredFriction), every pair found by its broad phase
-void CheckSelfCollision(gpu_blocks::Blocks& b) {
+// ApplyGatheredFriction), every pair found by its broad phase; through the
+// box hash, or with 'bvh' the linear BVH (#40). Returns the search's lists.
+std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
@@ -315,21 +340,44 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	// the box hash of the boxes from x0 to x1 grown by the thickness, as the
 	// CPU's Gather makes them (its cells as wide as a triangle's box)
 	gpu_blocks::BoxHash hash;
-	hash.Create(n);
+	gpu_blocks::BoxBvh tree;
 	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * thickness + 2 * motion;
-	hash.Build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
-	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
-	const GLuint push = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfPush);
+	double build_ms = 0;
+	int build_passes = 0;
+	auto build = [&]() {
+		const auto t = std::chrono::steady_clock::now();
+		// the BVH built about the start, then refitted to the boxes from the
+		// start to the end, as a substep after the frame's first refits it
+		build_passes = bvh ? tree.Build(b, start.texture, start.texture, scene.columns, scene.rows, thickness, 0.5f * spacing) +
+		                         tree.Refit(b, start.texture, now.texture, scene.columns, scene.rows, thickness)
+		                   : hash.Build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
+		glFinish();
+		build_ms = Ms(t);
+	};
+	if (bvh) tree.Create(n); else hash.Create(n);
+	build();
+	build();		// timed again, its programs warm
+	// the units the broad phase's textures go on (the hash's 2, the BVH's 4), the boxes' on unit_a and unit_b
+	auto use = [&](GLuint program, int unit_a, int unit_b) {
+		if (bvh) tree.Use(program, 7, unit_a, unit_b, thickness);
+		else hash.Use(program, 4, unit_a, unit_b, thickness);
+	};
+	auto make = [bvh](const char* source) {
+		return bvh ? gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(source, "BVH").c_str())
+		           : gpu_cloth::Program(gpu_cloth::kPassVertex, source);
+	};
+	const GLuint search = make(gpu_shaders::kCollisionSelfGather);
+	const GLuint push = make(gpu_shaders::kCollisionSelfPush);
 	CodeLists lists;		// the search's: each particle's number of contacts, then their codes
 	lists.Create(w, h);
-	const GLuint rub = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfFriction);
+	const GLuint rub = make(gpu_shaders::kCollisionSelfFriction);
 	auto run = [&](GLuint program, const Texture& x, Texture& out) {
 		glUseProgram(program);
 		gpu_blocks::Bind(program, "x_tex", 0, x.texture);
 		gpu_blocks::Bind(program, "pin_tex", 1, pt.texture);
 		gpu_blocks::Bind(program, "gather_tex", 2, now.texture);
 		gpu_blocks::Bind(program, "start_tex", 3, start.texture);
-		hash.Use(program, 4, 3, 2, thickness);		// the boxes from start_tex (3) to gather_tex (2)
+		use(program, 3, 2);		// the boxes from start_tex (3) to gather_tex (2)
 		glUniform2i(glGetUniformLocation(program, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(program, "reach"), thickness);		// a contact: within the thickness
@@ -346,7 +394,7 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 		glUseProgram(search);
 		gpu_blocks::Bind(search, "gather_tex", 0, now.texture);
 		gpu_blocks::Bind(search, "start_tex", 1, start.texture);
-		hash.Use(search, 4, 1, 0, thickness);
+		use(search, 1, 0);
 		glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
 		glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(search, "reach"), thickness);
@@ -397,9 +445,9 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	int moved = 0;
 	const double e_push = worst(got_push, moved);
 	char line[400];
-	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers: %zu pairs (%zu vertex-triangle, %zu edge-edge), one push apart moves %d particles, "
-	              "GPU as SelfCollision (Jacobi) to %.2g m (the search %.2f ms, at most %d contacts a particle; a push %.2f ms)",
-	              pairs, vt, pairs - vt, moved, e_push, search_ms, most, push_ms);
+	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers (%s, built in %d passes, %.2f ms): %zu pairs (%zu vertex-triangle, %zu edge-edge), "
+	              "one push apart moves %d particles, GPU as SelfCollision (Jacobi) to %.2g m (the search %.2f ms, at most %d contacts a particle; a push %.2f ms)",
+	              bvh ? "the linear BVH, built and refitted" : "the box hash", build_passes, build_ms, pairs, vt, pairs - vt, moved, e_push, search_ms, most, push_ms);
 	Check(e_push < 1e-5 && pairs > std::size_t(n / 20) && vt > 0 && pairs > vt, line);
 	cpu.ApplyGatheredFriction(s0, Real(friction), x.data(), y.data(), z.data(), inv_mass.data());
 	const double e_rub = worst(got_rub, moved);
@@ -408,12 +456,14 @@ void CheckSelfCollision(gpu_blocks::Blocks& b) {
 	int kept_w = 0;
 	for (int k = 0; k < n; k++) kept_w += got_rub[4 * std::size_t(k) + 3] == x1[4 * std::size_t(k) + 3] ? 1 : 0;
 	Check(kept_w == n, "self-collision: the pushes out of the obstacles (w) kept");
+	std::vector<std::vector<int>> codes = lists.Codes();
 	glDeleteProgram(search);
 	glDeleteProgram(push);
 	glDeleteProgram(rub);
 	lists.Release();
-	hash.Release();
+	if (bvh) tree.Release(); else hash.Release();
 	for (Texture* t : { &start, &now, &pt, &pushed, &rubbed }) t->Release();
+	return codes;
 }
 
 // 4b. the force-based methods' self-collision (#76, velocity mode):
@@ -671,7 +721,12 @@ int main(int argc, char** argv) {
 	CheckScatter(b, 4 * size, size);		// four contributions a particle
 	CheckSort(b, size, 4 * size);
 	CheckHash(b, 21, 3 * 21, 0.05f);
-	CheckSelfCollision(b);
+	const std::vector<std::vector<int>> by_hash = CheckSelfCollision(b, false), by_bvh = CheckSelfCollision(b, true);
+	std::size_t differ = 0;
+	for (std::size_t i = 0; i < by_hash.size(); i++) differ += by_hash[i] != by_bvh[i] ? 1 : 0;
+	char line[160];
+	std::snprintf(line, sizeof(line), "self-collision: the linear BVH finds the box hash's contacts for every particle (%zu differ)", differ);
+	Check(differ == 0, line);
 	CheckVelocitySelfCollision(b);
 	CheckField(b, cell);
 	b.Release();

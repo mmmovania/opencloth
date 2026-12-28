@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // demos/common/gpu_blocks.h: the building blocks of the GPU collision and
 // solvers of 0.6 (#74), in GLSL fragment shaders (OpenGL 3.3 core, GLEW). A
 // fragment shader writes only its own texel and reads any; these give it what
@@ -21,6 +21,11 @@
 //     bounding boxes overlap, with the same hash, sort and lower bound
 //     (shaders/collision/box_hash.glsl, box_keys.frag); for each particle the
 //     primitives whose boxes overlap its own and its triangles' and edges'.
+//   - BoxBvh (#40): the other broad phase, opencloth::BvhBroadPhase's on the
+//     GPU: a linear BVH over the same primitives built after Karras (HPG
+//     2012): Morton codes, the bitonic sort, every internal node on its own,
+//     the nodes' boxes from a sparse table of the sorted leaves' boxes
+//     (shaders/collision/bvh.glsl, bvh_*.frag); a particle walks the tree.
 //   - Field3D: a grid of samples (opencloth::SdfCollider's) in a 3D texture,
 //     interpolated by hand from texelFetch (shaders/collision/field3d.glsl), since float
 //     textures are not filtered everywhere; the gradient by central differences.
@@ -315,6 +320,106 @@ private:
 	void Uniforms(GLuint program) const {
 		glUniform1f(glGetUniformLocation(program, "hash_cell"), cell);
 		glUniform1i(glGetUniformLocation(program, "hash_size"), slots);
+	}
+};
+
+// ---------------------------------------------------------------- the BVH
+// The self-collision's other broad phase (#40; shaders/collision/bvh.glsl):
+// a linear BVH over the 'particles' particles' boxes (as BoxHash's), the
+// triangles' and the edges' (6 leaves a particle, bvh_count), built in
+// 1 + the sort's + 1 + (1 + log2(leaves)) + 1 passes (Build), or refitted
+// to new positions in the last 2 + log2(leaves) (Refit): the
+// leaves' Morton codes (bvh_keys.frag), the bitonic sort, the internal
+// nodes (bvh_nodes.frag, Karras 2012), the sparse table of the sorted
+// leaves' boxes (bvh_table.frag, a level a pass) and the nodes' boxes
+// (bvh_boxes.frag). Unlike the hash it takes boxes of any size.
+struct BoxBvh {
+	Texture pairs, nodes, boxes, table[2];
+	GLuint keys = 0, build = 0, level = 0, join = 0;
+	int particles = 0, leaves = 0, levels = 0, final_table = 0;
+
+	void Create(int particles_) {
+		particles = particles_;
+		leaves = 6 * particles;
+		levels = 1;
+		while ((1 << levels) <= leaves) levels++;		// levels 0 .. floor(log2(leaves))
+		const int side = SideFor(leaves);
+		pairs.Create(side, side, 2, nullptr);
+		nodes.Create(SideFor(leaves), SideFor(leaves), 4, nullptr);
+		boxes.Create(SideFor(2 * leaves), SideFor(2 * leaves), 4, nullptr);
+		for (Texture& t : table) t.Create(SideFor(2 * leaves * levels), SideFor(2 * leaves * levels), 4, nullptr);
+		keys = Program(kPassVertex, gpu_shaders::kCollisionBvhKeys);
+		build = Program(kPassVertex, gpu_shaders::kCollisionBvhNodes);
+		level = Program(kPassVertex, gpu_shaders::kCollisionBvhTable);
+		join = Program(kPassVertex, gpu_shaders::kCollisionBvhBoxes);
+	}
+	void Release() {
+		for (Texture* t : { &pairs, &nodes, &boxes, &table[0], &table[1] }) t->Release();
+		for (GLuint p : { keys, build, level, join }) glDeleteProgram(p);
+		*this = BoxBvh();
+	}
+
+	// the tree of the boxes of the particles' positions in a and b (as
+	// BoxHash::Build), the codes in cells of 'quantum'; returns the passes
+	int Build(Blocks& blk, GLuint a, GLuint b, int columns, int rows, float margin, float quantum) {
+		glUseProgram(keys);
+		Boxes(keys, a, b, columns, rows, margin);
+		glUniform1i(glGetUniformLocation(keys, "particles"), particles);
+		glUniform1i(glGetUniformLocation(keys, "pairs_w"), pairs.w);
+		glUniform1f(glGetUniformLocation(keys, "bvh_quantum"), quantum);
+		Pass(keys, blk.vao, pairs);
+		int passes = 1 + blk.Sort(pairs);
+		glUseProgram(build);
+		Bind(build, "bvh_pairs", 2, pairs.texture);
+		glUniform1i(glGetUniformLocation(build, "bvh_count"), leaves);
+		glUniform1i(glGetUniformLocation(build, "out_w"), nodes.w);
+		Pass(build, blk.vao, nodes);
+		return passes + 1 + Refit(blk, a, b, columns, rows, margin);
+	}
+	// the same tree (its leaves' order and nodes kept) with the boxes of new
+	// positions: the sparse table and the nodes' boxes again, 1 + log2(the
+	// leaves) passes instead of the sort's hundred-odd. A tree built where
+	// the cloth was stays right, only looser as the cloth moves on.
+	int Refit(Blocks& blk, GLuint a, GLuint b, int columns, int rows, float margin) {
+		for (int k = 0; k < levels; k++) {		// table[k % 2] from table[(k + 1) % 2]
+			glUseProgram(level);
+			Boxes(level, a, b, columns, rows, margin);
+			Bind(level, "bvh_pairs", 2, pairs.texture);
+			Bind(level, "bvh_table", 3, table[(k + 1) % 2].texture);
+			glUniform1i(glGetUniformLocation(level, "bvh_count"), leaves);
+			glUniform1i(glGetUniformLocation(level, "level"), k);
+			glUniform1i(glGetUniformLocation(level, "out_w"), table[0].w);
+			Pass(level, blk.vao, table[k % 2]);
+		}
+		final_table = (levels - 1) % 2;
+		glUseProgram(join);
+		Bind(join, "bvh_nodes", 2, nodes.texture);
+		Bind(join, "bvh_table", 3, table[final_table].texture);
+		glUniform1i(glGetUniformLocation(join, "bvh_count"), leaves);
+		glUniform1i(glGetUniformLocation(join, "out_w"), boxes.w);
+		Pass(join, blk.vao, boxes);
+		return levels + 1;
+	}
+
+	// the boxes' uniforms of 'p' (in use): the positions on units 0 and 1
+	static void Boxes(GLuint p, GLuint a, GLuint b, int columns, int rows, float margin) {
+		Bind(p, "box_a", 0, a);
+		Bind(p, "box_b", 1, b);
+		glUniform1f(glGetUniformLocation(p, "box_margin"), margin);
+		glUniform2i(glGetUniformLocation(p, "grid"), columns, rows);
+	}
+	// its uniforms in 'program' (in use): its four textures on units 'unit'
+	// to 'unit' + 3, the boxes' textures (a, b) on 'unit_a' and 'unit_b'
+	// (units the caller binds), their margin
+	void Use(GLuint program, int unit, int unit_a, int unit_b, float margin) const {
+		Bind(program, "bvh_pairs", unit, pairs.texture);
+		Bind(program, "bvh_nodes", unit + 1, nodes.texture);
+		Bind(program, "bvh_table", unit + 2, table[final_table].texture);
+		Bind(program, "bvh_boxes", unit + 3, boxes.texture);
+		glUniform1i(glGetUniformLocation(program, "bvh_count"), leaves);
+		glUniform1i(glGetUniformLocation(program, "box_a"), unit_a);
+		glUniform1i(glGetUniformLocation(program, "box_b"), unit_b);
+		glUniform1f(glGetUniformLocation(program, "box_margin"), margin);
 	}
 };
 

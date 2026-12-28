@@ -83,6 +83,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "imgui", "imgui.vcxproj", "{
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "libraries", "libraries", "{45121398-E784-5EF0-BED0-EC961906BA24}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_BVH_GLSL(GPGPU)", "..\demos\bvh_glsl\OpenCloth_BVH_GLSL(GPGPU).vcxproj", "{6038B4E7-D658-5448-9B36-15E9B1BB7389}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -245,6 +247,10 @@ Global
 		{4F660DE3-9838-5DA9-8D08-81556D010E4C}.Debug|x64.Build.0 = Debug|x64
 		{4F660DE3-9838-5DA9-8D08-81556D010E4C}.Release|x64.ActiveCfg = Release|x64
 		{4F660DE3-9838-5DA9-8D08-81556D010E4C}.Release|x64.Build.0 = Release|x64
+		{6038B4E7-D658-5448-9B36-15E9B1BB7389}.Debug|x64.ActiveCfg = Debug|x64
+		{6038B4E7-D658-5448-9B36-15E9B1BB7389}.Debug|x64.Build.0 = Debug|x64
+		{6038B4E7-D658-5448-9B36-15E9B1BB7389}.Release|x64.ActiveCfg = Release|x64
+		{6038B4E7-D658-5448-9B36-15E9B1BB7389}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
