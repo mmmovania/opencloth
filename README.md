@@ -441,7 +441,18 @@ The full list, and the changes of 0.2 and 0.1, are in the [release history](http
 - Li Hanwen and Yi Wan. [An object-oriented system for dynamics-based 3D cloth simulation](http://ieeexplore.ieee.org/xpl/login.jsp?tp=&arnumber=6221705). *IEEE International Conference on Information Science and Technology (ICIST)*, March 2012.
 - Stephen Spinks. [Mass Spring Particle Systems](http://www.stephenspinks.com/project.html). BSc (Hons) final year report, University of Glamorgan, May 2012.
 
-Has OpenCloth helped your research or project? Please [let me know](https://github.com/mmmovania/opencloth/issues): I would like to hear how.
+## Citation
+
+If you find this project useful in your research, please consider cite:
+
+```bibtex
+@misc{opencloth,
+    title={OpenCloth},
+    author={Muhammad Mobeen Movania},
+    howpublished = {\url{https://github.com/mmmovania/opencloth}},
+    year={2026}
+}
+```
 
 ## Contributing
 
