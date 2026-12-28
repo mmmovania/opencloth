@@ -239,8 +239,8 @@ Scene MakeScene(int number) {
 		// ends held on them; the cylinders turn the opposite ways about the
 		// vertical and wind the ribbon into a tight braid between them
 		s.name = "a ribbon twisted between two cylinders";
-		const int across = 13, along = 39;
-		const Real top = Real(1.95), bottom = Real(0.35), width = Real(0.2);
+		const int across = 13, along = 20;
+		const Real top = Real(1.95), bottom = Real(0.36), width = Real(0.2);
 		s.cloth = Ribbon(across, along, width, top - bottom, Vec3(0, top, 0));
 		const int row = across + 1;
 		std::vector<int> held;
