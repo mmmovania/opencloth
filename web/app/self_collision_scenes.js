@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 28 December 2026
 // self_collision_scenes.js: the scenes of the C++ demo demos/self_collision
 // for the web (#50), and the four contact benchmark scenes (#64, as
 // opencloth/contact_scenes.h, which the C++ app runs with every method),
@@ -194,9 +194,17 @@ export function makeScene(number) {
 		Object.assign(s, { twoTone: true, back: [0.93, 0.85, 0.7], selfFriction: 0.35, target: [0, 1.35, 0], distance: 3.4, pitch: 10 });
 	} else if (number === 6) {
 		// a ribbon held at its top and bottom by two cylinders (capsules) turning
-		// the opposite ways about the vertical: it winds into a braid between them
-		const across = 13, along = 39, row = across + 1, top = 1.95, bottom = 0.35, width = 0.2;
-		s.cloth = ribbon(across, along, width, top - bottom, [0, top, 0]);
+		// the opposite ways about the vertical: it winds into a braid between
+		// them. As demos/self_collision scene 6: the ends held just off the
+		// capsules (on their axes, the particles beside them were pushed out
+		// every iteration and those quads stretched without bound); the turning
+		// eases to a stop at 3 turns between the ends; the bottom cylinder rises
+		// to give the slack the twist takes, L0 - sqrt(L0^2 - (t w / 2)^2) for a
+		// twist t between the ends, at most 0.35 of the length (past that the
+		// ribbon coils); two substeps
+		const across = 13, along = 20, row = across + 1, top = 1.95, bottom = 0.36, width = 0.2, radius = 0.09;
+		const off = 1.02 * radius + 0.005, length = (top - off) - (bottom + off);
+		s.cloth = ribbon(across, along, width, length, [0, top - off, 0]);
 		const held = [], start = [], sense = [];
 		for (let i = 0; i < row; i++)
 			for (const j of [0, along]) {
@@ -206,20 +214,30 @@ export function makeScene(number) {
 				start.push(at(s.cloth.particles, k));
 				sense.push(j === 0 ? 1 : -1);
 			}
-		const radius = 0.09, half = width / 2 + 0.04, omega = 2;
+		const half = width / 2 + 0.04, omega = 2, most = 1.5 * 2 * Math.PI;		// each end's turn: 3 turns between them
 		for (const y of [top, bottom])
 			s.rollers.push({ a: [-half, y, 0], b: [half, y, 0], radius, velocity: [0, 0, 0], pivot: [0, y, 0], spin: 0 });
+		const angle = (time) => most * (1 - Math.exp(-omega * time / most));
+		const rise = (a) => Math.min(length - Math.sqrt(Math.max(length * length - (a * width) ** 2, 0)), 0.35 * length);
 		s.animate = (sc, q, time) => {
-			held.forEach((i, k) => put(q, i, turnAboutY(start[k], sense[k] * omega * time)));
+			const a = angle(time), up = rise(a), spin = omega * Math.exp(-omega * time / most), dt = 1e-3;
+			const climb = (rise(angle(time + dt)) - up) / dt;
+			held.forEach((i, k) => {
+				const v = turnAboutY(start[k], sense[k] * a);
+				if (sense[k] < 0) v[1] += up;
+				put(q, i, v);
+			});
 			sc.rollers.forEach((r, k) => {
-				const a = (k === 0 ? 1 : -1) * omega * time;
-				r.a = turnAboutY([-half, r.pivot[1], 0], a);
-				r.b = turnAboutY([half, r.pivot[1], 0], a);
-				r.spin = (k === 0 ? 1 : -1) * omega;
+				const turn = (k === 0 ? 1 : -1) * a;
+				r.pivot[1] = k === 0 ? top : bottom + up;
+				r.a = turnAboutY([-half, r.pivot[1], 0], turn);
+				r.b = turnAboutY([half, r.pivot[1], 0], turn);
+				r.spin = (k === 0 ? 1 : -1) * spin;
+				r.velocity = [0, k === 0 ? 0 : climb, 0];
 			});
 		};
 		paint(s, 0, 0.9, 0.4, 0.38);
-		Object.assign(s, { twoTone: true, back: [0.75, 0.25, 0.25], friction: 0.6, selfFriction: 0.4, substeps: 1,
+		Object.assign(s, { twoTone: true, back: [0.75, 0.25, 0.25], friction: 0.6, selfFriction: 0.4, substeps: 2,
 			target: [0, 1.15, 0], distance: 3, pitch: 12 });
 	} else if (number === 7) {
 		// a ribbon hangs as a deep U from two anchors; a cylinder drops into the
