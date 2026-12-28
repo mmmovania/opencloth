@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 28 December 2026
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -226,8 +226,9 @@ protected:
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
-			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep (no CCD");
-			ImGui::TextDisabled("yet): %d passes a frame.", vself_.passes);
+			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep, the last");
+			ImGui::TextDisabled("keeping speeds to %.0f m/s (in place of CCD): %d passes", double(vself_.max_speed), vself_.passes);
+			ImGui::TextDisabled("a frame.");
 		}
 	}
 
@@ -1027,7 +1028,7 @@ private:
 // obstacles (midpoint 2, RK4 4: one a stage), then strain limiting; the CPU
 // methods' settings (explicit_euler_method.cpp: midpoint and RK4 are its
 // explicit Euler's other integrators), with auto substeps from the same
-// stable steps.
+// stable steps (explicit Euler's and midpoint's from opencloth::SpringRateBound).
 class GpuExplicitMethod : public GpuMethod {
 public:
 	explicit GpuExplicitMethod(opencloth::GridExplicitEuler::Integrator integrator) {
@@ -1088,6 +1089,7 @@ protected:
 	// (opencloth::SpringRateFollower)
 	void UpdateRates() {
 		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(solver_.stiffness));
+		bound_required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(opencloth::SpringRateBound(cloth_.particles, springs_))));
 		Required(follower_.Start(cloth_.particles, springs_));
 	}
 	void FollowRates() {
@@ -1100,11 +1102,16 @@ protected:
 		required_ = RequiredSubsteps(double(Semi() ? opencloth::SemiImplicitStableStep(r) : opencloth::ExplicitStableStep(r)));
 	}
 	bool Semi() const { return solver_.integrator == opencloth::GridExplicitEuler::kSemiImplicitEuler; }
-	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
+	// explicit Euler and midpoint: from the bound that holds however the cloth folds
+	bool Bounded() const {
+		typedef opencloth::GridExplicitEuler G;
+		return solver_.integrator == G::kExplicitEuler || solver_.integrator == G::kMidpoint;
+	}
+	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, Bounded() ? bound_required_ : required_); }
 
 	void DrawSolverUI() override {
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
-		AutoSubstepsUI(auto_substeps_, substeps_, required_);
+		AutoSubstepsUI(auto_substeps_, substeps_, Bounded() ? bound_required_ : required_);
 		if (SpringSliders(solver_.stiffness))
 			UpdateRates();
 		ForceSliders(solver_.forces);
@@ -1127,6 +1134,7 @@ private:
 	int substeps_ = 48;		// OpenCloth_ExplicitEuler's (for all three of its integrators)
 	bool auto_substeps_ = true;
 	int required_ = 1;
+	int bound_required_ = 1;		// explicit Euler's and midpoint's (opencloth::SpringRateBound)
 };
 
 // The GPU's IMEX (#77): the CPU IMEX's settings (imex_method.cpp: 8

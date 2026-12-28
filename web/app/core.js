@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 28 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -193,6 +193,23 @@ function powerIterate(p, springs, which, v, iterations) {
 export function maxSpringRates(p, springs, iterations = 100) {
 	const rates = { damping: 0, stiffness: 0 };
 	for (const which of ['damping', 'stiffness']) rates[which] = powerIterate(p, springs, which, fixedStart(p.n), iterations);
+	return rates;
+}
+// An upper bound on those rates however the cloth folds
+// (opencloth::SpringRateBound: Gershgorin's circles, each spring's blocks
+// |c| d d^T of norm |c|): the largest over the particles i of the sum over
+// i's springs to j of |c| (1 / m_i + 1 / sqrt(m_i m_j)). Explicit Euler and
+// midpoint take their substeps from it.
+export function springRateBound(p, springs) {
+	const d = new Float64Array(p.n), k = new Float64Array(p.n);
+	for (let s = 0; s < springs.count; s++) {
+		const a = springs.a[s], b = springs.b[s], wa = p.invMass[a], wb = p.invMass[b], both = Math.sqrt(wa * wb);
+		const kd = Math.abs(springs.kd[s]), ks = Math.abs(springs.ks[s]);
+		d[a] += kd * (wa + both); d[b] += kd * (wb + both);
+		k[a] += ks * (wa + both); k[b] += ks * (wb + both);
+	}
+	const rates = { damping: 0, stiffness: 0 };
+	for (let i = 0; i < p.n; i++) { rates.damping = Math.max(rates.damping, d[i]); rates.stiffness = Math.max(rates.stiffness, k[i]); }
 	return rates;
 }
 

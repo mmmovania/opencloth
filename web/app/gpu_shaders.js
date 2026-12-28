@@ -918,15 +918,17 @@ void respond(inout vec3 x, inout vec3 v, float h) {
 `;
 
 // shaders/collision/self_ahead.frag
-export const COLLISION_SELF_AHEAD = `// Last modified: 24 December 2026
+export const COLLISION_SELF_AHEAD = `// Last modified: 28 December 2026
 // shaders/collision/self_ahead.frag: where the force-based methods'
 // self-collision gathers its pairs (#76), as the apps' ClothMethod does it
 // for opencloth::CollisionPass::GatherAhead (BeforeStep, SubstepStart): the
 // positions now (output 0, where the pairs start) and where the velocities
 // and gravity take them over 'span' seconds, x + span v - (0, 9.81 span^2 / 2,
-// 0) (output 1). The velocity: v_tex, or Verlet's (x - prev) / h.
+// 0) (output 1). The velocity: v_tex, or Verlet's (x - prev) / h. The path
+// at most max_speed span long: the hash's cell allows no more (the sweeps
+// keep the particles to max_speed, self_velocity.frag).
 uniform sampler2D x_tex, v_tex, prev_tex;
-uniform float span, h;
+uniform float span, h, max_speed;
 uniform int verlet;
 layout(location = 0) out vec4 start_out;
 layout(location = 1) out vec4 ahead_out;
@@ -935,12 +937,14 @@ void main() {
 	vec3 x = texelFetch(x_tex, c, 0).xyz;
 	vec3 v = verlet != 0 ? (x - texelFetch(prev_tex, c, 0).xyz) / h : texelFetch(v_tex, c, 0).xyz;
 	start_out = vec4(x, 1.0);
-	ahead_out = vec4(x + span * v - vec3(0.0, 0.5 * 9.81 * span * span, 0.0), 1.0);
+	vec3 path = span * v - vec3(0.0, 0.5 * 9.81 * span * span, 0.0);
+	float l = length(path), most = max_speed * span;
+	ahead_out = vec4(x + (l > most ? most / l : 1.0) * path, 1.0);
 }
 `;
 
 // shaders/collision/self_contacts.glsl
-export const COLLISION_SELF_CONTACTS = `// Last modified: 24 December 2026
+export const COLLISION_SELF_CONTACTS = `// Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -1290,6 +1294,7 @@ void own_primitives(int p) {
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
@@ -1297,6 +1302,11 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -1380,7 +1390,7 @@ export const COLLISION_SELF_FRICTION = `// Last modified: 24 December 2026
 // proportion to w[k] / m[k]; the particle takes the mean.
 uniform sampler2D x_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float friction;
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -1730,6 +1740,7 @@ void own_primitives(int p) {
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
@@ -1737,6 +1748,11 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -1857,7 +1873,7 @@ export const COLLISION_SELF_GATHER = `// Last modified: 24 December 2026
 // first 4 LIST_LAYERS - 1 codes in the order found (a particle with more
 // searches again in those passes). 8 outputs (31 codes); 4 (15) in the
 // web app (LIST_TEXTURES: four textures).
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -2207,6 +2223,7 @@ void own_primitives(int p) {
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
@@ -2214,6 +2231,11 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -2449,7 +2471,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (touch) n = normalize(n);
 	return touch;
 }
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -2799,6 +2821,7 @@ void own_primitives(int p) {
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
@@ -2806,6 +2829,11 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -2912,7 +2940,7 @@ void main() {
 `;
 
 // shaders/collision/self_velocity.frag
-export const COLLISION_SELF_VELOCITY = `// Last modified: 24 December 2026
+export const COLLISION_SELF_VELOCITY = `// Last modified: 28 December 2026
 // shaders/collision/self_velocity.frag: one of the force-based methods'
 // self-collision sweeps (#76), after a substep's solver, as
 // opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
@@ -2931,10 +2959,15 @@ export const COLLISION_SELF_VELOCITY = `// Last modified: 24 December 2026
 // instead (the web app's state keeps x and prev in one target: the
 // velocities are dropped after the sweeps, as the CPU's CollideSelf with
 // x_last drops them).
+// The last sweep (limit) is the displacement limit: a particle moves at most
+// max_speed h from the substep's start (from_tex) and its velocity is at
+// most max_speed, so its path stays inside the box the hash's cell allows
+// (gpu_self_collision.h's GatherAhead): what the search finds is all there
+// is to find. In place of CCD; above any speed of the scenes.
 uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
-uniform float h, friction, separation_time;
-uniform int verlet_first, verlet_last;
-// Last modified: 24 December 2026
+uniform float h, friction, separation_time, max_speed;
+uniform int verlet_first, verlet_last, limit;
+// Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -3284,6 +3317,7 @@ void own_primitives(int p) {
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
@@ -3291,6 +3325,11 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -3407,6 +3446,12 @@ void main() {
 		if (hits > 0.0) {
 			v += dv_sum / hits;
 			x += dx_sum / hits;
+		}
+		if (limit != 0) {
+			vec3 from = particle(from_tex, p), d = x - from;
+			float l = length(d), most = max_speed * h, s = length(v);
+			if (l > most) x = from + (most / l) * d;
+			if (s > max_speed) v *= max_speed / s;
 		}
 	}
 	x_out = vec4(x, here.w);

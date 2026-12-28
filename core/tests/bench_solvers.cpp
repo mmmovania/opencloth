@@ -1,4 +1,4 @@
-// Last modified: 22 December 2026
+// Last modified: 28 December 2026
 // bench_solvers: the solver comparison (#60). Not a test: run it by hand in a
 // Release build,
 //
@@ -353,8 +353,8 @@ struct MassSpring : Sim {
 		// like stretching, and with eight substeps it held the light cloth stiff
 		if (!s.substeps && integrator == 6 && has_scene) substeps = 16;
 		if (integrator == 6 && has_scene) imex.correct_rotation = false;
-		if (!s.substeps && integrator <= 4) {		// auto substeps
-			const SpringRates r = MaxSpringRates(cloth.particles, springs);
+		if (!s.substeps && integrator <= 4) {		// auto substeps (explicit Euler and midpoint: from the bound that holds however the cloth folds)
+			const SpringRates r = integrator <= 1 ? SpringRateBound(cloth.particles, springs) : MaxSpringRates(cloth.particles, springs);
 			substeps = std::max(substeps, Required(integrator <= 2 ? ExplicitStableStep(r) : SemiImplicitStableStep(r)));
 		}
 		const ParticleData& q = cloth.particles;

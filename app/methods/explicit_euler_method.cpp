@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
 // OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
@@ -13,6 +13,10 @@
 // followed as the cloth folds (opencloth::SpringRateFollower: every 4 steps
 // at the current positions); the Stability window shows
 // the cloth's stiffest mode against the method's region of stability.
+// Explicit Euler and midpoint, whose region ends at h lambda = -2 on the real
+// axis with nothing to spare, take theirs from opencloth::SpringRateBound
+// instead, which holds however the cloth folds (a corner folding between two
+// estimates blew them up in the funnel scene).
 //
 // Semi-implicit Euler moves the particles with the new velocity instead of the
 // old one. That one change keeps an undamped oscillation from growing up to
@@ -100,8 +104,9 @@ public:
 				ImGui::TextDisabled("Semi-implicit Euler is stable from %d substeps (5 %% margin): the white squares inside the purple "
 				                    "region.\nExplicit Euler would need %d.", required_, explicit_required_);
 			else
-				ImGui::TextDisabled("Explicit Euler is stable from %d substeps (5 %% margin): the white squares inside the red disk.",
-				                    required_);
+				ImGui::TextDisabled("Explicit Euler is stable from %d substeps (5 %% margin): the white squares inside the red disk.\n"
+				                    "Explicit Euler and midpoint take %d, from the bound that holds however the cloth folds.",
+				                    required_, bound_required_);
 		}
 		ImGui::End();
 	}
@@ -116,13 +121,16 @@ protected:
 	// the springs' rates and the substeps explicit Euler needs for them
 	void UpdateRates() {
 		rates_ = follower_.Start(cloth_.particles, springs_);
+		bound_required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(opencloth::SpringRateBound(cloth_.particles, springs_))));
 		UpdateRequired();
 	}
 	void UpdateRequired() {
 		explicit_required_ = RequiredSubsteps(double(opencloth::ExplicitStableStep(rates_)));
 		required_ = semi_implicit_ ? RequiredSubsteps(double(opencloth::SemiImplicitStableStep(rates_))) : explicit_required_;
 	}
-	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, required_); }
+	// the substeps auto substeps raise to: explicit Euler's and midpoint's from the bound
+	int Required() const { return !semi_implicit_ && integrator_ < 2 ? bound_required_ : required_; }
+	int Substeps() const { return EffectiveSubsteps(auto_substeps_, substeps_, Required()); }
 
 	// h w of the circle test for the cloth: a structural spring between two
 	// particles of mass m, w = sqrt(2 ks / m), over one substep
@@ -137,7 +145,7 @@ protected:
 			ImGui::Combo("integrator", &integrator_, integrators, 3);
 		}
 		ImGui::SliderInt("substeps", &substeps_, 1, 200);
-		AutoSubstepsUI(auto_substeps_, substeps_, required_);
+		AutoSubstepsUI(auto_substeps_, substeps_, Required());
 		if (SpringSliders(stiffness_)) {
 			springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 			UpdateRates();
@@ -169,6 +177,7 @@ private:
 	opencloth::SpringRateFollower follower_;
 	int required_ = 1;
 	int explicit_required_ = 1;		// what explicit Euler would need, for comparison
+	int bound_required_ = 1;		// explicit Euler's and midpoint's, from opencloth::SpringRateBound
 	bool show_stability_ = false;
 	stability::StabilityPlot stability_;
 };

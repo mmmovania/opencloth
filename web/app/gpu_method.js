@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 28 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -854,20 +854,22 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 // velocities and gravity take the particles (collision/self_ahead.frag, the
 // box hash of the paths, self_gather.frag within twice the thickness); after
 // each substep (end) 4 sweeps of self_velocity.frag over those pairs where
-// they are now. The method's state: a target of (x, v), or (x, prev) for
+// they are now, the last keeping the particles to maxSpeed (the displacement
+// limit, in place of CCD). The method's state: a target of (x, v), or (x, prev) for
 // Verlet; create() in its createState() gives the targets.
 class VelocitySelf {
 	constructor(m) {
 		this.m = m;
 		const u = (value) => ({ value });
 		this.passes = {
-			ahead: m.pass(S.COLLISION_SELF_AHEAD, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), span: u(0), h: u(0), verlet: u(0) }),
+			ahead: m.pass(S.COLLISION_SELF_AHEAD, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), span: u(0), h: u(0), verlet: u(0), max_speed: u(10) }),
 			search: m.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
 			sweep: m.pass(LIST_TEXTURES + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
-				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0) }),
+				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0) }),
 			copy: m.pass(S.COMMON_COPY, { src: u(null) }),
 		};
 		this.sweeps = 4;		// CollisionPass velocitySweeps
+		this.maxSpeed = 10;		// the displacement limit (m/s; the last sweep)
 		this.passCount = 0;
 		this.lists = null;
 	}
@@ -881,19 +883,27 @@ class VelocitySelf {
 		return [this.ahead, this.lists, this.from, ...this.work, ...m.makeBoxHash()];
 	}
 	thickness() { return Math.min(ClothMethod.collision.thickness, 0.2 * this.spacing); }
+	// the frame's first gather looks as far ahead as the others (twice the
+	// substeps to the next), not the whole frame, so the cells stay small
 	frame(dt, h, verlet) {
 		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0 });
-		this.gather(dt);
+		this.gather(ClothMethod.collision.regather > 0 ? 2 * this.every() * h : dt);
+	}
+	// the substeps between gathers: collision.regather, at least eight times a frame
+	every() {
+		const perFrame = Math.round(this.dt / this.h);
+		return Math.min(ClothMethod.collision.regather, Math.max(1, Math.floor(perFrame / 8)));
 	}
 	// where the pairs start and where they are 'span' seconds ahead, their box
-	// hash (boxes over the paths grown by twice the thickness), the search
+	// hash (boxes over the paths grown by twice the thickness; the cell allows
+	// paths maxSpeed x span long, as the last sweep keeps them), the search
 	gather(span) {
 		const m = this.m, P = this.passes, A = P.ahead.uniforms;
 		A.x_tex.value = m.state.textures[0]; A.v_tex.value = m.state.textures[1]; A.prev_tex.value = m.state.textures[1];
-		A.span.value = span; A.h.value = this.h; A.verlet.value = this.verlet ? 1 : 0;
+		A.span.value = span; A.h.value = this.h; A.verlet.value = this.verlet ? 1 : 0; A.max_speed.value = this.maxSpeed;
 		m.run(P.ahead, this.ahead);
 		const t = this.thickness(), reach = 2 * t;
-		const cell = 1.5 * Math.SQRT2 * this.spacing + 2 * (reach + 0.3 * this.spacing * span / this.dt);
+		const cell = 1.5 * Math.SQRT2 * this.spacing + 2 * (reach + this.maxSpeed * span);
 		const [start, ahead] = this.ahead.textures;
 		const { uniforms, passes } = m.buildBoxHash(start, ahead, reach, cell);
 		const common = { gather_tex: { value: ahead }, start_tex: { value: start }, thickness: { value: t }, reach: { value: reach }, pin_tex: { value: m.pinTexture } };
@@ -908,7 +918,7 @@ class VelocitySelf {
 		const m = this.m, c = ClothMethod.collision;
 		this.passes.copy.uniforms.src.value = m.state.textures[0];
 		m.run(this.passes.copy, this.from);
-		const perFrame = Math.round(this.dt / this.h), every = Math.min(c.regather, Math.max(1, Math.floor(perFrame / 8)));
+		const every = this.every();
 		if (c.regather > 0 && ++this.count % every === 0) this.gather(2 * every * this.h);
 		this.passCount++;
 	}
@@ -918,6 +928,7 @@ class VelocitySelf {
 		const m = this.m, U = this.passes.sweep.uniforms;
 		U.h.value = this.h;
 		U.friction.value = ClothMethod.collision.selfFriction;
+		U.max_speed.value = this.maxSpeed;
 		const prev = m.state.textures[1];
 		let src = m.state;
 		for (let k = 0; k < this.sweeps; k++) {
@@ -927,6 +938,7 @@ class VelocitySelf {
 			U.prev_tex.value = prev;
 			U.verlet_first.value = this.verlet && k === 0 ? 1 : 0;
 			U.verlet_last.value = this.verlet && last ? 1 : 0;
+			U.limit.value = last ? 1 : 0;		// the displacement limit
 			const out = !this.verlet || last ? m.spare : this.work[k % 2];
 			m.run(this.passes.sweep, out);
 			if (!this.verlet) [m.state, m.spare] = [m.spare, m.state];

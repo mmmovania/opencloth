@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // shaders/collision/self_velocity.frag: one of the force-based methods'
 // self-collision sweeps (#76), after a substep's solver, as
 // opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
@@ -17,9 +17,14 @@
 // instead (the web app's state keeps x and prev in one target: the
 // velocities are dropped after the sweeps, as the CPU's CollideSelf with
 // x_last drops them).
+// The last sweep (limit) is the displacement limit: a particle moves at most
+// max_speed h from the substep's start (from_tex) and its velocity is at
+// most max_speed, so its path stays inside the box the hash's cell allows
+// (gpu_self_collision.h's GatherAhead): what the search finds is all there
+// is to find. In place of CCD; above any speed of the scenes.
 uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
-uniform float h, friction, separation_time;
-uniform int verlet_first, verlet_last;
+uniform float h, friction, separation_time, max_speed;
+uniform int verlet_first, verlet_last, limit;
 #include "collision/self_contacts.glsl"
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
@@ -69,6 +74,12 @@ void main() {
 		if (hits > 0.0) {
 			v += dv_sum / hits;
 			x += dx_sum / hits;
+		}
+		if (limit != 0) {
+			vec3 from = particle(from_tex, p), d = x - from;
+			float l = length(d), most = max_speed * h, s = length(v);
+			if (l > most) x = from + (most / l) * d;
+			if (s > max_speed) v *= max_speed / s;
 		}
 	}
 	x_out = vec4(x, here.w);

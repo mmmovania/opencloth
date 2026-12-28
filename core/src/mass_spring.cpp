@@ -1,10 +1,12 @@
-// Last modified: 27 December 2026
+// Last modified: 28 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
 #include "opencloth/mass_spring.h"
 
 #include "opencloth/energy.h"
+#include <algorithm>
+#include <cmath>
 
 namespace opencloth {
 
@@ -425,6 +427,23 @@ SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& spr
 		(which == 0 ? rates.damping : rates.stiffness) = PowerIterate(p, springs, which, v, iterations);
 	}
 	return rates;
+}
+
+SpringRates SpringRateBound(const ParticleData& p, const std::vector<Spring>& springs) {
+	std::vector<Real> d(p.size(), Real(0)), k(p.size(), Real(0));
+	for (const Spring& s : springs) {
+		const Real wa = p.inv_mass[s.a], wb = p.inv_mass[s.b], both = std::sqrt(wa * wb);
+		d[s.a] += std::fabs(s.kd) * (wa + both);
+		d[s.b] += std::fabs(s.kd) * (wb + both);
+		k[s.a] += std::fabs(s.ks) * (wa + both);
+		k[s.b] += std::fabs(s.ks) * (wb + both);
+	}
+	SpringRates r;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		r.damping = std::max(r.damping, d[i]);
+		r.stiffness = std::max(r.stiffness, k[i]);
+	}
+	return r;
 }
 
 const SpringRates& SpringRateFollower::Start(const ParticleData& p, const std::vector<Spring>& springs) {

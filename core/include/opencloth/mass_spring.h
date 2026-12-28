@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 28 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler,
 // semi-implicit Euler, Verlet and implicit Euler demos. Springs along the cloth's
 // edges and bending triples, forces from gravity, air drag, the springs and the
@@ -144,6 +144,19 @@ struct SpringRates {
 	Real stiffness = 0;
 };
 SpringRates MaxSpringRates(const ParticleData& p, const std::vector<Spring>& springs, int iterations = 100);
+// An upper bound on those rates however the cloth folds (Gershgorin's circle
+// theorem on M^-1/2 C M^-1/2, C the damping or the stiffness, with each
+// spring's 3 x 3 blocks |c| d d^T of norm |c| whatever its direction d): the
+// largest over the particles i of the sum over i's springs to j of
+// |c| (1 / m_i + 1 / sqrt(m_i m_j)). MaxSpringRates and the follower below
+// estimate the top mode where the cloth is now; a corner folding between two
+// estimates lines its springs up and its rate rises above the estimate (in
+// the funnel scene by 12 %, while the 5 % margin was all explicit Euler and
+// midpoint had: their region ends at h lambda = -2 on the real axis, and a
+// corner's speed grew 14 % a substep to 850 m/s). They take their substeps
+// from this bound instead, about 1.7 times as many as the flat cloth's
+// estimate. Pinned particles (inverse mass 0) add nothing.
+SpringRates SpringRateBound(const ParticleData& p, const std::vector<Spring>& springs);
 
 // The springs' largest rates followed as the cloth moves. The rates depend on
 // the springs' directions: when the cloth folds (a corner flat on the floor

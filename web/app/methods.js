@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 28 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -570,8 +570,16 @@ class MassSpringMethod extends ClothMethod {
 	springsChanged() {
 		if (!this.stableStep) return;
 		this.rates = { ...this.rateFollower.start(this.particles, this.springs) };
-		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(this.rates))));
+		this.boundRequired = Math.max(1, Math.ceil(1 / 60 / (0.95 * core.explicitStableStep(core.springRateBound(this.particles, this.springs)))));
+		this.required = this.requiredFor(this.rates);
 		this.updateNote?.();
+	}
+	// the substeps the rates need; explicit Euler and midpoint (bounded()): from
+	// core.springRateBound, which holds however the cloth folds (a corner
+	// folding between two estimates blew them up in the funnel scene: their
+	// region ends at h lambda = -2 on the real axis, nothing to spare)
+	requiredFor(rates) {
+		return this.bounded?.() ? this.boundRequired : Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(rates))));
 	}
 	// once a step: the rates followed as the cloth folds (every few steps at
 	// the current positions; a GPU method reads them back first, readPositions)
@@ -579,7 +587,7 @@ class MassSpringMethod extends ClothMethod {
 		if (!this.stableStep || !this.springs || !this.rateFollower.tick()) return;
 		this.readPositions?.();
 		this.rates = { ...this.rateFollower.update(this.particles, this.springs) };
-		this.required = Math.max(1, Math.ceil(1 / 60 / (0.95 * this.stableStep(this.rates))));
+		this.required = this.requiredFor(this.rates);
 		this.updateNote?.();
 	}
 	effectiveSubsteps() { return this.autoSubsteps ? Math.max(this.substeps, this.required) : this.substeps; }
@@ -627,6 +635,8 @@ class MassSpringMethod extends ClothMethod {
 // substeps" (on by default) raises the substeps to the stable step of
 // core.explicitStableStep, with a 5 % margin; the Stability tab of its plots
 // shows the cloth's stiffest mode against the method's region of stability.
+// Explicit Euler and midpoint take theirs from core.springRateBound
+// (requiredFor).
 export class ExplicitEuler extends MassSpringMethod {
 	constructor() {
 		super({ substeps: 48, damping: -1.25 });
@@ -634,6 +644,7 @@ export class ExplicitEuler extends MassSpringMethod {
 		this.stability = { plots: false };
 	}
 	stableStep(r) { return core.explicitStableStep(r); }
+	bounded() { return this.integrator !== 'Runge-Kutta (RK4)'; }
 	// h w of the circle test for the cloth: a structural spring between two
 	// particles of mass m, w = sqrt(2 ks / m), over one substep
 	clothHw() {
@@ -671,7 +682,7 @@ export class ExplicitEuler extends MassSpringMethod {
 		}
 	}
 	drawUI(folder) {
-		folder.add(this, 'integrator', ['explicit Euler', 'midpoint (RK2)', 'Runge-Kutta (RK4)']);
+		folder.add(this, 'integrator', ['explicit Euler', 'midpoint (RK2)', 'Runge-Kutta (RK4)']).onChange(() => { this.required = this.requiredFor(this.rates); this.updateNote?.(); });
 		this.substepsUI(folder);
 		this.springUI(folder);
 		folder.add(this.stability, 'plots').name('plots: stability');
@@ -690,6 +701,7 @@ export class SemiImplicitEuler extends ExplicitEuler {
 		this.circleShown = [true, false, false, false, true];	// explicit Euler next to it, for comparison
 	}
 	stableStep(r) { return core.semiImplicitStableStep(r); }
+	bounded() { return false; }
 	stabilityText() {
 		return `The springs' rates: damping ${this.rates.damping.toFixed(0)} 1/s, stiffness ω = ${Math.sqrt(this.rates.stiffness).toFixed(0)} rad/s; ` +
 			`h = 1/60 s / ${this.effectiveSubsteps()} substeps. Semi-implicit Euler is stable from ${this.required} substeps (5 % margin): ` +
@@ -2346,6 +2358,7 @@ export class GpuExplicitReference extends MassSpringMethod {
 		this.solver.init(this.particles, ClothMethod.scene.quads, this.spacing());
 	}
 	stableStep(r) { return this.solver.integrator === 'semi' ? core.semiImplicitStableStep(r) : core.explicitStableStep(r); }
+	bounded() { return this.solver.integrator === 'explicit' || this.solver.integrator === 'midpoint'; }
 	dragState() { return this.drag !== -1 ? { index: this.drag, target: this.dragTarget } : { index: -1, target: [0, 0, 0] }; }
 	movePinned() {}		// a dragged pinned particle follows the mouse in the solver's step
 	// the method's settings into the solver

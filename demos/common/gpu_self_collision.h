@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 28 December 2026
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
@@ -67,6 +67,7 @@ struct GpuSelfCollision {
 	int regather = 8;				// gathered again every this many substeps (ClothMethod::collision.regather)
 	int sweeps = 4;					// CollisionPass::velocity_sweeps
 	float separation_time = 0.02f;	// CollisionPass::separation_time
+	float max_speed = 10.0f;		// the displacement limit (m/s; the last sweep, self_velocity.frag)
 	int substep_count = 0;
 	float cell = 1, margin = 0;
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
@@ -182,20 +183,27 @@ struct GpuSelfCollision {
 	//   - ApplyVelocities after each substep (SubstepEnd): 'sweeps' sweeps of
 	//     self_velocity.frag over the kept pairs where they are now
 	// v: the method's velocities, or 0 for Verlet (v = (x - prev) / h). The
-	// boxes are as wide as the paths, so the cell is too: the cell allows the
-	// particles 0.3 of the spacing a frame, as the position-based mode does.
+	// boxes are as wide as the paths, so the cell is too (the hash enters a
+	// box in at most 2 x 2 x 2 cells): it allows paths max_speed x span long,
+	// and the last sweep keeps the particles to that (the displacement limit).
+	// The frame's first gather looks as far ahead as the others (twice the
+	// substeps to the next), not the whole frame, so the cells stay small.
 	void BeginVelocityFrame(GpuCloth& gpu, GLuint v, float dt, float h) {
 		substep_count = 0;
-		GatherAhead(gpu, v, dt, dt, h);
+		GatherAhead(gpu, v, regather > 0 ? 2.0f * float(Every(dt, h)) * h : dt, h);
+	}
+	// the substeps between gathers: 'regather', at least eight times a frame
+	int Every(float dt, float h) const {
+		const int per_frame = int(std::lround(dt / h));		// substeps a frame (ClothMethod::SubstepStart: 1/60 s / h)
+		return std::min(regather, std::max(1, per_frame / 8));
 	}
 	// at a substep's start (before the solver): its positions, and the pairs
 	// gathered again when it is time
 	void SubstepBegin(GpuCloth& gpu, GLuint v, float h, float dt) {
 		gpu.Pass(copy, from, { { "src", gpu.cur.texture } });
-		const int per_frame = int(std::lround(dt / h));		// substeps a frame (ClothMethod::SubstepStart: 1/60 s / h)
-		const int every = std::min(regather, std::max(1, per_frame / 8));
+		const int every = Every(dt, h);
 		if (regather > 0 && ++substep_count % every == 0)
-			GatherAhead(gpu, v, 2.0f * float(every) * h, dt, h);
+			GatherAhead(gpu, v, 2.0f * float(every) * h, h);
 		passes++;
 	}
 	// after a substep (its solver, its strain limiting): the sweeps, on
@@ -212,6 +220,7 @@ struct GpuSelfCollision {
 		for (int k = 0; k < sweeps; k++) {
 			gpu.Use(sweep);
 			glUniform1i(loc(sweep, "verlet_first"), verlet && k == 0 ? 1 : 0);
+			glUniform1i(loc(sweep, "limit"), k == sweeps - 1 ? 1 : 0);
 			gpu.PassN(sweep, { &gpu.spare, v_spare },
 			          { { "now_tex", gpu.cur.texture }, { "v_tex", v->texture }, { "from_tex", from.texture }, { "pin_tex", gpu.pins.texture },
 			            { "prev_tex", gpu.prev.texture }, { "start_tex", hash_x.texture }, { "gather_tex", gather.texture } });
@@ -224,20 +233,21 @@ struct GpuSelfCollision {
 private:
 	// where the pairs start (hash_x) and where they are gathered (gather):
 	// the positions now and 'span' seconds ahead; their box hash; the search
-	void GatherAhead(GpuCloth& gpu, GLuint v, float span, float dt, float h) {
+	void GatherAhead(GpuCloth& gpu, GLuint v, float span, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		gpu.Forget();
 		gpu.Use(ahead);
 		glUniform1f(loc(ahead, "span"), span);
 		glUniform1f(loc(ahead, "h"), h);
 		glUniform1i(loc(ahead, "verlet"), v ? 0 : 1);
+		glUniform1f(loc(ahead, "max_speed"), max_speed);
 		gpu.PassN(ahead, { &hash_x, &gather }, { { "x_tex", gpu.cur.texture }, { "v_tex", v ? v : gpu.cur.texture }, { "prev_tex", gpu.prev.texture } });
 		// CollisionPass::GatherAhead: boxes over the paths grown by twice the
 		// thickness, the pairs within twice it (Gather's reach: the thickness and
 		// a margin of a thickness)
 		const float reach = 2 * Thickness();
 		margin = reach;
-		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + 0.3f * spacing * span / dt);
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * span);
 		passes += 1 + hash.Build(blocks, hash_x.texture, gather.texture, columns, rows, margin, cell);
 		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 		gpu.Use(search);
@@ -304,6 +314,7 @@ private:
 		glUniform1f(loc(sweep, "h"), h);
 		glUniform1f(loc(sweep, "friction"), friction);
 		glUniform1f(loc(sweep, "separation_time"), separation_time);
+		glUniform1f(loc(sweep, "max_speed"), max_speed);
 	}
 };
 
