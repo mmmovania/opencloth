@@ -2379,6 +2379,34 @@ R"glsl(	out4 = vec4(codes[16], codes[17], codes[18], codes[19]);
 }
 )glsl";
 
+// shaders/collision/self_limit.frag
+const char* const kCollisionSelfLimit =
+R"glsl(#version 330 core
+// Last modified: 28 December 2026
+// shaders/collision/self_limit.frag: the position-based GPU methods'
+// displacement limit (#76), before their self-collision's search in each
+// substep (gpu_self_collision.h's Substep): a particle that can move ends at
+// most max_move (max_speed h) from where it started the substep (prev_tex),
+// so the box of its path, from there to here, fits the box hash's cell and
+// the search sees all of it. In place of CCD; above any speed of the scenes,
+// so it changes nothing else. The force-based methods' limit is in their
+// last sweep (self_velocity.frag).
+uniform sampler2D x_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned
+uniform float max_move;
+out vec4 x_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec4 here = texelFetch(x_tex, c, 0);
+	vec3 x = here.xyz;
+	if (texelFetch(pin_tex, c, 0).r < 0.5) {
+		vec3 from = texelFetch(prev_tex, c, 0).xyz, d = x - from;
+		float l = length(d);
+		if (l > max_move) x = from + (max_move / l) * d;
+	}
+	x_out = vec4(x, here.w);
+}
+)glsl";
+
 // shaders/collision/self_push.frag
 const char* const kCollisionSelfPush =
 R"glsl(#version 330 core
@@ -11210,6 +11238,7 @@ const char* const kPassFragments[] = {
 	kCollisionSelfAhead,
 	kCollisionSelfFriction,
 	kCollisionSelfGather,
+	kCollisionSelfLimit,
 	kCollisionSelfPush,
 	kCollisionSelfVelocity,
 	kCommonCopy,
@@ -11261,6 +11290,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 58;
+const int kPassFragmentCount = 59;
 
 }	// namespace gpu_shaders

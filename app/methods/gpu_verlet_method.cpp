@@ -396,8 +396,8 @@ protected:
 
 // what GPU PBD and GPU XPBD share: the self-collision on the positions
 // (#76), as the CPU's position-based methods' collision pass, after the
-// solver in each substep: the hash once a frame, then the pushes apart and
-// the friction between the layers
+// solver in each substep: the displacement limit, the hash of the substep's
+// paths, then the pushes apart and the friction between the layers
 class GpuPositionMethod : public GpuMethod {
 public:
 	bool ForceBased() const override { return false; }		// its own self-collision, on the positions
@@ -411,16 +411,17 @@ protected:
 		self_.Create(gpu_, gpu_.width, gpu_.rows, float(p.distance(0, 1)));		// the spacing along a row
 	}
 	// with self-collision on (the collision settings; on in the contact
-	// scenes) the hash for this step and what the solver calls after its
-	// iterations in each substep, else null
-	std::function<void()> PositionSelf(const gpu_obstacles::Obstacles& o) {
+	// scenes) what the solver calls after its iterations in each substep of
+	// h, else null
+	std::function<void()> PositionSelf(const gpu_obstacles::Obstacles& o, opencloth::Real h) {
 		if (!collision.self || !self_.push)
 			return nullptr;
 		self_.thickness = collision.thickness;
 		self_.iterations = collision.iterations;
 		self_.friction = collision.self_friction;
 		self_.BeginFrame(gpu_);
-		return [this, o] { self_.Substep(gpu_, o); };
+		const float hf = float(h);
+		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
 	}
 	// its settings in the panel
 	void PositionSelfUI() {
@@ -430,8 +431,9 @@ protected:
 			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
-			ImGui::TextDisabled("solver in each substep (no CCD yet); the hash");
-			ImGui::TextDisabled("once a frame (%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
+			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (in", double(self_.max_speed));
+			ImGui::TextDisabled("place of CCD); the hash of the substep's paths");
+			ImGui::TextDisabled("(%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
 		}
 	}
 
@@ -457,7 +459,7 @@ protected:
 			j.stiffness[2] = SceneBending(j.stiffness[2]);
 			j.damping = 1;
 		}
-		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
 	}
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
@@ -513,7 +515,7 @@ protected:
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
 		opencloth::GridXpbd g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
-		xpbd_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		xpbd_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -583,7 +585,7 @@ protected:
 		const opencloth::SbdStiffness k = solver_.stiffness;
 		solver_.stiffness.shear_uv = SceneShear(k.shear_uv);
 		solver_.stiffness.bend = SceneBending(k.bend);
-		sbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		sbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
 		solver_.stiffness = k;
 	}
 	void InitSolver() override {
@@ -658,7 +660,7 @@ protected:
 		if (solver_.material == 1) solver_.stiffness.ks_bend = SceneBending(k.ks_bend);
 		solver_.mu = opencloth::MembraneLameFromYoung(opencloth::Real(young_), opencloth::Real(poisson_)).mu;
 		solver_.rho = chebyshev_ == 0 ? opencloth::Real(0) : chebyshev_ == 1 ? opencloth::Real(rho_) : -opencloth::Real(1);
-		pd_.Step(gpu_, solver_, cloth_.particles, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		pd_.Step(gpu_, solver_, cloth_.particles, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
 		solver_.stiffness = k;
 	}
 	void InitSolver() override { CreateGpu(); }
@@ -737,7 +739,7 @@ protected:
 		solver_.stiffness = SceneSprings(k);
 		if (solver_.material == 1) solver_.stiffness.ks_bend = SceneBending(k.ks_bend);
 		solver_.lame = opencloth::MembraneLameFromYoung(opencloth::Real(young_), opencloth::Real(poisson_));
-		vbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o));
+		vbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
 		solver_.stiffness = k;
 	}
 	void InitSolver() override { CreateGpu(); }

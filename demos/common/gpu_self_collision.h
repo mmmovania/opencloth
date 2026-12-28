@@ -2,13 +2,16 @@
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
-//   - once a frame: the positions copied, and the cloth's vertices, triangles
-//     and edges put into the box hash (gpu_blocks.h BoxHash;
-//     shaders/collision/box_hash.glsl), opencloth::HashBroadPhase's broad
-//     phase: each particle finds the primitives whose boxes overlap its own
-//     and its triangles' and edges'
-//   - in each substep, after the solver: the positions where the pairs are
-//     gathered copied (gather), the search for the contacts once
+//   - in each substep, after the solver: the displacement limit
+//     (shaders/collision/self_limit.frag: at most max_speed h from the
+//     substep's start), the positions where the pairs are gathered copied
+//     (gather), the cloth's vertices, triangles and edges put into the box
+//     hash with boxes over their paths in the substep, from the substep's
+//     start to there (gpu_blocks.h BoxHash; shaders/collision/box_hash.glsl),
+//     opencloth::HashBroadPhase's broad phase: each particle finds the
+//     primitives whose boxes overlap its own and its triangles' and edges'
+//     (as the CPU's collision pass, whose boxes span each substep), the
+//     search for the contacts once
 //     (shaders/collision/self_gather.frag: SelfCollision::Gather, each
 //     particle's contacts kept as codes in the 8 layers of a texture array,
 //     'lists': their number, then up to 31), then
@@ -23,11 +26,12 @@
 // and demos/gpu_checks checks the two against each other. The web app has
 // the same in web/app/gpu_method.js.
 //
-// The hash is built once a frame, so a particle's box is its position grown
-// by the thickness and how far it may move in a frame ('motion', 0.3 of the
-// spacing: 3 cm in the contact scenes, 1.8 m/s); its cells are as wide as
-// the widest box, a triangle's (a quad's diagonal, stretched up to 50 %, and
-// those margins).
+// The hash enters a box in at most 2 x 2 x 2 cells, so its cells are as wide
+// as the widest box, a triangle's: a quad's diagonal stretched up to 50 %,
+// the thickness and the path, at most max_speed h (the limit keeps it so).
+// Built once a frame instead (as before 28 December 2026), with 0.3 of the
+// spacing of motion allowed a frame (0.9 m/s on the funnel's cloth, which
+// falls at 6 m/s), the pairs of faster particles were lost.
 #pragma once
 
 #include "gpu_blocks.h"
@@ -59,7 +63,7 @@ struct GpuSelfCollision {
 	// of each over the run
 	bool stats = false;
 	int most_contacts = 0, most_over = 0;
-	GLuint search = 0, push = 0, rub = 0, copy = 0;
+	GLuint search = 0, push = 0, rub = 0, copy = 0, limit = 0;
 	// the force-based methods' (velocity mode, below): the substep's start
 	// positions, two velocities for Verlet's sweeps; the passes
 	Target from, verlet_v[2];
@@ -67,7 +71,7 @@ struct GpuSelfCollision {
 	int regather = 8;				// gathered again every this many substeps (ClothMethod::collision.regather)
 	int sweeps = 4;					// CollisionPass::velocity_sweeps
 	float separation_time = 0.02f;	// CollisionPass::separation_time
-	float max_speed = 10.0f;		// the displacement limit (m/s; the last sweep, self_velocity.frag)
+	float max_speed = 10.0f;		// the displacement limit (m/s; self_limit.frag, the last sweep of self_velocity.frag)
 	int substep_count = 0;
 	float cell = 1, margin = 0;
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
@@ -99,6 +103,7 @@ struct GpuSelfCollision {
 		push = Program(kPassVertex, gpu_shaders::kCollisionSelfPush);
 		rub = Program(kPassVertex, gpu_shaders::kCollisionSelfFriction);
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
+		limit = Program(kPassVertex, gpu_shaders::kCollisionSelfLimit);
 	}
 	void Release() {
 		if (!push) return;
@@ -113,31 +118,38 @@ struct GpuSelfCollision {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { search, push, rub, copy, ahead, sweep }) glDeleteProgram(p);
+		for (GLuint p : { search, push, rub, copy, ahead, sweep, limit }) glDeleteProgram(p);
 		*this = GpuSelfCollision();
 	}
 	// the thickness used: at most 0.2 of the spacing (CollisionPass::Thickness)
 	float Thickness() const { return std::fmin(thickness, 0.2f * spacing); }
 
-	// at the frame's start: the positions now, and their hash
-	void BeginFrame(GpuCloth& gpu) {
-		gpu.Forget();
-		gpu.Pass(copy, hash_x, { { "src", gpu.cur.texture } });
-		margin = Thickness() + 0.3f * spacing;
-		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * margin;
-		passes = 1 + hash.Build(blocks, hash_x.texture, hash_x.texture, columns, rows, margin, cell);
-		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
-	}
+	// at the frame's start: the passes counted from here
+	void BeginFrame(GpuCloth&) { passes = 0; }
 
-	// after a substep's solver, on gpu.cur (gpu.prev: the substep's start):
-	// the search, the pushes apart, the obstacles 'o' kept after each, then the friction
-	void Substep(GpuCloth& gpu, const gpu_obstacles::Obstacles& o) {
+	// after a substep's solver, on gpu.cur (gpu.prev: the substep's start, h
+	// long): the displacement limit, the hash of the paths, the search, the
+	// pushes apart, the obstacles 'o' kept after each, then the friction
+	void Substep(GpuCloth& gpu, const gpu_obstacles::Obstacles& o, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		gpu.Use(limit);
+		glUniform1f(loc(limit, "max_move"), max_speed * h);
+		gpu.Pass(limit, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", gpu.pins.texture } });
+		std::swap(gpu.cur, gpu.spare);
 		gpu.Pass(copy, gather, { { "src", gpu.cur.texture } });
+		// boxes from the substep's start to here, grown by the thickness
+		margin = Thickness();
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * h);
+		gpu.Forget();
+		passes += 2 + hash.Build(blocks, gpu.prev.texture, gather.texture, columns, rows, margin, cell);
+		gpu.Forget();		// the hash used OpenGL outside the GpuCloth's passes
 		for (GLuint p : { search, push, rub }) {
 			gpu.Use(p);
-			hash.Use(p, 4, 6, 6, margin);		// units 4, 5; the boxes about hash_x on 6; the passes bind 0 to 3, the field 15
-			gpu_blocks::Bind(p, "box_a", 6, hash_x.texture);
+			// units 4, 5; the boxes from start_tex to gather_tex: the search
+			// binds gather_tex on 0 and start_tex on 1, the pushes and the
+			// friction on 2 and 3; the field 15
+			if (p == search) hash.Use(p, 4, 1, 0, margin);
+			else hash.Use(p, 4, 3, 2, margin);
 			glUniform2i(loc(p, "grid"), columns, rows);
 			glUniform1f(loc(p, "thickness"), Thickness());
 			glUniform1f(loc(p, "reach"), Thickness());		// a contact: within the thickness
