@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 28 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -21,7 +21,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
-import { FixedTimeStep } from './core.js';
+import { FixedTimeStep, countIntersections } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
 import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
@@ -449,6 +449,7 @@ function reset() {
 	app.method.init();
 	app.stepper.reset();
 	app.steps = 0;
+	app.crossings = -1; app.mostCrossings = 0;
 	dragging = false;
 	controls.enabled = true;
 	takeView();
@@ -567,6 +568,23 @@ gui.add(ui, 'reset').name('Reset');
 const statsLine = document.createElement('div');
 statsLine.className = 'description';
 gui.$children.appendChild(statsLine);
+// the cloth's crossings of itself, live (the C++ app's CountCrossings): the
+// edge-triangle pairs that cross (core.countIntersections), every
+// crossingsEvery frames while self-collision is on (a GPU method's positions
+// read back for it), and the most since the reset
+const crossingsLine = document.createElement('div');
+crossingsLine.className = 'description';
+crossingsLine.title = 'Edge-triangle pairs of the cloth that cross: 0 for a cloth that never passes through itself.';
+gui.$children.appendChild(crossingsLine);
+const crossingsEvery = 10;
+app.crossings = -1; app.mostCrossings = 0;
+function countCrossings() {
+	const m = app.method;
+	if (!ClothMethod.collision.self || !m.cloth || !m.cloth.triangles || app.waiting) { app.crossings = -1; return; }
+	m.readBack?.();
+	app.crossings = countIntersections(m.cloth, m.particles);
+	app.mostCrossings = Math.max(app.mostCrossings, app.crossings);
+}
 
 const sceneFolder = gui.addFolder('Scene');
 const sc = ClothMethod.scene;
@@ -1215,6 +1233,12 @@ renderer.setAnimationLoop((timestamp) => {
 	simulate(timer.getDelta());
 	statsLine.textContent = `${app.method.numParticles()} particles, ${(app.steps * app.stepper.step).toFixed(2)} s simulated` +
 		(app.shadersLeft > 0 ? ` · compiling the GPU methods' shaders: ${app.shadersLeft} left` : '');
+	if (frame % crossingsEvery === 0) {
+		countCrossings();
+		crossingsLine.style.display = app.crossings < 0 ? 'none' : '';
+		crossingsLine.style.color = app.crossings > 0 ? '#ff664d' : app.mostCrossings > 0 ? '#ffcc4d' : '#7fe07f';
+		crossingsLine.textContent = `Self-crossings: ${app.crossings} now, ${app.mostCrossings} at most since the reset`;
+	}
 	app.method.render(view);
 	controls.update();
 	renderer.render(scene, camera);

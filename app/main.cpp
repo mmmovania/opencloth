@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 28 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -34,6 +34,7 @@
 #include "renderer.h"
 #include "timing.h"
 
+#include "opencloth/ccd.h"
 #include "opencloth/stepping.h"
 
 #include <algorithm>
@@ -114,6 +115,27 @@ struct App {
 	bool time_first_step = false;		// the console line after a GPU method's Init()
 	double init_ms = 0;
 
+	// the cloth's crossings of itself, live: the edge-triangle pairs that cross
+	// (opencloth::CountIntersections, as --gpu-bench and bench_solvers count
+	// them), every 'crossings_every' frames while self-collision is on (a GPU
+	// method's positions read back for it), and the most since the reset
+	opencloth::CollisionMesh crossings_mesh;
+	int crossings = -1, most_crossings = 0, crossings_every = 10;
+	long crossings_frame = 0;
+	void CountCrossings() {
+		ClothMethod* m = dynamic_cast<ClothMethod*>(&method());
+		if (!m || !ClothMethod::collision.self || ++crossings_frame % crossings_every != 0) {
+			if (!m || !ClothMethod::collision.self) crossings = -1;
+			return;
+		}
+		const opencloth::Cloth& cloth = m->Current();
+		const opencloth::ParticleData& q = cloth.particles;
+		if (cloth.triangles.empty() || q.size() == 0) { crossings = -1; return; }
+		if (crossings_mesh.num_particles != q.size()) crossings_mesh = opencloth::MakeCollisionMesh(cloth);
+		crossings = int(opencloth::CountIntersections(crossings_mesh, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }));
+		most_crossings = std::max(most_crossings, crossings);
+	}
+
 	Method& method() { return *methods[current]; }
 	bool IsGpu(int i) const { return methods[std::size_t(i)]->GpuStepMs() >= 0; }
 	bool NeedsNotice(int i) const { return IsGpu(i) && (shaders_left > 0 || !started[std::size_t(i)]); }
@@ -131,6 +153,9 @@ struct App {
 		stepper.Reset();
 		steps = 0;
 		dragging_particle = false;
+		crossings = -1;
+		most_crossings = 0;
+		crossings_mesh = opencloth::CollisionMesh();		// another method's cloth may differ
 	}
 	void Select(int i) {
 		if (i == current)
@@ -254,6 +279,14 @@ struct App {
 		ImGui::Text("%d particles, %.2f s simulated", method().NumParticles(), steps * stepper.step);
 		if (shaders_left > 0)
 			ImGui::TextDisabled("Compiling the GPU methods' shaders in the background: %d left", shaders_left);
+		if (crossings >= 0) {
+			const ImVec4 colour = crossings > 0 ? ImVec4(1.0f, 0.4f, 0.3f, 1.0f) : most_crossings > 0 ? ImVec4(1.0f, 0.8f, 0.3f, 1.0f)
+			                                                              : ImVec4(0.5f, 0.9f, 0.5f, 1.0f);
+			ImGui::TextColored(colour, "Self-crossings: %d now, %d at most since the reset", crossings, most_crossings);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Edge-triangle pairs of the cloth that cross (CountIntersections), every %d frames:\n"
+				                  "0 for a cloth that never passes through itself.", crossings_every);
+		}
 		ImGui::Separator();
 
 		method().DrawUI();
@@ -498,6 +531,11 @@ int main(int argc, char** argv) {
 	double last = glfwGetTime();
 	for (int frame = 0; !glfwWindowShouldClose(window); frame++) {
 		glfwPollEvents();
+		if (max_frames) {		// testing or benchmarking: the panel's Pause, Reset and method menu do nothing either
+			app.paused = false;
+			app.requested = -1;
+			app.reset_requested = false;
+		}
 		// a switch or reset from the panel, after a "compiling shaders" frame if needed
 		if (app.requested >= 0 || app.reset_requested) {
 			const int next = app.requested >= 0 ? app.requested : app.current;
@@ -527,9 +565,13 @@ int main(int argc, char** argv) {
 
 		if (compare_total && frame <= compare_total && frame % compare_frames == 0)
 			app.Select(frame < compare_total ? frame / compare_frames : start_method);
-		app.HandleInput(pixel_scale);
+		// no keys or mouse while testing or benchmarking: a space typed into
+		// another window that the app's window had taken focus from paused a
+		// --gpu-bench run, an R reset it, and the numbers came out wrong
+		if (!max_frames) app.HandleInput(pixel_scale);
 		const auto sim_start = std::chrono::steady_clock::now();
 		app.Simulate(frame_seconds);
+		if (!benched) app.CountCrossings();		// --gpu-bench counts its own, every frame
 		if (benched) {
 			const double gpu = app.method().GpuStepMs();
 			bench_ms += gpu >= 0 ? gpu : std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sim_start).count();

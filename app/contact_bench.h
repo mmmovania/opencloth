@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 28 December 2026
 // app/contact_bench.h: OpenCloth_App --gpu-bench (#75): the start method
 // through a contact scene (--scene N) for the scene's duration, measured as
 // bench_solvers --part E measures the CPU methods, so that the GPU methods,
@@ -78,6 +78,10 @@ public:
 		for (std::size_t i = 0; i < q.size(); i++) finite = finite && std::isfinite(q.x[i] + q.y[i] + q.z[i]);
 		const double sphere_turn = double(probe_.SphereAngle(Real(frames_) / 60)) * 180 / 3.14159265358979;
 		std::printf("Scene %d, %s, %d frames\n", kind_, ContactSceneName(kind_), frames_);
+		// every frame one step of 1/60 s: less means steps were skipped
+		// (paused or reset), and the numbers below are not the scene's
+		if (time + 0.5 / 60 < double(frames_) / 60)
+			std::printf("**Not valid: the scene reached %.2f s of %.2f s (paused or reset during the run).**\n", time, double(frames_) / 60);
 		if (probe_.spin > 0) std::printf("The sphere turns %.0f degrees.\n", sphere_turn);
 		const char* extra = probe_.spin > 0 ? " corners turned |" : kind_ == 4 ? " below the neck |" : "";
 		std::printf("| Method | ms per frame | crossings at the end | most | in zones | frozen | largest stretch at the end | deepest in the ground or sphere |%s\n", extra);
