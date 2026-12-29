@@ -376,6 +376,27 @@ int OgcContactEnergy::AddImplicit(int p, const Points& x, const Points& v, Real 
 	return count;
 }
 
+int OgcContactEnergy::AddLocalImplicit(int p, const Points& x, const Points& v, Real h, Vec3& f, Mat3& d, Vec3& off) const {
+	int count = 0;
+	if (!topology_ || std::size_t(p) + 1 >= first_.size()) return 0;
+	for (int k = first_[std::size_t(p)]; k < first_[std::size_t(p) + 1]; k++) {
+		Contact c;
+		Real share;
+		if (!Evaluate(pairs_[std::size_t(list_[std::size_t(k)])], p, x, x, c, share)) continue;
+		Vec3 force;
+		Mat3 m;
+		Implicit(c, v, h, force, m);
+		f += share * force;
+		d += (share * share) * m;
+		Vec3 z(0, 0, 0);
+		for (int l = 0; l < 4; l++)
+			if (c.i[l] != p) z += c.w[l] * v(c.i[l]);
+		off += share * (m * z);
+		count++;
+	}
+	return count;
+}
+
 void OgcAddForces(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Vec3>& b) {
 	for (const OgcImplicitTerm& t : terms)
 		for (int k = 0; k < 4; k++)

@@ -240,8 +240,9 @@ protected:
 		const char* const names[] = { "box hash", "linear BVH (Karras 2012)" };
 		ImGui::Combo("broad phase", &collision.gpu_broad_phase, names, 2);
 	}
-	// GPU Implicit Euler, Corotated FEM and Meshless Cloth with OGC's contact
-	// model (#96): the self-contacts as OGC's energy in their implicit step
+	// GPU Implicit Euler, Corotated FEM, Meshless Cloth and IMEX with OGC's
+	// contact model (#96): the self-contacts as OGC's energy in their implicit
+	// step (IMEX's: each particle's own block)
 	// (gpu_cloth.h's SelfInSolver; gpu_self_collision.h's ImplicitBegin,
 	// EnergyBind, ImplicitEnd), else null (then SelfHooks' sweeps); vel and
 	// vel_spare the solver's velocities
@@ -1249,7 +1250,9 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		imex_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, substeps_, &imex_.vel, &imex_.vel_spare));
+		// with OGC's contact model the self-contacts in the step, each particle's own block (#96), else the sweeps
+		const gpu_cloth::SelfInSolver* in_solver = ImplicitSelfInSolver(dt, substeps_, &imex_.vel, &imex_.vel_spare);
+		imex_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, in_solver ? nullptr : SelfHooks(dt, substeps_, &imex_.vel, &imex_.vel_spare), in_solver);
 	}
 	void InitSolver() override {
 		// as the CPU IMEX: the corrector assumes a free cloth (off in the
@@ -1293,7 +1296,7 @@ protected:
 		}
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
-		SelfUI();
+		SelfUI(kAsImplicit);		// with OGC's contact model, the self-contacts in the step (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 

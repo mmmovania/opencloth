@@ -2487,6 +2487,9 @@ export class Imex {
 		// pinsInFilter in it as free ones, as the 0.1 demo (opencloth::Imex).
 		this.implicitDamping = true;
 		this.pinsInFilter = false;
+		// the self-contacts (#96, collision.OgcContactEnergy): each particle's on its
+		// own block after the filtered step (opencloth::Imex's self_contacts)
+		this.selfContacts = null;
 	}
 	init(p, springs, h) {
 		this.springs = springs; this.h = h; this.n = p.n;
@@ -2509,6 +2512,7 @@ export class Imex {
 		this.fx = new Float64Array(p.n); this.fy = new Float64Array(p.n); this.fz = new Float64Array(p.n);
 	}
 	step(p, f, h) {
+		const v0 = this.selfContacts ? { x: Float64Array.from(p.vx), y: Float64Array.from(p.vy), z: Float64Array.from(p.vz) } : null;		// the velocities before
 		let pins = !this.fixed || this.fixed.length !== p.n;
 		for (let i = 0; !pins && i < p.n; i++) pins = this.fixed[i] !== (p.invMass[i] === 0 ? 1 : 0);
 		if (h !== this.h || p.n !== this.n || pins) this.init(p, this.springs, h);
@@ -2556,6 +2560,23 @@ export class Imex {
 			if (p.invMass[i] === 0) continue;
 			const rx = p.x[i] - gx, ry = p.y[i] - gy, rz = p.z[i] - gz;
 			p.vx[i] -= wy * rz - wz * ry; p.vy[i] -= wz * rx - wx * rz; p.vz[i] -= wx * ry - wy * rx;
+		}
+		// the self-contacts, each particle on its own block, at the positions before the step:
+		// (m I + h^2 D) v'' = m v' + h f_c - h^2 off (OgcContactEnergy.addLocalImplicit)
+		if (this.selfContacts && this.selfContacts.size > 0) {
+			const next = [];
+			for (let i = 0; i < n; i++) {
+				if (p.invMass[i] === 0) continue;
+				const l = this.selfContacts.addLocalImplicit(i, p, v0, h);
+				if (l.count === 0) continue;
+				const m = p.mass[i], A = l.d.map((x, k) => h * h * x + (k % 4 === 0 ? m : 0)), inv = m3.inv(A);
+				const b = [m * p.vx[i] + h * l.f[0] - h * h * l.off[0], m * p.vy[i] + h * l.f[1] - h * h * l.off[1], m * p.vz[i] + h * l.f[2] - h * h * l.off[2]];
+				next.push([i, m3.vec(inv, b)]);
+			}
+			for (const [i, v] of next) { p.vx[i] = v[0]; p.vy[i] = v[1]; p.vz[i] = v[2]; }
+		}
+		for (let i = 0; i < n; i++) {
+			if (p.invMass[i] === 0) continue;
 			p.x[i] += h * p.vx[i]; p.y[i] += h * p.vy[i]; p.z[i] += h * p.vz[i];
 		}
 	}

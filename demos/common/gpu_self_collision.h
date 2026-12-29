@@ -355,6 +355,7 @@ struct GpuSelfCollision {
 		glUniform1f(loc(p, "reach"), query);
 		glUniform1i(loc(p, "evaluate_now"), 0);
 		glUniform1f(loc(p, "gamma"), gamma);
+		glUniform1f(loc(p, "standoff"), float(opencloth::kOgcStandoff) * Thickness());		// pieces never nearer (#96)
 		BoundRadius(gpu, p, 2.0f, bound_floor_speed * h);		// the substep's move twice
 		gpu.Forget();
 		gpu.Pass(p, bound, { { "gather_tex", gpu.cur.texture }, { "start_tex", gpu.cur.texture }, { "motion_tex", motion ? motion : gpu.prev.texture } });
@@ -606,6 +607,7 @@ private:
 		glUniform1f(loc(p, "reach"), query);
 		glUniform1i(loc(p, "evaluate_now"), 0);
 		glUniform1f(loc(p, "gamma"), gamma);
+		glUniform1f(loc(p, "standoff"), float(opencloth::kOgcStandoff) * Thickness());		// pieces never nearer (#96)
 		BoundRadius(gpu, p, 1.0f, bound_floor_speed * 0.5f * span);		// the path ahead: twice the interval to the next gather
 		gpu.Forget();
 		gpu.Pass(p, bound, { { "gather_tex", hash_x.texture }, { "start_tex", hash_x.texture }, { "motion_tex", gather.texture } });

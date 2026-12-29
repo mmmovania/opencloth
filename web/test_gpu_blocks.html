@@ -80,7 +80,7 @@ class CodeLists {
 }
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_IMPLICIT, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments, OGC_STANDOFF } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -247,6 +247,7 @@ function checkBounds(gl, b, bvh) {
 		}
 	// the others' boxes grown by half the thickness, each particle's own by
 	// the rest of its radius (self_bound.frag)
+	const standoff = OGC_STANDOFF * thickness;		// the bounds less it (#96)
 	const leafMargin = 0.5 * thickness, floorMove = 0.004, before = new Float32Array(x), radius = new Float64Array(n);
 	for (let k = 0; k < n; k++) {
 		for (let c = 0; c < 3; c++) before[4 * k + c] += 0.02 * (2 * r() - 1) / Math.sqrt(3);
@@ -267,6 +268,7 @@ function checkBounds(gl, b, bvh) {
 		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 		gl.uniform1f(gl.getUniformLocation(prog, 'reach'), query);
 		gl.uniform1f(gl.getUniformLocation(prog, 'gamma'), gamma);
+		gl.uniform1f(gl.getUniformLocation(prog, 'standoff'), standoff);
 		gl.uniform1i(gl.getUniformLocation(prog, 'adaptive'), adaptive);
 		gl.uniform1f(gl.getUniformLocation(prog, 'motion_scale'), 2);
 		gl.uniform1f(gl.getUniformLocation(prog, 'floor_move'), floorMove);
@@ -275,7 +277,7 @@ function checkBounds(gl, b, bvh) {
 		let worst = 0;
 		for (let k = 0; k < n; k++) {
 			const nearest = Math.min(dv[k], de[k], dt[k]);
-			worst = Math.max(worst, Math.abs(got[4 * k] - gamma * (adaptive ? Math.min(nearest, radius[k]) : nearest)));
+			worst = Math.max(worst, Math.abs(got[4 * k] - gamma * Math.max((adaptive ? Math.min(nearest, radius[k]) : nearest) - standoff, 0)));
 		}
 		log(adaptive ? `displacement bounds, each particle's query radius its own: GPU as the CPU's brute force to ${worst.toExponential(2)} m`
 			: `displacement bounds (OGC) on scene 5's layers through ${bvh ? 'the linear BVH' : 'the box hash'}: GPU as the CPU's brute force to ${worst.toExponential(2)} m`, worst < 1e-5);
@@ -589,7 +591,44 @@ function checkOgcEnergy(gl, b, constraints = false, projections = false, implici
 			}
 			gl.deleteProgram(q);
 		}
-		log(`OGC's contacts in an implicit step (${energy.size} pairs within 2r): ${inContact} particles in contact, the pushes as OgcContactEnergy.addImplicit's ` +
+		{		// IMEX's own blocks (LOCAL): the push, the others' part, D
+			const extra = new Texture(gl, w, h, 4), targets = [...out, extra];		// made before the binds
+			const q = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + '#define LOCAL\n' + DEBUG_OGC_IMPLICIT);
+			gl.useProgram(q);
+			bind(gl, q, 'x_tex', 0, now.texture);
+			bind(gl, q, 'v_tex', 1, vt.texture);
+			lists.bind(q, 11);
+			gl.uniform2i(gl.getUniformLocation(q, 'grid'), scene.columns, scene.rows);
+			gl.uniform1f(gl.getUniformLocation(q, 'thickness'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'reach'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_friction'), friction);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_k'), kc);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_eps'), eps);
+			gl.uniform1f(gl.getUniformLocation(q, 'h'), step);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+			targets.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
+			gl.drawBuffers(targets.map((t, k) => gl.COLOR_ATTACHMENT0 + k));
+			b.pass(q, { framebuffer: fb, w, h });
+			for (let k = 1; k < 4; k++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, null, 0);
+			gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			const [gf, go, gd, gx] = targets.map((t) => t.read());
+			let eo = 0, omax = 0, ed = 0, dmax = 0;
+			for (let k = 0; k < n; k++) {
+				if (listed[4 * k] > 31) continue;
+				const l = energy.addLocalImplicit(k, PN, PV, step), D = l.d;
+				if (l.count !== gf[4 * k + 3]) differ++;
+				ef = Math.max(ef, Math.hypot(l.f[0] - gf[4 * k], l.f[1] - gf[4 * k + 1], l.f[2] - gf[4 * k + 2]));
+				eo = Math.max(eo, Math.hypot(l.off[0] - go[4 * k], l.off[1] - go[4 * k + 1], l.off[2] - go[4 * k + 2]));
+				omax = Math.max(omax, Math.hypot(...l.off));
+				for (const d of [D[0] - gd[4 * k], D[4] - gd[4 * k + 1], D[8] - gd[4 * k + 2], D[3] - gx[4 * k], D[6] - gx[4 * k + 1], D[7] - gx[4 * k + 2]]) ed = Math.max(ed, Math.abs(d));
+				dmax = Math.max(dmax, Math.abs(D[0]), Math.abs(D[4]), Math.abs(D[8]));
+			}
+			ep = Math.max(ep, eo / Math.max(omax, 1e-30) * pmax, ed / Math.max(dmax, 1e-30) * pmax);		// as fractions, with the products'
+			gl.deleteProgram(q);
+			extra.release();
+		}
+		log(`OGC's contacts in an implicit step and IMEX's own blocks (${energy.size} pairs within 2r): ${inContact} particles in contact, the pushes as OgcContactEnergy.addImplicit's ` +
 			`to ${ef.toExponential(1)} N (of ${fmax.toExponential(1)}), the blocks times a vector to ${ep.toExponential(1)} (of ${pmax.toExponential(1)}), ` +
 			`${differ} counts differ (${over} particles with more pairs than the lists' 31 left out)`,
 			inContact > 10 && differ === 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3);

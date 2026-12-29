@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 29 December 2026
 // app/methods/imex_method.cpp: the mass-spring cloth with implicit-explicit
 // (IMEX) integration, after Desbrun, Schröder and Barr (Graphics Interface
 // 1999), as in the OpenCloth_IMEX demo (opencloth/imex.h).
@@ -9,7 +9,8 @@
 // does. The filter adds a rotation the forces never had; the corrector takes
 // it away ("angular momentum correction", on by default; off, the angular
 // momentum of a spinning, stretched cloth drifts by about 1 % at one substep
-// a frame).
+// a frame). With OGC's contact model (#96) the cloth's contacts with itself
+// are in the step, each particle's on its own block (opencloth/imex.h).
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "../cloth_method.h"
@@ -39,7 +40,7 @@ public:
 		imex_.correct_rotation = correct_rotation_;
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			SubstepStart(h);
+			imex_.self_contacts = SubstepStart(h);		// with OGC's contact model, the self-contacts in the step (#96)
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			imex_.Step(p, f_, h);		// builds the filter again when h changed
@@ -51,6 +52,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsImplicit; }		// OGC's energy, each particle's own block (#96)
 	void InitSolver() override {
 		// the contact scenes hold the cloth (the ribbon's ends) or let it lie
 		// on obstacles: its angular momentum is not conserved there, and the

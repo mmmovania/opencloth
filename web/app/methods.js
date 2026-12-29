@@ -1024,6 +1024,7 @@ export class Imex extends MassSpringMethod {
 	constructor() {
 		super({ substeps: 8, damping: -1.25, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.Imex();
+		this.implicitContacts = true;		// OGC's energy, each particle's own block (#96)
 	}
 	get name() { return 'IMEX'; }
 	get description() { return 'Mass-spring cloth, implicit-explicit (Desbrun, Schröder and Barr 1999): the forces filtered through one constant matrix, factored once, then the spurious rotation removed. Fast, not accurate under large deformation.'; }
@@ -1048,7 +1049,7 @@ export class Imex extends MassSpringMethod {
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
-			this.substepStart(h);
+			this.solver.selfContacts = this.substepStart(h);		// with OGC's contact model, the self-contacts in the step (#96)
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.f, h);		// builds the filter again when h or the pinned particles changed

@@ -438,6 +438,10 @@ export function ogcEdgeEdge(p1, p2, q1, q2, X, reach, start = null, slack = 0) {
 }
 // the in-solver contacts' edge slack, times the thickness (opencloth::kOgcEdgeSlack, #91)
 export const OGC_EDGE_SLACK = 0.05;
+// the displacement bounds' standoff, times the thickness (#96; opencloth::kOgcStandoff):
+// b = gamma max(d - standoff, 0), so two pieces never come nearer than it (on the GPU
+// touching layers otherwise close in below what single precision tells apart)
+export const OGC_STANDOFF = 1e-3;
 // a gathered contact where it is now, on the same piece (opencloth::OgcEvaluate)
 export function ogcEvaluate(g, X, start = null) {
 	if (g.w[0] !== 1) return edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, 1e30, start);
@@ -588,6 +592,24 @@ export class OgcContactEnergy {
 			}
 			for (let a = 0; a < 3; a++) out[a] += share * v[a];
 			out[3]++;
+		}
+		return out;
+	}
+	// particle p's own block of them (IMEX's, AddLocalImplicit; V the
+	// velocities before the step): { f, d (9, row-major), off, count }
+	addLocalImplicit(p, X, V, h) {
+		const out = { f: [0, 0, 0], d: new Float64Array(9), off: [0, 0, 0], count: 0 };
+		if (!this.first || p + 1 >= this.first.length) return out;
+		for (let k = this.first[p]; k < this.first[p + 1]; k++) {
+			const e = this.evaluate(this.pairs[this.list[k]], p, X, X);
+			if (!e) continue;
+			const [c, share, n, d] = e, [force, m] = this.implicitOf(c, n, d, V, h);
+			out.f = add(out.f, scale(force, share));
+			for (let j = 0; j < 9; j++) out.d[j] += share * share * m[j];
+			let z = [0, 0, 0];
+			for (let l = 0; l < 4; l++) if (c.i[l] !== p) z = add(z, scale(at(V, c.i[l]), c.w[l]));
+			out.off = add(out.off, scale([m[0] * z[0] + m[1] * z[1] + m[2] * z[2], m[3] * z[0] + m[4] * z[1] + m[5] * z[2], m[6] * z[0] + m[7] * z[1] + m[8] * z[2]], share));
+			out.count++;
 		}
 		return out;
 	}
@@ -1510,7 +1532,8 @@ export class SelfCollision {
 	// X1 (their normals from X0), to keep apart inside the iterations with
 	// applyGathered(); resolve() afterwards still checks the motion
 	// OGC's displacement bounds (opencloth::SelfCollision::Bounds, #95, #96):
-	// each particle's gamma min(d_v, d_T, d_E), each at most 'query'; the
+	// each particle's gamma max(min(d_v, d_T, d_E) - standoff, 0), each at
+	// most 'query', the standoff OGC_STANDOFF times the thickness; the
 	// gathered contacts kept
 	bounds(X, query, gamma) {
 		const keep = [this.gathered, this.pushed, this.pressed], ogc = this.ogc, t = this.thickness;
@@ -1522,7 +1545,8 @@ export class SelfCollision {
 		[this.gathered, this.pushed, this.pressed] = keep;
 		this.ogc = ogc;
 		this.thickness = t;
-		return nearest.map((d) => gamma * d);
+		const standoff = OGC_STANDOFF * t;		// less the standoff: pieces never nearer
+		return nearest.map((d) => gamma * Math.max(d - standoff, 0));
 	}
 	gather(X0, X1, margin) {
 		const m = this.mesh, reach = this.thickness + margin, T = m.triangles, E = m.edges;

@@ -29,10 +29,18 @@
 // own_grow): the boxes of the others, in the hash or the BVH, are grown by
 // box_margin, so two overlap when their gap is under 2 box_margin +
 // own_grow = the radius. With adaptive 0, every particle's radius is reach.
+//
+// The bound less a standoff (#96): b = gamma max(min(...) - standoff, 0),
+// standoff = opencloth::kOgcStandoff times the thickness (the CPU's
+// SelfCollision::Bounds the same). Two pieces then never come nearer than
+// the standoff: gamma < 1/2, so both moving their bounds closes less than
+// d - standoff. Without it, pieces the solver lets touch close in by a
+// factor 1 - 2 gamma a substep, to below what single precision tells apart
+// (about 6e-8 m near 1 m), and rounding alone passes them through.
 float own_grow = 0.0;
 #define OWN_BOX(b) grown(b, own_grow)
 #include "collision/self_contacts.glsl"
-uniform float gamma;
+uniform float gamma, standoff;
 uniform sampler2D motion_tex;
 uniform int adaptive;
 uniform float motion_scale, floor_move;
@@ -57,5 +65,5 @@ void main() {
 	own_grow = max(radius - 2.0 * box_margin, 0.0);
 	nearest[0] = nearest[1] = nearest[2] = radius;
 	contacts(p);
-	bound_out = vec4(gamma * min(nearest[0], min(nearest[1], nearest[2])), 0.0, 0.0, 0.0);
+	bound_out = vec4(gamma * max(min(nearest[0], min(nearest[1], nearest[2])) - standoff, 0.0), 0.0, 0.0, 0.0);
 }

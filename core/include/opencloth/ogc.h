@@ -93,7 +93,11 @@
 // friction force is then -c h w (sum w v')_t: linear in v', so it is all in
 // A. OgcContactEnergy::ImplicitTerms gives each contact's (OgcAddForces,
 // OgcAddProduct and OgcAddDiagonal apply them); AddImplicit one particle's,
-// as a fragment takes it (the GPU's).
+// as a fragment takes it (the GPU's). IMEX's filter is fixed, so there the
+// contacts take each particle's own block, the coupling with the pair's
+// other particles explicit (AddLocalImplicit): the particle solves
+// (m I + h^2 D) v'' = m v' + h f_c - h^2 off, D = sum w^2 M and off =
+// sum w M sum_{l != p} w_l v_l at the velocities before the step.
 
 #pragma once
 
@@ -147,6 +151,12 @@ bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Co
 // layers the lists it gives miss 0 to 5 of the ~2,430 OGC contacts a substep
 // later (12 without it) and no particle has more pairs than they hold
 constexpr double kOgcEdgeSlack = 0.05;
+// the displacement bounds' standoff, times the thickness (#96;
+// SelfCollision::Bounds, self_bound.frag): b = gamma max(d - standoff, 0),
+// so two pieces never come nearer than the standoff, well above what single
+// precision tells apart on the GPU (without it, touching layers close in to
+// ~1e-9 m and rounding passes them through)
+constexpr double kOgcStandoff = 1e-3;
 
 // The contact 'c' (gathered by the above) where it is now, on the same
 // piece: the vertex against the piece's closest point (a vertex, a segment
@@ -213,6 +223,9 @@ public:
 	// sum w_p f_c into out, else sum w_p M sum_l w_l w(l) (A's contact part
 	// times the vector w, before h^2); how many contacts
 	int AddImplicit(int p, const Points& x, const Points& v, Real h, const Points* w, Vec3& out) const;
+	// particle p's own block of them (IMEX's, above): its push f, D and off
+	// added (v: the velocities before the step); how many contacts
+	int AddLocalImplicit(int p, const Points& x, const Points& v, Real h, Vec3& f, Mat3& d, Vec3& off) const;
 	std::size_t size() const { return pairs_.size(); }
 	const int* PairParticles(std::size_t k) const { return pairs_[k].i; }		// pair k's four particles
 private:

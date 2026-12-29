@@ -342,6 +342,9 @@ for (let open = 0; open < 2; open++) {
 		const vy = h * push[1] / (1 + h * h * t[0].m[4]), d1 = 0.004 + h * vy;
 		check(t.length === 1 && push[3] === 1 && Math.abs(push[1] - t[0].force[1]) < 1e-12 && Math.abs(d1 - 0.00644) < 1e-4,
 			`OGC implicit terms: one step moves the vertex from 4 mm to ${(d1 * 1000).toFixed(2)} mm`);
+		const l = terms.addLocalImplicit(3, S, V, h);		// IMEX's own block: the same, the triangle pinned and at rest
+		check(l.count === 1 && Math.abs(l.f[1] - push[1]) < 1e-12 && Math.hypot(...l.off) < 1e-12 && Math.abs(l.d[4] - t[0].m[4]) < 1e-6,
+			'OGC implicit terms: IMEX\'s own block as the step\'s, for a vertex over a pinned triangle');
 	}
 	// OGC's contacts as projective terms (addProjection, PD's; test_ogc's TestProjection): the vertex free (mass 1),
 	// the triangle pinned, k 1e6 against m/h^2 = 1: one global step puts it at r to within 1e-5 m

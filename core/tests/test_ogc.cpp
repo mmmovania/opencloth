@@ -443,6 +443,10 @@ static void TestImplicit() {
 	const Real vy = h * push.y / (1 + h * h * t[0].m.c[1].y), d1 = Real(0.004) + h * vy;
 	std::printf("OGC's contacts in an implicit step: the vertex from 4 mm to %.2f mm (r 10 mm)\n", double(d1) * 1000);
 	CHECK(vy > 0 && d1 > Real(0.004) && d1 < r);
+	// IMEX's own block (AddLocalImplicit): the same here, the triangle pinned and at rest
+	Vec3 f(0, 0, 0), off(0, 0, 0);
+	Mat3 d;
+	CHECK(terms.AddLocalImplicit(3, s.P(), vel.P(), h, f, d, off) == 1 && near(f.y, push.y, 1e-9) && Length(off) < 1e-12 && near(d.c[1].y, t[0].m.c[1].y, 1e-6));
 	// sliding at 1 m/s along x with mu 0.5: the tangential stiffness c > 0
 	terms.friction = Real(0.5);
 	vel.x[3] = 1;

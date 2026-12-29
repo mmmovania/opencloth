@@ -608,7 +608,9 @@ void SelfCollision::Bounds(const Points& x, Real query, Real gamma, std::vector<
 	for (const Contact& c : gathered_)
 		for (int m = 0; m < 4; m++) nearest[std::size_t(c.i[m])] = std::min(nearest[std::size_t(c.i[m])], std::fabs(c.distance));
 	out.resize(n);
-	for (std::size_t i = 0; i < n; i++) out[i] = gamma * nearest[i];
+	// less the standoff (kOgcStandoff times the thickness): pieces never nearer
+	const Real standoff = Real(kOgcStandoff) * t;
+	for (std::size_t i = 0; i < n; i++) out[i] = gamma * std::max(nearest[i] - standoff, Real(0));
 	gathered_ = keep;
 	ogc = o;
 	thickness = t;

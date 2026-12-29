@@ -523,6 +523,7 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 	const ParticleData& p = cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
 	const float thickness = 0.01f, spacing = 0.1f, query = 0.08f, gamma = 0.45f;
+	const float standoff = float(kOgcStandoff) * thickness;		// the bounds less it (#96)
 	std::mt19937 rng(11);
 	std::uniform_real_distribution<float> u(-1, 1);
 	std::vector<float> x(4 * std::size_t(n), 0.0f);
@@ -608,6 +609,7 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 		glUniform1f(glGetUniformLocation(prog, "reach"), query);
 		glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
 		glUniform1f(glGetUniformLocation(prog, "gamma"), gamma);
+		glUniform1f(glGetUniformLocation(prog, "standoff"), standoff);
 		glUniform1i(glGetUniformLocation(prog, "adaptive"), adaptive);
 		glUniform1f(glGetUniformLocation(prog, "motion_scale"), 2.0f);
 		glUniform1f(glGetUniformLocation(prog, "floor_move"), floor_move);
@@ -616,7 +618,7 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 		double worst = 0, least = 1e30, most = 0, fixed_sum = 0, own_sum = 0;
 		for (int k = 0; k < n; k++) {
 			const double nearest = std::min(dv[std::size_t(k)], std::min(de[std::size_t(k)], dt[std::size_t(k)]));		// at most 'query'
-			const double want = gamma * (adaptive ? std::min(nearest, radius[std::size_t(k)]) : nearest);
+			const double want = gamma * std::max((adaptive ? std::min(nearest, radius[std::size_t(k)]) : nearest) - standoff, 0.0);
 			worst = std::max(worst, std::fabs(double(got[4 * std::size_t(k)]) - want));
 			least = std::min(least, want);
 			most = std::max(most, want);
@@ -852,8 +854,56 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projec
 			}
 			glDeleteProgram(q);
 		}
+		// IMEX's own blocks (LOCAL): the push, the others' part, D
+		{
+			const GLuint q = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kDebugOgcImplicit, "LOCAL").c_str());
+			Texture extra4;		// made before the binds: making it binds it
+			extra4.Create(w, h_rows, 4, nullptr);
+			glUseProgram(q);
+			gpu_blocks::Bind(q, "x_tex", 0, now.texture);
+			gpu_blocks::Bind(q, "v_tex", 1, vt.texture);
+			lists.Bind(q);
+			glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+			glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+			glUniform1f(glGetUniformLocation(q, "reach"), thickness);
+			glUniform1i(glGetUniformLocation(q, "evaluate_now"), 0);
+			glUniform1f(glGetUniformLocation(q, "ogc_friction"), friction);
+			glUniform1f(glGetUniformLocation(q, "ogc_k"), k_c);
+			glUniform1f(glGetUniformLocation(q, "ogc_eps"), eps);
+			glUniform1f(glGetUniformLocation(q, "h"), h);
+			static const GLenum four[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+			Texture* targets[4] = { &out[0], &out[1], &out[2], &extra4 };
+			glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+			for (int k = 0; k < 4; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, targets[k]->texture, 0);
+			glDrawBuffers(4, four);
+			glViewport(0, 0, w, h_rows);
+			glBindVertexArray(b.vao);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			for (int k = 1; k < 4; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, 0, 0);
+			glDrawBuffers(1, four);
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			const std::vector<float> gf = out[0].Read(4), go = out[1].Read(4), gd = out[2].Read(4), gx = extra4.Read(4);
+			double eo = 0, omax = 0, ed = 0, dmax = 0;
+			for (int k = 0; k < n; k++) {
+				const std::size_t i = 4 * std::size_t(k);
+				Vec3 f(0, 0, 0), off(0, 0, 0);
+				Mat3 d;
+				const int c = energy.AddLocalImplicit(k, PN, PV, Real(h), f, d, off);
+				counts_differ += c != int(gf[i + 3]) ? 1 : 0;
+				ef = std::max(ef, double(Length(f - Vec3(gf[i], gf[i + 1], gf[i + 2]))));
+				eo = std::max(eo, double(Length(off - Vec3(go[i], go[i + 1], go[i + 2]))));
+				omax = std::max(omax, double(Length(off)));
+				const double dd[6] = { d.c[0].x - gd[i], d.c[1].y - gd[i + 1], d.c[2].z - gd[i + 2], d.c[0].y - gx[i], d.c[0].z - gx[i + 1], d.c[1].z - gx[i + 2] };
+				for (double v : dd) ed = std::max(ed, std::fabs(v));
+				dmax = std::max({ dmax, std::fabs(double(d.c[0].x)), std::fabs(double(d.c[1].y)), std::fabs(double(d.c[2].z)) });
+			}
+			ep = std::max(ep, eo / std::max(omax, 1e-30) * pmax);		// the others' part, as a fraction, with the products'
+			ep = std::max(ep, ed / std::max(dmax, 1e-30) * pmax);
+			extra4.Release();
+			glDeleteProgram(q);
+		}
 		char line[320];
-		std::snprintf(line, sizeof(line), "OGC's contacts in an implicit step (%zu pairs within 2r): %d particles in contact, the pushes as "
+		std::snprintf(line, sizeof(line), "OGC's contacts in an implicit step and IMEX's own blocks (%zu pairs within 2r): %d particles in contact, the pushes as "
 		              "OgcContactEnergy::AddImplicit's to %.2g N (of %.2g), the blocks times a vector to %.2g (of %.2g), %d counts differ",
 		              energy.size(), in_contact, ef, fmax, ep, pmax, counts_differ);
 		Check(in_contact > 10 && counts_differ == 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3, line);

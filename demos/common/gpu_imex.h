@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_imex.h: implicit-explicit (IMEX) integration of the
 // mass-spring cloth (Desbrun, Schröder and Barr, Graphics Interface 1999) in
 // GLSL fragment shaders, on a GpuCloth (gpu_cloth.h): the passes of the demo
@@ -22,6 +22,8 @@
 //      three reductions), the rotation w = I^-1 dL (imex/rotation.frag, one
 //      fragment)
 //   5. imex/integrate.frag: v += h y - w x (x - x_g), x += h v, the obstacles
+//      (with a SelfInSolver, #96: the self-contacts before x, each particle's
+//      on its own block, compiled with SELF_CONTACTS)
 //   6. 'strain_passes' Jacobi passes of strain limiting
 //      (implicit_euler/strain_limit.frag)
 // then, once a step, the normals. Nothing is read back.
@@ -40,6 +42,7 @@ struct GpuImex {
 	Target moments[3], mass_sum, l_sum, diag_sum, off_sum, rot;	// the corrector
 	GpuReduction reduction;
 	GLuint forces = 0, damping = 0, multiply = 0, start = 0, update = 0, moments_pass = 0, rotation = 0, integrate = 0, strain = 0;
+	GLuint integrate_self = 0;		// with SELF_CONTACTS, made when first used
 	GLuint cg_framebuffer[2] = { 0, 0 };		// y, r, p of each set attached once
 	int last = 0;								// the set holding the last substep's y
 	int width = 0, height = 0, rows = 0;		// as the GpuCloth's
@@ -90,7 +93,7 @@ struct GpuImex {
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
 		reduction.Release();
-		for (GLuint p : { forces, damping, multiply, start, update, moments_pass, rotation, integrate, strain })
+		for (GLuint p : { forces, damping, multiply, start, update, moments_pass, rotation, integrate, strain, integrate_self })
 			glDeleteProgram(p);
 		glDeleteFramebuffers(2, cg_framebuffer);
 		*this = GpuImex();
@@ -99,10 +102,17 @@ struct GpuImex {
 	GLuint Solution() const { return cg[last][0].texture; }
 
 	// one step of dt in 'substeps' substeps with g's parameters, the dragged
-	// particle (-1: none) and the mouse, and the obstacles 'o' (gpu_obstacles.h)
+	// particle (-1: none) and the mouse, and the obstacles 'o' (gpu_obstacles.h);
+	// with 'in_solver' (#96, OGC's contact model; gpu_cloth.h's SelfInSolver)
+	// the self-contacts in 5., each particle's on its own block
+	// (imex/integrate.frag with SELF_CONTACTS), its 'begin' at a substep's
+	// start, its 'end' after 6. (the bounds), instead of 'hooks'
 	void Step(GpuCloth& gpu, const opencloth::GridImex& g, int substeps, opencloth::Real dt, int drag,
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const SubstepHooks* hooks = nullptr) {
+	          const SubstepHooks* hooks = nullptr, const SelfInSolver* in_solver = nullptr) {
+		if (in_solver && !integrate_self)
+			integrate_self = Program(kPassVertex, WithDefine(gpu_shaders::kImexIntegrate, "SELF_CONTACTS").c_str());
+		const GLuint integrate = in_solver ? integrate_self : this->integrate;		// this step's
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -147,6 +157,7 @@ struct GpuImex {
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
+			if (in_solver) in_solver->begin(vel.texture);		// the self-contacts' pairs ahead
 			const GLuint x = gpu.cur.texture;
 			// 1. the forces (and m x, m for the corrector)
 			if (g.correct_rotation)
@@ -201,6 +212,7 @@ struct GpuImex {
 			// they are at the substep's end
 			gpu.Use(integrate);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
+			if (in_solver) in_solver->bind(integrate, 14);		// past the pass's textures, before the field's 15
 			gpu.PassN(integrate, { &gpu.spare, &vel_spare },
 			          { { "x_tex", x }, { "v_tex", vel.texture }, { "y_tex", y }, { "pin_tex", pins }, { "rot_tex", rot.texture },
 			            { "held_tex", gpu.held.texture } });
@@ -214,6 +226,7 @@ struct GpuImex {
 				std::swap(vel, vel_spare);
 			}
 			if (hooks && hooks->end) hooks->end(s);
+			if (in_solver) in_solver->end();		// the bounds
 		}
 		gpu.Normals();
 	}

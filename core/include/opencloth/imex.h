@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -43,6 +43,11 @@
 // stable too, but the filter is the same in every direction: it damped the
 // cloth's sliding and folding as well, and a light cloth no longer slid
 // through the funnel of the contact benchmarks.)
+// With self_contacts (#96, OGC's contact model) the cloth's contacts with
+// itself are in the step too: the filter is fixed, so each particle takes
+// them on its own block after the filtered step (OgcContactEnergy::
+// AddLocalImplicit: (m I + h^2 D) v'' = m v' + h f_c - h^2 off, the pair's
+// other particles at the velocities before the step), before x += h v.
 // A step of the 0.1 demo (8 substeps): ComputeForces, Imex::Step,
 // CollideGround, CollideEllipsoid (v = 0), LimitStrain.
 #pragma once
@@ -50,6 +55,7 @@
 #include "opencloth/banded_cholesky.h"
 #include "opencloth/cloth.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/ogc.h"
 
 #include <vector>
 
@@ -67,6 +73,7 @@ public:
 	// hold the free one in full and nothing reaches the pinned one (the
 	// twisted ribbon's held ends blew up otherwise). Call Init after a change.
 	bool pins_in_filter = false;
+	const OgcContactEnergy* self_contacts = nullptr;		// the self-contacts (#96), or none
 
 	// the filter A = M + h^2 L for these particles' masses and springs, at step h
 	void Init(const ParticleData& p, const std::vector<Spring>& springs, Real h);
@@ -97,6 +104,7 @@ private:
 	struct Damp { bool on = false; Vec3 u; Real h = 0, w = -1, decay = 0; };
 	std::vector<Damp> damp_;
 	Vec3 last_w_;
+	std::vector<Real> v0x_, v0y_, v0z_;	// the velocities before the step (the self-contacts')
 	void Build();
 };
 

@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // opencloth/imex.cpp: see opencloth/imex.h.
 #include "opencloth/imex.h"
 
@@ -45,6 +45,7 @@ void Imex::Build() {
 
 void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 	const std::size_t n = p.size();
+	if (self_contacts) { v0x_ = p.vx; v0y_ = p.vy; v0z_ = p.vz; }		// the velocities before the step
 	bool pins = fixed_.size() != n;
 	for (std::size_t i = 0; !pins && i < n; i++) pins = fixed_[i] != (p.inv_mass[i] == 0);
 	if (h != h_ || mass_.size() != n || !ready_ || pins) {
@@ -145,6 +146,24 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 		if (p.inv_mass[i] == 0) continue;
 		const Vec3 v = Vec3(p.vx[i], p.vy[i], p.vz[i]) - Cross(w, Vec3(p.x[i], p.y[i], p.z[i]) - xg);
 		p.vx[i] = v.x; p.vy[i] = v.y; p.vz[i] = v.z;
+	}
+	// the self-contacts (#96), each particle on its own block, at the positions before the step
+	if (self_contacts && self_contacts->size() > 0) {
+		const Points x{ p.x.data(), p.y.data(), p.z.data() }, v0{ v0x_.data(), v0y_.data(), v0z_.data() };
+		std::vector<Vec3> next(n);
+		for (std::size_t i = 0; i < n; i++) {
+			next[i] = Vec3(p.vx[i], p.vy[i], p.vz[i]);
+			if (p.inv_mass[i] == 0) continue;
+			Vec3 fc(0, 0, 0), off(0, 0, 0);
+			Mat3 d;
+			if (self_contacts->AddLocalImplicit(int(i), x, v0, h, fc, d, off) == 0) continue;
+			next[i] = Inverse(Mat3(p.mass[i]) + (h * h) * d) * (p.mass[i] * next[i] + h * fc - (h * h) * off);
+		}
+		for (std::size_t i = 0; i < n; i++) { p.vx[i] = next[i].x; p.vy[i] = next[i].y; p.vz[i] = next[i].z; }
+	}
+	for (std::size_t i = 0; i < n; i++) {
+		if (p.inv_mass[i] == 0) continue;
+		const Vec3 v(p.vx[i], p.vy[i], p.vz[i]);
 		p.x[i] += h * v.x;
 		p.y[i] += h * v.y;
 		p.z[i] += h * v.z;

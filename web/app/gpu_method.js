@@ -66,7 +66,7 @@ import { GRID_SPRING_DIRECTIONS, GridPd, gridTriangleRests, lameFromYoung } from
 // index lists' items a texel row (shaders/common/lists.glsl's kItemsWidth)
 const ITEMS_WIDTH = 256;
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
-import { OGC_EDGE_SLACK } from './collision.js';
+import { OGC_EDGE_SLACK, OGC_STANDOFF } from './collision.js';
 
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
 const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null },
@@ -701,7 +701,7 @@ const gpuMethod = (Reference) => class extends Reference {
 const BOUND_FLOOR_SPEED = 2;		// m/s: a particle at rest may still start this fast
 function boundUniforms() {
 	const u = (value) => ({ value });
-	return { ...selfUniforms(), gamma: u(0.45), motion_tex: u(null), adaptive: u(1), motion_scale: u(2), floor_move: u(0) };
+	return { ...selfUniforms(), gamma: u(0.45), standoff: u(0), motion_tex: u(null), adaptive: u(1), motion_scale: u(2), floor_move: u(0) };
 }
 function boundRadius(before, scale, floorMove) {
 	return { motion_tex: { value: before }, adaptive: { value: 1 }, motion_scale: { value: scale }, floor_move: { value: floorMove } };
@@ -790,7 +790,8 @@ const positionSelf = (Base) => class extends Base {
 		const { uniforms, passes } = this.buildBroadPhase(x, x, 0.5 * t, cell, 0.5 * this.selfSpacing, this.selfBuilt);
 		this.selfBuilt = true;
 		Object.assign(B.uniforms, uniforms, { gather_tex: { value: x }, start_tex: { value: x },
-			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: gamma } },
+			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: gamma },
+			standoff: { value: OGC_STANDOFF * t } },		// pieces never nearer (#96)
 			boundRadius(before, 2, BOUND_FLOOR_SPEED * this.selfH));		// the substep's move twice
 		this.run(B, this.bound);
 		this.selfPasses += 1 + passes;
@@ -1202,7 +1203,8 @@ class VelocitySelf {
 		const { uniforms, passes } = this.boundBuilt ? m.refitBoxBvh(x, x, 0.5 * t, this.boundBvh) : m.buildBoxBvh(x, x, 0.5 * t, 0.5 * this.spacing, this.boundBvh);
 		this.boundBuilt = true;
 		Object.assign(this.boundPass.uniforms, uniforms, { gather_tex: { value: x }, start_tex: { value: x }, pin_tex: { value: m.pinTexture },
-			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: this.gamma } },
+			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: this.gamma },
+			standoff: { value: OGC_STANDOFF * t } },		// pieces never nearer (#96)
 			boundRadius(ahead, 1, BOUND_FLOOR_SPEED * 0.5 * span));		// the path ahead: twice the interval to the next gather
 		m.run(this.boundPass, this.bound);
 		this.passCount += passes + 1;
@@ -1802,6 +1804,8 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		super(renderer);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
+		const integrateUniforms = () => ({ x_tex: u(null), v_tex: u(null), y_tex: u(null), pin_tex: u(null), rot_tex: u(null), h: u(0),
+			correct: u(1), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
 		this.passes = {
 			forces: this.pass(S.IMEX_FORCES, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(),
 				gravity: V3(), damping: u(0), mouse: V3(), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
@@ -1812,13 +1816,16 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
 			moments: this.pass(S.IMEX_MOMENTS, { x_tex: u(null), y_tex: u(null), b_tex: u(null), pin_tex: u(null), mass_tex: u(null), h: u(0) }),
 			rotation: this.pass(S.IMEX_ROTATION, { mass_tex: u(null), l_tex: u(null), diag_tex: u(null), off_tex: u(null) }),
-			integrate: this.pass(S.IMEX_INTEGRATE, { x_tex: u(null), v_tex: u(null), y_tex: u(null), pin_tex: u(null), rot_tex: u(null), h: u(0),
-				correct: u(1), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
+			integrate: this.pass(S.IMEX_INTEGRATE, integrateUniforms()),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts before x, each particle's own block
+			integrateSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.IMEX_INTEGRATE, { ...integrateUniforms(), lists: u(null), thickness: u(0.01),
+				reach: u(0.01), evaluate_now: u(0), ogc_k: u(1e4), ogc_friction: u(0), ogc_eps: u(1e-4) }),
 			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.IMPLICIT_EULER_INIT, { src: u(null) }),
 		};
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
+		this.implicitContacts = true;		// with OGC's contact model, the self-contacts in the step (#96)
 	}
 	get name() { return 'GPU IMEX (GLSL)'; }
 	get description() {
@@ -1858,7 +1865,9 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
-		const F = P.forces.uniforms, D = P.damping.uniforms, M = P.multiply.uniforms, I = P.integrate.uniforms, L = P.strain.uniforms;
+		const F = P.forces.uniforms, D = P.damping.uniforms, M = P.multiply.uniforms, L = P.strain.uniforms;
+		// with OGC's contact model the self-contacts in the step (#96): the SELF_CONTACTS integration, no sweeps
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists, PI = inSolver ? P.integrateSelf : P.integrate, I = PI.uniforms;
 		const kdf = j.implicitDamping ? 0 : 1;		// with implicit damping, not in f
 		F.pin_tex.value = D.pin_tex.value = M.pin_tex.value = I.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		F.grid.value = D.grid.value = M.grid.value = L.grid.value = [this.width, this.rows];
@@ -1889,9 +1898,14 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		R.mass_tex.value = Mo.mass_tex.value = this.sums.mass.texture;
 		R.l_tex.value = this.sums.l.texture; R.diag_tex.value = this.sums.diag.texture; R.off_tex.value = this.sums.off.texture;
 
-		const vs = this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
+		const vs = inSolver ? null : this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
+		if (inSolver) this.vself.inSolverFrame(h);
 		for (let s = 0; s < this.substeps; s++) {
 			vs?.begin();
+			if (inSolver) {		// the self-contacts' pairs ahead, into the integration
+				this.vself.inSolverBegin();
+				this.vself.inSolverUniforms(I);
+			}
 			const x = this.state.textures[0];
 			let v = this.state.textures[1];
 			// 1. the forces (and m x, m)
@@ -1943,7 +1957,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 			// 5. velocities, positions, the obstacles
 			I.x_tex.value = x; I.v_tex.value = v; I.y_tex.value = y;
 			I.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
-			this.run(P.integrate, this.spare);
+			this.run(PI, this.spare);
 			[this.state, this.spare] = [this.spare, this.state];
 			for (let pass = 0; j.strainLimit && pass < j.strainPasses; pass++) {
 				L.x_tex.value = this.state.textures[0]; L.v_tex.value = this.state.textures[1];
@@ -1951,6 +1965,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 				[this.state, this.spare] = [this.spare, this.state];
 			}
 			vs?.end();
+			if (inSolver) this.vself.inSolverEnd();		// the bounds
 		}
 		this.current = { target: this.state, index: 0 };
 	}
