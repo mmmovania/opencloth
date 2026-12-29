@@ -639,6 +639,80 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 	out.Release();
 }
 
+// collision/ogc.glsl's grid topology by arithmetic (#91) through
+// shaders/debug/ogc_topology.frag, at every particle and edge of scene 5's
+// layers, against opencloth::OgcTopology from the CPU's mesh: the owner
+// triangles (by their corners), the neighbours, the edges' far corners
+void CheckOgcTopology(gpu_blocks::Blocks& b) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w, cols = scene.columns, rows = scene.rows;
+	SelfCollision cpu;
+	cpu.Init(scene.cloth);
+	const OgcTopology& topo = cpu.ogc_topology();
+	const CollisionMesh& mesh = cpu.mesh();
+	Texture x, out[5];
+	std::vector<float> zero(4 * std::size_t(n), 0.0f);
+	x.Create(w, h, 4, zero.data());
+	for (Texture& t : out) t.Create(w, h, 4, nullptr);
+	const GLuint prog = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugOgcTopology);
+	glUseProgram(prog);
+	gpu_blocks::Bind(prog, "gather_tex", 0, x.texture);
+	glUniform2i(glGetUniformLocation(prog, "grid"), cols, rows);
+	static const GLenum buffers[5] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4 };
+	glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+	for (int k = 0; k < 5; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, out[k].texture, 0);
+	glDrawBuffers(5, buffers);
+	glViewport(0, 0, w, h);
+	glBindVertexArray(b.vao);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	for (int k = 1; k < 5; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, 0, 0);
+	glDrawBuffers(1, buffers);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	std::vector<float> got[5];
+	for (int k = 0; k < 5; k++) got[k] = out[k].Read(4);
+	auto corners = [&](int t, double& sum, double& squares) {
+		sum = squares = 0;
+		for (int c = 0; c < 3; c++) { const double v = double(mesh.triangles[3 * std::size_t(t) + std::size_t(c)]); sum += v; squares += v * v; }
+	};
+	int vertices_differ = 0, edges_differ = 0, edges = 0;
+	for (int u = 0; u < n; u++) {
+		const std::size_t q = 4 * std::size_t(u);
+		double os, oq, count = 0, sum = 0, squares = 0;
+		corners(topo.vertex_owner[std::size_t(u)], os, oq);
+		for (int k = topo.first[std::size_t(u)]; k < topo.first[std::size_t(u) + 1]; k++) {
+			const double v = double(topo.neighbours[std::size_t(k)]);
+			count++; sum += v; squares += v * v;
+		}
+		if (got[0][q] != float(os) || got[0][q + 1] != float(oq) || got[0][q + 2] != float(count) || got[0][q + 3] != float(sum) || got[1][q] != float(squares))
+			vertices_differ++;
+		// the edges u owns, as cloth_mesh.glsl's owned_edges
+		const int i = u % cols, local = (u / cols) % rows;
+		const bool right = i + 1 < cols, up = local + 1 < rows;
+		const int owned[3][2] = { { right ? u : -1, u + 1 }, { up ? u : -1, u + cols },
+		                          { right && up ? ((i + local) % 2 != 0 ? u + 1 : u) : -1, (i + local) % 2 != 0 ? u + cols : u + cols + 1 } };
+		for (int m = 0; m < 3; m++) {
+			const std::vector<float>& g = got[2 + m];
+			if (owned[m][0] < 0) { if (g[q] != -1.0f) edges_differ++; continue; }
+			edges++;
+			const int e = topo.Edge(owned[m][0], owned[m][1]);
+			if (e < 0) { edges_differ++; continue; }
+			double es, eq;
+			corners(topo.edge_owner[std::size_t(e)], es, eq);
+			const int f0 = topo.far0[std::size_t(e)], f1 = topo.far1[std::size_t(e)];
+			const int least = f0 < 0 ? f1 : f1 < 0 ? f0 : std::min(f0, f1);
+			if (g[q] != float(es) || g[q + 1] != float(eq) || g[q + 2] != float(f0 + f1) || g[q + 3] != float(least)) edges_differ++;
+		}
+	}
+	char line[200];
+	std::snprintf(line, sizeof(line), "OGC's grid topology by arithmetic: %d particles' owners and neighbours, %d edges' owners and far corners as OgcTopology's (%d, %d differ)",
+	              n, edges, vertices_differ, edges_differ);
+	Check(vertices_differ == 0 && edges_differ == 0, line);
+	glDeleteProgram(prog);
+	x.Release();
+	for (Texture& t : out) t.Release();
+}
+
 // OGC's contact energy (#96; collision/ogc_energy.glsl, the solve's with
 // SELF_CONTACTS) through shaders/debug/ogc_energy.frag: scene 5's layers
 // jittered, the pairs within twice the thickness from x0 to the positions
@@ -1066,6 +1140,7 @@ int main(int argc, char** argv) {
 	Check(differ == 0, line);
 	CheckVelocitySelfCollision(b, true);
 	CheckOgcEnergy(b);
+	CheckOgcTopology(b);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

@@ -1588,58 +1588,80 @@ R"glsl(// Last modified: 29 December 2026
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -1650,12 +1672,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -2151,59 +2175,81 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
 )glsl"
-R"glsl(// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+R"glsl(// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -2214,12 +2260,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -2284,7 +2332,8 @@ void vt(int v, ivec3 t, int tid, int p) {
 	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
 	                     1e30, w, n, distance)) return;
 	ivec4 i = ivec4(v, t);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+)glsl"
+R"glsl(	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
 void ee(ivec2 a, ivec2 b, int p) {
@@ -2332,8 +2381,7 @@ void own_primitives(int p) {
 			}
 			ivec2 e[3];
 			owned_edges(k, e);
-)glsl"
-R"glsl(			for (int m = 0; m < 3; m++)
+			for (int m = 0; m < 3; m++)
 				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
 		}
 }
@@ -2471,7 +2519,8 @@ void contacts(int p) {
 }
 #endif
 
-// the contacts self_gather.frag kept for particle p (its texel in the
+)glsl"
+R"glsl(// the contacts self_gather.frag kept for particle p (its texel in the
 // layers of 'lists': the number, then the codes; past kListCodes the second
 // search's, from layer LIST_LAYERS), each tested again as the search did;
 // more than both hold: the search again
@@ -2511,8 +2560,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 		           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
 		vec3 u = rel - dot(rel, n) * n;
 		float ul = length(u), eps = ogc_eps;
-)glsl"
-R"glsl(		float f1_over = ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps);
+		float f1_over = ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps);
 		float kf = ogc_friction * (-g1) * f1_over;
 		ogc_f -= (kf * share) * u;
 		ogc_H += (kf * share * share) * (mat3(1.0) - nn);
@@ -3252,58 +3300,80 @@ R"glsl(// numbered triangle it is in (triangle_of's numbering: quad k's 2k and
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -3314,12 +3384,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -3378,7 +3450,8 @@ void vt(int v, ivec3 t, int tid, int p) {
 	if ((searching || evaluate_now == 0) &&
 	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
 	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
-	                     reach, w, n, distance)) return;
+)glsl"
+R"glsl(	                     reach, w, n, distance)) return;
 	if (evaluate_now != 0 &&
 	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
 	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
@@ -3422,8 +3495,7 @@ void own_primitives(int p) {
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
 	for (int dj = -1; dj <= 0; dj++)
 		for (int di = -1; di <= 0; di++) {
-)glsl"
-R"glsl(			ivec2 o = g + ivec2(di, dj);
+			ivec2 o = g + ivec2(di, dj);
 			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
 			int k = o.y * grid.x + o.x;
 			ivec3 t0, t1;
@@ -3555,7 +3627,8 @@ void contacts(int p) {
 				}
 				// 3. its edges against the edges
 				run = box_run(cell, 2);
-				for (int s = run.x; s < run.y; s++) {
+)glsl"
+R"glsl(				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
@@ -3613,8 +3686,7 @@ void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
 	int p = c.y * textureSize(gather_tex, 0).x + c.x;
 	float radius = reach;
-)glsl"
-R"glsl(	if (adaptive != 0) {
+	if (adaptive != 0) {
 		float moved = motion_scale * length(particle(gather_tex, p) - particle(motion_tex, p));
 		radius = thickness + max(moved, floor_move) / gamma;
 		if (!(radius <= reach)) radius = reach;		// and if the positions before were not numbers
@@ -4039,59 +4111,81 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+)glsl"
+R"glsl(		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-)glsl"
-R"glsl(		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -4102,12 +4196,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -4209,7 +4305,8 @@ void own_primitives(int p) {
 	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
 	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
+)glsl"
+R"glsl(		for (int di = -1; di <= 0; di++) {
 			ivec2 o = g + ivec2(di, dj);
 			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
 			int k = o.y * grid.x + o.x;
@@ -4249,8 +4346,7 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 	int n = bvh_count / 6;
 	if (q < n) {
 		for (int m = 0; m < own_triangles; m++)
-)glsl"
-R"glsl(			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
+			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
 	} else if (q < 3 * n) {
 		ivec3 t;
 		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
@@ -4812,59 +4908,81 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+)glsl"
+R"glsl(	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-)glsl"
-R"glsl(		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -4875,12 +4993,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -4962,7 +5082,8 @@ void ee(ivec2 a, ivec2 b, int p) {
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+)glsl"
+R"glsl(	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
@@ -5010,8 +5131,7 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
-)glsl"
-R"glsl(// inside it), a stack of nodes still to look into; at each leaf whose box
+// inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
@@ -5152,7 +5272,8 @@ void gathered_contacts(int p) {
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
-		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+)glsl"
+R"glsl(		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
@@ -5626,59 +5747,81 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+)glsl"
+R"glsl(	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-)glsl"
-R"glsl(		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -5689,12 +5832,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -5776,7 +5921,8 @@ void ee(ivec2 a, ivec2 b, int p) {
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+)glsl"
+R"glsl(	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
@@ -5824,8 +5970,7 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
-)glsl"
-R"glsl(// inside it), a stack of nodes still to look into; at each leaf whose box
+// inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
@@ -5966,7 +6111,8 @@ void gathered_contacts(int p) {
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
-		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+)glsl"
+R"glsl(		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
@@ -6593,58 +6739,81 @@ bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, ve
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+)glsl"
+R"glsl(	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -6655,12 +6824,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -6671,8 +6842,7 @@ void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out 
 	vec3 xp = particle(now_tex, v), a = particle(now_tex, t.x), b = particle(now_tex, t.y), c = particle(now_tex, t.z);
 	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
 	if (count == 3) {
-)glsl"
-R"glsl(		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
 		                1e30, w, n, distance);
 		return;
 	}
@@ -6794,7 +6964,8 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
-// the vertex, if their boxes overlap, an edge against p's edges whose boxes
+)glsl"
+R"glsl(// the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
@@ -6847,8 +7018,7 @@ void contacts(int p) {
 	searching = false;
 }
 #else
-)glsl"
-R"glsl(// the search: every contact particle p is in, through the box hash. One
+// the search: every contact particle p is in, through the box hash. One
 // scan of the cells its own triangles' boxes overlap (its own box and its
 // edges' are inside them): there, (1) p, the vertex, against the
 // triangles whose boxes overlap its own, (2) its triangles against the
@@ -7423,58 +7593,80 @@ R"glsl(// (cloth_mesh.glsl): a vertex in contact with the piece of a triangle
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -7485,12 +7677,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -7547,7 +7741,8 @@ void vt(int v, ivec3 t, int tid, int p) {
 	if (share != 0.0) use(i, w, n, distance, share);
 #else
 	if ((searching || evaluate_now == 0) &&
-	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+)glsl"
+R"glsl(	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
 	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
 	                     reach, w, n, distance)) return;
 	if (evaluate_now != 0 &&
@@ -7587,8 +7782,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 ivec3 own_tri[8];
 int own_tri_id[8];		// their numbers (triangle_of's)
 ivec2 own_edge[8];
-)glsl"
-R"glsl(int own_triangles = 0, own_edges = 0;
+int own_triangles = 0, own_edges = 0;
 void own_primitives(int p) {
 	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
@@ -7718,7 +7912,8 @@ void contacts(int p) {
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), r = v / 8;
 					Box b = particle_box(r);
-					if (!box_entry(b, v % 8, cell)) continue;
+)glsl"
+R"glsl(					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
 						triangle_role(p, r, m);
@@ -7779,8 +7974,7 @@ vec3 velocity(int k) {
 	return verlet_first != 0 ? (particle(now_tex, k) - particle(prev_tex, k)) / h : particle(v_tex, k);
 }
 
-)glsl"
-R"glsl(vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
+vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
 float hits = 0.0, own_inv_mass = 0.0;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	float end = distance;
@@ -8767,58 +8961,80 @@ R"glsl(// piece's block (Eqs. 8 to 10), and only from the piece's owner, the low
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -8829,12 +9045,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -8892,7 +9110,8 @@ void vt(int v, ivec3 t, int tid, int p) {
 #else
 	if ((searching || evaluate_now == 0) &&
 	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
-	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+)glsl"
+R"glsl(	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
 	                     reach, w, n, distance)) return;
 	if (evaluate_now != 0 &&
 	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
@@ -8935,8 +9154,7 @@ int own_triangles = 0, own_edges = 0;
 void own_primitives(int p) {
 	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
-)glsl"
-R"glsl(	for (int dj = -1; dj <= 0; dj++)
+	for (int dj = -1; dj <= 0; dj++)
 		for (int di = -1; di <= 0; di++) {
 			ivec2 o = g + ivec2(di, dj);
 			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
@@ -9064,7 +9282,8 @@ void contacts(int p) {
 					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
-						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+)glsl"
+R"glsl(						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
 						triangle_role(p, r, m);
 					}
 				}
@@ -9119,8 +9338,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	float g1, g2;
 	ogc_derivatives(distance, ogc_k, thickness, g1, g2);
 	mat3 nn = outerProduct(n, n);
-)glsl"
-R"glsl(	ogc_f -= (g1 * share) * n;
+	ogc_f -= (g1 * share) * n;
 	ogc_H += (g2 * share * share) * nn;
 	if (ogc_friction > 0.0 && g1 < 0.0) {		// the friction, on the pair's sliding since the start
 		vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
@@ -9155,6 +9373,344 @@ void main() {
 	force_out = vec4(f, float(count));
 	diagonal_out = vec4(H[0][0], H[1][1], H[2][2], 0.0);
 	off_out = vec4(H[1][0], H[2][0], H[2][1], 0.0);
+}
+)glsl";
+
+// shaders/debug/ogc_topology.frag
+const char* const kDebugOgcTopology =
+R"glsl(#version 330 core
+// Last modified: 29 December 2026
+// shaders/debug/ogc_topology.frag: collision/ogc.glsl's grid topology by
+// arithmetic (#91, #96), for OpenCloth_GpuChecks to check against
+// opencloth::OgcTopology (built from the CPU's mesh) at every particle: its
+// owner triangle (its corners' sum and sum of squares) and neighbours
+// (their number, sum and sum of squares); and for each edge it owns
+// (cloth_mesh.glsl's owned_edges) its owner's corners' sum and sum of
+// squares, its far corners' sum and least (-1 none).
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+uniform sampler2D gather_tex;		// unused: ogc.glsl reads it
+uniform sampler2D now_tex, from_tex;
+// Last modified: 23 December 2026
+// shaders/collision/proximity.glsl: the narrow phase of self-collision,
+// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
+// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
+// the GPU finds the same contacts as the CPU. A contact's weights w and unit
+// normal n give its separation n . sum w[k] x[k] (the normal pointing from
+// the triangle to the vertex, from the first edge to the second); the
+// positions come as arguments (x now, s at the step's start, for the side).
+
+// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
+vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+	vec3 ab = b - a, ac = c - a, ap = p - a;
+	float d1 = dot(ab, ap), d2 = dot(ac, ap);
+	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+	vec3 bp = p - b;
+	float d3 = dot(ab, bp), d4 = dot(ac, bp);
+	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+	float vc = d1 * d4 - d3 * d2;
+	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
+	vec3 cp = p - c;
+	float d5 = dot(ab, cp), d6 = dot(ac, cp);
+	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+	float vb = d5 * d2 - d1 * d6;
+	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
+	float va = d3 * d6 - d5 * d4;
+	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		return vec3(0.0, 1.0 - w, w);
+	}
+	float denom = 1.0 / (va + vb + vc);
+	float v = vb * denom, w = vc * denom;
+	return vec3(1.0 - v - w, v, w);
+}
+
+float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
+// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
+vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
+	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
+	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+	const float tiny = 1e-20;
+	if (a <= tiny && e <= tiny) return vec2(0.0);
+	if (a <= tiny) return vec2(0.0, clamp01(f / e));
+	float c = dot(d1, r);
+	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
+	float b = dot(d1, d2), denom = a * e - b * b;
+	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
+	float t = (b * s + f) / e;
+	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
+	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
+	return vec2(s, t);
+}
+
+// the normal from a direction between the sides, or 'fallback' when they
+// (nearly) touch and the direction is rounding; turned to the side the pair
+// started on: s0 = sum w[k] start[k]
+vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
+	float len = length(direction);
+	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
+	float fl = length(n);
+	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
+	return dot(n, s0) < 0.0 ? -n : n;
+}
+
+// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
+// weights of (p, a, b, c), the normal and the separation
+bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
+                     out vec4 w, out vec3 n, out float distance) {
+	vec3 bc = closest_on_triangle(p, a, b, c);
+	vec3 q = bc.x * a + bc.y * b + bc.z * c;
+	w = vec4(1.0, -bc);
+	n = vec3(0.0);
+	distance = length(p - q);
+	if (!(distance < thickness)) return false;
+	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
+	distance = dot(n, p - q);
+)glsl"
+R"glsl(	return true;
+}
+
+// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
+bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
+               out vec4 w, out vec3 n, out float distance) {
+	vec2 st = closest_on_segments(p1, p2, q1, q2);
+	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
+	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+	n = vec3(0.0);
+	distance = length(Q - P);
+	if (!(distance < thickness)) return false;
+	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
+	distance = dot(n, Q - P);
+	return true;
+}
+// Last modified: 29 December 2026
+// shaders/collision/ogc.glsl: Offset Geometric Contact's contact sets (#96;
+// Chen, Hsu, Liu, Macklin, Yang and Yuksel, SIGGRAPH 2025), as
+// opencloth/ogc.h has them on the CPU, for the GPU cloth's grids
+// (cloth_mesh.glsl): a vertex in contact with the piece of a triangle
+// closest to it (a corner, an edge or the inside) only if it is inside the
+// piece's block (Eqs. 8 to 10), and only from the piece's owner, the lowest
+// numbered triangle it is in (triangle_of's numbering: quad k's 2k and
+// 2k + 1), so that each particle of a pair tells on its own, with no other
+// fragment, which triangle's contact it is. Included by self_contacts.glsl
+// with OGC defined, after proximity.glsl; the positions those the pairs are
+// gathered at (gather_tex).
+
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
+}
+// whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
+	vec3 xu = particle(gather_tex, u), d = x - xu;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
+	}
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
+}
+// whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
+}
+// vertex v against triangle t (number tid), found within reach at gather_tex
+// with the weights w (vertex_triangle's: 1, then minus the corners'):
+// whether OGC has the contact (opencloth::OgcVertexTriangle)
+bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
+	int piece[3];
+	int count = 0;
+	if (w.y != 0.0) piece[count++] = t.x;
+	if (w.z != 0.0) piece[count++] = t.y;
+	if (w.w != 0.0) piece[count++] = t.z;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
+	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
+		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
+	}
+	return true;		// the inside: its own block
+}
+// the contact (vertex v, triangle t, the piece in w0's corners, its normal
+// there n0) where it is now (now_tex; the side from from_tex if they touch),
+// on the same piece (opencloth::OgcEvaluate)
+void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out float distance) {
+	vec3 xp = particle(now_tex, v), a = particle(now_tex, t.x), b = particle(now_tex, t.y), c = particle(now_tex, t.z);
+	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
+	if (count == 3) {
+		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+		                1e30, w, n, distance);
+		return;
+	}
+	// a corner or an edge: its first corner (in t's order) and the second, as
+	// masks over t's corners (no arrays: they would be indexed at run time)
+	vec3 m0 = w0.y != 0.0 ? vec3(1.0, 0.0, 0.0) : w0.z != 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+	vec3 m1 = count == 2 ? (m0.x != 0.0 && w0.z != 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0)) : m0;
+	vec3 p0 = m0.x * a + m0.y * b + m0.z * c, q = p0;
+	float s = 0.0;
+	if (count == 2) {
+		vec3 ab = m1.x * a + m1.y * b + m1.z * c - p0;
+		float len2 = dot(ab, ab);
+		s = len2 > 1e-20 ? clamp(dot(xp - p0, ab) / len2, 0.0, 1.0) : 0.0;
+		q = p0 + s * ab;
+	}
+	vec3 wc = count == 2 ? -(1.0 - s) * m0 - s * m1 : -m0;
+	w = vec4(1.0, wc);
+	vec3 d = xp - q;
+	float len = length(d);
+	n = len > 1e-12 ? d / len : n0;
+	if (len <= 1e-12) {
+		vec3 s0 = particle(from_tex, v) + wc.x * particle(from_tex, t.x) + wc.y * particle(from_tex, t.y) + wc.z * particle(from_tex, t.z);
+		if (dot(n, s0) < 0.0) n = -n;
+	}
+	distance = dot(n, d);
+}
+)glsl"
+R"glsl(layout(location = 0) out vec4 vertex_out;		// (owner's corners' sum, their squares' sum, the neighbours' number, their sum)
+layout(location = 1) out vec4 squares_out;		// (the neighbours' squares' sum, 0, 0, 0)
+layout(location = 2) out vec4 edge0_out;		// each owned edge: (owner's corners' sum, their squares', far0 + far1, the least far corner); -1s: none
+layout(location = 3) out vec4 edge1_out;
+layout(location = 4) out vec4 edge2_out;
+vec2 corners(int t) { ivec3 c; triangle_of(t, c); return vec2(c.x + c.y + c.z, c.x * c.x + c.y * c.y + c.z * c.z); }
+vec4 edge_out(ivec2 e) {
+	if (e.x < 0) return vec4(-1.0);
+	int owner, far0, far1;
+	edge_triangles(e.x, e.y, owner, far0, far1);
+	int least = far0 < 0 ? far1 : far1 < 0 ? far0 : min(far0, far1);
+	return vec4(corners(owner), float(far0 + far1), float(least));
+}
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	int u = c.y * grid.x + c.x;
+	float count = 0.0, sum = 0.0, squares = 0.0;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v)) { count += 1.0; sum += float(v); squares += float(v) * float(v); }
+	}
+	vertex_out = vec4(corners(vertex_owner(u)), count, sum);
+	squares_out = vec4(squares, 0.0, 0.0, 0.0);
+	ivec2 e[3];
+	owned_edges(u, e);
+	edge0_out = edge_out(e[0]);
+	edge1_out = edge_out(e[1]);
+	edge2_out = edge_out(e[2]);
 }
 )glsl";
 
@@ -15855,58 +16411,80 @@ R"glsl(// the includer defines OWN_BOX (self_bound.frag: grown by a query radius
 // with OGC defined, after proximity.glsl; the positions those the pairs are
 // gathered at (gather_tex).
 
-// the triangles round particle u (those of the quads with it as a corner)
-// and their numbers; how many
-int triangles_round(int u, out ivec3 tri[8], out int id[8]) {
-	int count = 0;
-	ivec2 g = ivec2(u % grid.x, u / grid.x);
-	for (int dj = -1; dj <= 0; dj++)
-		for (int di = -1; di <= 0; di++) {
-			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
-			int k = o.y * grid.x + o.x;
-			ivec3 t0, t1;
-			if (!quad(k, t0, t1)) continue;
-			if (in3(t0, u)) { tri[count] = t0; id[count++] = 2 * k; }
-			if (in3(t1, u)) { tri[count] = t1; id[count++] = 2 * k + 1; }
-		}
-	return count;
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
 }
 // whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
-// for every neighbour u' (each a corner of a triangle round u); its owner
-bool in_vertex_block(int u, vec3 x, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(u, tri, id);
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
 	vec3 xu = particle(gather_tex, u), d = x - xu;
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		owner = min(owner, id[m]);
-		ivec3 t = tri[m];
-		if (t.x != u && dot(d, xu - particle(gather_tex, t.x)) < 0.0) inside = false;
-		if (t.y != u && dot(d, xu - particle(gather_tex, t.y)) < 0.0) inside = false;
-		if (t.z != u && dot(d, xu - particle(gather_tex, t.z)) < 0.0) inside = false;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
 	}
-	return inside;
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
 }
 // whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
-// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each
-// triangle on it; its owner
-bool in_edge_block(int a, int b, vec3 x, vec3 foot, out int owner) {
-	ivec3 tri[8];
-	int id[8];
-	int count = triangles_round(a, tri, id);
-	owner = 1 << 30;
-	bool inside = true;
-	for (int m = 0; m < count; m++) {
-		ivec3 t = tri[m];
-		if (!in3(t, b)) continue;
-		owner = min(owner, id[m]);
-		int o = t.x != a && t.x != b ? t.x : t.y != a && t.y != b ? t.y : t.z;
-		if (dot(x - foot, foot - particle(gather_tex, o)) < 0.0) inside = false;
-	}
-	return inside;
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
 }
 // vertex v against triangle t (number tid), found within reach at gather_tex
 // with the weights w (vertex_triangle's: 1, then minus the corners'):
@@ -15917,12 +16495,14 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 	if (w.y != 0.0) piece[count++] = t.x;
 	if (w.z != 0.0) piece[count++] = t.y;
 	if (w.w != 0.0) piece[count++] = t.z;
-	vec3 x = particle(gather_tex, v);
-	int owner;
-	if (count == 1) return in_vertex_block(piece[0], x, owner) && owner == tid;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
 	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
 		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
-		return in_edge_block(piece[0], piece[1], x, foot, owner) && owner == tid;
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
 	}
 	return true;		// the inside: its own block
 }
@@ -15964,7 +16544,8 @@ void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out 
 
 // vertex v against triangle t (number tid), for particle p
 void vt(int v, ivec3 t, int tid, int p) {
-	vec4 w;
+)glsl"
+R"glsl(	vec4 w;
 	vec3 n;
 	float distance;
 #ifdef OGC
@@ -16000,8 +16581,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-)glsl"
-R"glsl(	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -16130,7 +16710,8 @@ void contacts(int p) {
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
-			for (int x = lo.x; x <= hi.x; x++) {
+)glsl"
+R"glsl(			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
@@ -16190,8 +16771,7 @@ void gathered_contacts(int p) {
 #endif
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-)glsl"
-R"glsl(		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
+		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
@@ -16343,7 +16923,8 @@ void main() {
 		vec4 c0 = texelFetch(contact0_tex, c, 0);
 #ifdef AVBD
 		vec4 st = texelFetch(state0_tex, c, 0);
-		if (st.x > 0.0) {		// a hard inequality C = n . (x - target) - alpha C_start >= 0
+)glsl"
+R"glsl(		if (st.x > 0.0) {		// a hard inequality C = n . (x - target) - alpha C_start >= 0
 			vec4 c1 = texelFetch(contact1_tex, c, 0);
 			vec3 n = c1.xyz;
 			float ln = st.x * (dot(n, x - c0.xyz) - avbd.x * st.w) + st.y;
@@ -17233,6 +17814,7 @@ const char* const kPassFragments[] = {
 	kDebugCheckField,
 	kDebugCheckHash,
 	kDebugOgcEnergy,
+	kDebugOgcTopology,
 	kDebugTextureView,
 	kExplicitEulerStage,
 	kExplicitEulerStep,
@@ -17276,6 +17858,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 65;
+const int kPassFragmentCount = 66;
 
 }	// namespace gpu_shaders

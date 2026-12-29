@@ -78,7 +78,7 @@ class CodeLists {
 		this.gl.deleteFramebuffer(this.copyFb);
 	}
 }
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
 
@@ -570,6 +570,51 @@ function checkOgcEnergy(gl, b) {
 	for (const t of [start, gather, now, ...out, lists, hash]) t.release();
 }
 
+// collision/ogc.glsl's grid topology by arithmetic (#91) through
+// debug/ogc_topology.frag at every particle and edge of scene 5, against
+// collision.js's ogcTopology from the CPU's mesh (as OpenCloth_GpuChecks)
+function checkOgcTopology(gl, b) {
+	const scene = makeContactScene(5), n = scene.cloth.particles.n, cols = scene.columns, rows = scene.rows, w = cols, h = n / w;
+	const cpu = new SelfCollision();
+	cpu.init(scene.cloth);
+	const topo = cpu.ogcTopology, T = cpu.mesh.triangles;
+	const x = new Texture(gl, w, h, 4, new Float32Array(4 * n)), out = [0, 1, 2, 3, 4].map(() => new Texture(gl, w, h, 4));
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + DEBUG_OGC_TOPOLOGY);
+	gl.useProgram(prog);
+	bind(gl, prog, 'gather_tex', 0, x.texture);
+	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), cols, rows);
+	const fb = gl.createFramebuffer();
+	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+	out.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
+	gl.drawBuffers(out.map((_, k) => gl.COLOR_ATTACHMENT0 + k));
+	b.pass(prog, { framebuffer: fb, w, h });
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	const got = out.map((t) => t.read());
+	const corners = (t) => { let sum = 0, sq = 0; for (let c = 0; c < 3; c++) { const v = T[3 * t + c]; sum += v; sq += v * v; } return [sum, sq]; };
+	let vd = 0, ed = 0, edges = 0;
+	for (let u = 0; u < n; u++) {
+		const q = 4 * u, [os, oq] = corners(topo.vertexOwner[u]);
+		let count = 0, sum = 0, sq = 0;
+		for (let k = topo.first[u]; k < topo.first[u + 1]; k++) { const v = topo.neighbours[k]; count++; sum += v; sq += v * v; }
+		if (got[0][q] !== os || got[0][q + 1] !== oq || got[0][q + 2] !== count || got[0][q + 3] !== sum || got[1][q] !== sq) vd++;
+		const i = u % cols, local = Math.floor(u / cols) % rows, right = i + 1 < cols, up = local + 1 < rows, odd = (i + local) % 2 !== 0;
+		const owned = [right ? [u, u + 1] : null, up ? [u, u + cols] : null, right && up ? (odd ? [u + 1, u + cols] : [u, u + cols + 1]) : null];
+		owned.forEach((pair, m) => {
+			const g = got[2 + m];
+			if (!pair) { if (g[q] !== -1) ed++; return; }
+			edges++;
+			const e = topo.edge(pair[0], pair[1]);
+			if (e < 0) { ed++; return; }
+			const [es, eq] = corners(topo.edgeOwner[e]), f0 = topo.far0[e], f1 = topo.far1[e], least = f0 < 0 ? f1 : f1 < 0 ? f0 : Math.min(f0, f1);
+			if (g[q] !== es || g[q + 1] !== eq || g[q + 2] !== f0 + f1 || g[q + 3] !== least) ed++;
+		});
+	}
+	log(`OGC's grid topology by arithmetic: ${n} particles' owners and neighbours, ${edges} edges' owners and far corners as ogcTopology's (${vd}, ${ed} differ)`, vd === 0 && ed === 0);
+	gl.deleteFramebuffer(fb);
+	gl.deleteProgram(prog);
+	for (const t of [x, ...out]) t.release();
+}
+
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
 	collider.build(mesh);
@@ -642,6 +687,7 @@ try {
 	log(`Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (${ogcDiffer} differ)`, ogcDiffer === 0);
 	checkVelocitySelfCollision(gl, b, true);
 	checkOgcEnergy(gl, b);
+	checkOgcTopology(gl, b);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {
