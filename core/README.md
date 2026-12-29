@@ -371,7 +371,9 @@ in-solver contacts' search also keeps two edges whose lines' closest points are 
 `VbdSolver` and `GridVbd` (`self_contacts`); `Correct()` / `Project()`: the same contacts as hard
 constraints (zero compliance, position-based friction) for XPBD's iterations; `Projections()` /
 `AddProjection()`: as projective terms (the normal part at the radius, the tangential part where the pair
-started) for PD's global step. `SelfCollision::Bounds()`: OGC's per-vertex
+started) for PD's global step. `ImplicitTerms()` / `AddImplicit()`: as terms of an implicit step for the velocities (their push in
+b, their blocks h^2 M in A; `OgcAddForces`, `OgcAddProduct`, `OgcImplicitExtra` apply them) for `ImplicitEuler`,
+`CorotatedFem` and `MeshlessCloth` (`self_contacts`; the latter two through `BlockJacobiPcg`'s `BlockExtra`). `SelfCollision::Bounds()`: OGC's per-vertex
 displacement bounds. `test_ogc` checks them against brute force and the energy's gradient.
 
 The GPU methods' CPU twins, each the same computation as the shaders operation for operation, so

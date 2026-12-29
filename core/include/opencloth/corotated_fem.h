@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/corotated_fem.h: corotated linear finite elements (#57), for
 // soft bodies of tetrahedra (the 0.1 demo OpenCloth_CoRotated_Linear_FEM,
 // after Erleben et al., "Physics-Based Animation", chapter 10) and for cloth
@@ -44,6 +44,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/energy.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/ogc.h"
 #include "opencloth/vec3.h"
 
 #include <cstdint>
@@ -56,6 +57,10 @@ public:
 	Real mass_damping = Real(1.0);			// alpha (1/s): a force -alpha m v
 	Real stiffness_damping = Real(0.0);		// beta (s): a force -beta K' v
 	bool stiffness_warping = true;			// false: plain linear elasticity (R = I)
+	// with self_contacts (#96, OGC's contact model) the cloth's contacts with
+	// itself are in the implicit step too (opencloth/ogc.h's implicit terms:
+	// their push in b, their blocks in A beside the pattern's, OgcImplicitExtra)
+	const OgcContactEnergy* self_contacts = nullptr;
 	Real tolerance = Real(0.001);			// conjugate gradients stop when |r| < tolerance |b|
 	int max_iterations = 100;
 	// plasticity of tetrahedra (off by default; the 0.1 demo has it on)
@@ -129,6 +134,7 @@ private:
 	std::vector<Vec3> f0_, rhs_, dv_, v_;
 	PcgScratch pcg_;
 	int iterations_ = 0;
+	std::vector<OgcImplicitTerm> terms_;		// the self-contacts' terms of this step (#96)
 
 	void AddElement(const std::uint32_t* v, int n, const ParticleData& p, Real young, Real poisson);
 	void BuildPattern(std::size_t n);

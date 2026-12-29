@@ -276,8 +276,9 @@ export class ClothMethod {
 		if (this.positionBased() || !this.collides() || !this.passReady) return;
 		this.frameStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
 		// its self-collision: the pairs that may come within the thickness over
-		// the step, on the straight paths the velocities and gravity give
-		if (c.self) {
+		// the step, on the straight paths the velocities and gravity give (with
+		// the self-contacts in the implicit step, #96: those, in each substep)
+		if (c.self && !(c.ogc && this.implicitContacts)) {
 			const t0 = performance.now();
 			Object.assign(this.pass, { thickness: c.thickness, selfFriction: c.selfFriction });
 			this.pass.self.ogc = c.ogc;
@@ -321,9 +322,23 @@ export class ClothMethod {
 	// a force-based method's substep start: where the particles are (for
 	// collideSelf), and every 'regather' substeps (and at least eight times a
 	// frame) the close pairs gathered again, on the paths over twice that
+	// A method with implicitContacts (implicit Euler, corotated FEM, meshless
+	// cloth) and OGC's contact model has its self-contacts in its step instead
+	// (#96, ClothMethod::SubstepStart): substepStart returns them (else null),
+	// and collideSelf keeps the particles within the displacement bounds, one
+	// cut back moving at the velocity of the move it is left.
 	substepStart(h) {
-		if (!this.velocitySelf) return;
 		const p = this.particles, c = ClothMethod.collision;
+		if (c.ogc && this.implicitContacts) {
+			this.selfInSolver = false;
+			if (!this.collides() || !this.passReady || !c.self) return null;
+			const t0 = performance.now();
+			this.subStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+			const e = this.selfContactEnergy(this.subStart, this.ahead(h), h);
+			this.passMs += performance.now() - t0;
+			return e;
+		}
+		if (!this.velocitySelf) return null;
 		this.subStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
 		const perFrame = Math.round(1 / (60 * h)), every = Math.min(c.regather, Math.max(1, Math.floor(perFrame / 8)));
 		if (c.regather > 0 && ++this.substepCount % every === 0) {
@@ -331,11 +346,26 @@ export class ClothMethod {
 			this.pass.gatherAhead(p, this.ahead(2 * every * h));
 			this.passMs += performance.now() - t0;
 		}
+		return null;
 	}
 	// a force-based method's substep end, after the obstacles and the strain
 	// limit: the gathered pairs stopped at the thickness by impulses on the
 	// velocities. Verlet passes xl, its velocity being (x - xl) / h.
 	collideSelf(h, xl = null) {
+		if (this.selfInSolver && this.implicitContacts) {		// the self-contacts were in the step: the bounds
+			const p = this.particles, S = this.subStart, b = this.selfBounds;
+			if (!S || !b || b.length !== p.n) return;
+			for (let i = 0; i < p.n; i++) {
+				if (!(p.invMass[i] > 0)) continue;
+				const ex = p.x[i] - S.x[i], ey = p.y[i] - S.y[i], ez = p.z[i] - S.z[i], l = Math.hypot(ex, ey, ez);
+				if (l > b[i] && l > 0) {
+					const k = b[i] / l;
+					p.x[i] = S.x[i] + k * ex; p.y[i] = S.y[i] + k * ey; p.z[i] = S.z[i] + k * ez;
+					p.vx[i] = k * ex / h; p.vy[i] = k * ey / h; p.vz[i] = k * ez / h;		// the move it is left
+				}
+			}
+			return;
+		}
 		if (!this.velocitySelf || !this.subStart) return;
 		const p = this.particles, t0 = performance.now();
 		if (!xl) this.pass.applyVelocities(p, { x: p.vx, y: p.vy, z: p.vz }, p.invMass, h, this.subStart);
@@ -861,6 +891,7 @@ export class ImplicitEuler extends MassSpringMethod {
 		// 2 substeps, not one step a frame as in the 0.1 demo: see test_stability
 		super({ substeps: 2, damping: 0, stiffness: { kdStruct: -2, kdShear: -2, kdBend: -2 } });
 		this.solver = new core.ImplicitEuler();
+		this.implicitContacts = true;		// OGC's energy in the implicit step, with that contact model (#96)
 		this.derivatives = { colorBy: 'off', springs: 'structural + shear', autoRange: true, min: 0, max: 1000, plots: false };
 	}
 	initSolver() {
@@ -952,7 +983,7 @@ export class ImplicitEuler extends MassSpringMethod {
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
-			this.substepStart(h);
+			this.solver.selfContacts = this.substepStart(h);		// with OGC's contact model, the self-contacts in the step (#96)
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
 			this.solver.step(p, this.springs, this.f, mouse, h);
@@ -1054,6 +1085,7 @@ export class Imex extends MassSpringMethod {
 export class CorotatedFem extends ClothMethod {
 	constructor() {
 		super();
+		this.implicitContacts = true;		// OGC's energy in the implicit step, with that contact model (#96)
 		// the cloth takes 4 substeps: with one it lands deep in the ellipsoid and the
 		// contact's push puts energy in (no strain limiting takes it up)
 		this.body = { young: 3e4, poisson: 0.33, massDamping: 1, stiffnessDamping: 0, substeps: 1 };
@@ -1150,7 +1182,7 @@ export class CorotatedFem extends ClothMethod {
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
 		for (let s = 0; s < m.substeps; s++) {
-			this.substepStart(h);
+			sv.selfContacts = this.substepStart(h);		// with OGC's contact model, the self-contacts in the step (#96)
 			sv.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
 			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			this.collideSelf(h);
@@ -1369,6 +1401,7 @@ export class MeshlessCloth extends ClothMethod {
 	constructor() {
 		super();
 		this.solver = new core.MeshlessCloth();
+		this.implicitContacts = true;		// OGC's energy in the implicit step, with that contact model (#96)
 		// the Corotated FEM cloth's membrane, 1 mm thick for bending, two substeps
 		this.material = { substeps: 2, young: 1000, thicknessMm: 1, poisson: 0.3, support: 2.5, massDamping: 0.5, stiffnessDamping: 0 };
 		this.gravity = -9.81;
@@ -1397,7 +1430,7 @@ export class MeshlessCloth extends ClothMethod {
 		const mouse = { index: this.mouseIndex(), target: this.dragTarget, ...this.mouseSpring };
 		this.advanceWind(dt);
 		for (let s = 0; s < m.substeps; s++) {
-			this.substepStart(h);
+			sv.selfContacts = this.substepStart(h);		// with OGC's contact model, the self-contacts in the step (#96)
 			sv.step(p, [0, this.gravity, 0], mouse, h, this.windForces());
 			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			this.collideSelf(h);

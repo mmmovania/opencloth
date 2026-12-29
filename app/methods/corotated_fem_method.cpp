@@ -1,10 +1,12 @@
-// Last modified: 22 December 2026
+// Last modified: 29 December 2026
 // app/methods/corotated_fem_method.cpp: corotated linear finite elements
 // (opencloth/corotated_fem.h, #57). With the scene's soft body it simulates
 // the beam's tetrahedra as an elastic solid (the 0.1 demo
 // OpenCloth_CoRotated_Linear_FEM); with the cloth, its triangles as
 // membranes (Etzmuss et al. 2003) with bending springs. One implicit step a
-// frame, solved with conjugate gradients.
+// frame, solved with conjugate gradients. With OGC's contact model (#96) the
+// cloth's contacts with itself are OGC's energy in that step (SubstepStart,
+// CollideSelf: the displacement bounds).
 //
 // "stiffness warping" off shows what corotation is for: plain linear
 // elasticity treats a rotated element as deformed, so the beam grows and
@@ -50,7 +52,7 @@ public:
 		Settings();
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart(h);
+			fem_.self_contacts = SubstepStart(h);		// with OGC's contact model, the self-contacts in the solve (#96)
 			fem_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene(opencloth::Real(s + 1) * h, h);
 			CollideSelf(h);
@@ -58,6 +60,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsImplicit; }		// OGC's energy in the implicit step (#96)
 	void InitSolver() override {
 		if (!SoftBody())		// sixteen substeps in the contact scenes (its contacts are outside its solve)
 			SceneSubsteps(cloth_material_.substeps, scene_substeps_, 16, 4);

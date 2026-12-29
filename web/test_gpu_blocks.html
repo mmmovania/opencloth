@@ -78,7 +78,7 @@ class CodeLists {
 		this.gl.deleteFramebuffer(this.copyFb);
 	}
 }
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_IMPLICIT, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
 
@@ -496,7 +496,10 @@ function checkVelocitySelfCollision(gl, b, ogc = false) {
 // OgcContactEnergy.correct; with 'projections': each particle's row of them
 // as projective terms, debug/ogc_projection.frag, GPU PD's, y the positions
 // gathered, against OgcContactEnergy.addProjection)
-function checkOgcEnergy(gl, b, constraints = false, projections = false) {
+// (with 'implicit': each particle's part of them in an implicit step,
+// debug/ogc_implicit.frag, GPU Implicit Euler's: the push, and with PRODUCT
+// A's contact part times a random vector, against OgcContactEnergy.addImplicit)
+function checkOgcEnergy(gl, b, constraints = false, projections = false, implicit = false) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w;
 	const thickness = 0.01, spacing = 0.1, friction = 0.3, kc = 1e4, eps = 1e-4, reach = 2 * thickness;
 	let seed = 13;
@@ -546,6 +549,55 @@ function checkOgcEnergy(gl, b, constraints = false, projections = false) {
 	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 	gl.uniform1f(gl.getUniformLocation(prog, 'reach'), thickness);
 	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_friction'), friction);
+	if (implicit) {
+		const step = 1 / 600, vel = new Float32Array(4 * n), vec = new Float32Array(4 * n);
+		const PV = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) }, PW = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+		for (let k = 0; k < n; k++)
+			for (let c = 0; c < 3; c++) {
+				vel[4 * k + c] = Math.fround((xg[4 * k + c] - x0[4 * k + c]) / step); PV[axes[c]][k] = vel[4 * k + c];
+				vec[4 * k + c] = Math.fround(r()); PW[axes[c]][k] = vec[4 * k + c];
+			}
+		const vt = new Texture(gl, w, h, 4, vel), wt = new Texture(gl, w, h, 4, vec), fb = gl.createFramebuffer();
+		let ef = 0, fmax = 0, ep = 0, pmax = 0, inContact = 0, differ = 0, over = 0;
+		const listed = lists.first[0].read();
+		for (const product of [false, true]) {
+			const q = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + (product ? '#define PRODUCT\n' : '') + DEBUG_OGC_IMPLICIT);
+			gl.useProgram(q);
+			bind(gl, q, 'x_tex', 0, now.texture);
+			bind(gl, q, 'v_tex', 1, vt.texture);
+			bind(gl, q, 'w_tex', 2, wt.texture);
+			lists.bind(q, 11);
+			gl.uniform2i(gl.getUniformLocation(q, 'grid'), scene.columns, scene.rows);
+			gl.uniform1f(gl.getUniformLocation(q, 'thickness'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'reach'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_friction'), friction);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_k'), kc);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_eps'), eps);
+			gl.uniform1f(gl.getUniformLocation(q, 'h'), step);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out[0].texture, 0);
+			b.pass(q, { framebuffer: fb, w, h });
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			const g = out[0].read();
+			for (let k = 0; k < n; k++) {
+				if (listed[4 * k] > 31) { if (!product) over++; continue; }		// more pairs than the web app's lists hold
+				const c = energy.addImplicit(k, PN, PV, step, product ? PW : null);
+				if (!product && c[3] > 0) inContact++;
+				if (c[3] !== g[4 * k + 3]) differ++;
+				const e = Math.hypot(c[0] - g[4 * k], c[1] - g[4 * k + 1], c[2] - g[4 * k + 2]), m = Math.hypot(c[0], c[1], c[2]);
+				if (product) { ep = Math.max(ep, e); pmax = Math.max(pmax, m); } else { ef = Math.max(ef, e); fmax = Math.max(fmax, m); }
+			}
+			gl.deleteProgram(q);
+		}
+		log(`OGC's contacts in an implicit step (${energy.size} pairs within 2r): ${inContact} particles in contact, the pushes as OgcContactEnergy.addImplicit's ` +
+			`to ${ef.toExponential(1)} N (of ${fmax.toExponential(1)}), the blocks times a vector to ${ep.toExponential(1)} (of ${pmax.toExponential(1)}), ` +
+			`${differ} counts differ (${over} particles with more pairs than the lists' 31 left out)`,
+			inContact > 10 && differ === 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3);
+		gl.deleteFramebuffer(fb);
+		for (const q of [search, more, prog]) gl.deleteProgram(q);
+		for (const t of [start, gather, now, ...out, lists, hash, pin, vt, wt]) t.release();
+		return;
+	}
 	if (projections) {
 		const extra = new Texture(gl, w, h, 4), targets = [...out, extra];		// made before the binds: making it binds it
 		gl.useProgram(prog);
@@ -761,6 +813,7 @@ try {
 	checkOgcEnergy(gl, b);
 	checkOgcEnergy(gl, b, true);
 	checkOgcEnergy(gl, b, false, true);
+	checkOgcEnergy(gl, b, false, false, true);
 	checkOgcTopology(gl, b);
 	checkField(gl, b, cell);
 	b.release();

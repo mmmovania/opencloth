@@ -82,9 +82,22 @@
 // solves it by conjugate gradients, the matrix no longer the one it
 // factored); AddProjection gives one particle's row, as a Jacobi sweep
 // takes it (GPU PD).
+//
+// For an implicit (backward Euler) step of the velocities, (M - h D - h^2 K)
+// v' = M v + h f - h D v linearised at the positions x (#96: implicit Euler,
+// corotated FEM, meshless cloth), each contact OGC has at x within r adds to
+// b its push h f_c, f_c = -g'(d) w_k n on particle k, and to A the blocks
+// h^2 w_k w_l M with M = g''(d) n n^T + c (I - n n^T): the energy's normal
+// stiffness, and the lagged friction's c = mu (-g'(d)) f1(|u|)/|u| on the
+// pair's sliding u = h (sum_k w_k v_k)_t that the velocities predict. The
+// friction force is then -c h w (sum w v')_t: linear in v', so it is all in
+// A. OgcContactEnergy::ImplicitTerms gives each contact's (OgcAddForces,
+// OgcAddProduct and OgcAddDiagonal apply them); AddImplicit one particle's,
+// as a fragment takes it (the GPU's).
 
 #pragma once
 
+#include "opencloth/block_sparse.h"
 #include "opencloth/broad_phase.h"
 #include "opencloth/contact.h"
 
@@ -153,6 +166,23 @@ struct OgcProjection {
 	Vec3 target;
 };
 
+// a contact's terms in an implicit step (above): its particles and
+// weights, its push f_c = -g'(d) n (particle k's: w_k f_c) and M
+struct OgcImplicitTerm {
+	int i[4];
+	Real w[4];
+	Vec3 force;
+	Mat3 m;
+};
+// b += scale w_k f_c; y += scale w_k M sum_l w_l x_l; diag += scale w_k^2 M,
+// on the free particles (inv_mass > 0)
+void OgcAddForces(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Vec3>& b);
+void OgcAddProduct(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, const std::vector<Vec3>& x, std::vector<Vec3>& y);
+void OgcAddDiagonal(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Mat3>& diag);
+// the terms' h^2 blocks for BlockJacobiPcg (the solvers whose block pattern
+// does not join the pairs: CorotatedFem, MeshlessCloth); 'terms' must outlive it
+void OgcImplicitExtra(const std::vector<OgcImplicitTerm>& terms, Real h, const Real* inv_mass, std::size_t n, BlockExtra& extra);
+
 class OgcContactEnergy {
 public:
 	Real stiffness = Real(1e4);		// k (N/m)
@@ -176,6 +206,13 @@ public:
 	// b += w M (p - sum_l w_l y_l), off += sum over the others l (free:
 	// inv_mass > 0) of w w_l M (x_l - y_l); how many contacts
 	int AddProjection(int v, const Points& x, const Points& start, const Points& y, const Real* inv_mass, Mat3& a, Vec3& b, Vec3& off) const;
+	// OGC's contacts at x as terms of an implicit step for the velocities
+	// (above; v: the velocities now, h the step), each once
+	void ImplicitTerms(const Points& x, const Points& v, Real h, std::vector<OgcImplicitTerm>& out) const;
+	// particle p's part of them, as a fragment takes it: with w null its push
+	// sum w_p f_c into out, else sum w_p M sum_l w_l w(l) (A's contact part
+	// times the vector w, before h^2); how many contacts
+	int AddImplicit(int p, const Points& x, const Points& v, Real h, const Points* w, Vec3& out) const;
 	std::size_t size() const { return pairs_.size(); }
 	const int* PairParticles(std::size_t k) const { return pairs_[k].i; }		// pair k's four particles
 private:
@@ -189,6 +226,8 @@ private:
 	bool Evaluate(const Pair& q, const Points& x, const Points& start, Contact& c) const;		// the same, for the pair
 	// contact c's projective term: M and p
 	void Projection(const Contact& c, const Points& x, const Points& start, Mat3& m, Vec3& target) const;
+	// contact c's implicit terms: f_c and M
+	void Implicit(const Contact& c, const Points& v, Real h, Vec3& force, Mat3& m) const;
 };
 
 }	// namespace opencloth

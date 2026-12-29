@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_implicit.h: implicit (backward) Euler for the mass-spring
 // cloth in GLSL fragment shaders, after J. Rodriguez-Navarro and A. Susin,
 // "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006:
@@ -56,6 +56,14 @@
 // b.frag and multiply.frag are compiled with CELLS: no springs, each particle
 // gathering R_I K^I R_I^T from its cells (meshless_cloth/cells.glsl). No
 // strain limiting; GPU self-collision as GPU Implicit Euler's.
+// With a SelfInSolver (gpu_cloth.h; #96, OGC's contact model; the grid
+// modes) the cloth's contacts with itself are OGC's energy in the step
+// instead of the velocity sweeps: at a substep's start its 'begin' searches
+// the pairs ahead into the lists, b.frag and multiply.frag compiled with
+// SELF_CONTACTS (collision/ogc_implicit.glsl) get them from its 'bind' (b:
+// their push; A: their blocks, so the conjugate gradients solve with them),
+// and its 'end', after 6., keeps the particles within their displacement
+// bounds and finds the next substep's.
 // A pass costs about 10 us of overhead on desktop GPUs, more than the work at
 // these sizes, so the passes are few: 4 an iteration, the CG's three textures
 // in fixed framebuffers (no reattaching), the uniform locations cached.
@@ -90,6 +98,7 @@ struct GpuImplicit {
 	Target frame[3], krow[3], crot[2][3];			// GPU Meshless Cloth: rest frames, the cells' K, the rotations (ping-pong)
 	IndexLists support, cells;						// each node's support, each particle's cells
 	GLuint cell_rotation = 0, b_cells = 0, multiply_cells = 0;
+	GLuint self_b[3] = {}, self_multiply[3] = {};		// with SELF_CONTACTS (springs, membranes, cells), made when first used
 	int crot_k = 0, k_rows = 0;
 	static const int kBlocksWidth = 2048;			// meshless_cloth/cells.glsl's
 	GLuint cg_framebuffer[2] = { 0, 0 };				// x, r, p of each set attached once
@@ -269,6 +278,7 @@ struct GpuImplicit {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
+		for (GLuint p : { self_b[0], self_b[1], self_b[2], self_multiply[0], self_multiply[1], self_multiply[2] }) glDeleteProgram(p);
 		for (GLuint p : { b_pass, multiply, start, update, integrate, strain, rotation, b_fem, multiply_fem, tet_rotation, b_tets, multiply_tets, cell_rotation, b_cells, multiply_cells })
 			if (p) glDeleteProgram(p);
 		glDeleteFramebuffers(2, cg_framebuffer);
@@ -291,7 +301,7 @@ struct GpuImplicit {
 	// ... with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos': Obstacles::Ellipsoid(e, friction))
 	void Step(GpuCloth& gpu, const opencloth::GridImplicitEuler& g, int substeps, opencloth::Real dt, int drag,
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const SubstepHooks* hooks = nullptr) {
+	          const SubstepHooks* hooks = nullptr, const SelfInSolver* in_solver = nullptr) {
 		Params q;
 		q.mode = g.fem && rotation ? Params::kMembranes : Params::kSprings;
 		for (int k = 0; k < 3; k++) {
@@ -310,7 +320,7 @@ struct GpuImplicit {
 		q.strain_limit = g.strain_limit && q.mode == Params::kSprings;
 		q.strain_passes = g.strain_passes;
 		q.max_stretch = float(g.max_stretch);
-		Run(gpu, q, substeps, dt, drag, target, o, hooks);
+		Run(gpu, q, substeps, dt, drag, target, o, hooks, in_solver);
 	}
 	// GPU Corotated FEM on a soft body (after CreateTets()): one step with the
 	// twin's material, gravity and mouse spring
@@ -334,7 +344,7 @@ struct GpuImplicit {
 	// material, gravity and the mouse spring, the self-collision's hooks
 	void Step(GpuCloth& gpu, const opencloth::MeshlessCloth& t, const opencloth::Vec3& gravity, const opencloth::MouseSpring& mouse,
 	          int substeps, opencloth::Real dt, int drag, const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const SubstepHooks* hooks = nullptr) {
+	          const SubstepHooks* hooks = nullptr, const SelfInSolver* in_solver = nullptr) {
 		Params q;
 		q.mode = Params::kCells;
 		q.mouse = mouse;
@@ -345,19 +355,32 @@ struct GpuImplicit {
 		q.iterations = t.iterations;
 		gpu_obstacles::Obstacles ob = o;
 		if (!ob.coulomb) ob.friction = float(t.friction);
-		Run(gpu, q, substeps, dt, drag, target, ob, hooks);
+		Run(gpu, q, substeps, dt, drag, target, ob, hooks, in_solver);
 	}
 
 	void Run(GpuCloth& gpu, const Params& g, int substeps, opencloth::Real dt, int drag,
-	         const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o, const SubstepHooks* hooks) {
+	         const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o, const SubstepHooks* hooks, const SelfInSolver* in_solver = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		const bool fem = g.mode == Params::kMembranes, body = g.mode == Params::kTetrahedra, shell = g.mode == Params::kCells;
-		const GLuint bp = fem ? b_fem : body ? b_tets : shell ? b_cells : b_pass;
-		const GLuint mp = fem ? multiply_fem : body ? multiply_tets : shell ? multiply_cells : multiply;
+		GLuint bp = fem ? b_fem : body ? b_tets : shell ? b_cells : b_pass;
+		GLuint mp = fem ? multiply_fem : body ? multiply_tets : shell ? multiply_cells : multiply;
+		if (body) in_solver = nullptr;		// no self-collision on a soft body
+		if (in_solver) {		// b and A with the self-contacts (SELF_CONTACTS)
+			const int k = fem ? 1 : shell ? 2 : 0;
+			if (!self_b[k]) {
+				const char* const defines[3] = { nullptr, "FEM", "CELLS" };
+				std::string b_src = gpu_shaders::kImplicitEulerB, m_src = gpu_shaders::kImplicitEulerMultiply;
+				if (defines[k]) { b_src = WithDefine(b_src.c_str(), defines[k]); m_src = WithDefine(m_src.c_str(), defines[k]); }
+				self_b[k] = Program(kPassVertex, WithDefine(b_src.c_str(), "SELF_CONTACTS").c_str());
+				self_multiply[k] = Program(kPassVertex, WithDefine(m_src.c_str(), "SELF_CONTACTS").c_str());
+			}
+			bp = self_b[k];
+			mp = self_multiply[k];
+		}
 		// the springs' uniforms of the two passes that use them
 		for (GLuint p : { bp, mp }) {
 			gpu.Use(p);
@@ -412,6 +435,7 @@ struct GpuImplicit {
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
+			if (in_solver) in_solver->begin(vel.texture);		// the self-contacts' pairs ahead
 			const GLuint x = gpu.cur.texture;
 			// GPU Corotated FEM: the triangles' rotations
 			if (fem)
@@ -437,24 +461,29 @@ struct GpuImplicit {
 				                         { "cells_heads_tex", cells.heads.texture }, { "cells_items_tex", cells.items.texture },
 				                         { "support_heads_tex", support.heads.texture }, { "support_items_tex", support.items.texture },
 				                         { "k0_tex", krow[0].texture }, { "k1_tex", krow[1].texture }, { "k2_tex", krow[2].texture },
-				                         { "rot0_tex", cr[0].texture }, { "rot1_tex", cr[1].texture }, { "rot2_tex", cr[2].texture } });
+				                         { "rot0_tex", cr[0].texture }, { "rot1_tex", cr[1].texture }, { "rot2_tex", cr[2].texture },
+				                         { "v_tex", vel.texture } });		// the product's, with the self-contacts (b's is 'second')
 			};
+			// the lists on unit 15, past every pass's textures (the cells' 15 with v_tex)
+			const int lists_unit = 15;
 			// u = A w (with the membranes' textures for GPU Corotated FEM)
 			auto product = [&](GLuint w) {
+				if (in_solver) { gpu.Use(mp); in_solver->bind(mp, lists_unit); }
 				if (shell) { cells_pass(mp, u, "w_tex", w); return; }
 				if (fem)
 					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
 					                  { "area_tex", area.texture }, { "rot00_tex", rot[0].texture }, { "rot01_tex", rot[1].texture },
-					                  { "rot10_tex", rot[2].texture }, { "rot11_tex", rot[3].texture } });
+					                  { "rot10_tex", rot[2].texture }, { "rot11_tex", rot[3].texture }, { "v_tex", vel.texture } });
 				else if (body)
 					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins }, { "rest_tex", rest.texture },
 					                  { "tets_heads_tex", tets.heads.texture }, { "tets_items_tex", tets.items.texture }, { "tet_tex", tet.texture },
 					                  { "dm0_tex", dm[0].texture }, { "dm1_tex", dm[1].texture }, { "dm2_tex", dm[2].texture },
 					                  { "rot0_tex", trot[0].texture }, { "rot1_tex", trot[1].texture }, { "rot2_tex", trot[2].texture } });
 				else
-					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins } });
+					gpu.Pass(mp, u, { { "x_tex", x }, { "w_tex", w }, { "pin_tex", pins }, { "v_tex", vel.texture } });		// v_tex: the self-contacts' friction
 			};
 			// 1. b; 2. u = A v, then x, r, p
+			if (in_solver) { gpu.Use(bp); in_solver->bind(bp, lists_unit); }
 			if (shell)
 				cells_pass(bp, b, "v_tex", vel.texture);
 			else if (fem)
@@ -499,6 +528,7 @@ struct GpuImplicit {
 				std::swap(vel, vel_spare);
 			}
 			if (hooks && hooks->end) hooks->end(s);
+			if (in_solver) in_solver->end();		// the bounds
 		}
 		gpu.Normals();
 	}

@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
 // u = A w: M w minus the springs' blocks times the differences
 // Compiled with FEM, GPU Corotated FEM's (#52): M (1 + h alpha) w plus
@@ -8,6 +8,9 @@
 // (h beta + h^2) times the corotated tetrahedra's K' w (fem/tetrahedra.glsl),
 // no springs. Compiled with CELLS, GPU Meshless Cloth (#90): the same with
 // the meshless shell's cells' R K R^T w (meshless_cloth/cells.glsl).
+// Compiled with SELF_CONTACTS (#96, OGC's contact model): plus h^2 times the
+// cloth's contacts' blocks times w (collision/ogc_implicit.glsl; v_tex, the
+// velocities, for their friction).
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, w_tex, pin_tex;
 #include "common/grid.glsl"
@@ -28,6 +31,11 @@ uniform float h;
 #endif
 #if defined(FEM) || defined(TETS) || defined(CELLS)
 uniform vec2 damping;		// alpha (1/s), beta (s)
+#endif
+#ifdef SELF_CONTACTS
+uniform sampler2D v_tex;
+#define OGC_PRODUCT w_tex
+#include "collision/ogc_implicit.glsl"
 #endif
 layout(location = 0) out vec4 frag;
 void main() {
@@ -56,5 +64,9 @@ void main() {
 #endif
 	if (c == drag_texel)
 		sum -= MouseBlockTimes(mouse, x, drag_target, h, w);
+#ifdef SELF_CONTACTS
+	int count;
+	sum += (h * h) * ogc_implicit(c.y * grid.x + c.x, count);
+#endif
 	frag = vec4(sum, 0.0);
 }

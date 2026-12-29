@@ -17,7 +17,6 @@
 // (r 1 pinned), and the uniforms of ogc_contacts.glsl and ogc_k, ogc_eps.
 #include "collision/ogc_contacts.glsl"
 #include "collision/ogc_bounds.glsl"
-uniform float ogc_k, ogc_eps;
 mat3 ogc_A;
 vec3 ogc_b, ogc_off;
 int ogc_count, ogc_p;

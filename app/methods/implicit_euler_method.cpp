@@ -1,8 +1,10 @@
-// Last modified: 22 December 2026
+// Last modified: 29 December 2026
 // app/methods/implicit_euler_method.cpp: the mass-spring cloth with implicit
 // (backward) Euler after Baraff and Witkin, as in the OpenCloth_ImplicitEuler
 // demo: one linear solve (conjugate gradients) per step, stable at the full
-// 1/60 s step.
+// 1/60 s step. With OGC's contact model (#96) the cloth's contacts with
+// itself are OGC's energy in that solve (SubstepStart, CollideSelf: the
+// displacement bounds).
 //
 // It can also show the force derivatives the solver builds its matrix from,
 // df/dx and df/dv: the springs coloured by the size of their 3x3 blocks, and
@@ -139,7 +141,7 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps_);
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			SubstepStart(h);
+			solver_.self_contacts = SubstepStart(h);		// with OGC's contact model, the self-contacts in the solve (#96)
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
 			solver_.Step(p, springs_, f_, mouse, h);
@@ -172,6 +174,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsImplicit; }		// OGC's energy in the implicit step (#96)
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 16, 2);		// sixteen in the contact scenes
 		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));

@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // opencloth/block_sparse.h: a sparse symmetric matrix of 3 x 3 blocks, one
 // row of blocks per particle, and block-Jacobi preconditioned conjugate
 // gradients on it: the implicit solve of opencloth::CorotatedFem (#57) and
@@ -13,6 +13,7 @@
 #include "opencloth/vec3.h"
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <vector>
 
@@ -31,6 +32,15 @@ struct BlockPattern {
 	void Multiply(const std::vector<Mat3>& a, const std::vector<Real>& inv_mass, const std::vector<Vec3>& x, std::vector<Vec3>& y) const;
 };
 
+// what a solver adds to A without a place in its pattern (#96: the
+// self-contacts' blocks, between particles the pattern does not join):
+// 'add' does y += (its part) x over the free rows, 'diag' its diagonal blocks
+// (for the preconditioner; empty: none)
+struct BlockExtra {
+	std::vector<Mat3> diag;
+	std::function<void(const std::vector<Vec3>& x, std::vector<Vec3>& y)> add;
+};
+
 // the scratch vectors of BlockJacobiPcg, kept between solves
 struct PcgScratch {
 	std::vector<Vec3> r, z, d, q;
@@ -40,7 +50,9 @@ struct PcgScratch {
 // Solves A x = b for the free rows (inv_mass > 0; the others stay 0) with
 // conjugate gradients preconditioned by the inverses of A's diagonal blocks,
 // from x, until |r| <= tolerance |b| or max_iterations. Returns the iterations.
+// With 'extra', A is the pattern's blocks plus extra's.
 int BlockJacobiPcg(const BlockPattern& pattern, const std::vector<Mat3>& a, const std::vector<Real>& inv_mass,
-                   const std::vector<Vec3>& b, std::vector<Vec3>& x, Real tolerance, int max_iterations, PcgScratch& s);
+                   const std::vector<Vec3>& b, std::vector<Vec3>& x, Real tolerance, int max_iterations, PcgScratch& s,
+                   const BlockExtra* extra = nullptr);
 
 }	// namespace opencloth

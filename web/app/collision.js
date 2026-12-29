@@ -545,6 +545,52 @@ export class OgcContactEnergy {
 		}
 		return out;
 	}
+	// OGC's contacts at X as terms of an implicit step for the velocities V
+	// (opencloth::OgcContactEnergy::ImplicitTerms): [{ i, w, force, m (9) }]
+	implicitOf(c, n, d, V, h) {
+		const [g1, g2] = ogcDerivatives(d, this.stiffness, this.radius);
+		let kf = 0;
+		if (this.friction > 0 && g1 < 0) {		// the lagged friction, on the sliding the velocities predict
+			let rel = [0, 0, 0];
+			for (let k = 0; k < 4; k++) rel = add(rel, scale(at(V, c.i[k]), c.w[k]));
+			const u = scale(sub(rel, scale(n, dot(rel, n))), h), ul = length(u), eps = this.frictionEpsilon;
+			kf = this.friction * (-g1) * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
+		}
+		const m = new Float64Array(9);
+		for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) m[3 * a + b] = g2 * n[a] * n[b] + kf * ((a === b ? 1 : 0) - n[a] * n[b]);
+		return [scale(n, -g1), m];
+	}
+	implicitTerms(X, V, h) {
+		const out = [];
+		if (!this.first) return out;
+		for (const q of this.pairs) {
+			const e = this.evaluatePair(q, X, X);
+			if (!e) continue;
+			const [c, n, d] = e, [force, m] = this.implicitOf(c, n, d, V, h);
+			out.push({ i: c.i.slice(), w: c.w.slice(), force, m });
+		}
+		return out;
+	}
+	// particle p's part of them, as a fragment takes it (AddImplicit): with W
+	// null its push, else A's contact part times W (before h^2); [x, y, z, count]
+	addImplicit(p, X, V, h, W = null) {
+		const out = [0, 0, 0, 0];
+		if (!this.first || p + 1 >= this.first.length) return out;
+		for (let k = this.first[p]; k < this.first[p + 1]; k++) {
+			const e = this.evaluate(this.pairs[this.list[k]], p, X, X);
+			if (!e) continue;
+			const [c, share, n, d] = e, [force, m] = this.implicitOf(c, n, d, V, h);
+			let v = force;
+			if (W) {
+				let z = [0, 0, 0];
+				for (let l = 0; l < 4; l++) z = add(z, scale(at(W, c.i[l]), c.w[l]));
+				v = [m[0] * z[0] + m[1] * z[1] + m[2] * z[2], m[3] * z[0] + m[4] * z[1] + m[5] * z[2], m[6] * z[0] + m[7] * z[1] + m[8] * z[2]];
+			}
+			for (let a = 0; a < 3; a++) out[a] += share * v[a];
+			out[3]++;
+		}
+		return out;
+	}
 	addProjection(v, X, S, Y, invMass) {
 		const out = { a: new Float64Array(9), b: [0, 0, 0], off: [0, 0, 0], count: 0 };
 		if (!this.first || v + 1 >= this.first.length) return out;

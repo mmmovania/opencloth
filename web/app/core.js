@@ -427,6 +427,7 @@ export class ImplicitEuler {
 		this.tolerance = 0.001;		// stops when |r| < tolerance |b|
 		this.maxIterations = 50;
 		this.iterations = 0;		// used by the last step
+		this.selfContacts = null;	// the self-contacts in the solve (#96; collision.OgcContactEnergy): their push in b, their blocks in A
 		// After a step: the force derivatives, one 3x3 block (9 values) per
 		// spring s between particles a and b, as in the C++ core:
 		//   kx = df_a/dx_a = df_b/dx_b = -df_a/dx_b   (N/m)
@@ -512,6 +513,9 @@ export class ImplicitEuler {
 			const vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
 			for (let r1 = 0; r1 < 3; r1++) b[3 * i + r1] -= h * (mv[3 * r1] * vx + mv[3 * r1 + 1] * vy + mv[3 * r1 + 2] * vz);
 		}
+		// the self-contacts (#96): their push in b, their blocks in A (multiply)
+		const terms = this.selfContacts ? this.selfContacts.implicitTerms(p, { x: p.vx, y: p.vy, z: p.vz }, h) : [];
+		ogcAddForces(terms, h, p.invMass, b);
 		for (let i = 0; i < n; i++) if (p.invMass[i] === 0) b[3 * i] = b[3 * i + 1] = b[3 * i + 2] = 0;
 
 		// conjugate gradients from the current velocities
@@ -536,6 +540,7 @@ export class ImplicitEuler {
 					y[3 * c + i] += yc;
 				}
 			}
+			if (terms.length) ogcAddProduct(terms, h * h, invMass, x, y);
 			for (let i = 0; i < n; i++) if (invMass[i] === 0) y[3 * i] = y[3 * i + 1] = y[3 * i + 2] = 0;
 		};
 		const dot = (x, y) => { let sum = 0; for (let i = 0; i < x.length; i++) sum += x[i] * y[i]; return sum; };
@@ -2781,6 +2786,42 @@ export function polarRotation2(f0, f1) {
 // preconditioned with the diagonal blocks' inverses, from x, until
 // |r| <= tolerance |b| or maxIterations, and returns the iterations
 // (CorotatedFem's and MeshlessCloth's implicit steps).
+// OGC's contacts in an implicit step (#96; opencloth::OgcAddForces,
+// OgcAddProduct, OgcAddDiagonal, OgcImplicitExtra), on terms { i, w, force,
+// m (9, row-major) } (collision.OgcContactEnergy.implicitTerms) and vectors
+// of 3 n: b += scale w_k force; y += scale w_k M sum_l w_l x_l; diag (9 n)
+// += scale w_k^2 M, on the free particles; the extra of blockJacobiPcg
+export function ogcAddForces(terms, scale, invMass, b) {
+	for (const t of terms)
+		for (let k = 0; k < 4; k++) {
+			const i = t.i[k];
+			if (invMass[i] > 0) for (let c = 0; c < 3; c++) b[3 * i + c] += scale * t.w[k] * t.force[c];
+		}
+}
+export function ogcAddProduct(terms, scale, invMass, x, y) {
+	for (const t of terms) {
+		let z0 = 0, z1 = 0, z2 = 0;
+		for (let l = 0; l < 4; l++) { const j = 3 * t.i[l], w = t.w[l]; z0 += w * x[j]; z1 += w * x[j + 1]; z2 += w * x[j + 2]; }
+		const m = t.m, mz = [m[0] * z0 + m[1] * z1 + m[2] * z2, m[3] * z0 + m[4] * z1 + m[5] * z2, m[6] * z0 + m[7] * z1 + m[8] * z2];
+		for (let k = 0; k < 4; k++) {
+			const i = t.i[k];
+			if (invMass[i] > 0) for (let c = 0; c < 3; c++) y[3 * i + c] += scale * t.w[k] * mz[c];
+		}
+	}
+}
+export function ogcAddDiagonal(terms, scale, invMass, diag) {
+	for (const t of terms)
+		for (let k = 0; k < 4; k++) {
+			const i = t.i[k];
+			if (invMass[i] > 0) for (let e = 0; e < 9; e++) diag[9 * i + e] += scale * t.w[k] * t.w[k] * t.m[e];
+		}
+}
+export function ogcImplicitExtra(terms, h, invMass, n) {
+	const diag = new Float64Array(9 * n);
+	ogcAddDiagonal(terms, h * h, invMass, diag);
+	return { diag, add: (x, y) => ogcAddProduct(terms, h * h, invMass, x, y) };
+}
+
 export function blockPattern(cols) {
 	const n = cols.length, start = new Int32Array(n + 1), col = [];
 	for (let i = 0; i < n; i++) { cols[i].add(i); start[i] = col.length; col.push(...[...cols[i]].sort((a, b) => a - b)); }
@@ -2794,7 +2835,10 @@ export function blockPattern(cols) {
 	pat.diag = Int32Array.from({ length: n }, (_, i) => pat.slot(i, i));
 	return pat;
 }
-export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations) {
+// With 'extra' ({ diag: 9 n, add(x, y) }, opencloth::BlockExtra: what a
+// solver adds to A outside its pattern, #96's self-contacts), A is the
+// pattern's blocks plus extra's.
+export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations, extra = null) {
 	// the preconditioner's blocks in one array (free[i]: row i is free), the
 	// products written out: the arithmetic of m3.inv and m3.vec, without
 	// their arrays
@@ -2802,9 +2846,11 @@ export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations) 
 	for (let i = 0; i < n; i++) {
 		if (!(invMass[i] > 0)) continue;
 		free[i] = 1;
-		pre.set(m3.inv(A.subarray(9 * pat.diag[i], 9 * pat.diag[i] + 9)), 9 * i);
+		const block = A.slice(9 * pat.diag[i], 9 * pat.diag[i] + 9);
+		if (extra && extra.diag) for (let k = 0; k < 9; k++) block[k] += extra.diag[9 * i + k];
+		pre.set(m3.inv(block), 9 * i);
 	}
-	const mulA = (x, y) => {
+	const mulA0 = (x, y) => {
 		for (let i = 0; i < n; i++) {
 			let s0 = 0, s1 = 0, s2 = 0;
 			if (free[i])
@@ -2817,6 +2863,7 @@ export function blockJacobiPcg(pat, A, invMass, b, v, tolerance, maxIterations) 
 			y[3 * i] = s0; y[3 * i + 1] = s1; y[3 * i + 2] = s2;
 		}
 	};
+	const mulA = extra ? (x, y) => { mulA0(x, y); extra.add(x, y); } : mulA0;
 	const precond = (r, z) => {
 		for (let i = 0; i < n; i++) {
 			const k = 3 * i, o = 9 * i;
@@ -2855,6 +2902,7 @@ export class CorotatedFem {
 		this.tolerance = 0.001; this.maxIterations = 100;
 		this.plasticity = false; this.yieldStrain = 0.04; this.creep = 0.2; this.maxPlastic = 0.2;
 		this.iterations = 0; this.elements = []; this.bend = [];
+		this.selfContacts = null;		// the self-contacts in the implicit step (#96; collision.OgcContactEnergy)
 	}
 	// a soft body's tetrahedra, Young's modulus (Pa), Poisson's ratio
 	initTets(body, young, poisson) {
@@ -3039,7 +3087,10 @@ export class CorotatedFem {
 			b[3 * i + 2] = p.mass[i] * p.vz[i] + h * f[3 * i + 2] + dv[3 * i + 2];
 			v[3 * i] = p.vx[i]; v[3 * i + 1] = p.vy[i]; v[3 * i + 2] = p.vz[i];
 		}
-		this.iterations = blockJacobiPcg(this.pattern, A, p.invMass, b, v, this.tolerance, this.maxIterations);
+		// the self-contacts (#96): their push in b, their blocks beside the pattern's
+		const terms = this.selfContacts ? this.selfContacts.implicitTerms(p, { x: p.vx, y: p.vy, z: p.vz }, h) : [];
+		ogcAddForces(terms, h, p.invMass, b);
+		this.iterations = blockJacobiPcg(this.pattern, A, p.invMass, b, v, this.tolerance, this.maxIterations, terms.length ? ogcImplicitExtra(terms, h, p.invMass, n) : null);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] === 0) continue;
 			p.vx[i] = v[3 * i]; p.vy[i] = v[3 * i + 1]; p.vz[i] = v[3 * i + 2];
@@ -3279,7 +3330,7 @@ export class MeshlessCloth {
 	constructor() {
 		Object.assign(this, { young: 1000, poisson: 0.3, thickness: 0.001, massDamping: 0.5, stiffnessDamping: 0, corotated: true,
 			tolerance: 0.001, maxIterations: 200, support: 2.5, shape: 1, gauss: 3, iterations: 0,
-			gpuIterations: 50, friction: 0.2, residual: 0 });		// stepGpu's (GPU Meshless Cloth's twin)
+			gpuIterations: 50, friction: 0.2, residual: 0, selfContacts: null });		// stepGpu's (GPU Meshless Cloth's twin); the self-contacts in the step (#96)
 	}
 	// the rest shape (the positions now) of the grids of columns x rows particles, 'spacing' apart
 	init(p, columns, rows, spacing) {
@@ -3558,7 +3609,10 @@ export class MeshlessCloth {
 			b[3 * i + 2] = p.mass[i] * p.vz[i] + h * f[3 * i + 2] + dv[3 * i + 2];
 			v[3 * i] = p.vx[i]; v[3 * i + 1] = p.vy[i]; v[3 * i + 2] = p.vz[i];
 		}
-		this.iterations = blockJacobiPcg(pat, A, p.invMass, b, v, this.tolerance, this.maxIterations);
+		// the self-contacts (#96): their push in b, their blocks beside the pattern's
+		const terms = this.selfContacts ? this.selfContacts.implicitTerms(p, { x: p.vx, y: p.vy, z: p.vz }, h) : [];
+		ogcAddForces(terms, h, p.invMass, b);
+		this.iterations = blockJacobiPcg(pat, A, p.invMass, b, v, this.tolerance, this.maxIterations, terms.length ? ogcImplicitExtra(terms, h, p.invMass, n) : null);
 		for (let i = 0; i < n; i++) {
 			if (p.invMass[i] === 0) continue;
 			p.vx[i] = v[3 * i]; p.vy[i] = v[3 * i + 1]; p.vz[i] = v[3 * i + 2];

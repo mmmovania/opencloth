@@ -331,6 +331,18 @@ for (let open = 0; open < 2; open++) {
 		const slid = sliding(apply(Q()));
 		check(stuck < 1e-5 && Math.abs(slid - 0.0004) < 2e-5, `OGC constraints: friction takes back the slide (left ${stuck.toExponential(1)} with mu 1, ${slid.toExponential(2)} m with mu 0.1)`);
 	}
+	// OGC's contacts in an implicit step (implicitTerms, addImplicit; implicit Euler's, test_ogc's TestImplicit): the vertex
+	// 4 mm over a pinned triangle, mass 1, k 1e4, h 0.01: one step moves it to 6.44 mm
+	{
+		const tm = mesh(4, [0, 1, 2]), tt = col.ogcTopology(tm), S = pos([[0, 0, 0], [1, 0, 0], [0, 0, 1], [0.3, 0.004, 0.3]]), V = pos([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+		const terms = new col.OgcContactEnergy(), h = 0.01;
+		Object.assign(terms, { radius: r, stiffness: 1e4, frictionEpsilon: 0.01 * h });
+		terms.build(tm, tt, [col.vertexTriangleProximity(3, 0, 1, 2, S, 2 * r)]);
+		const t = terms.implicitTerms(S, V, h), push = terms.addImplicit(3, S, V, h);
+		const vy = h * push[1] / (1 + h * h * t[0].m[4]), d1 = 0.004 + h * vy;
+		check(t.length === 1 && push[3] === 1 && Math.abs(push[1] - t[0].force[1]) < 1e-12 && Math.abs(d1 - 0.00644) < 1e-4,
+			`OGC implicit terms: one step moves the vertex from 4 mm to ${(d1 * 1000).toFixed(2)} mm`);
+	}
 	// OGC's contacts as projective terms (addProjection, PD's; test_ogc's TestProjection): the vertex free (mass 1),
 	// the triangle pinned, k 1e6 against m/h^2 = 1: one global step puts it at r to within 1e-5 m
 	{

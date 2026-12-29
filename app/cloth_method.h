@@ -146,8 +146,10 @@ public:
 protected:
 	// how a solver takes the self-contacts with OGC's contact model (#96):
 	// after it (the collision pass's pushes), inside it as OGC's energy (VBD,
-	// AVBD), as hard constraints (XPBD) or as projective terms (PD)
-	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2, kAsProjections = 3 };
+	// AVBD), as hard constraints (XPBD), as projective terms (PD) or as terms
+	// of an implicit step for the velocities (implicit Euler, corotated FEM,
+	// meshless cloth)
+	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2, kAsProjections = 3, kAsImplicit = 4 };
 	// the contact model setting (#96), in the CPU's and the GPU's panels;
 	// with kAsEnergy or kAsProjections the contacts' stiffness
 	static void ContactModelUI(int in_solver = kNotInSolver);
@@ -272,7 +274,13 @@ protected:
 	// and again every collision.regather substeps (SubstepStart(h)), are
 	// stopped at the thickness by impulses. Verlet passes x_last, its
 	// velocity being (x - x_last) / h.
-	void SubstepStart(opencloth::Real h);
+	// A method of kAsImplicit with OGC's contact model has its self-contacts
+	// in its solve instead (#96): SubstepStart() returns them (the pairs from
+	// where the particles are to where their velocities and gravity take them
+	// in h; else nullptr), and CollideSelf() keeps the particles within OGC's
+	// displacement bounds from the substep's start, one cut back moving at the
+	// velocity of the move it is left.
+	const opencloth::OgcContactEnergy* SubstepStart(opencloth::Real h);
 	int substep_count_ = 0;
 	void CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last = nullptr);
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):

@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // app/methods/meshless_cloth_method.cpp: the meshless cloth (#90,
 // opencloth/meshless_cloth.h), after Yuan, Chen and Gagalowicz, "Meshless
 // Virtual Cloth" (MIRAGE 2009) and its MLPG paper (CMES 2008): the cloth a
@@ -7,7 +7,8 @@
 // polynomial in the cloth's own (u, v) plane; each node's rotation by
 // Higham's iteration, corotated stiffness, implicit Euler with conjugate
 // gradients. Cloth only (the 0.1 scene and the contact scenes, with the
-// collision pass); the soft body is Meshless FEM's.
+// collision pass; with OGC's contact model, #96, the self-contacts as OGC's
+// energy in the implicit step); the soft body is Meshless FEM's.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "../cloth_method.h"
@@ -39,7 +40,7 @@ public:
 		Settings();
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
-			SubstepStart(h);
+			cloth_solver_.self_contacts = SubstepStart(h);		// with OGC's contact model, the self-contacts in the solve (#96)
 			cloth_solver_.Step(cloth_.particles, opencloth::Vec3(0, gravity_, 0), mouse, h, WindForces());
 			CollideScene(opencloth::Real(s + 1) * h, h);
 			CollideSelf(h);
@@ -47,6 +48,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsImplicit; }		// OGC's energy in the implicit step (#96)
 	bool CanSimulateSoftBody() const override { return false; }		// a shell: Meshless FEM has the soft body
 
 	void InitSolver() override {

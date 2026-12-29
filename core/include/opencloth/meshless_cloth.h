@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/meshless_cloth.h: meshless cloth (#90), after W. Yuan, Y. Chen
 // and A. Gagalowicz, "Meshless Virtual Cloth", MIRAGE 2009 (LNCS 5496,
 // pp. 308-320), and W. Yuan, Y. Chen, A. Gagalowicz and K. Liu, "Application
@@ -74,6 +74,7 @@
 #include "opencloth/block_sparse.h"
 #include "opencloth/cloth.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/ogc.h"
 #include "opencloth/vec3.h"
 
 #include <cstdint>
@@ -90,6 +91,10 @@ public:
 	Real mass_damping = Real(0.5);		// alpha (1/s): -alpha m v
 	Real stiffness_damping = Real(0.0);	// beta (s): -beta K' v
 	bool corotated = true;				// false: linear (R = I)
+	// with self_contacts (#96, OGC's contact model) the cloth's contacts with
+	// itself are in the implicit step too (opencloth/ogc.h's implicit terms:
+	// their push in b, their blocks in A beside the pattern's, OgcImplicitExtra)
+	const OgcContactEnergy* self_contacts = nullptr;
 	Real tolerance = Real(0.001);		// conjugate gradients stop when |r| < tolerance |b|
 	int max_iterations = 200;
 	// the shape functions: the support radius and the multiquadric's c, in
@@ -167,6 +172,7 @@ private:
 	Vec3 Gather(const ParticleData& p, std::size_t j, const std::vector<Vec3>* w) const;
 	PcgScratch pcg_;
 	int iterations_ = 0;
+	std::vector<OgcImplicitTerm> terms_;		// the self-contacts' terms of this step (#96)
 
 	void UpdateRotations(const ParticleData& p);
 };

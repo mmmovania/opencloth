@@ -414,10 +414,48 @@ static void TestProjection() {
 	CHECK(near(uy, r - Real(0.004), 1e-5) && near(rhs.x, 0, 1e-9) && near(rhs.z, 0, 1e-9));
 }
 
+// OGC's contacts in an implicit step (ImplicitTerms, AddImplicit; implicit
+// Euler's, #96): the vertex 4 mm over a pinned triangle, mass 1, k 10^4, h
+// 0.01 s, at rest: one step (m I + h^2 M) v' = h f_c moves it out, to
+// between where it was and r; with a sliding velocity, friction slows it
+static void TestImplicit() {
+	const Real r = Real(0.01), h = Real(0.01);
+	Positions s, vel;
+	s.Add(Vec3(0, 0, 0)); s.Add(Vec3(1, 0, 0)); s.Add(Vec3(0, 0, 1));
+	s.Add(Vec3(Real(0.3), Real(0.004), Real(0.3)));
+	for (int k = 0; k < 4; k++) vel.Add(Vec3(0, 0, 0));
+	const CollisionMesh mesh = Mesh(4, { 0, 1, 2 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	Contact pair;
+	CHECK(VertexTriangleProximity(3, 0, 1, 2, s.P(), 2 * r, pair));
+	OgcContactEnergy terms;
+	terms.radius = r;
+	terms.stiffness = Real(1e4);
+	terms.friction_epsilon = Real(0.01) * h;
+	terms.Build(mesh, topology, { pair });
+	std::vector<OgcImplicitTerm> t;
+	terms.ImplicitTerms(s.P(), vel.P(), h, t);
+	CHECK(t.size() == 1);
+	Vec3 push(0, 0, 0);
+	CHECK(terms.AddImplicit(3, s.P(), vel.P(), h, nullptr, push) == 1 && t.size() == 1 && near(push.y, t[0].force.y, 1e-9));
+	// the vertex alone free: (1 + h^2 M_yy) v'_y = h f_y
+	const Real vy = h * push.y / (1 + h * h * t[0].m.c[1].y), d1 = Real(0.004) + h * vy;
+	std::printf("OGC's contacts in an implicit step: the vertex from 4 mm to %.2f mm (r 10 mm)\n", double(d1) * 1000);
+	CHECK(vy > 0 && d1 > Real(0.004) && d1 < r);
+	// sliding at 1 m/s along x with mu 0.5: the tangential stiffness c > 0
+	terms.friction = Real(0.5);
+	vel.x[3] = 1;
+	terms.ImplicitTerms(s.P(), vel.P(), h, t);
+	const Real c = t[0].m.c[0].x, vx = 1 / (1 + h * h * c);		// (1 + h^2 c) v'_x = 1 (m v)
+	CHECK(c > 0 && vx < 1 && vx > 0);
+}
+
 int main() {
 	TestEnergy();
 	TestConstraint();
 	TestProjection();
+	TestImplicit();
 	TestSharedPieces();
 	TestSaddle();
 	TestEdges();

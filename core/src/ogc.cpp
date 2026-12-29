@@ -325,4 +325,83 @@ int OgcContactEnergy::AddProjection(int v, const Points& x, const Points& start,
 	return count;
 }
 
+void OgcContactEnergy::Implicit(const Contact& c, const Points& v, Real h, Vec3& force, Mat3& m) const {
+	Real g1, g2;
+	OgcEnergyDerivatives(c.distance, stiffness, radius, g1, g2);
+	force = -g1 * c.n;
+	const Mat3 nn = OuterProduct(c.n, c.n);
+	m = g2 * nn;
+	if (friction > 0 && g1 < 0) {		// the lagged friction, on the sliding the velocities predict
+		Vec3 rel(0, 0, 0);
+		for (int k = 0; k < 4; k++) rel += c.w[k] * v(c.i[k]);
+		const Vec3 u = h * (rel - Dot(rel, c.n) * c.n);
+		const Real ul = Length(u), eps = friction_epsilon;
+		const Real f1_over = ul >= eps ? Real(1) / ul : Real(2) / eps - ul / (eps * eps);
+		m += (friction * (-g1) * f1_over) * (Mat3(Real(1)) - nn);
+	}
+}
+
+void OgcContactEnergy::ImplicitTerms(const Points& x, const Points& v, Real h, std::vector<OgcImplicitTerm>& out) const {
+	out.clear();
+	if (!topology_) return;
+	for (const Pair& q : pairs_) {
+		Contact c;
+		if (!Evaluate(q, x, x, c)) continue;
+		OgcImplicitTerm t;
+		for (int k = 0; k < 4; k++) { t.i[k] = c.i[k]; t.w[k] = c.w[k]; }
+		Implicit(c, v, h, t.force, t.m);
+		out.push_back(t);
+	}
+}
+
+int OgcContactEnergy::AddImplicit(int p, const Points& x, const Points& v, Real h, const Points* w, Vec3& out) const {
+	int count = 0;
+	if (!topology_ || std::size_t(p) + 1 >= first_.size()) return 0;
+	for (int k = first_[std::size_t(p)]; k < first_[std::size_t(p) + 1]; k++) {
+		Contact c;
+		Real share;
+		if (!Evaluate(pairs_[std::size_t(list_[std::size_t(k)])], p, x, x, c, share)) continue;
+		Vec3 force;
+		Mat3 m;
+		Implicit(c, v, h, force, m);
+		if (w) {
+			Vec3 z(0, 0, 0);
+			for (int l = 0; l < 4; l++) z += c.w[l] * (*w)(c.i[l]);
+			out += share * (m * z);
+		} else {
+			out += share * force;
+		}
+		count++;
+	}
+	return count;
+}
+
+void OgcAddForces(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Vec3>& b) {
+	for (const OgcImplicitTerm& t : terms)
+		for (int k = 0; k < 4; k++)
+			if (inv_mass[t.i[k]] > 0) b[std::size_t(t.i[k])] += (scale * t.w[k]) * t.force;
+}
+
+void OgcAddProduct(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, const std::vector<Vec3>& x, std::vector<Vec3>& y) {
+	for (const OgcImplicitTerm& t : terms) {
+		Vec3 z(0, 0, 0);
+		for (int l = 0; l < 4; l++) z += t.w[l] * x[std::size_t(t.i[l])];
+		const Vec3 mz = t.m * z;
+		for (int k = 0; k < 4; k++)
+			if (inv_mass[t.i[k]] > 0) y[std::size_t(t.i[k])] += (scale * t.w[k]) * mz;
+	}
+}
+
+void OgcAddDiagonal(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Mat3>& diag) {
+	for (const OgcImplicitTerm& t : terms)
+		for (int k = 0; k < 4; k++)
+			if (inv_mass[t.i[k]] > 0) diag[std::size_t(t.i[k])] += (scale * t.w[k] * t.w[k]) * t.m;
+}
+
+void OgcImplicitExtra(const std::vector<OgcImplicitTerm>& terms, Real h, const Real* inv_mass, std::size_t n, BlockExtra& extra) {
+	extra.diag.assign(n, Mat3());
+	OgcAddDiagonal(terms, h * h, inv_mass, extra.diag);
+	extra.add = [&terms, h, inv_mass](const std::vector<Vec3>& x, std::vector<Vec3>& y) { OgcAddProduct(terms, h * h, inv_mass, x, y); };
+}
+
 }	// namespace opencloth

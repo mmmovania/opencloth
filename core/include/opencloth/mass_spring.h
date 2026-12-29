@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // opencloth/mass_spring.h: the mass-spring cloth of the explicit Euler,
 // semi-implicit Euler, Verlet and implicit Euler demos. Springs along the cloth's
 // edges and bending triples, forces from gravity, air drag, the springs and the
@@ -26,6 +26,7 @@
 
 #include "opencloth/cloth.h"
 #include "opencloth/interaction.h"
+#include "opencloth/ogc.h"		// the self-contacts in ImplicitEuler (#96)
 #include "opencloth/vec3.h"
 
 #include <functional>
@@ -104,10 +105,14 @@ void VerletVelocities(const ParticleData& p, const Vec3Array& x_last, Real dt, V
 //   (M - h D - h^2 K) v_new = M v + h f - h D v
 // K = df/dx and D = df/dv of the springs and the mouse spring. Fixed particles
 // keep v = 0. f must hold the forces of the current state (ComputeForces).
+// With self_contacts (#96, OGC's contact model) the cloth's contacts with
+// itself are in the solve too (opencloth/ogc.h's implicit terms: their push
+// in b, their blocks in A).
 class ImplicitEuler {
 public:
 	Real tolerance = Real(0.001);	// stops when |r| < tolerance |b|
 	int max_iterations = 50;
+	const OgcContactEnergy* self_contacts = nullptr;
 
 	void Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
 	          const MouseDrag& mouse, Real h);
@@ -128,6 +133,8 @@ private:
 	std::vector<Mat3> kx_, kv_, diag_;
 	std::vector<Mat3> off_;		// per spring h kv + h^2 kx: A's blocks (a,b) and (b,a) (minus it on the diagonal)
 	std::vector<Vec3> b_, r_, d_, q_, x_;
+	std::vector<OgcImplicitTerm> terms_;		// the self-contacts' terms of this step
+	Real h_ = 0;
 	// y = A x, from diag_ and off_ of this step
 	void MultiplyA(const ParticleData& p, const std::vector<Spring>& springs,
 	               const std::vector<Vec3>& x, std::vector<Vec3>& y) const;

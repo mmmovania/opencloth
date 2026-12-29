@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
@@ -237,6 +237,7 @@ void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& 
 		y[a] += off_[s] * x[b];		// block (a,b) = block (b,a)
 		y[b] += off_[s] * x[a];
 	}
+	OgcAddProduct(terms_, h_ * h_, p.inv_mass.data(), x, y);		// the self-contacts' blocks (none without them)
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] == 0)
 			y[i] = Vec3(0, 0, 0);
@@ -285,6 +286,12 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 		diag_[m] -= h * kv + h * h * kx;
 		b_[m] -= h * (kv * Vel(p, m));
 	}
+	// the self-contacts (#96): their push in b, their blocks in A (MultiplyA)
+	h_ = h;
+	terms_.clear();
+	if (self_contacts)
+		self_contacts->ImplicitTerms(Points{ p.x.data(), p.y.data(), p.z.data() }, Points{ p.vx.data(), p.vy.data(), p.vz.data() }, h, terms_);
+	OgcAddForces(terms_, h, p.inv_mass.data(), b_);
 	for (std::size_t i = 0; i < n; i++)
 		if (p.inv_mass[i] == 0)
 			b_[i] = Vec3(0, 0, 0);

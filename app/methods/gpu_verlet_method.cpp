@@ -240,14 +240,36 @@ protected:
 		const char* const names[] = { "box hash", "linear BVH (Karras 2012)" };
 		ImGui::Combo("broad phase", &collision.gpu_broad_phase, names, 2);
 	}
-	// its settings in the panel
-	void SelfUI() {
+	// GPU Implicit Euler, Corotated FEM and Meshless Cloth with OGC's contact
+	// model (#96): the self-contacts as OGC's energy in their implicit step
+	// (gpu_cloth.h's SelfInSolver; gpu_self_collision.h's ImplicitBegin,
+	// EnergyBind, ImplicitEnd), else null (then SelfHooks' sweeps); vel and
+	// vel_spare the solver's velocities
+	gpu_cloth::SelfInSolver implicit_in_;
+	const gpu_cloth::SelfInSolver* ImplicitSelfInSolver(opencloth::Real dt, int substeps, gpu_cloth::Target* vel, gpu_cloth::Target* vel_spare) {
+		if (!collision.self || !collision.ogc || !vself_.sweep)
+			return nullptr;
+		vself_.thickness = collision.thickness;
+		vself_.friction = collision.self_friction;
+		vself_.broad_phase = collision.gpu_broad_phase;
+		vself_.bounds = collision.gpu_bounds;
+		vself_.ogc = true;
+		vself_.energy_k = collision.ogc_stiffness;
+		const float h = float(dt / substeps);
+		vself_.BeginFrame(gpu_, h, vself_.hash_x.texture);		// each particle's radius from its last move
+		implicit_in_.begin = [this, h](GLuint v) { vself_.ImplicitBegin(gpu_, v, h); };
+		implicit_in_.bind = [this, h](GLuint program, int unit) { vself_.EnergyBind(gpu_, program, unit, h); };
+		implicit_in_.end = [this, vel, vel_spare, h] { vself_.ImplicitEnd(gpu_, *vel, *vel_spare, h); };
+		return &implicit_in_;
+	}
+	// its settings in the panel ('in_solver': the implicit methods, kAsImplicit)
+	void SelfUI(int in_solver = kNotInSolver) {
 		ImGui::Checkbox("self-collision (#76)", &collision.self);
 		if (collision.self) {
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
-			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
-			ContactModelUI();
+			if (!in_solver || !collision.ogc) ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
+			ContactModelUI(in_solver);
 			BroadPhaseUI();
 			BoundsUI();
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
@@ -978,7 +1000,10 @@ protected:
 		}
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare));
+		// with OGC's contact model the self-contacts in the implicit step (#96), else the sweeps
+		const gpu_cloth::SelfInSolver* in_solver = ImplicitSelfInSolver(dt, substeps_, &implicit_.vel, &implicit_.vel_spare);
+		implicit_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), with, in_solver ? nullptr : SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare),
+		               in_solver);
 	}
 	// 16 substeps in a contact scene, as the CPU implicit Euler: its contacts
 	// are outside its solve. And 25 conjugate gradient iterations there, not
@@ -1072,7 +1097,7 @@ protected:
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("All iterations always run (no read back);");
 		ImGui::TextDisabled("once converged they change nothing.");
-		SelfUI();
+		SelfUI(kAsImplicit);		// with OGC's contact model, the self-contacts in the implicit step (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -1412,8 +1437,9 @@ protected:
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
 		Settings();
 		solver_.friction = scene.contact == 1 ? opencloth::Real(1) : opencloth::Real(scene.friction);	// "stop": no sliding
+		const gpu_cloth::SelfInSolver* in_solver = ImplicitSelfInSolver(dt, substeps_, &implicit_.vel, &implicit_.vel_spare);
 		implicit_.Step(gpu_, solver_, opencloth::Vec3(0, gravity_, 0), mouse_spring_, substeps_, dt, DragIndex(), MouseTarget(), o,
-		               SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare));
+		               in_solver ? nullptr : SelfHooks(dt, substeps_, &implicit_.vel, &implicit_.vel_spare), in_solver);
 	}
 	// 16 substeps of 25 iterations in a contact scene (its contacts are
 	// outside its solve; the small substeps converge sooner), as GPU Implicit Euler
@@ -1469,7 +1495,7 @@ protected:
 		MouseSliders(mouse_spring_);
 		ImGui::TextDisabled("All iterations always run (no read back);");
 		ImGui::TextDisabled("once converged they change nothing.");
-		SelfUI();
+		SelfUI(kAsImplicit);		// with OGC's contact model, the self-contacts in the implicit step (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 

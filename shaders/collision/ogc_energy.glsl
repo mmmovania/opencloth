@@ -19,23 +19,9 @@
 // ogc_k, ogc_friction, ogc_eps (collision/ogc_contacts.glsl has what the
 // solvers that take OGC's contacts share).
 #include "collision/ogc_contacts.glsl"
-uniform float ogc_k, ogc_eps;
 vec3 ogc_f;
 mat3 ogc_H;
 int ogc_count;
-// g' and g'' at d (at least r / 1000, a touching pair's)
-void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
-	float tau = 0.5 * r;
-	d = max(d, 0.001 * r);
-	if (d >= tau) {
-		g1 = -k * (r - d);
-		g2 = k;
-	} else {
-		float kp = tau * k * (r - tau);
-		g1 = -kp / d;
-		g2 = kp / (d * d);
-	}
-}
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float g1, g2;

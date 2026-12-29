@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/meshless_cloth.cpp: see opencloth/meshless_cloth.h.
 #include "opencloth/meshless_cloth.h"
 
@@ -419,7 +419,14 @@ void MeshlessCloth::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& 
 		b_[i] = free ? p.mass[i] * Vel(p, i) + h * f_[i] + dv_[i] : Vec3(0, 0, 0);
 		v_[i] = free ? Vel(p, i) : Vec3(0, 0, 0);
 	}
-	iterations_ = BlockJacobiPcg(pattern_, a_, p.inv_mass, b_, v_, tolerance, max_iterations, pcg_);
+	// the self-contacts (#96): their push in b, their blocks beside the pattern's
+	terms_.clear();
+	if (self_contacts)
+		self_contacts->ImplicitTerms(Points{ p.x.data(), p.y.data(), p.z.data() }, Points{ p.vx.data(), p.vy.data(), p.vz.data() }, h, terms_);
+	OgcAddForces(terms_, h, p.inv_mass.data(), b_);
+	BlockExtra extra;
+	if (!terms_.empty()) OgcImplicitExtra(terms_, h, p.inv_mass.data(), n, extra);
+	iterations_ = BlockJacobiPcg(pattern_, a_, p.inv_mass, b_, v_, tolerance, max_iterations, pcg_, terms_.empty() ? nullptr : &extra);
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] == 0) continue;
 		p.vx[i] = v_[i].x; p.vy[i] = v_[i].y; p.vz[i] = v_[i].z;

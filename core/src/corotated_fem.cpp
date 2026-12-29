@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/corotated_fem.cpp: see opencloth/corotated_fem.h.
 #include "opencloth/corotated_fem.h"
 
@@ -288,7 +288,14 @@ void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& m
 	v_.resize(n);
 	for (std::size_t i = 0; i < n; i++)
 		v_[i] = p.inv_mass[i] > 0 ? Vel(p, i) : Vec3(0, 0, 0);
-	iterations_ = BlockJacobiPcg(pattern_, dmat_, p.inv_mass, b, v_, tolerance, max_iterations, pcg_);
+	// the self-contacts (#96): their push in b, their blocks beside the pattern's
+	terms_.clear();
+	if (self_contacts)
+		self_contacts->ImplicitTerms(Points{ p.x.data(), p.y.data(), p.z.data() }, Points{ p.vx.data(), p.vy.data(), p.vz.data() }, h, terms_);
+	OgcAddForces(terms_, h, p.inv_mass.data(), b);
+	BlockExtra extra;
+	if (!terms_.empty()) OgcImplicitExtra(terms_, h, p.inv_mass.data(), n, extra);
+	iterations_ = BlockJacobiPcg(pattern_, dmat_, p.inv_mass, b, v_, tolerance, max_iterations, pcg_, terms_.empty() ? nullptr : &extra);
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] == 0) continue;
 		p.vx[i] = v_[i].x; p.vy[i] = v_[i].y; p.vz[i] = v_[i].z;

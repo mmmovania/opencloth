@@ -662,7 +662,7 @@ const gpuMethod = (Reference) => class extends Reference {
 			folder.add(c, 'self').name('self-collision (#76)');
 			folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 			folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
-			contactModelUI(folder);
+			contactModelUI(folder, !!this.implicitContacts);		// GPU Implicit Euler, Corotated FEM, Meshless Cloth: OGC's energy in the step (#96)
 			folder.add(c, 'regather', 1, 32, 1).name('gather again every (substeps)');
 			broadPhaseUI(folder);
 		}
@@ -1153,8 +1153,8 @@ class VelocitySelf {
 	// paths maxSpeed x span long, as the last sweep keeps them), the search
 	// the search and the sweeps of the broad phase and contact model chosen
 	// (each set made the first time)
-	searchSet() {
-		const key = variantKey();
+	searchSet() { return this.variantSet(variantKey()); }
+	variantSet(key) {
 		if (key === 0) return this.passes;
 		this.variants = this.variants || {};
 		if (!this.variants[key]) {
@@ -1206,6 +1206,55 @@ class VelocitySelf {
 			boundRadius(ahead, 1, BOUND_FLOOR_SPEED * 0.5 * span));		// the path ahead: twice the interval to the next gather
 		m.run(this.boundPass, this.bound);
 		this.passCount += passes + 1;
+	}
+	// GPU Implicit Euler, Corotated FEM and Meshless Cloth with OGC's contact
+	// model (#96; gpu_self_collision.h's ImplicitBegin, EnergyBind,
+	// ImplicitEnd): the self-contacts as OGC's energy in their implicit step
+	// (b.frag and multiply.frag with SELF_CONTACTS). inSolverFrame(h) at the
+	// frame's start; inSolverBegin() at a substep's: where the velocities and
+	// gravity take the particles in h (self_ahead.frag), the in-solver search
+	// (OGC's sets with the edge slack, #91) and the bounds from those paths;
+	// inSolverUniforms(U) for b's and A's passes; inSolverEnd() after the
+	// substep: the state (x, v) within the bounds from its start, a particle
+	// cut back moving at the velocity of the move it is left (self_limit.frag
+	// with VELOCITY)
+	inSolverFrame(h) { Object.assign(this, { h, passCount: 0, built: false, boundBuilt: false }); }
+	inSolverBegin() {
+		const m = this.m, c = ClothMethod.collision, key = (useBvh() ? 1 : 0) | 2, A = this.passes.ahead.uniforms;
+		A.x_tex.value = m.state.textures[0]; A.v_tex.value = m.state.textures[1]; A.prev_tex.value = m.state.textures[1];
+		A.span.value = this.h; A.h.value = this.h; A.verlet.value = 0; A.max_speed.value = this.maxSpeed;
+		m.run(this.passes.ahead, this.ahead);
+		const P = this.variantSet(key), t = this.thickness(), reach = 2 * t;
+		const cell = 1.5 * Math.SQRT2 * this.spacing + 2 * (reach + this.maxSpeed * this.h);
+		const [start, ahead] = this.ahead.textures;
+		const { uniforms, passes } = m.buildBroadPhase(start, ahead, reach, cell, 0.5 * this.spacing, this.built);
+		this.built = true;
+		Object.assign(P.search.uniforms, uniforms, { gather_tex: { value: ahead }, start_tex: { value: start }, thickness: { value: t }, reach: { value: reach },
+			pin_tex: { value: m.pinTexture }, evaluate_now: { value: 0 }, ogc_edge_slack: { value: OGC_EDGE_SLACK * t } });
+		m.searchLists(this.lists, P.search, P.more);
+		P.search.uniforms.ogc_edge_slack.value = 0;		// the same passes search for the sweeps with the exact sets
+		this.passCount += passes + 3;
+		if (c.gpuBounds) this.gatherBounds(start, ahead, this.h);
+	}
+	inSolverUniforms(U) {
+		const c = ClothMethod.collision;
+		Object.assign(U, { lists: { value: this.lists.array }, thickness: { value: this.thickness() }, reach: { value: this.thickness() }, evaluate_now: { value: 0 },
+			ogc_k: { value: c.ogcStiffness }, ogc_friction: { value: c.selfFriction }, ogc_eps: { value: 0.01 * this.h } });
+	}
+	inSolverEnd() {
+		const m = this.m;
+		if (!this.limitVelocity) {
+			const u = (value) => ({ value });
+			this.limitVelocity = m.pass('#define VELOCITY\n' + S.COLLISION_SELF_LIMIT, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), pin_tex: u(null),
+				bound_tex: u(null), max_move: u(1), bounded: u(0), h: u(0) });
+		}
+		const L = this.limitVelocity.uniforms;
+		L.x_tex.value = m.state.textures[0]; L.v_tex.value = m.state.textures[1]; L.prev_tex.value = this.ahead.textures[0];
+		L.pin_tex.value = m.pinTexture; L.bound_tex.value = this.bound.texture; L.max_move.value = this.maxSpeed * this.h;
+		L.bounded.value = ClothMethod.collision.gpuBounds ? 1 : 0; L.h.value = this.h;
+		m.run(this.limitVelocity, m.spare);
+		[m.state, m.spare] = [m.spare, m.state];
+		this.passCount++;
 	}
 	// at a substep's start: its positions, and the pairs gathered again when it is time
 	begin() {
@@ -1429,12 +1478,20 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			strain: this.pass(S.IMPLICIT_EULER_STRAIN_LIMIT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), max_stretch: u(1.1), h: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 		};
+		// with SELF_CONTACTS (#96, OGC's contact model): b and A with the self-contacts (the lists, OGC's energy; v_tex for A's friction)
+		const inSolver = () => ({ lists: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_k: u(1e4), ogc_friction: u(0), ogc_eps: u(1e-4) });
+		const SELF = LIST_TEXTURES + '#define SELF_CONTACTS\n';
+		this.passes.bSelf = this.pass(SELF + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...inSolver() });
+		this.passes.multiplySelf = this.pass(SELF + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), v_tex: u(null), ...inSolver() });
 		if (fem) {		// the membranes' textures and Lame parameters; the product's damping (alpha, beta)
 			const membranes = () => ({ tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), rot00_tex: u(null), rot01_tex: u(null),
 				rot10_tex: u(null), rot11_tex: u(null), lame: u(new THREE.Vector2()) });
 			const P = this.passes;
 			P.b = this.pass('#define FEM\n' + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...membranes() });
 			P.multiply = this.pass('#define FEM\n' + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), ...membranes(), damping: u(new THREE.Vector2()) });
+			P.bSelf = this.pass(SELF + '#define FEM\n' + S.IMPLICIT_EULER_B, { ...springs(), v_tex: u(null), gravity: V3(), damping: u(0), ...membranes(), ...inSolver() });
+			P.multiplySelf = this.pass(SELF + '#define FEM\n' + S.IMPLICIT_EULER_MULTIPLY, { ...springs(), w_tex: u(null), v_tex: u(null), ...membranes(),
+				damping: u(new THREE.Vector2()), ...inSolver() });
 			P.rotation = this.pass(S.FEM_ROTATION, { x_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), grid: u([1, 1]) });
 			// the soft body's: its tetrahedra's textures, Lame parameters and lists
 			const tets = () => ({ rest_tex: u(null), tets_heads_tex: u(null), tets_items_tex: u(null), tet_tex: u(null), dm0_tex: u(null), dm1_tex: u(null),
@@ -1445,6 +1502,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 				grid: u([1, 1]), tet_count: u(0) });
 		}
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
+		this.implicitContacts = true;		// with OGC's contact model, the self-contacts in the implicit step (#96)
 	}
 	get name() { return this.solver.fem ? 'GPU Corotated FEM (GLSL)' : 'GPU Implicit Euler (GLSL)'; }
 	// the soft body: a texel a particle, row by row (gpuMethod's initSolver)
@@ -1519,7 +1577,10 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	gpuStep(dt) {
 		if (this.softBody()) { this.bodyStep(dt); return; }
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
-		for (const U of [P.b.uniforms, P.multiply.uniforms]) {
+		// with OGC's contact model the self-contacts in the implicit step (#96): the SELF_CONTACTS passes, no sweeps
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists;
+		const PB = inSolver ? P.bSelf : P.b, PM = inSolver ? P.multiplySelf : P.multiply;
+		for (const U of [PB.uniforms, PM.uniforms]) {
 			U.grid.value = [this.width, this.rows];
 			U.rest.value.fromArray(j.rest);
 			U.ks.value.fromArray(j.ks);
@@ -1530,19 +1591,19 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			U.drag_target.value.fromArray(drag.target);
 			U.pin_tex.value = this.pinTexture;
 		}
-		P.b.uniforms.gravity.value.fromArray(j.gravity);
-		P.b.uniforms.damping.value = j.damping;
+		PB.uniforms.gravity.value.fromArray(j.gravity);
+		PB.uniforms.damping.value = j.damping;
 		const fem = j.fem;
 		if (fem) {
 			const lame = lameFromYoung(j.young, j.poisson, true);
-			for (const U of [P.b.uniforms, P.multiply.uniforms]) {
+			for (const U of [PB.uniforms, PM.uniforms]) {
 				U.ks.value.set(j.ksOf(0), j.ksOf(1), j.ksOf(2));
 				U.kd.value.set(j.kdOf(0), j.kdOf(1), j.kdOf(2));
 				U.lame.value.set(lame.mu, lame.lambda);
 				[U.tri0_tex.value, U.tri1_tex.value, U.area_tex.value] = this.restTextures;
 				[U.rot00_tex.value, U.rot01_tex.value, U.rot10_tex.value, U.rot11_tex.value] = this.rot.textures;
 			}
-			P.multiply.uniforms.damping.value.set(j.massDamping, j.stiffnessDamping);
+			PM.uniforms.damping.value.set(j.massDamping, j.stiffnessDamping);
 			const R = P.rotation.uniforms;
 			R.grid.value = [this.width, this.rows];
 			[R.tri0_tex.value, R.tri1_tex.value] = this.restTextures;
@@ -1563,19 +1624,26 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		S.rest.value.fromArray(j.rest);
 		S.max_stretch.value = j.maxStretch;
 
-		const vs = this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
+		const vs = inSolver ? null : this.velocitySelf(dt, h, false);		// the self-collision on the velocities, or null
+		if (inSolver) this.vself.inSolverFrame(h);
 		for (let s = 0; s < this.substeps; s++) {
 			vs?.begin();
+			if (inSolver) {		// the self-contacts' pairs ahead, into b's and A's passes
+				this.vself.inSolverBegin();
+				this.vself.inSolverUniforms(PB.uniforms);
+				this.vself.inSolverUniforms(PM.uniforms);
+			}
 			const x = this.state.textures[0], v = this.state.textures[1];
+			if (inSolver) PM.uniforms.v_tex.value = v;
 			if (fem) {		// the triangles' rotations
 				P.rotation.uniforms.x_tex.value = x;
 				this.run(P.rotation, this.rot);
 			}
-			P.b.uniforms.x_tex.value = x; P.b.uniforms.v_tex.value = v;
-			this.run(P.b, this.b);
-			const M = P.multiply.uniforms;
+			PB.uniforms.x_tex.value = x; PB.uniforms.v_tex.value = v;
+			this.run(PB, this.b);
+			const M = PM.uniforms;
 			M.x_tex.value = x; M.w_tex.value = v;
-			this.run(P.multiply, this.u);
+			this.run(PM, this.u);
 			let k = 0;
 			P.start.uniforms.b_tex.value = this.b.texture; P.start.uniforms.u_tex.value = this.u.texture; P.start.uniforms.v_tex.value = v;
 			this.run(P.start, this.cg[k]);
@@ -1583,7 +1651,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			for (let it = 0; it < j.iterations; it++) {
 				const cg = this.cg[k].textures;
 				M.w_tex.value = cg[2];
-				this.run(P.multiply, this.u);
+				this.run(PM, this.u);
 				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
 				const U = P.update.uniforms;
 				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
@@ -1600,6 +1668,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 				[this.state, this.spare] = [this.spare, this.state];
 			}
 			vs?.end();
+			if (inSolver) this.vself.inSolverEnd();		// the bounds
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -1630,9 +1699,13 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	// gradients, the positions and the obstacles; c.bind(U) sets each pass's
 	// own uniforms (once a step, and again before each substep if c.rebind);
 	// c.self: GPU self-collision on the velocities; c.gravity (m/s^2)
+	// c.BSelf, c.MSelf: those passes with SELF_CONTACTS, for the self-contacts
+	// in the step with OGC's contact model (#96; then no sweeps)
 	matrixFreeStep(dt, c) {
 		const drag = this.dragState(), h = dt / c.substeps, texel = this.dragTexel(drag), P = this.passes;
-		const B = c.B.uniforms, M = c.M.uniforms;
+		const inSolver = !!(c.self && c.BSelf && ClothMethod.collision.self && ClothMethod.collision.ogc && this.vself && this.vself.lists);
+		const PB = inSolver ? c.BSelf : c.B, PM = inSolver ? c.MSelf : c.M;
+		const B = PB.uniforms, M = PM.uniforms;
 		for (const U of [B, M]) {
 			U.grid.value = [this.width, this.rows];
 			U.mouse.value.set(c.mouse.ks, c.mouse.kd, c.mouse.maxForce);
@@ -1657,16 +1730,23 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		const o = this.sceneObstacles(dt, c.friction);
 		setObstacles(I, o);
 		I.held_tex.value = this.heldTexture;
-		const vs = c.self ? this.velocitySelf(dt, h, false) : null;		// the self-collision on the velocities, or null
+		const vs = c.self && !inSolver ? this.velocitySelf(dt, h, false) : null;		// the self-collision on the velocities, or null
+		if (inSolver) this.vself.inSolverFrame(h);
 		for (let s = 0; s < c.substeps; s++) {
 			vs?.begin();
+			if (inSolver) {		// the self-contacts' pairs ahead, into b's and A's passes
+				this.vself.inSolverBegin();
+				this.vself.inSolverUniforms(B);
+				this.vself.inSolverUniforms(M);
+			}
 			const x = this.state.textures[0], v = this.state.textures[1];
+			if (inSolver) M.v_tex.value = v;
 			c.rotate(x);
 			if (c.rebind) for (const U of [B, M]) c.bind(U);
 			B.x_tex.value = x; B.v_tex.value = v;
-			this.run(c.B, this.b);
+			this.run(PB, this.b);
 			M.x_tex.value = x; M.w_tex.value = v;
-			this.run(c.M, this.u);
+			this.run(PM, this.u);
 			let k = 0;
 			P.start.uniforms.b_tex.value = this.b.texture; P.start.uniforms.u_tex.value = this.u.texture; P.start.uniforms.v_tex.value = v;
 			this.run(P.start, this.cg[k]);
@@ -1674,7 +1754,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			for (let it = 0; it < c.iterations; it++) {
 				const cg = this.cg[k].textures;
 				M.w_tex.value = cg[2];
-				this.run(c.M, this.u);
+				this.run(PM, this.u);
 				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
 				const U = P.update.uniforms;
 				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
@@ -1686,6 +1766,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			this.run(P.integrate, this.spare);
 			[this.state, this.spare] = [this.spare, this.state];
 			vs?.end();
+			if (inSolver) this.vself.inSolverEnd();		// the bounds
 		}
 		this.current = { target: this.state, index: 0 };
 	}
@@ -2818,15 +2899,22 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 		const cells = () => ({ grid: u([1, 1]), mouse: V3(), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), pin_tex: u(null),
 			x_tex: u(null), rest_tex: u(null), cells_heads_tex: u(null), cells_items_tex: u(null), support_heads_tex: u(null), support_items_tex: u(null),
 			k0_tex: u(null), k1_tex: u(null), k2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) });
+		const inSolver = () => ({ lists: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_k: u(1e4), ogc_friction: u(0), ogc_eps: u(1e-4) });
 		this.passes = {
 			...implicitSolverPasses(this),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			bCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_B, { ...cells(), v_tex: u(null), gravity: V3(), damping: u(0) }),
 			multiplyCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...cells(), w_tex: u(null), damping: u(new THREE.Vector2()) }),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts in the step (16 samplers in A's: the lists and v_tex)
+			bCellsSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n#define CELLS\n' + S.IMPLICIT_EULER_B, { ...cells(), v_tex: u(null), gravity: V3(), damping: u(0),
+				...inSolver() }),
+			multiplyCellsSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n#define CELLS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...cells(), w_tex: u(null), v_tex: u(null),
+				damping: u(new THREE.Vector2()), ...inSolver() }),
 			cellRotation: this.pass(S.MESHLESS_CLOTH_ROTATION, { x_tex: u(null), grid: u([1, 1]), support_heads_tex: u(null), support_items_tex: u(null),
 				frame0_tex: u(null), frame1_tex: u(null), frame2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) }),
 		};
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
+		this.implicitContacts = true;		// with OGC's contact model, the self-contacts in the implicit step (#96)
 	}
 	get name() { return 'GPU Meshless Cloth (GLSL)'; }
 	get description() {
@@ -2901,7 +2989,7 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 		R.support_heads_tex.value = this.supportLists.heads; R.support_items_tex.value = this.supportLists.items;
 		[R.frame0_tex.value, R.frame1_tex.value, R.frame2_tex.value] = this.frameTextures;
 		this.matrixFreeStep(dt, {
-			B: P.bCells, M: P.multiplyCells, substeps: m.substeps, iterations: m.iterations, tolerance: this.solver.tolerance, friction: this.solver.friction,
+			B: P.bCells, M: P.multiplyCells, BSelf: P.bCellsSelf, MSelf: P.multiplyCellsSelf, substeps: m.substeps, iterations: m.iterations, tolerance: this.solver.tolerance, friction: this.solver.friction,
 			massDamping: m.massDamping, stiffnessDamping: m.stiffnessDamping, mouse: this.mouseSpring, gravity: [0, this.gravity, 0], self: true, rebind: true,
 			bind: (U) => {
 				U.rest_tex.value = this.restTexture;

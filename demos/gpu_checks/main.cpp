@@ -723,8 +723,12 @@ void CheckOgcTopology(gpu_blocks::Blocks& b) {
 // ogc_constraint.frag) against OgcContactEnergy::Correct; with 'projections'
 // each particle's row of them as projective terms (collision/
 // ogc_projection.glsl, GPU PD's; shaders/debug/ogc_projection.frag; y the
-// positions gathered) against OgcContactEnergy::AddProjection
-void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projections = false) {
+// positions gathered) against OgcContactEnergy::AddProjection; with
+// 'implicit' each particle's part of them in an implicit step (collision/
+// ogc_implicit.glsl, GPU Implicit Euler's; shaders/debug/ogc_implicit.frag:
+// the push, and with PRODUCT A's contact part times a vector) against
+// OgcContactEnergy::AddImplicit
+void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projections = false, bool implicit = false) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
@@ -795,6 +799,72 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projec
 	}
 	lists.Draw(search, b.vao);
 	lists.Draw(search_more, b.vao, true);
+	if (implicit) {
+		const int h_rows = h;
+		const float h = 1.0f / 600;
+		// the velocities (x_g - x_0) / h; the vector, random (no rounding from near cancelling terms)
+		std::vector<float> vel(4 * count, 0.0f), vec(4 * count, 0.0f);
+		std::vector<Real> vx[3], wx[3];
+		for (int c = 0; c < 3; c++) { vx[c].resize(count); wx[c].resize(count); }
+		for (std::size_t k = 0; k < count; k++)
+			for (int c = 0; c < 3; c++) {
+				vel[4 * k + std::size_t(c)] = (xg[4 * k + std::size_t(c)] - x0[4 * k + std::size_t(c)]) / h;
+				vx[c][k] = vel[4 * k + std::size_t(c)];
+				vec[4 * k + std::size_t(c)] = u(rng);
+				wx[c][k] = vec[4 * k + std::size_t(c)];
+			}
+		const Points PV{ vx[0].data(), vx[1].data(), vx[2].data() }, PW{ wx[0].data(), wx[1].data(), wx[2].data() };
+		Texture vt, wt;
+		vt.Create(w, h_rows, 4, vel.data());
+		wt.Create(w, h_rows, 4, vec.data());
+		double ef = 0, fmax = 0, ep = 0, pmax = 0;
+		int in_contact = 0, counts_differ = 0;
+		for (int product = 0; product < 2; product++) {
+			const GLuint q = gpu_cloth::Program(gpu_cloth::kPassVertex, product ? gpu_cloth::WithDefine(gpu_shaders::kDebugOgcImplicit, "PRODUCT").c_str()
+			                                                                   : gpu_shaders::kDebugOgcImplicit);
+			glUseProgram(q);
+			gpu_blocks::Bind(q, "x_tex", 0, now.texture);
+			gpu_blocks::Bind(q, "v_tex", 1, vt.texture);
+			gpu_blocks::Bind(q, "w_tex", 2, wt.texture);
+			lists.Bind(q);
+			glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+			glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+			glUniform1f(glGetUniformLocation(q, "reach"), thickness);
+			glUniform1i(glGetUniformLocation(q, "evaluate_now"), 0);
+			glUniform1f(glGetUniformLocation(q, "ogc_friction"), friction);
+			glUniform1f(glGetUniformLocation(q, "ogc_k"), k_c);
+			glUniform1f(glGetUniformLocation(q, "ogc_eps"), eps);
+			glUniform1f(glGetUniformLocation(q, "h"), h);
+			glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+			glViewport(0, 0, w, h_rows);
+			glBindVertexArray(b.vao);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			const std::vector<float> g = out[0].Read(4);
+			for (int k = 0; k < n; k++) {
+				const std::size_t i = 4 * std::size_t(k);
+				Vec3 sum(0, 0, 0);
+				const int c = energy.AddImplicit(k, PN, PV, Real(h), product ? &PW : nullptr, sum);
+				if (!product) in_contact += c > 0 ? 1 : 0;
+				counts_differ += c != int(g[i + 3]) ? 1 : 0;
+				(product ? ep : ef) = std::max(product ? ep : ef, double(Length(sum - Vec3(g[i], g[i + 1], g[i + 2]))));
+				(product ? pmax : fmax) = std::max(product ? pmax : fmax, double(Length(sum)));
+			}
+			glDeleteProgram(q);
+		}
+		char line[320];
+		std::snprintf(line, sizeof(line), "OGC's contacts in an implicit step (%zu pairs within 2r): %d particles in contact, the pushes as "
+		              "OgcContactEnergy::AddImplicit's to %.2g N (of %.2g), the blocks times a vector to %.2g (of %.2g), %d counts differ",
+		              energy.size(), in_contact, ef, fmax, ep, pmax, counts_differ);
+		Check(in_contact > 10 && counts_differ == 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3, line);
+		vt.Release();
+		wt.Release();
+		for (GLuint q : { search, search_more, prog }) glDeleteProgram(q);
+		hash.Release();
+		lists.Release();
+		for (Texture* t : { &start, &gather, &now, &out[0], &out[1], &out[2], &pin, &extra }) t->Release();
+		return;
+	}
 	glUseProgram(prog);
 	gpu_blocks::Bind(prog, "x_tex", 0, now.texture);
 	gpu_blocks::Bind(prog, "start_tex", 1, start.texture);
@@ -1219,6 +1289,7 @@ int main(int argc, char** argv) {
 	CheckOgcEnergy(b);
 	CheckOgcEnergy(b, true);
 	CheckOgcEnergy(b, false, true);
+	CheckOgcEnergy(b, false, false, true);
 	CheckOgcTopology(b);
 	CheckField(b, cell);
 	b.Release();

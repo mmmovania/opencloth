@@ -678,7 +678,7 @@ function buildCollisionUI() {
 	shown.push([f.add(c, 'thickness', 0.001, 0.05, 0.001).name('thickness (m)'), any]);
 	shown.push([f.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers'), () => c.self]);
 	shown.push([f.add(c, 'ogc').name('contact model: OGC (#96)'), () => c.self]);
-	shown.push([f.add(c, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (VBD, AVBD, PD)'), () => c.self && c.ogc]);
+	shown.push([f.add(c, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (VBD, AVBD, PD, implicit)'), () => c.self && c.ogc]);
 	shown.push([f.add(c, 'iterations', 1, 20, 1).name('push iterations'), () => c.self]);
 	if (!m.positionBased()) shown.push([f.add(c, 'regather', 1, 64, 1).name('gather every (substeps)'), () => c.self]);
 	shown.push([f.add(c, 'passes', 1, 20, 1).name('resolve passes'), () => c.ccd]);

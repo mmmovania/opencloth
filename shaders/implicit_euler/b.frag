@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 // Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
@@ -7,7 +7,9 @@
 // on a soft body (#81): no springs (no grid), f has the corotated tetrahedra's
 // forces (fem/tetrahedra.glsl). Compiled with CELLS, GPU Meshless Cloth
 // (#90): no springs, f has the meshless shell's cells' forces
-// (meshless_cloth/cells.glsl).
+// (meshless_cloth/cells.glsl). Compiled with SELF_CONTACTS (#96, OGC's
+// contact model): f also has the cloth's contacts with itself (collision/
+// ogc_implicit.glsl, the search's lists).
 #include "implicit_euler/springs.glsl"
 uniform sampler2D x_tex, v_tex, pin_tex;
 #include "common/grid.glsl"
@@ -25,6 +27,9 @@ uniform float damping, h;
 #endif
 #ifdef CELLS
 #include "meshless_cloth/cells.glsl"
+#endif
+#ifdef SELF_CONTACTS
+#include "collision/ogc_implicit.glsl"
 #endif
 layout(location = 0) out vec4 frag;
 void main() {
@@ -66,5 +71,9 @@ void main() {
 			dv += (mouse.y * dot(dir, v)) * dir;
 		}
 	}
+#ifdef SELF_CONTACTS
+	int count;
+	f += ogc_implicit(c.y * grid.x + c.x, count);
+#endif
 	frag = vec4(m * v + h * f - h * dv, 0.0);
 }

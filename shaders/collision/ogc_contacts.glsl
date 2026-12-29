@@ -2,7 +2,9 @@
 // shaders/collision/ogc_contacts.glsl: what the solvers that take Offset
 // Geometric Contact's contacts inside them share (#96): VBD and AVBD as an
 // energy (collision/ogc_energy.glsl), XPBD as constraints (collision/
-// ogc_constraint.glsl). The pairs are the lists the search filled
+// ogc_constraint.glsl), PD as projective terms (collision/
+// ogc_projection.glsl), the implicit methods as terms of their step
+// (collision/ogc_implicit.glsl). The pairs are the lists the search filled
 // (collision/self_gather.frag, with the proximity tests, within a reach where
 // the particles may go); each is a contact if OGC has it where the particles
 // are now (x_tex) within the thickness r (CONTACT_ENERGY: self_contacts.glsl
@@ -17,7 +19,21 @@
 #define now_tex x_tex
 #define from_tex start_tex
 uniform float ogc_friction;
+uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
 #include "collision/self_contacts.glsl"
+// g' and g'' at d (at least r / 1000, a touching pair's)
+void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
+	float tau = 0.5 * r;
+	d = max(d, 0.001 * r);
+	if (d >= tau) {
+		g1 = -k * (r - d);
+		g2 = k;
+	} else {
+		float kp = tau * k * (r - tau);
+		g1 = -kp / d;
+		g2 = kp / (d * d);
+	}
+}
 // a pair that has crossed since the start: the normal to the side it
 // started on, the distance negative (the strongest push back)
 void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
