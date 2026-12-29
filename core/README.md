@@ -1,7 +1,7 @@
 # OpenCloth core
 
 `opencloth_core` holds the cloth data that the demos share, the solvers of the explicit Euler,
-semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, position based dynamics, strain based dynamics, vertex block descent, projective dynamics and inextensible cloth (fast projection) demos, and what the demos do around them:
+semi-implicit Euler, Verlet, implicit Euler, IMEX, corotated FEM, meshless FEM, position based dynamics, XPBD, strain based dynamics, vertex block descent and AVBD, projective dynamics, inextensible cloth (fast projection), incremental potential contact and meshless cloth demos, the CPU twins of every GPU method (`grid_*.h`, `list_*.h`), the collision pipeline with Offset Geometric Contact's contact sets, energy and displacement bounds (`ogc.h`), and what the demos do around them:
 picking and dragging particles, the ground and ellipsoid colliders, and fixed time stepping. It
 has no OpenGL and no dependency beyond the C++14 standard library, so it builds anywhere,
 including headless machines, and its arrays can be handed straight to a GPU buffer.
@@ -16,7 +16,7 @@ in the `v0.4` tag).
 
 Every number the core stores, computes or takes as a parameter is an `opencloth::Real`
 (`opencloth/real.h`): `double` by default, `float` when `OPENCLOTH_FLOAT` is defined. Collision
-(the narrow phase and continuous collision detection, coming in 0.3) needs double precision.
+(the narrow phase and continuous collision detection) needs double precision.
 
 CMake builds the core twice: `opencloth_core` in double (or float with `-DOPENCLOTH_DOUBLE=OFF`)
 for the app and `demos/`, and `opencloth_core_float`, with which every test runs a second time. The
@@ -352,6 +352,28 @@ step is at most 0.9 d over that), then backtracks until the energy falls: the cl
 through itself. `kappa` 0 sets it from the masses (ten times a particle's weight at dhat / 2).
 Pinned and held particles stay where the caller puts them. Lagged friction (`self_friction`, `ground_friction`, each obstacle's), still meshes (`SetMesh`) and ellipsoids as obstacles, and `thickness`, C-IPC's offset: the cloth's pieces kept at least that far apart, the barrier acting beyond it.
 
+`#include "opencloth/meshless_cloth.h"`: `MeshlessCloth`, meshless cloth (#90), after Yuan, Chen and
+Gagalowicz, "Meshless Virtual Cloth" (MIRAGE 2009): the cloth a Kirchhoff-Love thin shell on moving
+least squares shape functions, stepped implicitly. `#include "opencloth/block_sparse.h"`: a sparse
+symmetric matrix of 3 x 3 blocks, a row of blocks a particle, and block-Jacobi preconditioned
+conjugate gradients on it, the implicit solve of `CorotatedFem` and `MeshlessCloth`.
+
+`#include "opencloth/ogc.h"`: Offset Geometric Contact (#95, #96; Chen, Hsu, Liu, Macklin, Yang and
+Yuksel, SIGGRAPH 2025). `OgcTopology` and `OgcVertexTriangle()` / `OgcEdgeEdge()` filter the
+proximity tests' contacts to OGC's sets (a vertex only with the piece of a triangle, a corner, an
+edge or the inside, whose block holds it, a piece triangles share once; two edges only by their
+insides); `SelfCollision::ogc` gathers through them. `OgcContactEnergy`: OGC's contact energy
+(k/2 (r - d)^2, a log barrier below r/2, lagged friction) for a solver's vertex steps, in
+`VbdSolver` and `GridVbd` (`self_contacts`). `SelfCollision::Bounds()`: OGC's per-vertex
+displacement bounds. `test_ogc` checks them against brute force and the energy's gradient.
+
+The GPU methods' CPU twins, each the same computation as the shaders operation for operation, so
+that the GPU can be checked against it: `grid_spring_verlet.h` (`GridSpringVerlet`),
+`grid_explicit_euler.h` (explicit, semi-implicit, midpoint and RK4 Euler), `grid_implicit_euler.h`,
+`grid_imex.h`, `grid_xpbd.h`, `grid_sbd.h`, `grid_vbd.h` (VBD and AVBD), `grid_pd.h`, with
+`grid_triangles.h` (the grids' triangles as the shaders find them); `list_corotated_fem.h` and
+`list_meshless_fem.h` for the soft bodies. The GPU methods' pages in the wiki say how each is checked.
+
 `#include "opencloth/jacobi_verlet.h"`: `JacobiVerlet`, Jakobsen's position-based Verlet ("Advanced
 Character Physics", GDC 2001) as fragment shaders compute it, after Simon Green, "Stupid OpenGL
 Shader Tricks" (NVIDIA, GDC 2003): a Verlet step with damping and gravity, then `iterations` Jacobi
@@ -608,4 +630,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 24 December 2026_
+_Last modified: 29 December 2026_
