@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // demos/bvh_glsl: the GPU self-collision's linear BVH (#40) at work, built in
 // GLSL fragment shaders after Karras ("Maximizing parallelism in the
 // construction of BVHs, octrees, and k-d trees", HPG 2012). Contact scene 5:
@@ -22,7 +22,7 @@
 // B draws one level of the tree (the nodes' boxes, read back), V and Shift+V
 // go down and up; the title shows the broad phase, the passes a step and the
 // GPU's time for it. The OpenCloth app has the same choice for every GPU
-// method ("broad phase" under self-collision; --gpu-broad-phase bvh).
+// method ("broad phase" under self-collision, the BVH by default; --gpu-broad-phase hash).
 //
 // Command line: --hash starts with the box hash; --frames N runs N frames,
 // prints the time a step took (the GPU's) and quits.
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
 			const bool timed = !query_pending;
 			if (timed) glBeginQuery(GL_TIME_ELAPSED, query);
 			const float h = float(stepper.step / substeps);
-			self.BeginFrame(gpu);
+			self.BeginFrame(gpu, h);
 			xpbd.Step(gpu, params, substeps, stepper.step, -1, Vec3(), o, [&self, &gpu, o, h] { self.Substep(gpu, o, h); });
 			if (timed) {
 				glEndQuery(GL_TIME_ELAPSED);

@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
@@ -61,6 +61,16 @@ struct GpuSelfCollision {
 	bool bvh_built = false;			// this frame: refitted after the first build
 	GLuint variant[2][4] = {};
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
+	// the position-based methods' displacement bounds after Offset Geometric
+	// Contact (#95; Chen et al., SIGGRAPH 2025): with 'bounds' each particle
+	// moves at most its own bound in a substep (self_bound.frag: gamma times
+	// its distance to the nearest primitive it is not part of, within the
+	// query radius), and no more than max_speed h still; found at the end of
+	// each substep for the next (and at the frame's start)
+	bool bounds = true;
+	float gamma = 0.45f;			// OGC's gamma_p (below 1/2)
+	Target bound;					// r: each particle's bound
+	GLuint bound_program[2] = {};	// self_bound.frag, for the hash and the BVH
 	// each particle's contacts: their number, then up to 31 codes, in the 8
 	// layers of a texture array (the search draws them at once: 'lists_fb')
 	static const int kListLayers = 8;
@@ -92,6 +102,7 @@ struct GpuSelfCollision {
 		hash.Create(gpu.width * gpu.height);
 		hash_x.Create(gpu.width, gpu.height, nullptr);
 		gather.Create(gpu.width, gpu.height, nullptr);
+		bound.Create(gpu.width, gpu.height, nullptr);
 		glGenTextures(1, &lists);
 		glBindTexture(GL_TEXTURE_2D_ARRAY, lists);
 		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, gpu.width, gpu.height, kListLayers, 0, GL_RGBA, GL_FLOAT, nullptr);
@@ -112,6 +123,7 @@ struct GpuSelfCollision {
 		variant[0][0] = search; variant[0][1] = push; variant[0][2] = rub; variant[0][3] = sweep;
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
 		limit = Program(kPassVertex, gpu_shaders::kCollisionSelfLimit);
+		bound_program[0] = Program(kPassVertex, gpu_shaders::kCollisionSelfBound);
 	}
 	void Release() {
 		if (!push) return;
@@ -122,13 +134,14 @@ struct GpuSelfCollision {
 		glDeleteBuffers(1, &stats_pbo);
 		stats_pbo = 0;
 		stats_pending = false;
-		for (Target* t : { &hash_x, &gather, &from, &verlet_v[0], &verlet_v[1] }) {
+		for (Target* t : { &hash_x, &gather, &bound, &from, &verlet_v[0], &verlet_v[1] }) {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { variant[0][0], variant[0][1], variant[0][2], variant[0][3], copy, ahead, limit }) glDeleteProgram(p);
+		for (GLuint p : { variant[0][0], variant[0][1], variant[0][2], variant[0][3], copy, ahead, limit, bound_program[0] }) glDeleteProgram(p);
 		if (variant[1][0]) {
 			for (GLuint p : variant[1]) glDeleteProgram(p);
+			glDeleteProgram(bound_program[1]);
 			bvh.Release();
 		}
 		*this = GpuSelfCollision();
@@ -136,11 +149,48 @@ struct GpuSelfCollision {
 	// the thickness used: at most 0.2 of the spacing (CollisionPass::Thickness)
 	float Thickness() const { return std::fmin(thickness, 0.2f * spacing); }
 
-	// at the frame's start: the passes counted from here
-	void BeginFrame(GpuCloth& gpu) {
+	// at the frame's start (substeps of h): the passes counted from here, the
+	// bounds for the first substep
+	void BeginFrame(GpuCloth& gpu, float h) {
 		passes = 0;
 		bvh_built = false;
 		SelectBroadPhase(gpu);
+		if (bounds) Bounds(gpu, h);
+	}
+	// each particle's bound for the next substep (of h), where it is now: the
+	// broad phase of the boxes there grown by the query radius r_q, then
+	// self_bound.frag. r_q = the thickness + max_speed h / gamma: a particle
+	// with nothing within r_q may move max_speed h, as without bounds (OGC:
+	// r_q the contact radius and the motion expected)
+	void Bounds(GpuCloth& gpu, float h) {
+		const float query = Thickness() + max_speed * h / gamma;
+		margin = query;
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * query;
+		gpu.Forget();
+		passes += 1 + BuildBroadPhase(gpu.cur.texture, gpu.cur.texture);
+		gpu.Forget();
+		const GLuint p = bound_program[broad_phase != 0 ? 1 : 0];
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		gpu.Use(p);
+		UseBroadPhase(p, 4, 1, 0);		// gather_tex on 0, start_tex on 1
+		glUniform2i(loc(p, "grid"), columns, rows);
+		glUniform1f(loc(p, "thickness"), Thickness());
+		glUniform1f(loc(p, "reach"), query);
+		glUniform1i(loc(p, "evaluate_now"), 0);
+		glUniform1f(loc(p, "gamma"), gamma);
+		gpu.Forget();
+		gpu.Pass(p, bound, { { "gather_tex", gpu.cur.texture }, { "start_tex", gpu.cur.texture } });
+	}
+	// the displacement limit (self_limit.frag): gpu.cur within max_speed h,
+	// and with bounds within each particle's bound, of gpu.prev
+	void Limit(GpuCloth& gpu, float h) {
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		gpu.Use(limit);
+		glUniform1f(loc(limit, "max_move"), max_speed * h);
+		glUniform1i(loc(limit, "bounded"), bounds ? 1 : 0);
+		gpu.Pass(limit, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", gpu.pins.texture },
+		                             { "bound_tex", bound.texture } });
+		std::swap(gpu.cur, gpu.spare);
 	}
 	// the programs of the broad phase chosen (the BVH's made the first time)
 	void SelectBroadPhase(GpuCloth& gpu) {
@@ -149,6 +199,7 @@ struct GpuSelfCollision {
 			const char* const sources[4] = { gpu_shaders::kCollisionSelfGather, gpu_shaders::kCollisionSelfPush,
 			                                 gpu_shaders::kCollisionSelfFriction, gpu_shaders::kCollisionSelfVelocity };
 			for (int k = 0; k < 4; k++) variant[1][k] = Program(kPassVertex, gpu_cloth::WithDefine(sources[k], "BVH").c_str());
+			bound_program[1] = Program(kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfBound, "BVH").c_str());
 			bvh.Create(gpu.width * gpu.height);
 		}
 		search = variant[b][0]; push = variant[b][1]; rub = variant[b][2]; sweep = variant[b][3];
@@ -175,10 +226,7 @@ struct GpuSelfCollision {
 	// pushes apart, the obstacles 'o' kept after each, then the friction
 	void Substep(GpuCloth& gpu, const gpu_obstacles::Obstacles& o, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
-		gpu.Use(limit);
-		glUniform1f(loc(limit, "max_move"), max_speed * h);
-		gpu.Pass(limit, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", gpu.pins.texture } });
-		std::swap(gpu.cur, gpu.spare);
+		Limit(gpu, h);
 		gpu.Pass(copy, gather, { { "src", gpu.cur.texture } });
 		// boxes from the substep's start to here, grown by the thickness
 		margin = Thickness();
@@ -222,6 +270,11 @@ struct GpuSelfCollision {
 			std::swap(gpu.cur, gpu.spare);
 		}
 		passes += 2 + iterations + (friction > 0 ? 1 : 0);
+		if (bounds) {		// the pushes kept within the bounds too, then the next substep's
+			Limit(gpu, h);
+			Bounds(gpu, h);
+			passes++;
+		}
 	}
 
 	// ------------------------------------------------------------ velocity mode

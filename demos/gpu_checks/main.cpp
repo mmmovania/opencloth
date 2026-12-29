@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -32,8 +32,10 @@
 #include "opencloth/ccd.h"
 #include "opencloth/collision_pass.h"
 #include "opencloth/mesh_collider.h"
+#include "opencloth/proximity.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -473,6 +475,104 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 // box hash of the paths, self_gather.frag within twice the thickness),
 // then 4 sweeps of self_velocity.frag, against
 // opencloth::CollisionPass::GatherAhead and ApplyVelocities on the CPU
+// The position-based methods' displacement bounds (#95; self_bound.frag,
+// after Offset Geometric Contact, Eq. 21): scene 5's layers, jittered, each
+// particle's 0.45 min(d_v, d_E, d_T) within a query radius on the GPU,
+// through the box hash or the linear BVH, against every primitive on the CPU
+void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const Cloth& cloth = scene.cloth;
+	const ParticleData& p = cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w;
+	const float thickness = 0.01f, spacing = 0.1f, query = 0.08f, gamma = 0.45f;
+	std::mt19937 rng(11);
+	std::uniform_real_distribution<float> u(-1, 1);
+	std::vector<float> x(4 * std::size_t(n), 0.0f);
+	std::vector<Vec3> at(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		x[q] = float(p.x[std::size_t(k)]) + 0.01f * u(rng);
+		x[q + 1] = float(p.y[std::size_t(k)]) + 0.04f * u(rng);
+		x[q + 2] = float(p.z[std::size_t(k)]) + 0.01f * u(rng);
+		at[std::size_t(k)] = Vec3(Real(x[q]), Real(x[q + 1]), Real(x[q + 2]));
+	}
+	// on the CPU: every triangle and edge against every particle and edge
+	std::vector<std::array<int, 3>> tris;
+	std::vector<std::pair<int, int>> edges;
+	for (std::size_t t = 0; t + 2 < cloth.triangles.size(); t += 3) {
+		const int a = int(cloth.triangles[t]), c = int(cloth.triangles[t + 1]), d = int(cloth.triangles[t + 2]);
+		tris.push_back({ a, c, d });
+		for (auto e : { std::make_pair(a, c), std::make_pair(c, d), std::make_pair(d, a) })
+			edges.push_back(std::make_pair(std::min(e.first, e.second), std::max(e.first, e.second)));
+	}
+	std::sort(edges.begin(), edges.end());
+	edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+	std::vector<double> dv(std::size_t(n), query), de(std::size_t(n), query), dt(std::size_t(n), query);
+	for (const auto& t : tris) {
+		const Vec3 &a = at[std::size_t(t[0])], &c = at[std::size_t(t[1])], &d = at[std::size_t(t[2])];
+		for (int v = 0; v < n; v++) {
+			if (v == t[0] || v == t[1] || v == t[2]) continue;
+			const Vec3 w3 = ClosestOnTriangle(at[std::size_t(v)], a, c, d);
+			const double dist = double(Length(at[std::size_t(v)] - (w3.x * a + w3.y * c + w3.z * d)));
+			dv[std::size_t(v)] = std::min(dv[std::size_t(v)], dist);
+			for (int m : t) dt[std::size_t(m)] = std::min(dt[std::size_t(m)], dist);
+		}
+	}
+	for (std::size_t i = 0; i < edges.size(); i++)
+		for (std::size_t j = i + 1; j < edges.size(); j++) {
+			const auto &e = edges[i], &f = edges[j];
+			if (e.first == f.first || e.first == f.second || e.second == f.first || e.second == f.second) continue;
+			const Vec3 &p1 = at[std::size_t(e.first)], &p2 = at[std::size_t(e.second)], &q1 = at[std::size_t(f.first)], &q2 = at[std::size_t(f.second)];
+			if (std::fabs(double(p1.y - q1.y)) > 0.5) continue;		// farther than the query radius: two edges are 0.15 m long at most
+			Real si, ti;
+			ClosestOnSegments(p1, p2, q1, q2, si, ti);
+			const double dist = double(Length((q1 + ti * (q2 - q1)) - (p1 + si * (p2 - p1))));
+			for (int m : { e.first, e.second, f.first, f.second }) de[std::size_t(m)] = std::min(de[std::size_t(m)], dist);
+		}
+	// on the GPU: the broad phase of the boxes there grown by the query
+	// radius, then self_bound.frag
+	Texture at_tex, out;
+	at_tex.Create(w, h, 4, x.data());
+	out.Create(w, h, 4, nullptr);
+	gpu_blocks::BoxHash hash;
+	gpu_blocks::BoxBvh tree;
+	if (bvh) {
+		tree.Create(n);
+		tree.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, query, 0.5f * spacing);
+	} else {
+		hash.Create(n);
+		hash.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, query, float(1.5 * std::sqrt(2.0)) * spacing + 2 * query);
+	}
+	const GLuint prog = bvh ? gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfBound, "BVH").c_str())
+	                        : gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfBound);
+	glUseProgram(prog);
+	gpu_blocks::Bind(prog, "gather_tex", 0, at_tex.texture);
+	gpu_blocks::Bind(prog, "start_tex", 1, at_tex.texture);
+	if (bvh) tree.Use(prog, 7, 1, 0, query); else hash.Use(prog, 4, 1, 0, query);
+	glUniform2i(glGetUniformLocation(prog, "grid"), scene.columns, scene.rows);
+	glUniform1f(glGetUniformLocation(prog, "thickness"), thickness);
+	glUniform1f(glGetUniformLocation(prog, "reach"), query);
+	glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
+	glUniform1f(glGetUniformLocation(prog, "gamma"), gamma);
+	gpu_blocks::Pass(prog, b.vao, out);
+	const std::vector<float> got = out.Read(4);
+	double worst = 0, least = 1e30, most = 0;
+	for (int k = 0; k < n; k++) {
+		const double want = gamma * std::min(dv[std::size_t(k)], std::min(de[std::size_t(k)], dt[std::size_t(k)]));
+		worst = std::max(worst, std::fabs(double(got[4 * std::size_t(k)]) - want));
+		least = std::min(least, want);
+		most = std::max(most, want);
+	}
+	char line[240];
+	std::snprintf(line, sizeof(line), "displacement bounds (OGC) on scene 5's layers through %s: GPU as the CPU's brute force to %.2g m (bounds %.2g to %.2g m)",
+	              bvh ? "the linear BVH" : "the box hash", worst, least, most);
+	Check(worst < 1e-5, line);
+	glDeleteProgram(prog);
+	if (bvh) tree.Release(); else hash.Release();
+	at_tex.Release();
+	out.Release();
+}
+
 void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
@@ -727,6 +827,8 @@ int main(int argc, char** argv) {
 	char line[160];
 	std::snprintf(line, sizeof(line), "self-collision: the linear BVH finds the box hash's contacts for every particle (%zu differ)", differ);
 	Check(differ == 0, line);
+	CheckBounds(b, false);
+	CheckBounds(b, true);
 	CheckVelocitySelfCollision(b);
 	CheckField(b, cell);
 	b.Release();

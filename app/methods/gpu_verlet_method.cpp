@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -427,8 +427,9 @@ protected:
 		self_.iterations = collision.iterations;
 		self_.friction = collision.self_friction;
 		self_.broad_phase = collision.gpu_broad_phase;
-		self_.BeginFrame(gpu_);
+		self_.bounds = collision.gpu_bounds;
 		const float hf = float(h);
+		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
 	}
 	// its settings in the panel
@@ -439,6 +440,11 @@ protected:
 			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			BroadPhaseUI();
+			ImGui::Checkbox("displacement bounds (OGC, #95)", &collision.gpu_bounds);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Each particle moves at most 0.45 of its distance to the nearest primitive it is not part of\n"
+				                  "in a substep (Offset Geometric Contact, Chen et al. 2025): the cloth cannot pass through\n"
+				                  "itself. Off: every particle at most 10 m/s.");
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
 			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (in", double(self_.max_speed));
 			ImGui::TextDisabled("place of CCD); the hash of the substep's paths");

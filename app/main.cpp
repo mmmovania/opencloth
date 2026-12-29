@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -18,8 +18,8 @@
 //   --gpu-bench          run the start method through contact scene --scene N for
 //                        the scene's duration and print bench_solvers --part E's row
 //                        for it (app/contact_bench.h): the GPU methods' benchmark
-//   --gpu-broad-phase bvh  the GPU self-collision's broad phase: the linear BVH
-//                        (#40) instead of the box hash
+//   --gpu-broad-phase hash the GPU self-collision's broad phase: the box hash
+//                        instead of the linear BVH (#40; the default)
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -430,14 +430,14 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
 		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
-		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "bvh") == 0 ? 1 : 0;
+		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "hash") == 0 ? 0 : 1;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--body") && i + 1 < argc) ClothMethod::scene.body = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase hash|bvh]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash]\n", argv[0]);
 			return 1;
 		}
 	}

@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -1214,7 +1214,7 @@ if (Number.isInteger(requested) && requested >= 0 && requested < app.methods.len
 if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body = 'soft body (tetrahedra)'; showBody(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
 if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
-if (new URLSearchParams(window.location.search).get('broadphase') === 'bvh') ClothMethod.collision.gpuBroadPhase = 1;		// the GPU self-collision's linear BVH (#40)
+if (new URLSearchParams(window.location.search).get('broadphase') === 'hash') ClothMethod.collision.gpuBroadPhase = 0;		// the GPU self-collision's box hash instead of the linear BVH (#40)
 const setup = Number(new URLSearchParams(window.location.search).get('scene'));
 if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));

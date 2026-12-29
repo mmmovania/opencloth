@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -516,8 +516,9 @@ ClothMethod.viewPending = false;
 // every this many substeps, and at least eight times a frame (gathered once
 // a step, they went stale over a hundred-odd substeps and a tightening twist
 // crumpled). show*: the debug drawing.
-// gpuBroadPhase: the GPU methods' self-collision broad phase (0 the box hash, 1 the linear BVH, #40)
-ClothMethod.collision = { gpuBroadPhase: 0, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
+// gpuBroadPhase: the GPU methods' self-collision broad phase (0 the box hash, 1 the linear BVH, #40);
+// gpuBounds: the position-based GPU methods' displacement bounds (Offset Geometric Contact, #95)
+ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
 	predictive: true, untangle: true, regather: 8, broadPhase: 'BVH (refitted)', showBvh: false, bvhLevel: 3,
 	showPairs: false, showZones: false, showUntangle: false };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)

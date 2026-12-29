@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -650,7 +650,7 @@ const gpuMethod = (Reference) => class extends Reference {
 const positionSelf = (Base) => class extends Base {
 	selfPassesOf() {
 		const u = (value) => ({ value });
-		return { ...this.selfSearchPasses(''), selfLimit: this.pass(S.COLLISION_SELF_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), max_move: u(0) }) };
+		return { ...this.selfSearchPasses(''), selfLimit: this.pass(S.COLLISION_SELF_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), bound_tex: u(null), max_move: u(0), bounded: u(0) }) };
 	}
 	// the search, the pushes and the friction, for the box hash ('') or the BVH (BVH)
 	selfSearchPasses(variant) {
@@ -659,6 +659,7 @@ const positionSelf = (Base) => class extends Base {
 			selfSearch: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_GATHER, selfUniforms()),
 			selfPush: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
 			selfFriction: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
+			selfBound: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_BOUND, { ...selfUniforms(), gamma: u(0.45) }),
 		};
 	}
 	// those of the broad phase chosen (the BVH's made the first time)
@@ -676,17 +677,19 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
 		broadPhaseUI(folder);
+		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
 	}
 	// the box hash's pairs (twice, for the sort; 48 a particle) and each
 	// key's first, the positions where the pairs are gathered and the
 	// search's lists; returns the targets
 	makeSelf() {
 		this.gather = this.target();
+		this.bound = this.target();		// each particle's displacement bound (#95; r)
 		this.lists = this.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
 		const p = this.particles;
 		this.selfSpacing = Math.hypot(p.x[1] - p.x[0], p.y[1] - p.y[0], p.z[1] - p.z[0]);		// along a row
 		this.selfPasses = 0;
-		return [this.gather, this.lists, ...this.makeBoxHash()];
+		return [this.gather, this.bound, this.lists, ...this.makeBoxHash()];
 	}
 
 	// the thickness used: at most 0.2 of the spacing (CollisionPass.thickness's cap)
@@ -697,6 +700,33 @@ const positionSelf = (Base) => class extends Base {
 		this.selfBuilt = false;		// the BVH: built at the first substep, refitted after
 		this.selfMaxSpeed = 10;		// the displacement limit (m/s; gpu_self_collision.h max_speed)
 		this.selfPasses = 0;
+		if (ClothMethod.collision.gpuBounds) this.selfBounds(this.positionTexture());
+	}
+	// each particle's displacement bound for the next substep, at the
+	// positions in texture x (where it is now)
+	// (gpu_self_collision.h Bounds; #95, Offset Geometric Contact): the broad
+	// phase of the boxes there grown by the query radius r_q = the thickness
+	// + maxSpeed h / gamma, then self_bound.frag (gamma times the distance to
+	// the nearest primitive the particle is not part of, within r_q)
+	selfBounds(x) {
+		const B = this.selfSearchSet().selfBound, gamma = 0.45, t = this.selfThickness();
+		const query = t + this.selfMaxSpeed * this.selfH / gamma, cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * query;
+		const { uniforms, passes } = this.buildBroadPhase(x, x, query, cell, 0.5 * this.selfSpacing, this.selfBuilt);
+		this.selfBuilt = true;
+		Object.assign(B.uniforms, uniforms, { gather_tex: { value: x }, start_tex: { value: x },
+			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: gamma } });
+		this.run(B, this.bound);
+		this.selfPasses += 1 + passes;
+	}
+	// the displacement limit (self_limit.frag): the current positions within
+	// maxSpeed h, and with the bounds within each particle's bound, of the
+	// substep's start
+	selfLimit(h) {
+		const L = this.passes.selfLimit;
+		Object.assign(L.uniforms, { x_tex: { value: this.cur.texture }, prev_tex: { value: this.prev.texture }, pin_tex: { value: this.pinTexture },
+			bound_tex: { value: this.bound.texture }, max_move: { value: this.selfMaxSpeed * h }, bounded: { value: ClothMethod.collision.gpuBounds ? 1 : 0 } });
+		this.run(L, this.spare);
+		[this.cur, this.spare] = [this.spare, this.cur];
 	}
 
 	// after a substep's solver, on the current positions (the previous ones:
@@ -709,10 +739,7 @@ const positionSelf = (Base) => class extends Base {
 	// (CollisionPass.apply, step 2)
 	selfSubstep(o) {
 		const P = { ...this.passes, ...this.selfSearchSet() }, c = ClothMethod.collision, h = this.selfH;
-		Object.assign(P.selfLimit.uniforms, { x_tex: { value: this.cur.texture }, prev_tex: { value: this.prev.texture },
-			pin_tex: { value: this.pinTexture }, max_move: { value: this.selfMaxSpeed * h } });
-		this.run(P.selfLimit, this.spare);
-		[this.cur, this.spare] = [this.spare, this.cur];
+		this.selfLimit(h);
 		P.copy.uniforms.src.value = this.cur.texture;
 		this.run(P.copy, this.gather);
 		const t = this.selfThickness(), cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * (t + this.selfMaxSpeed * h);
@@ -739,6 +766,11 @@ const positionSelf = (Base) => class extends Base {
 			[this.cur, this.spare] = [this.spare, this.cur];
 		}
 		this.selfPasses += 4 + passes + c.iterations + (c.selfFriction > 0 ? 1 : 0);
+		if (c.gpuBounds) {		// the pushes kept within the bounds too, then the next substep's
+			this.selfLimit(h);
+			this.selfBounds(this.cur.texture);
+			this.selfPasses++;
+		}
 	}
 };
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Last modified: 28 December 2026 -->
+<!-- Last modified: 29 December 2026 -->
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
@@ -20,9 +20,9 @@
 import { Blocks, Texture, Field3D, SpatialHash, BoxHash, BoxBvh, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
 // the contact lists as four textures (15 codes), as the app's (gpu_method.js)
 const LIST_TEXTURES = '#define LIST_TEXTURES\n';
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -148,6 +148,65 @@ function checkHash(gl, b, w, h, radius) {
 // 3 cm (x1); one push apart (shaders/collision/self_push.frag) and the
 // friction (self_friction.frag) on the GPU, against SelfCollision in Jacobi
 // form (collision.js: gather, applyGathered, applyGatheredFriction)
+// The position-based methods' displacement bounds (#95; self_bound.frag,
+// after Offset Geometric Contact, Eq. 21; gpu_checks CheckBounds): scene 5's
+// layers, jittered, each particle's 0.45 min(d_v, d_E, d_T) within a query
+// radius on the GPU, through the box hash or the BVH, against every
+// primitive on the CPU
+function checkBounds(gl, b, bvh) {
+	const scene = makeContactScene(5), cloth = scene.cloth, p = cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(11);
+	const thickness = 0.01, spacing = 0.1, query = 0.08, gamma = 0.45;
+	const x = new Float32Array(4 * n), at = [];
+	for (let k = 0; k < n; k++) {
+		x.set([p.x[k] + 0.01 * (2 * r() - 1), p.y[k] + 0.04 * (2 * r() - 1), p.z[k] + 0.01 * (2 * r() - 1), 0], 4 * k);
+		at.push([x[4 * k], x[4 * k + 1], x[4 * k + 2]]);
+	}
+	const tris = [], edgeSet = new Set();
+	for (let t = 0; t + 2 < cloth.triangles.length; t += 3) {
+		const v = [cloth.triangles[t], cloth.triangles[t + 1], cloth.triangles[t + 2]];
+		tris.push(v);
+		for (let e = 0; e < 3; e++) { const a = v[e], c = v[(e + 1) % 3]; edgeSet.add(Math.min(a, c) * n + Math.max(a, c)); }
+	}
+	const edges = [...edgeSet].map((e) => [Math.floor(e / n), e % n]);
+	const dv = new Float64Array(n).fill(query), de = new Float64Array(n).fill(query), dt = new Float64Array(n).fill(query);
+	const dist = (u, v) => Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
+	for (const t of tris)
+		for (let v = 0; v < n; v++) {
+			if (t.includes(v)) continue;
+			const d = dist(at[v], closestPointOnTriangle(at[v], at[t[0]], at[t[1]], at[t[2]]));
+			dv[v] = Math.min(dv[v], d);
+			for (const m of t) dt[m] = Math.min(dt[m], d);
+		}
+	for (let i = 0; i < edges.length; i++)
+		for (let j = i + 1; j < edges.length; j++) {
+			const [a, c] = edges[i], [e, f] = edges[j];
+			if (a === e || a === f || c === e || c === f || Math.abs(at[a][1] - at[e][1]) > 0.5) continue;
+			const [si, ti] = closestOnSegments(at[a], at[c], at[e], at[f]);
+			const P = at[a].map((q, k) => q + si * (at[c][k] - q)), Q = at[e].map((q, k) => q + ti * (at[f][k] - q));
+			const d = dist(P, Q);
+			for (const m of [a, c, e, f]) de[m] = Math.min(de[m], d);
+		}
+	const atTex = new Texture(gl, w, h, 4, x), out = new Texture(gl, w, h, 4), broad = bvh ? new BoxBvh(gl, n) : new BoxHash(gl, n);
+	if (bvh) broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, query, 0.5 * spacing);
+	else broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, query, 1.5 * Math.SQRT2 * spacing + 2 * query);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + (bvh ? '#define BVH\n' : '') + COLLISION_SELF_BOUND);
+	gl.useProgram(prog);
+	bind(gl, prog, 'gather_tex', 0, atTex.texture);
+	bind(gl, prog, 'start_tex', 1, atTex.texture);
+	broad.use(prog, 4, 1, 0, query);
+	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
+	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+	gl.uniform1f(gl.getUniformLocation(prog, 'reach'), query);
+	gl.uniform1f(gl.getUniformLocation(prog, 'gamma'), gamma);
+	b.pass(prog, out);
+	const got = out.read();
+	let worst = 0;
+	for (let k = 0; k < n; k++) worst = Math.max(worst, Math.abs(got[4 * k] - gamma * Math.min(dv[k], de[k], dt[k])));
+	log(`displacement bounds (OGC) on scene 5's layers through ${bvh ? 'the linear BVH' : 'the box hash'}: GPU as the CPU's brute force to ${worst.toExponential(2)} m`, worst < 1e-5);
+	gl.deleteProgram(prog);
+	for (const t of [atTex, out, broad]) t.release();
+}
+
 // through the box hash, or with 'bvh' the linear BVH (#40), built about the
 // start and refitted to the boxes from the start to the end; returns the
 // search's lists (each particle's number of contacts, then its codes sorted;
@@ -412,6 +471,8 @@ try {
 	const byHash = checkSelfCollision(gl, b, false), byBvh = checkSelfCollision(gl, b, true);
 	const differ = byHash.filter((c, k) => c !== byBvh[k]).length;
 	log(`self-collision: the linear BVH finds the box hash's contacts for every particle (${differ} differ)`, differ === 0);
+	checkBounds(gl, b, false);
+	checkBounds(gl, b, true);
 	checkVelocitySelfCollision(gl, b);
 	checkField(gl, b, cell);
 	b.release();
