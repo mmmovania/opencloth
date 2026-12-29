@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // shaders/vbd/solve.frag: GPU VBD (Chen et al. 2024), one colour's pass: the
 // particles of colour 'colour' ((i + 2 j) mod 5, j within its grid: no spring
 // or triangle has two of a colour) each move by one Newton step on their own
@@ -16,13 +16,18 @@
 // contact a hard inequality with the friction cone (VbdSolver::UpdateVertex's
 // terms); it has no obstacles (16 textures, WebGL 2's least; the push out is
 // a pass of this shader without AVBD, of no colour).
+// With SELF_CONTACTS (#96), the cloth's contacts with itself as Offset
+// Geometric Contact's energy in each particle's step (collision/
+// ogc_energy.glsl): the pairs of the search's lists, each a contact if OGC
+// has it at x within the thickness. The triangles' areas come from their
+// Dm^-1 (area = 1 / (2 |det Dm^-1|)), a texture fewer for the lists.
 #include "common/grid.glsl"
 #include "common/drag.glsl"
 #include "common/triangles.glsl"
 #include "vbd/stvk.glsl"
 uniform sampler2D x_tex, start_tex, y_tex, pin_tex;		// the iterate, x_t, y, the pins and masses
 uniform sampler2D contact0_tex, contact1_tex, contact2_tex;	// vbd/contacts.frag's
-uniform sampler2D tri0_tex, tri1_tex, area_tex;			// each quad's triangles' Dm^-1 and areas, at its first corner
+uniform sampler2D tri0_tex, tri1_tex;			// each quad's triangles' Dm^-1, at its first corner
 uniform vec3 rest;				// the springs' rest lengths: structural, shear, bending
 uniform vec3 spring_ks;			// their stiffness (N/m; 0: none)
 uniform vec3 spring_beta;		// their Rayleigh damping (s)
@@ -38,6 +43,9 @@ uniform sampler2D spring0_tex, spring1_tex, spring2_tex, spring3_tex, state0_tex
 #else
 uniform bool last;
 #include "collision/obstacles.glsl"
+#endif
+#ifdef SELF_CONTACTS
+#include "collision/ogc_energy.glsl"
 #endif
 layout(location = 0) out vec4 frag;
 // the spring term's clamped Hessian (DistanceHessian): k (n n^T + max(0, 1 - rest/l)(I - n n^T))
@@ -109,10 +117,11 @@ void main() {
 				int t = g % 2;
 				if (!group_triangle(c, rows, ivec2((g / 2) % 2, g / 4), t, q, first))
 					continue;
-				float area = t == 0 ? texelFetch(area_tex, first, 0).x : texelFetch(area_tex, first, 0).y;
-				if (!(area > 0.0))
-					continue;
 				vec4 dm = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
+				float det = abs(dm.x * dm.w - dm.y * dm.z);
+				if (!(det > 0.0))		// none (or a degenerate one)
+					continue;
+				float area = 0.5 / det;
 				vec3 xs[3], ds[3], g3, damp_dx;
 				mat3 he, damp;
 				for (int m = 0; m < 3; m++) { xs[m] = texelFetch(x_tex, q[m], 0).xyz; ds[m] = xs[m] - texelFetch(start_tex, q[m], 0).xyz; }
@@ -138,6 +147,13 @@ void main() {
 				H += (mouse.y / len) * (mat3(1.0) - outerProduct(nrm, nrm));
 			}
 		}
+#ifdef SELF_CONTACTS
+		{		// the contacts with the cloth itself
+			vec3 fs;
+			mat3 Hs;
+			if (ogc_energy(c.y * grid.x + c.x, fs, Hs) > 0) { f += fs; H += Hs; }
+		}
+#endif
 		vec4 c0 = texelFetch(contact0_tex, c, 0);
 #ifdef AVBD
 		vec4 st = texelFetch(state0_tex, c, 0);

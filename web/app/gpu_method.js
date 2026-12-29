@@ -80,7 +80,10 @@ const useBvh = () => ClothMethod.collision.gpuBroadPhase === 1;
 // proximity tests; and the variant key of the passes: +1 the BVH, +2 OGC
 const OGC = '#define OGC\n';
 const variantKey = () => (useBvh() ? 1 : 0) + (ClothMethod.collision.ogc ? 2 : 0);
-const contactModelUI = (folder) => folder.add(ClothMethod.collision, 'ogc').name('contact model: OGC (#96)');
+const contactModelUI = (folder, energy = false) => {
+	folder.add(ClothMethod.collision, 'ogc').name('contact model: OGC (#96)');
+	if (energy) folder.add(ClothMethod.collision, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (N/m)');		// VBD, AVBD: OGC's energy in the solve
+};
 // the setting in a GPU method's panel
 const broadPhaseUI = (folder) => folder.add(ClothMethod.collision, 'gpuBroadPhase', { 'box hash': 0, 'linear BVH (Karras 2012)': 1 }).name('broad phase');
 // shaders/collision/self_contacts.glsl's contact lists here: a pass draws 4
@@ -746,7 +749,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
-		contactModelUI(folder);
+		contactModelUI(folder, !!this.takesContactEnergy);		// GPU VBD and AVBD: OGC's energy in the solve
 		broadPhaseUI(folder);
 		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
 	}
@@ -800,6 +803,40 @@ const positionSelf = (Base) => class extends Base {
 			bound_tex: { value: this.bound.texture }, max_move: { value: this.selfMaxSpeed * h }, bounded: { value: ClothMethod.collision.gpuBounds ? 1 : 0 } });
 		this.run(L, this.spare);
 		[this.cur, this.spare] = [this.spare, this.cur];
+	}
+
+	// VBD and AVBD with OGC's contact model (#96; gpu_self_collision.h
+	// EnergyBegin, EnergyBind, EnergyEnd): the self-contacts as OGC's energy in
+	// the solve (vbd/solve.frag with SELF_CONTACTS). selfEnergyBegin(y): the
+	// pairs within twice the thickness on the paths from the substep's start
+	// to y (kept within the bounds or maxSpeed h), by the proximity tests,
+	// into the lists. selfEnergyUniforms(U): a solve pass's lists and the
+	// energy's uniforms. selfEnergyEnd(): the bounds kept, the next found.
+	selfEnergyBegin(y) {
+		const c = ClothMethod.collision, h = this.selfH, L = this.passes.selfLimit;
+		Object.assign(L.uniforms, { x_tex: { value: y }, prev_tex: { value: this.prev.texture }, pin_tex: { value: this.pinTexture },
+			bound_tex: { value: this.bound.texture }, max_move: { value: this.selfMaxSpeed * h }, bounded: { value: c.gpuBounds ? 1 : 0 } });
+		this.run(L, this.gather);
+		const t = this.selfThickness(), reach = 2 * t, cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * (reach + this.selfMaxSpeed * h);
+		const { uniforms, passes } = this.buildBroadPhase(this.prev.texture, this.gather.texture, reach, cell, 0.5 * this.selfSpacing, this.selfBuilt);
+		this.selfBuilt = true;
+		const key = useBvh() ? 1 : 0;		// the proximity tests' passes
+		this.selfVariants = this.selfVariants || {};
+		const P = key === 0 ? this.passes : (this.selfVariants[key] || (this.selfVariants[key] = this.selfSearchPasses(BVH, false)));
+		Object.assign(P.selfSearch.uniforms, uniforms, { gather_tex: { value: this.gather.texture }, start_tex: { value: this.prev.texture },
+			thickness: { value: t }, reach: { value: reach }, evaluate_now: { value: 0 } });
+		this.searchLists(this.lists, P.selfSearch, P.selfMore);
+		this.selfPasses += 3 + passes;
+	}
+	selfEnergyUniforms(U) {
+		const c = ClothMethod.collision;
+		Object.assign(U, { lists: { value: this.lists.array }, thickness: { value: this.selfThickness() }, reach: { value: this.selfThickness() },
+			evaluate_now: { value: 0 }, ogc_k: { value: c.ogcStiffness }, ogc_friction: { value: c.selfFriction }, ogc_eps: { value: 0.01 * this.selfH } });
+	}
+	selfEnergyEnd() {
+		this.selfLimit(this.selfH);
+		if (ClothMethod.collision.gpuBounds) this.selfBounds(this.cur.texture, this.prev.texture);
+		this.selfPasses += 2;
 	}
 
 	// after a substep's solver, on the current positions (the previous ones:
@@ -2378,13 +2415,17 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 	constructor(renderer, augmented = false) {
 		super(renderer);
 		this.useAugmented(augmented);
+		this.takesContactEnergy = true;		// the self-contacts as OGC's energy in the solve, with that contact model (#96)
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
 		const solveUniforms = () => ({ x_tex: u(null), start_tex: u(null), y_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
-			contact1_tex: u(null), contact2_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(),
+			contact1_tex: u(null), contact2_tex: u(null), tri0_tex: u(null), tri1_tex: u(null), grid: u([1, 1]), rest: V3(),
 			spring_ks: V3(), spring_beta: V3(), triangles: u(false), triangle_beta: u(0), lame: u(new THREE.Vector2()), h: u(0),
 			contact_k: u(0), friction_eps: u(0), mouse: u(new THREE.Vector2()), colour: u(0), last: u(false),
-			drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
+			drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(),
+			// with SELF_CONTACTS (#96): the lists and OGC's energy
+			lists: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_k: u(1e4), ogc_friction: u(0), ogc_eps: u(1e-4) });
+		this.solveUniforms = solveUniforms;
 		this.passes = {
 			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
 				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), mouse_spring: V3() }),
@@ -2399,6 +2440,7 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			const avbd = () => ({ avbd: u(new THREE.Vector4()), k_max: u(0), h: u(0) });
 			const state = { spring0_tex: u(null), spring1_tex: u(null), spring2_tex: u(null), spring3_tex: u(null), state0_tex: u(null), state1_tex: u(null) };
 			P.solveAvbd = this.pass('#define AVBD\n' + S.VBD_SOLVE, { ...solveUniforms(), ...avbd(), hard: u(true), ...state });
+			this.avbdUniforms = () => ({ ...solveUniforms(), ...avbd(), hard: u(true), ...state });
 			P.avbdSprings = this.pass(S.VBD_AVBD_SPRINGS, { x_tex: u(null), pin_tex: u(null), spring0_tex: u(null), spring1_tex: u(null),
 				spring2_tex: u(null), spring3_tex: u(null), grid: u([1, 1]), rest: V3(), spring_ks: V3(), hard: u(true), warm: u(false), ...avbd() });
 			P.avbdContacts = this.pass(S.VBD_AVBD_CONTACTS, { x_tex: u(null), start_tex: u(null), pin_tex: u(null), contact0_tex: u(null),
@@ -2427,7 +2469,7 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			this.shownTexture('contact target', this.contactTarget, 0, 4, 'y pushed out of the obstacles; w 1: a contact'),
 			this.shownTexture('contact normal', this.contactTarget, 1, 4, 'along the push; w the friction'),
 			data('triangle 0', this.restTextures[0], 4, 'Dm^-1 of the quad\'s first triangle at its first corner'),
-			data('areas', this.restTextures[2], 2, 'the quad\'s triangles\' areas (m²)'),
+			data('areas', this.restTextures[2], 2, 'the quad\'s triangles\' areas (m²; the solve finds them from Dm^-1)'),
 		];
 	}
 
@@ -2442,7 +2484,8 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		this.current = { target: this.cur, index: 0 };
 		const n = this.width * this.height, g = this.solver, t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), a = new Float32Array(4 * n);
 		for (let k = 0; k < n; k++) {
-			for (let c = 0; c < 4; c++) { t0[4 * k + c] = g.tri[8 * k + c]; t1[4 * k + c] = g.tri[8 * k + 4 + c]; }
+			// a triangle that is not there (area 0) all zeros, as the solve tells it
+			for (let c = 0; c < 4; c++) { t0[4 * k + c] = g.area[2 * k] > 0 ? g.tri[8 * k + c] : 0; t1[4 * k + c] = g.area[2 * k + 1] > 0 ? g.tri[8 * k + 4 + c] : 0; }
 			a[4 * k] = g.area[2 * k];
 			a[4 * k + 1] = g.area[2 * k + 1];
 		}
@@ -2476,7 +2519,7 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		I.held_tex.value = this.heldTexture;
 		setObstacles(C, o);
 		C.y_tex.value = this.yTarget.texture;
-		[V.tri0_tex.value, V.tri1_tex.value, V.area_tex.value] = this.restTextures;
+		[V.tri0_tex.value, V.tri1_tex.value] = this.restTextures;
 		[V.contact0_tex.value, V.contact1_tex.value, V.contact2_tex.value] = this.contactTarget.textures;
 		V.y_tex.value = this.yTarget.texture;
 		V.grid.value = [this.width, this.rows];
@@ -2500,7 +2543,7 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			for (const key of Object.keys(A)) if (key in V && !key.endsWith('_tex')) A[key].value = V[key].value;
 			for (const U of [A, Sp, Ct]) { U.avbd.value.set(a.alpha, a.beta, a.gamma, a.kStart); U.k_max.value = a.kMax; U.h.value = h; }
 			A.hard.value = Sp.hard.value = g.hard;
-			A.tri0_tex.value = V.tri0_tex.value; A.tri1_tex.value = V.tri1_tex.value; A.area_tex.value = V.area_tex.value;
+			A.tri0_tex.value = V.tri0_tex.value; A.tri1_tex.value = V.tri1_tex.value;
 			A.y_tex.value = V.y_tex.value; A.pin_tex.value = Sp.pin_tex.value = Ct.pin_tex.value = this.pinTexture;
 			[A.contact0_tex.value, A.contact1_tex.value, A.contact2_tex.value] = this.contactTarget.textures;
 			[Ct.contact0_tex.value, Ct.contact1_tex.value, Ct.contact2_tex.value] = this.contactTarget.textures;
@@ -2522,6 +2565,16 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			this.passCount += 2;
 		};
 		if (ClothMethod.collision.self) this.selfBegin(h);
+		// the self-contacts as OGC's energy in the solve, with that contact model (#96): the colours' passes
+		// with SELF_CONTACTS (made the first time; their uniforms the plain ones', each step)
+		const energy = ClothMethod.collision.self && ClothMethod.collision.ogc;
+		if (energy) {
+			if (!P.solveSelf) P.solveSelf = this.pass('#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.solveUniforms());
+			if (aug && !P.solveAvbdSelf) P.solveAvbdSelf = this.pass('#define AVBD\n#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.avbdUniforms());
+			for (const [plain, self] of [[P.solve, P.solveSelf], [P.solveAvbd, P.solveAvbdSelf]])
+				if (plain && self) for (const key of Object.keys(plain.uniforms)) self.uniforms[key].value = plain.uniforms[key].value;
+			for (const M of [P.solveSelf, P.solveAvbdSelf]) if (M) this.selfEnergyUniforms(M.uniforms);
+		}
 		this.passCount = 0;
 		for (let s = 0; s < this.substeps; s++) {
 			// 1. y; the current positions become the previous (x_t)
@@ -2533,12 +2586,14 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 			// 2. the contacts at y
 			this.run(P.contacts, this.contactTarget);
 			this.passCount += 2;
+			if (energy) this.selfEnergyBegin(this.yTarget.texture);		// the self-contacts' pairs, within reach of y
 			if (aug) statePasses(true, this.prev.texture);		// AVBD's warm start, at x_t
 			// 3. the colours: the first pass from y into cur, then cur and spare in turn
 			let now = this.yTarget.texture;
 			// a solve pass of 'colour' (5: none, the push out alone, AVBD's after its iterations)
 			const solvePass = (colour, last, first) => {
-				const avbdPass = aug && colour < 5, M = avbdPass ? P.solveAvbd : P.solve, U = M.uniforms;
+				const avbdPass = aug && colour < 5;
+				const M = avbdPass ? (energy ? P.solveAvbdSelf : P.solveAvbd) : (energy && colour < 5 ? P.solveSelf : P.solve), U = M.uniforms;
 				U.x_tex.value = now;
 				U.start_tex.value = this.prev.texture;
 				U.colour.value = colour;
@@ -2556,8 +2611,9 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 				if (aug) statePasses(false, now);		// AVBD's dual step
 			}
 			if (aug) solvePass(5, true, false);		// the push out
-			// 4. the self-collision
-			if (ClothMethod.collision.self) this.selfSubstep(o);
+			// 4. the self-collision (with the energy: the bounds)
+			if (energy) this.selfEnergyEnd();
+			else if (ClothMethod.collision.self) this.selfSubstep(o);
 		}
 		this.lastH = h;
 		this.current = { target: this.cur, index: 0 };

@@ -594,6 +594,26 @@ void SelfCollision::FailSafeCandidates(const Points& x0, const Points& x1) {
 	KeepCandidates(x1, thickness);
 }
 
+void SelfCollision::Bounds(const Points& x, Real query, Real gamma, std::vector<Real>& out) {
+	const std::vector<Contact> keep = gathered_;
+	const bool o = ogc;
+	const Real t = thickness;
+	ogc = false;
+	thickness = 0;
+	Gather(x, x, query);		// every pair within the query radius
+	const std::size_t n = mesh_.num_particles;
+	std::vector<Real> nearest(n, query);
+	// a vertex and a triangle: the vertex's d_v, its corners' d_T; two edges:
+	// their particles' d_E; each particle the least of its
+	for (const Contact& c : gathered_)
+		for (int m = 0; m < 4; m++) nearest[std::size_t(c.i[m])] = std::min(nearest[std::size_t(c.i[m])], std::fabs(c.distance));
+	out.resize(n);
+	for (std::size_t i = 0; i < n; i++) out[i] = gamma * nearest[i];
+	gathered_ = keep;
+	ogc = o;
+	thickness = t;
+}
+
 std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margin) {
 	gathered_.clear();
 	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness + margin, boxes_);

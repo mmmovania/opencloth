@@ -188,7 +188,7 @@ void ClothMethod::InitCollisionPass() {
 	pass_ready_ = true;
 }
 
-void ClothMethod::ContactModelUI() {
+void ClothMethod::ContactModelUI(bool energy) {
 	int model = collision.ogc ? 1 : 0;
 	const char* const names[] = { "proximity", "Offset Geometric Contact" };
 	if (ImGui::Combo("contact model", &model, names, 2)) collision.ogc = model == 1;
@@ -196,14 +196,54 @@ void ClothMethod::ContactModelUI() {
 		ImGui::SetTooltip("Proximity: every vertex closer than the thickness to a triangle, every edge to an edge.\n"
 		                  "Offset Geometric Contact (Chen et al. 2025, #96): a vertex only with the one piece of a\n"
 		                  "triangle (corner, edge, inside) whose offset block holds it, a piece triangles share once,\n"
-		                  "two edges only by their insides.");
+		                  "two edges only by their insides.%s", energy ? "\nHere as OGC's contact energy in the solve." : "");
+	if (energy && collision.ogc) {
+		ImGui::SliderFloat("contact energy k (N/m)", &collision.ogc_stiffness, 1e2f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("OGC's energy k/2 (r - d)^2 within the thickness r, a log barrier below r/2 (Eq. 18).");
+	}
+}
+
+const opencloth::OgcContactEnergy* ClothMethod::SelfContactEnergy(const opencloth::Points& start, const opencloth::Points& ahead, opencloth::Real h) {
+	self_in_solver_ = Collides() && pass_ready_ && collision.self && collision.ogc;
+	if (!self_in_solver_)
+		return nullptr;
+	opencloth::SelfCollision& self = pass_.self();
+	self.thickness = collision.thickness;
+	self.ogc = false;		// the pairs within reach; the solver takes OGC's contacts among them where the particles are
+	self.Gather(start, ahead, collision.thickness);
+	self.ogc = true;
+	self_energy_.stiffness = opencloth::Real(collision.ogc_stiffness);
+	self_energy_.radius = collision.thickness;
+	self_energy_.friction = collision.self_friction;
+	self_energy_.friction_epsilon = opencloth::Real(0.01) * h;		// VBD's eps_v, 0.01 m/s
+	self_energy_.Build(self.mesh(), self.ogc_topology(), self.gathered());
+	// the bounds at the start, as the GPU's (r_q for 10 m/s, gamma 0.45)
+	const opencloth::Real gamma = opencloth::Real(0.45), max_speed = 10;
+	self.Bounds(start, collision.thickness + max_speed * h / gamma, gamma, self_bounds_);
+	return &self_energy_;
+}
+
+void ClothMethod::KeepWithinBounds(const opencloth::Points& start, opencloth::Vec3Array& q) const {
+	if (!self_in_solver_ || self_bounds_.size() != q.size()) return;
+	for (std::size_t i = 0; i < q.size(); i++) {
+		const opencloth::Vec3 s = start(int(i)), e = opencloth::Vec3(q.x[i], q.y[i], q.z[i]) - s;
+		const opencloth::Real l = opencloth::Length(e), b = self_bounds_[i];
+		if (l > b && l > 0) {
+			const opencloth::Vec3 x = s + (b / l) * e;
+			q.x[i] = x.x; q.y[i] = x.y; q.z[i] = x.z;
+		}
+	}
 }
 
 void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction) {
 	const bool on = Collides() && pass_ready_;
-	pass_.self_collision = on && collision.self;
+	pass_.self_collision = on && collision.self && !self_in_solver_;
 	pass_.ccd = on && collision.ccd;
-	pass_.thickness = collision.thickness;
+	// with the self-contacts in the solver (OGC's energy keeps a pair within the
+	// thickness, its barrier from half of it in), CCD acts only below a quarter
+	// of it: the fail-safe for a crossing, not a second contact response
+	pass_.thickness = self_in_solver_ ? 0.25f * collision.thickness : collision.thickness;
 	pass_.self_friction = collision.self_friction;
 	pass_.self().ogc = collision.ogc;
 	pass_.iterations = collision.iterations;
@@ -606,7 +646,7 @@ void ClothMethod::DrawCollisionUI() {
 		return;
 	ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
 	if (collision.self) {
-		ContactModelUI();
+		ContactModelUI(TakesContactEnergy());
 		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
 		if (!PositionBased()) {

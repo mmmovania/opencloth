@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // opencloth/grid_vbd.h: vertex block descent (Chen, Liu, Yang and Yuksel,
 // "Vertex Block Descent", SIGGRAPH 2024) on the grid as fragment shaders
 // compute it: the CPU version of the demo demos/vbd_glsl
@@ -48,6 +48,13 @@
 // k C + lambda (no damping), the contact as VbdSolver's; after each
 // iteration the dual step (the same shaders); and the push out of 4. after
 // the last.
+//
+// With 'self_contacts' (#96), the cloth's contacts with itself in each
+// particle's Newton step as Offset Geometric Contact's energy (opencloth/
+// ogc.h's OgcContactEnergy, the caller's pairs), as vbd/solve.frag with
+// SELF_CONTACTS: at the positions of the colour's pass's start (a pass moves
+// its colour's particles at once on the GPU, and a contact may join two of
+// a colour), the normal's side from x_t.
 #pragma once
 
 #include "opencloth/cloth.h"
@@ -55,6 +62,7 @@
 #include "opencloth/grid_explicit_euler.h"		// GridCollide
 #include "opencloth/interaction.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/ogc.h"
 #include "opencloth/vbd.h"		// AvbdParams
 #include "opencloth/vec3.h"
 
@@ -79,6 +87,7 @@ public:
 	bool augmented = false;				// AVBD
 	bool hard = true;					// AVBD: the structural and shear springs hard (an inextensible cloth)
 	AvbdParams avbd;
+	const OgcContactEnergy* self_contacts = nullptr;	// the self-contacts' energy (#96), or none
 	static const int kSlots = 6;		// AVBD: the springs a particle owns
 
 	GridVbd();
@@ -108,6 +117,7 @@ private:
 	Real last_h_ = 0;
 	std::vector<Real> tri_, area_;
 	std::vector<Vec3> start_, y_, x_;
+	std::vector<Real> pass_x_, pass_y_, pass_z_, start_x_, start_y_, start_z_;		// the self-contacts': the pass's start, x_t
 	struct Contact { bool on = false; Vec3 target, n; };
 	std::vector<Contact> contacts_;
 	// AVBD's state: per particle and slot, k, lambda, the error at the start;

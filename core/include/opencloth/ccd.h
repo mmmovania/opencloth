@@ -146,6 +146,14 @@ public:
 	// iterations with ApplyGathered(), together with its other constraints, so
 	// that stacks of cloth settle; Resolve() afterwards still checks the motion.
 	std::size_t Gather(const Points& x0, const Points& x1, Real margin);
+	// Offset Geometric Contact's displacement bounds (#95, #96; the GPU's
+	// self_bound.frag): each particle's b = gamma min(d_v, d_T, d_E), d_v its
+	// distance to the nearest triangle not its own, d_T its triangles' to the
+	// nearest vertex not theirs, d_E its edges' to the nearest edge, each at
+	// most 'query' (found through the broad phase within it); a particle that
+	// moves at most its bound cannot pass through the cloth. Leaves the
+	// gathered contacts as they were.
+	void Bounds(const Points& x, Real query, Real gamma, std::vector<Real>& out);
 	// (each call runs through the pairs the other way round from the last, so
 	// that their order does not push the cloth one way)
 	void ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mass);

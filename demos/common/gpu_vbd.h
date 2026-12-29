@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_vbd.h: vertex block descent (Chen, Liu, Yang and Yuksel,
 // "Vertex Block Descent", SIGGRAPH 2024) in GLSL fragment shaders, on a
 // GpuCloth (gpu_cloth.h): the passes of the demo demos/vbd_glsl
@@ -10,8 +10,8 @@
 // The positions are the GpuCloth's: cur, prev (x_t, and Verlet's velocity),
 // spare; y a texture of its own; each particle's contact three (target and
 // whether there is one, normal and friction, the surface's velocity). The
-// StVK membrane's rest shape is three textures as GPU PD's (each quad's
-// triangles' Dm^-1 and areas). A substep is:
+// StVK membrane's rest shape is two textures (each quad's triangles' Dm^-1;
+// the solve finds the areas from them). A substep is:
 //   1. pbd/integrate.frag (GPU PBD's, damping h / h_last): y, the initial
 //      guess; the current positions become the previous
 //   2. vbd/contacts.frag: each particle's contact at y
@@ -30,6 +30,13 @@
 // each iteration the two shaders again make the dual step; the push out is a
 // pass of its own after the last (the VBD solve of no colour), so that the
 // dual step sees the positions before it, as VbdSolver's.
+//
+// With a SelfEnergy (#96: OGC's contact model), the cloth's contacts with
+// itself are energies in the solve (vbd/solve.frag with SELF_CONTACTS,
+// collision/ogc_energy.glsl): after 2. its 'begin' searches the pairs
+// within reach of where the particles go (y) into the lists, each solve
+// pass of a colour its 'bind' gives the program the lists and the energy's
+// uniforms, and its 'end' takes the place of 4. (the bounds; no pushes).
 #pragma once
 
 #include "gpu_cloth.h"
@@ -42,12 +49,20 @@
 
 namespace gpu_cloth {
 
+// the self-contacts as energies in the solve (gpu_self_collision.h's EnergyBegin, EnergyBind, EnergyEnd)
+struct SelfEnergy {
+	std::function<void(GLuint y)> begin;
+	std::function<void(GLuint program, int unit)> bind;		// the program in use, the lists' texture unit
+	std::function<void()> end;
+};
+
 struct GpuVbd {
 	Target y, contact[3];			// y; each particle's contact
-	Target tri[2], area;			// the StVK membrane's rest shape
+	Target tri[2];					// the StVK membrane's rest shape
 	Target spring[2][4], state[2][2];	// AVBD's state, two sets in turn
 	int now_state = 0;
 	GLuint contacts = 0, solve = 0, solve_avbd = 0, avbd_springs = 0, avbd_contacts = 0;
+	GLuint solve_self = 0, solve_avbd_self = 0;		// with SELF_CONTACTS, compiled when first used
 	int width = 0, height = 0, rows = 0;
 	float last_h = 0;				// the last substep's (0: none yet, at rest)
 	int passes = 0;					// a step's, for the panel
@@ -58,18 +73,15 @@ struct GpuVbd {
 		height = gpu.height;
 		rows = gpu.rows;
 		const std::size_t n = std::size_t(width) * std::size_t(height);
-		std::vector<float> t0(4 * n, 0.0f), t1(4 * n, 0.0f), a(4 * n, 0.0f);
-		for (std::size_t k = 0; k < n; k++) {
+		std::vector<float> t0(4 * n, 0.0f), t1(4 * n, 0.0f);
+		for (std::size_t k = 0; k < n; k++)
 			for (int c = 0; c < 4; c++) {
-				t0[4 * k + std::size_t(c)] = float(g.Triangle(k, 0)[c]);
-				t1[4 * k + std::size_t(c)] = float(g.Triangle(k, 1)[c]);
+				// a triangle that is not there (Area 0) all zeros, as the solve tells it
+				t0[4 * k + std::size_t(c)] = g.Area(k, 0) > 0 ? float(g.Triangle(k, 0)[c]) : 0.0f;
+				t1[4 * k + std::size_t(c)] = g.Area(k, 1) > 0 ? float(g.Triangle(k, 1)[c]) : 0.0f;
 			}
-			a[4 * k] = float(g.Area(k, 0));
-			a[4 * k + 1] = float(g.Area(k, 1));
-		}
 		tri[0].Create(width, height, t0.data());
 		tri[1].Create(width, height, t1.data());
-		area.Create(width, height, a.data());
 		y.Create(width, height, nullptr);
 		for (Target& t : contact) t.Create(width, height, nullptr);
 		const std::vector<float> zero(4 * n, 0.0f);
@@ -86,7 +98,7 @@ struct GpuVbd {
 		last_h = 0;
 	}
 	void Release() {
-		std::vector<Target*> all = { &y, &contact[0], &contact[1], &contact[2], &tri[0], &tri[1], &area };
+		std::vector<Target*> all = { &y, &contact[0], &contact[1], &contact[2], &tri[0], &tri[1] };
 		for (int k = 0; k < 2; k++) {
 			for (Target& t : spring[k]) all.push_back(&t);
 			for (Target& t : state[k]) all.push_back(&t);
@@ -95,8 +107,8 @@ struct GpuVbd {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint prog : { contacts, solve, solve_avbd, avbd_springs, avbd_contacts })
-			glDeleteProgram(prog);
+		for (GLuint prog : { contacts, solve, solve_avbd, avbd_springs, avbd_contacts, solve_self, solve_avbd_self })
+			if (prog) glDeleteProgram(prog);
 		*this = GpuVbd();
 	}
 
@@ -104,7 +116,13 @@ struct GpuVbd {
 	// particle (-1: none) and the mouse, the obstacles 'o' (gpu_obstacles.h),
 	// and 'self' after the iterations if given
 	void Step(GpuCloth& gpu, const opencloth::GridVbd& g, int substeps, opencloth::Real dt, int drag, const opencloth::Vec3& target,
-	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr) {
+	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr, const SelfEnergy* energy = nullptr) {
+		if (energy && !solve_self) {
+			solve_self = Program(kPassVertex, WithDefine(gpu_shaders::kVbdSolve, "SELF_CONTACTS").c_str());
+			solve_avbd_self = Program(kPassVertex, WithDefine(WithDefine(gpu_shaders::kVbdSolve, "AVBD").c_str(), "SELF_CONTACTS").c_str());
+		}
+		const GLuint plain = solve, plain_avbd = solve_avbd;
+		if (energy) { solve = solve_self; solve_avbd = solve_avbd_self; }		// this step's colour passes
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -192,6 +210,7 @@ struct GpuVbd {
 			// 2. the contacts at y
 			gpu.PassN(contacts, { &contact[0], &contact[1], &contact[2] }, { { "y_tex", y.texture } });
 			passes += 2;
+			if (energy) energy->begin(y.texture);		// the self-contacts' pairs, within reach of y
 			if (aug) state_passes(true, gpu.prev.texture);		// AVBD's warm start, at x_t
 			// 3. the colours: the first pass from y into cur, then cur and spare in turn
 			GLuint now = y.texture;
@@ -204,15 +223,18 @@ struct GpuVbd {
 				Target& out = first ? gpu.cur : gpu.spare;
 				const Target* sp = spring[now_state];
 				const Target* st = state[now_state];
+				if (energy) {		// the lists on a unit the pass's textures leave (VBD's 0 to 8 and the field's 15; AVBD's 0 to 14)
+					energy->bind(prog, prog == solve ? 14 : 15);
+					gpu.Forget();
+				}
 				if (prog == solve)
 					gpu.Pass(prog, out, { { "x_tex", now }, { "start_tex", gpu.prev.texture }, { "y_tex", y.texture }, { "pin_tex", pins },
 					                      { "contact0_tex", contact[0].texture }, { "contact1_tex", contact[1].texture },
-					                      { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
-					                      { "area_tex", area.texture } });
+					                      { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture } });
 				else gpu.Pass(prog, out, { { "x_tex", now }, { "start_tex", gpu.prev.texture }, { "y_tex", y.texture }, { "pin_tex", pins },
 				                       { "contact0_tex", contact[0].texture }, { "contact1_tex", contact[1].texture },
 				                       { "contact2_tex", contact[2].texture }, { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture },
-				                       { "area_tex", area.texture }, { "spring0_tex", sp[0].texture }, { "spring1_tex", sp[1].texture },
+				                       { "spring0_tex", sp[0].texture }, { "spring1_tex", sp[1].texture },
 				                       { "spring2_tex", sp[2].texture }, { "spring3_tex", sp[3].texture }, { "state0_tex", st[0].texture },
 				                       { "state1_tex", st[1].texture } });
 				if (!first) std::swap(gpu.cur, gpu.spare);
@@ -225,10 +247,12 @@ struct GpuVbd {
 				if (aug) state_passes(false, now);		// AVBD's dual step
 			}
 			if (aug) solve_pass(opencloth::GridVbd::kColours, true, false);		// the push out
-			// 4. the self-collision
-			if (self)
-				self();
+			// 4. the self-collision (with the energy: the bounds)
+			if (energy) energy->end();
+			else if (self) self();
 		}
+		solve = plain;
+		solve_avbd = plain_avbd;
 		last_h = h;
 		gpu.Normals();
 	}

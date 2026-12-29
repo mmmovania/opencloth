@@ -32,6 +32,8 @@ public:
 	// particles that had more than its contact lists hold, false if it has none
 	virtual void CountContacts() {}
 	virtual bool ContactCounts(int& /*most*/, int& /*over*/, int& /*capacity*/) const { return false; }
+	// a GPU method's self-collision searches since it was made (-1: not a GPU method)
+	virtual int SelfSearches() const { return -1; }
 	// how far the contact scene has run (s): the end of the last step
 	double SceneTime() const { return double(next_time_); }
 	// the scene, shared by all methods so they can be compared
@@ -114,6 +116,7 @@ public:
 		int gpu_broad_phase = 1;		// the GPU methods': 0 the box hash, 1 the linear BVH (#40; 11 to 48 % less time than the hash on the contact scenes)
 		bool gpu_bounds = true;			// the GPU methods' displacement bounds (OGC, #95)
 		bool ogc = false;				// the contact model: the proximity tests, or Offset Geometric Contact's sets (#96; CPU and GPU)
+		float ogc_stiffness = 1e4f;		// OGC's contact energy's k (N/m), in the solvers that take it (VBD, AVBD)
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
 		// debug drawing: the close pairs (yellow), the rigid impact zones
@@ -139,8 +142,21 @@ public:
 	double Stretch() const override;
 
 protected:
-	// the contact model setting (#96), in the CPU's and the GPU's panels
-	static void ContactModelUI();
+	// the contact model setting (#96), in the CPU's and the GPU's panels;
+	// with 'energy', the stiffness of OGC's energy (the solvers that take it)
+	static void ContactModelUI(bool energy = false);
+	// whether the solver takes the self-contacts as OGC's energy (SelfContactEnergy)
+	virtual bool TakesContactEnergy() const { return false; }
+	// the self-contacts in the solver (OGC's energy, #96): with self-collision
+	// and OGC's contact model on, the pairs the particles may meet on their
+	// way from 'start' to 'ahead' (within twice the thickness), for the
+	// solver to take as energies, RunPass then leaving the self-collision to
+	// it (CCD stays, if on); else nullptr
+	const opencloth::OgcContactEnergy* SelfContactEnergy(const opencloth::Points& start, const opencloth::Points& ahead, opencloth::Real h);
+	// with them: the solver's positions q kept within OGC's displacement
+	// bounds from 'start' (found by SelfContactEnergy there), as the GPU's
+	// (nothing else stops a fast pair crossing between the contacts' checks)
+	void KeepWithinBounds(const opencloth::Points& start, opencloth::Vec3Array& q) const;
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }
@@ -326,6 +342,9 @@ protected:
 private:
 	opencloth::CollisionPass pass_;
 	bool pass_ready_ = false;			// built for this cloth (not for a soft body, nor the GPU methods)
+	bool self_in_solver_ = false;		// the self-contacts are the solver's (SelfContactEnergy)
+	opencloth::OgcContactEnergy self_energy_;
+	std::vector<opencloth::Real> self_bounds_;
 	opencloth::CollisionPassStats pass_stats_;
 	double pass_ms_ = 0;				// the collision pass, per step
 	opencloth::Vec3Array frame_start_, corrected_, delta_;		// AfterStep()

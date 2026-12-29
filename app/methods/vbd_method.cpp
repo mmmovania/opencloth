@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 29 December 2026
 // app/methods/vbd_method.cpp: vertex block descent (opencloth/vbd.h, #32),
 // after Chen, Liu, Yang and Yuksel (SIGGRAPH 2024): implicit Euler's step as
 // the minimum of the incremental potential, found one particle at a time by
@@ -58,7 +58,10 @@ public:
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
 			const opencloth::Vec3Array& y = solver_.Inertia();
 			solver_.contacts = SceneContacts(opencloth::Points{ y.x.data(), y.y.data(), y.z.data() }, &start);
+			// the self-contacts as OGC's energy in the solve (#96), with that contact model
+			solver_.self_contacts = SelfContactEnergy(start, opencloth::Points{ y.x.data(), y.y.data(), y.z.data() }, h);
 			solver_.Solve(p, mouse, h);
+			KeepWithinBounds(start, q);		// with the self-contacts in the solve
 			// what is still inside goes onto the surface, found where it is now
 			// (the solve had the friction), and self-collision and CCD when they are on
 			CollideStep(start, opencloth::Real(s + 1) * h, h, q, false);
@@ -69,6 +72,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
+	bool TakesContactEnergy() const override { return true; }		// OGC's energy in the solve (#96)
 	void InitSolver() override {
 		rest_ = cloth_.particles;		// the cloth as it was made
 		Build();

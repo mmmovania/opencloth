@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/vbd.cpp: see opencloth/vbd.h.
 #include "opencloth/vbd.h"
 
@@ -339,6 +339,10 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 			hess += k * tangent;
 		}
 	}
+	// the self-contacts (OGC's energy, #96)
+	if (self_contacts)
+		self_contacts->Add(i, Points{ positions.x.data(), positions.y.data(), positions.z.data() },
+		                   Points{ p.x.data(), p.y.data(), p.z.data() }, f, hess);
 	const Real det = Determinant(hess);
 	if (!(std::fabs(det) > Real(1e-20) * inertia * inertia * inertia))
 		return;

@@ -42,8 +42,12 @@
 // With evaluate_now (the force-based methods' sweeps) use() gets the pair
 // where it is now instead (now_tex, the side from from_tex, any distance):
 // the search found it, the gathered codes name it.
+// (CONTACT_ENERGY, collision/ogc_energy.glsl: the includer's own textures
+// under these names, the search left out: the lists alone)
+#ifndef CONTACT_ENERGY
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
+#endif
 // self_gather.frag's codes: the 2 LIST_LAYERS layers of a texture array,
 // the search's first LIST_LAYERS (the number of contacts, then the first
 // kListCodes codes), then (#91) the second search's (SECOND_LIST: the next
@@ -63,6 +67,7 @@ bool searching = false;	// in contacts(): a pair is a contact if within reach wh
 int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/cloth_mesh.glsl"
+#ifndef CONTACT_ENERGY
 // the boxes span where the pairs start and where they are gathered: the
 // same textures (16 samplers at most in a WebGL2 fragment shader)
 #define BOX_TEXTURES
@@ -73,6 +78,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/bvh.glsl"
 #else
 #include "collision/box_hash.glsl"
+#endif
 #endif
 #include "collision/proximity.glsl"
 // the particle's own boxes as the search takes them: as they are, or as
@@ -176,7 +182,9 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef BVH
+#ifdef CONTACT_ENERGY
+void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
+#elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
@@ -309,7 +317,11 @@ void gathered_contacts(int p) {
 	ivec2 c = ivec2(p % w, p / w);
 	vec4 layer = list_layer(c, 0);
 	int count = int(layer.x);
+#ifdef CONTACT_ENERGY
+	count = min(count, kListCodes + kMoreCodes);
+#else
 	if (count > kListCodes + kMoreCodes) { contacts(p); return; }
+#endif
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
 		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS

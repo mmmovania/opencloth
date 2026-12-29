@@ -246,7 +246,77 @@ static void TestLayers() {
 	CHECK(closer > int(ogc) / 2);
 }
 
+// OGC's energy (#96): g' and g'' continuous at tau = r/2, g' = 0 at r; and
+// OgcContactEnergy's forces minus the gradient of the energy of the contacts
+// OGC has (by central differences), on scene 5's layers jittered
+static Real G(Real d, Real k, Real r) {		// Eqs. 18 and 20
+	const Real tau = r / 2, kp = tau * k * (r - tau);
+	if (d >= r) return 0;
+	return d >= tau ? k / 2 * (r - d) * (r - d) : -kp * std::log(d) + k / 2 * (r - tau) * (r - tau) + kp * std::log(tau);
+}
+static void TestEnergy() {
+	const Real k = 1e4, r = Real(0.01);
+	Real a1, a2, b1, b2;
+	OgcEnergyDerivatives(Real(0.005) - Real(1e-9), k, r, a1, a2);
+	OgcEnergyDerivatives(Real(0.005) + Real(1e-9), k, r, b1, b2);
+	CHECK(near(a1, b1, 1e-3) && near(a2, b2, 1e-1 * k));		// C2 at tau (g'' = k on both sides)
+	OgcEnergyDerivatives(r, k, r, a1, a2);
+	CHECK(near(a1, 0, 1e-9));
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const Cloth& cloth = scene.cloth;
+	const std::size_t n = cloth.num_particles();
+	std::mt19937 rng(11);
+	std::uniform_real_distribution<double> u(-1, 1);
+	std::vector<Real> x(n), y(n), z(n);
+	for (std::size_t i = 0; i < n; i++) {
+		x[i] = cloth.particles.x[i] + Real(0.005 * u(rng));
+		y[i] = cloth.particles.y[i] + Real(0.03 * u(rng));
+		z[i] = cloth.particles.z[i] + Real(0.005 * u(rng));
+	}
+	const Points X{ x.data(), y.data(), z.data() };
+	SelfCollision self;
+	self.Init(cloth);
+	self.thickness = r;
+	self.Gather(X, X, r);		// the pairs within 2r
+	OgcContactEnergy energy;
+	energy.stiffness = k;
+	energy.radius = r;
+	energy.Build(self.mesh(), self.ogc_topology(), self.gathered());
+	// the energy of the contacts OGC has at x
+	auto total = [&](const Points& P) {
+		self.ogc = true;
+		self.Gather(P, P, 0);
+		Real e = 0;
+		for (const Contact& c : self.gathered()) e += G(std::max(c.distance, Real(0.001) * r), k, r);
+		self.ogc = false;
+		return e;
+	};
+	double worst = 0, largest = 0;
+	int tested = 0;
+	for (std::size_t i = 0; i < n && tested < 40; i++) {
+		Vec3 f(0, 0, 0);
+		Mat3 H;
+		if (energy.Add(int(i), X, X, f, H) == 0) continue;
+		tested++;
+		const Real step = sizeof(Real) == 4 ? Real(2e-5) : Real(1e-7);		// float: the energy's own rounding over a wider step
+		Real* coord[3] = { &x[i], &y[i], &z[i] };
+		Vec3 grad;
+		for (int a = 0; a < 3; a++) {
+			const Real keep = *coord[a];
+			*coord[a] = keep + step; const Real ep = total(X);
+			*coord[a] = keep - step; const Real em = total(X);
+			*coord[a] = keep;
+			(a == 0 ? grad.x : a == 1 ? grad.y : grad.z) = (ep - em) / (2 * step);
+		}
+		worst = std::max(worst, double(Length(f + grad)));
+		largest = std::max(largest, double(Length(f)));
+	}
+	std::printf("OGC's energy: %d particles in contact, the forces as minus the energy's gradient to %.2g N (the largest %.2g N)\n", tested, worst, largest);
+	CHECK(tested > 5 && worst < (sizeof(Real) == 4 ? 0.05 : 1e-3) * largest + 1e-6);
+}
+
 int main() {
+	TestEnergy();
 	TestSharedPieces();
 	TestSaddle();
 	TestEdges();

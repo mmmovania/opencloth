@@ -375,7 +375,9 @@ export function ogcTopology(mesh) {
 	const far0 = new Int32Array(mesh.numEdges).fill(-1), far1 = new Int32Array(mesh.numEdges).fill(-1);
 	const vertexOwner = new Int32Array(n).fill(-1), edgeOwner = new Int32Array(mesh.numEdges).fill(-1);
 	const edge = (a, b) => { const e = edgeOf.get(Math.min(a, b) * 4194304 + Math.max(a, b)); return e === undefined ? -1 : e; };
-	const T = mesh.triangles;
+	const T = mesh.triangles, triangleOf = new Map();
+	for (let t = 0; t < mesh.numTriangles; t++) triangleOf.set([T[3 * t], T[3 * t + 1], T[3 * t + 2]].sort((a, b) => a - b).join(','), t);
+	const triangle = (a, b, c) => { const t = triangleOf.get([a, b, c].sort((u, v) => u - v).join(',')); return t === undefined ? -1 : t; };
 	for (let t = 0; t < mesh.numTriangles; t++) {
 		const v = [T[3 * t], T[3 * t + 1], T[3 * t + 2]];
 		for (let k = 0; k < 3; k++) {
@@ -387,7 +389,7 @@ export function ogcTopology(mesh) {
 			if (far0[e] < 0) far0[e] = far; else if (far1[e] < 0 && far !== far0[e]) far1[e] = far;
 		}
 	}
-	return { first, neighbours: Int32Array.from(neighbours), far0, far1, vertexOwner, edgeOwner, edge };
+	return { first, neighbours: Int32Array.from(neighbours), far0, far1, vertexOwner, edgeOwner, edge, triangle };
 }
 // in vertex u's block (Eq. 8), in edge e's (Eq. 9; its foot given)
 export function inVertexBlock(topo, u, X, point) {
@@ -451,6 +453,66 @@ export function ogcEvaluate(g, X, start = null) {
 	out.n = n;
 	out.distance = dot(n, d);
 	return out;
+}
+
+// OGC's contact energy (opencloth::OgcContactEnergy, #96): g'(d), g''(d) of
+// Eqs. 18 to 20 (tau = r/2; d at least r / 1000)
+export function ogcDerivatives(d, k, r) {
+	const tau = 0.5 * r;
+	d = Math.max(d, 0.001 * r);
+	if (d >= tau) return [-k * (r - d), k];
+	const kp = tau * k * (r - tau);
+	return [-kp / d, kp / (d * d)];
+}
+// the pairs (contacts of the proximity tests, gather()'s), each particle's;
+// add(v, X, S, f, H): particle v's contacts' forces and Hessian blocks
+// (H row-major, 9) at X, the side and the friction's sliding from S; how many
+export class OgcContactEnergy {
+	constructor() { Object.assign(this, { stiffness: 1e4, radius: 0.01, friction: 0, frictionEpsilon: 1e-4, pairs: [], first: null, list: null }); }
+	build(mesh, topology, pairs) {
+		this.topology = topology;
+		this.pairs = pairs.map((c) => ({ i: c.i.slice(), triangle: c.w[0] === 1 ? topology.triangle(c.i[1], c.i[2], c.i[3]) : -1 }));
+		const n = mesh.numParticles, first = new Int32Array(n + 1);
+		for (const q of this.pairs) for (const i of q.i) first[i + 1]++;
+		for (let i = 0; i < n; i++) first[i + 1] += first[i];
+		const list = new Int32Array(first[n]), fill = first.slice(0, n);
+		this.pairs.forEach((q, k) => { for (const i of q.i) list[fill[i]++] = k; });
+		Object.assign(this, { first, list });
+	}
+	get size() { return this.pairs.length; }
+	add(v, X, S, f, H) {
+		let count = 0;
+		if (!this.first || v + 1 >= this.first.length) return 0;
+		for (let k = this.first[v]; k < this.first[v + 1]; k++) {
+			const q = this.pairs[this.list[k]];
+			const c = q.triangle >= 0 ? ogcVertexTriangle(this.topology, q.i[0], q.triangle, q.i[1], q.i[2], q.i[3], X, this.radius, S)
+				: ogcEdgeEdge(q.i[0], q.i[1], q.i[2], q.i[3], X, this.radius, S);
+			if (!c) continue;
+			let w = 0;
+			for (let m = 0; m < 4; m++) if (c.i[m] === v) w = c.w[m];
+			if (w === 0) continue;
+			let n = c.n, d = c.distance, s0 = 0;
+			for (let m = 0; m < 4; m++) s0 += c.w[m] * dot(n, at(S, c.i[m]));
+			if (s0 < 0) { n = scale(n, -1); d = -d; }		// crossed since the start: to the side it started on
+			const [g1, g2] = ogcDerivatives(d, this.stiffness, this.radius);
+			for (let a = 0; a < 3; a++) {
+				f[a] -= g1 * w * n[a];
+				for (let b = 0; b < 3; b++) H[3 * a + b] += g2 * w * w * n[a] * n[b];
+			}
+			if (this.friction > 0 && g1 < 0) {		// the friction, on the pair's sliding since the start
+				let rel = [0, 0, 0];
+				for (let m = 0; m < 4; m++) rel = add(rel, scale(sub(at(X, c.i[m]), at(S, c.i[m])), c.w[m]));
+				const u = sub(rel, scale(n, dot(rel, n))), ul = length(u), eps = this.frictionEpsilon;
+				const kf = this.friction * (-g1) * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
+				for (let a = 0; a < 3; a++) {
+					f[a] -= kf * w * u[a];
+					for (let b = 0; b < 3; b++) H[3 * a + b] += kf * w * w * ((a === b ? 1 : 0) - n[a] * n[b]);
+				}
+			}
+			count++;
+		}
+		return count;
+	}
 }
 
 // the particles' boxes: positions in X (and Xend, if given), grown by margin
@@ -1286,6 +1348,21 @@ export class SelfCollision {
 	// For solvers that iterate (PBD): the pairs closer than thickness + margin at
 	// X1 (their normals from X0), to keep apart inside the iterations with
 	// applyGathered(); resolve() afterwards still checks the motion
+	// OGC's displacement bounds (opencloth::SelfCollision::Bounds, #95, #96):
+	// each particle's gamma min(d_v, d_T, d_E), each at most 'query'; the
+	// gathered contacts kept
+	bounds(X, query, gamma) {
+		const keep = [this.gathered, this.pushed, this.pressed], ogc = this.ogc, t = this.thickness;
+		this.ogc = false;
+		this.thickness = 0;
+		this.gather(X, X, query);
+		const nearest = new Float64Array(this.mesh.numParticles).fill(query);
+		for (const c of this.gathered) for (const i of c.i) nearest[i] = Math.min(nearest[i], Math.abs(c.distance));
+		[this.gathered, this.pushed, this.pressed] = keep;
+		this.ogc = ogc;
+		this.thickness = t;
+		return nearest.map((d) => gamma * d);
+	}
 	gather(X0, X1, margin) {
 		const m = this.mesh, reach = this.thickness + margin, T = m.triangles, E = m.edges;
 		this.boxes = particleBoxes(X0, X1, m.numParticles, reach, this.boxes);

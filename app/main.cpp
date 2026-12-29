@@ -616,6 +616,9 @@ int main(int argc, char** argv) {
 		const std::string stages = gpu_stages::Get().Line();
 		if (!stages.empty())
 			std::printf("  GPU time a frame by stage: %s\n", stages.c_str());
+		// a GPU method's self-collision that never searched: off where it should be on (as #96's regression was)
+		if (ClothMethod::collision.self && benched->SelfSearches() == 0)
+			std::printf("  self-collision: NOT RUN (on in the settings, but no search in the whole run)\n");
 		int most = 0, over = 0, capacity = 0;
 		if (benched->ContactCounts(most, over, capacity) && (most || over))
 			std::printf("  self-collision lists: at most %d contacts on a particle (they hold %d), at most %d particles over (searched again)\n",

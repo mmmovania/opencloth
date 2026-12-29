@@ -170,6 +170,70 @@ struct GpuSelfCollision {
 
 	// at the frame's start (substeps of h): the passes counted from here, the
 	// bounds for the first substep
+	// VBD and AVBD with OGC's contact model (#96): the self-contacts as OGC's
+	// energy in their solve (gpu_vbd.h's SelfEnergy; vbd/solve.frag with
+	// SELF_CONTACTS, collision/ogc_energy.glsl). EnergyBegin, after y: the
+	// pairs within twice the thickness on the paths from the substep's start
+	// (gpu.prev) to where the particles would go (y, kept within the bounds or
+	// max_speed h: gather), by the proximity tests (the variant without OGC:
+	// the solve takes OGC's contacts among them where the particles are) into
+	// the lists. EnergyBind: the lists on 'unit' and the energy's uniforms for
+	// a solve pass (its program in use). EnergyEnd: the positions kept within
+	// the bounds and the next substep's found; no pushes, no friction pass
+	// (the energy has its friction).
+	float energy_k = 1e4f;			// the energy's stiffness (N/m)
+	int searches = 0;		// since Create: the searches run (--gpu-bench tells a self-collision that never ran)
+	void EnergyBegin(GpuCloth& gpu, GLuint y, float h) {
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		{
+			const gpu_stages::Scope stage(gpu_stages::kLimit);
+			gpu.Use(limit);
+			glUniform1f(loc(limit, "max_move"), max_speed * h);
+			glUniform1i(loc(limit, "bounded"), bounds ? 1 : 0);
+			gpu.Pass(limit, gather, { { "x_tex", y }, { "prev_tex", gpu.prev.texture }, { "pin_tex", gpu.pins.texture }, { "bound_tex", bound.texture } });
+		}
+		gpu_stages::Get().Enter(gpu_stages::kBroadPhase);
+		margin = 2 * Thickness();
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * h);
+		gpu.Forget();
+		passes += 2 + BuildBroadPhase(gpu.prev.texture, gather.texture);
+		gpu.Forget();
+		const int b = broad_phase != 0 ? 1 : 0;		// the proximity tests' variant
+		Variant(b);
+		const GLuint p = variant[b][0], more_p = variant[b][4];
+		for (GLuint q : { p, more_p }) {
+			gpu.Use(q);
+			UseBroadPhase(q, 4, 1, 0);
+			glUniform2i(loc(q, "grid"), columns, rows);
+			glUniform1f(loc(q, "thickness"), Thickness());
+			glUniform1f(loc(q, "reach"), 2 * Thickness());
+			glUniform1i(loc(q, "evaluate_now"), 0);
+		}
+		gpu.Forget();
+		gpu_stages::Get().Enter(gpu_stages::kSearch);
+		gpu.PassTo(lists_fb, kListLayers, p, { { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
+		SearchMore(gpu, gather.texture, gpu.prev.texture, 2 * Thickness(), more_p);
+		Stats(gpu);
+		gpu_stages::Get().Enter(gpu_stages::kSolver);
+	}
+	void EnergyBind(GpuCloth& gpu, GLuint program, int unit, float h) {
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		glActiveTexture(GLenum(GL_TEXTURE0 + unit));
+		glBindTexture(GL_TEXTURE_2D_ARRAY, lists);
+		glActiveTexture(GL_TEXTURE0);
+		glUniform1i(loc(program, "lists"), unit);
+		glUniform1f(loc(program, "thickness"), Thickness());
+		glUniform1f(loc(program, "reach"), Thickness());		// a contact: within the thickness, where the particles are
+		glUniform1i(loc(program, "evaluate_now"), 0);
+		glUniform1f(loc(program, "ogc_k"), energy_k);
+		glUniform1f(loc(program, "ogc_friction"), friction);
+		glUniform1f(loc(program, "ogc_eps"), 0.01f * h);		// VBD's eps_v, 0.01 m/s
+	}
+	void EnergyEnd(GpuCloth& gpu, float h) {
+		Limit(gpu, h);
+		if (bounds) Bounds(gpu, h);
+		passes += 2;
+	}
 	void BeginFrame(GpuCloth& gpu, float h) {
 		passes = 0;
 		bvh_built = false;
@@ -477,8 +541,8 @@ private:
 	// search (#91), into 'more' (it reads the numbers from 'lists', so it
 	// cannot draw into it), then its layers copied into the lists' last 8;
 	// a particle the first list holds writes zeros at once
-	void SearchMore(GpuCloth& gpu, GLuint g, GLuint s, float reach) {
-		const GLuint p = search_more;
+	void SearchMore(GpuCloth& gpu, GLuint g, GLuint s, float reach, GLuint program = 0) {
+		const GLuint p = program ? program : search_more;
 		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
 		gpu.Use(p);
 		UseBroadPhase(p, 4, 1, 0);		// gather_tex on 0, start_tex on 1
@@ -513,6 +577,7 @@ private:
 	GLuint stats_pbo = 0;
 	bool stats_pending = false;
 	void Stats(GpuCloth& gpu) {
+		searches++;
 		if (!stats) return;
 		const std::size_t n = std::size_t(gpu.width) * std::size_t(gpu.height);
 		if (!stats_pbo) {

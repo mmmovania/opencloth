@@ -168,8 +168,9 @@ export class ClothMethod {
 	runPass(start, q, h, obstacleFriction) {
 		const c = ClothMethod.collision, pass = this.pass, on = this.collides() && this.passReady;
 		if (!this.passReady) return;
-		Object.assign(pass, { selfCollision: on && c.self, ccd: on && c.ccd, thickness: c.thickness, selfFriction: c.selfFriction, iterations: c.iterations,
-			passes: c.passes, impactZones: c.impactZones, untangle: c.untangle, obstacleFriction });
+		// with the self-contacts in the solver (selfContactEnergy), CCD only below a quarter of the thickness: the fail-safe
+		Object.assign(pass, { selfCollision: on && c.self && !this.selfInSolver, ccd: on && c.ccd, thickness: this.selfInSolver ? 0.25 * c.thickness : c.thickness,
+			selfFriction: c.selfFriction, iterations: c.iterations, passes: c.passes, impactZones: c.impactZones, untangle: c.untangle, obstacleFriction });
 		pass.self.ogc = c.ogc;		// the contact model (#96)
 		const t0 = performance.now();
 		this.passStats = pass.apply(start, q, this.particles.invMass, h, (X, from, out) => { for (const k of this.sceneContacts(X, from)) out.push(k); });
@@ -182,6 +183,35 @@ export class ClothMethod {
 		if (st && st.ccd.zoneIterations > 0 && ids && ids.some((z) => z >= 0)) { this.shownZones = Int32Array.from(ids); this.zonesHold = 60; }
 		const u = this.pass.untangleDebug;
 		if (u.cutEdges.length) { this.shownUntangle = u; this.untangleHold = 60; }
+	}
+	// the self-contacts in the solver (OGC's energy, #96; ClothMethod::
+	// SelfContactEnergy): with self-collision and OGC's contact model on, the
+	// pairs within twice the thickness on the way from 'start' to 'ahead', and
+	// the displacement bounds at the start; runPass then leaves the
+	// self-collision to the solver (CCD stays, if on). Else null.
+	selfContactEnergy(start, ahead, h) {
+		const c = ClothMethod.collision;
+		this.selfInSolver = this.collides() && this.passReady && c.self && c.ogc;
+		if (!this.selfInSolver) return null;
+		const self = this.pass.self;
+		self.thickness = c.thickness;
+		self.ogc = false;		// the pairs within reach; the solver takes OGC's contacts among them where the particles are
+		self.gather(start, ahead, c.thickness);
+		self.ogc = true;
+		if (!this.selfEnergy) this.selfEnergy = new collision.OgcContactEnergy();
+		Object.assign(this.selfEnergy, { stiffness: c.ogcStiffness, radius: c.thickness, friction: c.selfFriction, frictionEpsilon: 0.01 * h });
+		this.selfEnergy.build(self.mesh, self.ogcTopology, self.gathered);
+		const gamma = 0.45;
+		this.selfBounds = self.bounds(start, c.thickness + 10 * h / gamma, gamma);
+		return this.selfEnergy;
+	}
+	// with them: the solver's positions q kept within the bounds from 'start'
+	keepWithinBounds(start, q) {
+		if (!this.selfInSolver || !this.selfBounds) return;
+		for (let i = 0; i < this.selfBounds.length; i++) {
+			const ex = q.x[i] - start.x[i], ey = q.y[i] - start.y[i], ez = q.z[i] - start.z[i], l = Math.hypot(ex, ey, ez), b = this.selfBounds[i];
+			if (l > b && l > 0) { q.x[i] = start.x[i] + ex * b / l; q.y[i] = start.y[i] + ey * b / l; q.z[i] = start.z[i] + ez * b / l; }
+		}
 	}
 	// a position-based method's substep in a contact scene or with the pass
 	// on, from 'start' to its end positions q, 'until' seconds into the step:
@@ -520,8 +550,9 @@ ClothMethod.viewPending = false;
 // crumpled). show*: the debug drawing.
 // gpuBroadPhase: the GPU methods' self-collision broad phase (0 the box hash, 1 the linear BVH, #40);
 // gpuBounds: the GPU methods' displacement bounds (Offset Geometric Contact, #95);
-// ogc: the contact model, Offset Geometric Contact's sets (#96) or the proximity tests (CPU and GPU)
-ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, ogc: false, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
+// ogc: the contact model, Offset Geometric Contact's sets (#96) or the proximity tests (CPU and GPU);
+// ogcStiffness: OGC's contact energy's k (N/m), in the solvers that take it (VBD, AVBD)
+ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, ogc: false, ogcStiffness: 1e4, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
 	predictive: true, untangle: true, regather: 8, broadPhase: 'BVH (refitted)', showBvh: false, bvhLevel: 3,
 	showPairs: false, showZones: false, showUntangle: false };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)
@@ -1782,7 +1813,10 @@ export class Vbd extends ClothMethod {
 				// their friction; then the collision pass without the obstacles'
 				// friction (the solve has its own)
 				sv.contacts = this.sceneContacts(sv.y, start).map((c) => ({ i: c.i[0], n: c.n, target: c.target, friction: c.friction, stop: !!c.stop, velocity: c.velocity }));
+				// the self-contacts as OGC's energy in the solve, with that contact model (#96)
+				sv.selfContacts = this.selfContactEnergy(start, sv.y, h);
 				sv.solve(p, mouse, h);
+				this.keepWithinBounds(start, sv.positions);
 				this.collideStep(start, (s + 1) * h, h, sv.positions, false);
 				sv.finish(p, h);
 				continue;

@@ -78,9 +78,9 @@ class CodeLists {
 		this.gl.deleteFramebuffer(this.copyFb);
 	}
 }
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -488,6 +488,88 @@ function checkVelocitySelfCollision(gl, b, ogc = false) {
 	for (const t of [start, gather, pt, ...now, ...vel, lists, hash]) t.release();
 }
 
+// OGC's contact energy (#96; collision/ogc_energy.glsl through
+// debug/ogc_energy.frag) on scene 5's layers jittered, the pairs within 2r
+// from x0 to where they are gathered, against OgcContactEnergy where they are now
+function checkOgcEnergy(gl, b) {
+	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w;
+	const thickness = 0.01, spacing = 0.1, friction = 0.3, kc = 1e4, eps = 1e-4, reach = 2 * thickness;
+	let seed = 13;
+	const r = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return 2 * seed / 2147483648 - 1; };
+	const x0 = new Float32Array(4 * n).fill(1), xg = new Float32Array(4 * n).fill(1), xn = new Float32Array(4 * n).fill(1);
+	const P0 = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) }, PG = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
+	const PN = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) }, axes = ['x', 'y', 'z'];
+	for (let k = 0; k < n; k++)
+		for (let c = 0; c < 3; c++) {
+			const a = axes[c];
+			x0[4 * k + c] = Math.fround(p[a][k] + (c === 1 ? 0.04 : 0.01) * r());
+			const move = (c === 1 ? 0.01 : 0.003) * r();
+			xg[4 * k + c] = Math.fround(x0[4 * k + c] + move);
+			xn[4 * k + c] = Math.fround(x0[4 * k + c] + 0.6 * move);
+			P0[a][k] = x0[4 * k + c]; PG[a][k] = xg[4 * k + c]; PN[a][k] = xn[4 * k + c];
+		}
+	const cpu = new SelfCollision();
+	cpu.init(scene.cloth);
+	cpu.thickness = thickness;
+	cpu.gather(P0, PG, thickness);
+	const energy = new OgcContactEnergy();
+	Object.assign(energy, { stiffness: kc, radius: thickness, friction, frictionEpsilon: eps });
+	energy.build(cpu.mesh, cpu.ogcTopology, cpu.gathered);
+	const start = new Texture(gl, w, h, 4, x0), gather = new Texture(gl, w, h, 4, xg), now = new Texture(gl, w, h, 4, xn);
+	const out = [0, 1, 2].map(() => new Texture(gl, w, h, 4)), lists = new CodeLists(gl, w, h), hash = new BoxHash(gl, n);
+	hash.build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, 1.5 * Math.SQRT2 * spacing + 2 * reach + 0.05);
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER);
+	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + COLLISION_SELF_GATHER);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + DEBUG_OGC_ENERGY);
+	for (const q of [search, more]) {
+		gl.useProgram(q);
+		bind(gl, q, 'gather_tex', 0, gather.texture);
+		bind(gl, q, 'start_tex', 1, start.texture);
+		hash.use(q, 4, 1, 0, reach);
+		gl.uniform2i(gl.getUniformLocation(q, 'grid'), scene.columns, scene.rows);
+		gl.uniform1f(gl.getUniformLocation(q, 'thickness'), thickness);
+		gl.uniform1f(gl.getUniformLocation(q, 'reach'), reach);
+	}
+	lists.search(b, search, more);
+	gl.useProgram(prog);
+	bind(gl, prog, 'x_tex', 0, now.texture);
+	bind(gl, prog, 'start_tex', 1, start.texture);
+	lists.bind(prog, 11);
+	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
+	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+	gl.uniform1f(gl.getUniformLocation(prog, 'reach'), thickness);
+	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_k'), kc);
+	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_friction'), friction);
+	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_eps'), eps);
+	const fb = gl.createFramebuffer();
+	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+	out.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
+	gl.drawBuffers([0, 1, 2].map((k) => gl.COLOR_ATTACHMENT0 + k));
+	b.pass(prog, { framebuffer: fb, w, h });
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	const [gf, gd, go] = out.map((t) => t.read()), listed = lists.first[0].read();
+	let ef = 0, eh = 0, fmax = 0, hmax = 0, inContact = 0, differ = 0, over = 0;
+	for (let k = 0; k < n; k++) {
+		// a particle with more pairs than the web app's lists hold (31) keeps the first: not the CPU's sum
+		if (listed[4 * k] > 31) { over++; continue; }
+		const f = new Float64Array(3), H = new Float64Array(9), c = energy.add(k, PN, P0, f, H);
+		if (c > 0) inContact++;
+		if (c !== gf[4 * k + 3]) differ++;
+		ef = Math.max(ef, Math.hypot(f[0] - gf[4 * k], f[1] - gf[4 * k + 1], f[2] - gf[4 * k + 2]));
+		fmax = Math.max(fmax, Math.hypot(f[0], f[1], f[2]));
+		const hd = [H[0] - gd[4 * k], H[4] - gd[4 * k + 1], H[8] - gd[4 * k + 2], H[3] - go[4 * k], H[6] - go[4 * k + 1], H[7] - go[4 * k + 2]];
+		for (const d of hd) eh = Math.max(eh, Math.abs(d));
+		hmax = Math.max(hmax, Math.abs(H[0]), Math.abs(H[4]), Math.abs(H[8]));
+	}
+	log(`OGC's contact energy (${energy.size} pairs within 2r): ${inContact} particles in contact, the forces as OgcContactEnergy's to ${ef.toExponential(1)} N ` +
+		`(of ${fmax.toExponential(1)}), the Hessian blocks to ${eh.toExponential(1)} N/m (of ${hmax.toExponential(1)}), ${differ} counts differ ` +
+		`(${over} particles with more pairs than the lists' 31 left out)`,
+		inContact > 10 && differ === 0 && ef < 1e-3 * fmax + 1e-3 && eh < 1e-3 * hmax + 1e-2);
+	gl.deleteFramebuffer(fb);
+	for (const q of [search, more, prog]) gl.deleteProgram(q);
+	for (const t of [start, gather, now, ...out, lists, hash]) t.release();
+}
+
 function checkField(gl, b, cell) {
 	const mesh = makeContactScene(4).funnel, collider = new MeshCollider();
 	collider.build(mesh);
@@ -559,6 +641,7 @@ try {
 	const ogcDiffer = ogcHash.filter((c, k) => c !== ogcBvh[k]).length;
 	log(`Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (${ogcDiffer} differ)`, ogcDiffer === 0);
 	checkVelocitySelfCollision(gl, b, true);
+	checkOgcEnergy(gl, b);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {

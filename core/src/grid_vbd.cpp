@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // src/grid_vbd.cpp: see opencloth/grid_vbd.h
 #include "opencloth/grid_vbd.h"
 
@@ -147,6 +147,10 @@ void GridVbd::Update(const ParticleData& p, int ci, int cj, int layer, Real h, i
 			hess += (mouse.max_force / len) * (Mat3(Real(1.0)) - OuterProduct(nrm, nrm));
 		}
 	}
+	// its contacts with the cloth itself (OGC's energy, #96)
+	if (self_contacts)
+		self_contacts->Add(int(i), Points{ pass_x_.data(), pass_y_.data(), pass_z_.data() },
+		                   Points{ start_x_.data(), start_y_.data(), start_z_.data() }, f, hess);
 	// its contact: a penalty energy with friction
 	const Contact& ct = contacts_[i];
 	const ContactState& st = contact_state_[i];
@@ -228,8 +232,16 @@ void GridVbd::Step(ParticleData& p, Real h, int drag, const Vec3& target, const 
 		ContactStates(p, h, true);
 	}
 	// 3. the iterations, a colour at a time (vbd/solve.frag), and AVBD's dual step after each
+	if (self_contacts) {
+		start_x_.resize(n); start_y_.resize(n); start_z_.resize(n);
+		for (std::size_t i = 0; i < n; i++) { start_x_[i] = start_[i].x; start_y_[i] = start_[i].y; start_z_[i] = start_[i].z; }
+	}
 	for (int it = 0; it < iterations; it++) {
-		for (int colour = 0; colour < kColours; colour++)
+		for (int colour = 0; colour < kColours; colour++) {
+			if (self_contacts) {		// the self-contacts at the pass's start
+				pass_x_.resize(n); pass_y_.resize(n); pass_z_.resize(n);
+				for (std::size_t i = 0; i < n; i++) { pass_x_[i] = x_[i].x; pass_y_[i] = x_[i].y; pass_z_[i] = x_[i].z; }
+			}
 			for (int layer = 0; layer < layers_; layer++)
 				for (int cj = 0; cj < rows_; cj++)
 					for (int ci = 0; ci < columns_; ci++) {
@@ -237,6 +249,7 @@ void GridVbd::Step(ParticleData& p, Real h, int drag, const Vec3& target, const 
 						if (Colour(ci, cj) == colour && p.inv_mass[i] > 0)
 							Update(p, ci, cj, layer, h, drag, target);
 					}
+		}
 		if (augmented) {
 			SpringState(p, x_, h, false);
 			ContactStates(p, h, false);

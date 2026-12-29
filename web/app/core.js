@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -4376,6 +4376,9 @@ export class VbdSolver {
 		this.projectHessians = true;
 		this.contactStiffness = 1e4;
 		this.frictionEpsilon = 0.01;
+		// the cloth's contacts with itself as OGC's energy in each vertex's step
+		// (#96; collision.js OgcContactEnergy, opencloth::VbdSolver::self_contacts), else null
+		this.selfContacts = null;
 		// AVBD (#62, opencloth::VbdSolver's 'augmented'): hard springs (spring.hard:
 		// l <= rest), finite ones ramped up to ks, contacts hard with a friction cone
 		this.augmented = false;
@@ -4674,6 +4677,8 @@ export class VbdSolver {
 				for (let r = 0; r < 3; r++)
 					for (let col = 0; col < 3; col++) H[3 * r + col] += kc * nrm[r] * nrm[col] + kt * ((r === col ? 1 : 0) - nrm[r] * nrm[col]);
 			}
+		// the self-contacts (OGC's energy, #96), at the positions as they are, the side from x_t
+		if (this.selfContacts) this.selfContacts.add(i, q, p, f, H);
 		// H^-1 f by the cofactors (H is symmetric)
 		const c00 = H[4] * H[8] - H[5] * H[7], c01 = H[5] * H[6] - H[3] * H[8], c02 = H[3] * H[7] - H[4] * H[6];
 		const det = H[0] * c00 + H[1] * c01 + H[2] * c02;

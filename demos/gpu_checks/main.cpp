@@ -639,6 +639,122 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 	out.Release();
 }
 
+// OGC's contact energy (#96; collision/ogc_energy.glsl, the solve's with
+// SELF_CONTACTS) through shaders/debug/ogc_energy.frag: scene 5's layers
+// jittered, the pairs within twice the thickness from x0 to the positions
+// gathered, then each particle's forces and Hessian blocks where the
+// particles are now (between), against opencloth::OgcContactEnergy
+void CheckOgcEnergy(gpu_blocks::Blocks& b) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w;
+	const float thickness = 0.01f, spacing = 0.1f, friction = 0.3f, k_c = 1e4f, eps = 1e-4f;
+	std::mt19937 rng(13);
+	std::uniform_real_distribution<float> u(-1, 1);
+	const std::size_t count = static_cast<std::size_t>(n);
+	std::vector<float> x0(4 * count, 1.0f), xg(4 * count, 1.0f), xn(4 * count, 1.0f);
+	std::vector<Real> cx[3], gx[3], nx[3];
+	for (int c = 0; c < 3; c++) { cx[c].resize(count); gx[c].resize(count); nx[c].resize(count); }
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		const float base[3] = { float(p.x[std::size_t(k)]), float(p.y[std::size_t(k)]), float(p.z[std::size_t(k)]) };
+		for (int c = 0; c < 3; c++) {
+			x0[q + std::size_t(c)] = base[c] + (c == 1 ? 0.04f : 0.01f) * u(rng);
+			const float move = (c == 1 ? 0.01f : 0.003f) * u(rng);
+			xg[q + std::size_t(c)] = x0[q + std::size_t(c)] + move;
+			xn[q + std::size_t(c)] = x0[q + std::size_t(c)] + 0.6f * move;
+			cx[c][std::size_t(k)] = x0[q + std::size_t(c)];
+			gx[c][std::size_t(k)] = xg[q + std::size_t(c)];
+			nx[c][std::size_t(k)] = xn[q + std::size_t(c)];
+		}
+	}
+	const Points P0{ cx[0].data(), cx[1].data(), cx[2].data() }, PG{ gx[0].data(), gx[1].data(), gx[2].data() },
+	             PN{ nx[0].data(), nx[1].data(), nx[2].data() };
+	// the CPU: the pairs (the proximity tests within 2r), the energy at PN
+	SelfCollision cpu;
+	cpu.Init(scene.cloth);
+	cpu.thickness = thickness;
+	cpu.Gather(P0, PG, thickness);
+	OgcContactEnergy energy;
+	energy.stiffness = k_c;
+	energy.radius = thickness;
+	energy.friction = friction;
+	energy.friction_epsilon = eps;
+	energy.Build(cpu.mesh(), cpu.ogc_topology(), cpu.gathered());
+	// the GPU: the search (hash, without OGC) into the lists, then the energy
+	Texture start, gather, now, out[3];
+	CodeLists lists;
+	start.Create(w, h, 4, x0.data());
+	gather.Create(w, h, 4, xg.data());
+	now.Create(w, h, 4, xn.data());
+	for (Texture& t : out) t.Create(w, h, 4, nullptr);
+	lists.Create(w, h);
+	const float reach = 2 * thickness;
+	gpu_blocks::BoxHash hash;
+	hash.Create(n);
+	hash.Build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, float(1.5 * std::sqrt(2.0)) * spacing + 2 * reach + 0.05f);
+	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
+	const GLuint search_more = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
+	const GLuint prog = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugOgcEnergy);
+	for (GLuint q : { search, search_more }) {
+		glUseProgram(q);
+		gpu_blocks::Bind(q, "gather_tex", 0, gather.texture);
+		gpu_blocks::Bind(q, "start_tex", 1, start.texture);
+		hash.Use(q, 4, 1, 0, reach);
+		glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+		glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(q, "reach"), reach);
+		glUniform1i(glGetUniformLocation(q, "evaluate_now"), 0);
+	}
+	lists.Draw(search, b.vao);
+	lists.Draw(search_more, b.vao, true);
+	glUseProgram(prog);
+	gpu_blocks::Bind(prog, "x_tex", 0, now.texture);
+	gpu_blocks::Bind(prog, "start_tex", 1, start.texture);
+	lists.Bind(prog);
+	glUniform2i(glGetUniformLocation(prog, "grid"), scene.columns, scene.rows);
+	glUniform1f(glGetUniformLocation(prog, "thickness"), thickness);
+	glUniform1f(glGetUniformLocation(prog, "reach"), thickness);
+	glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
+	glUniform1f(glGetUniformLocation(prog, "ogc_k"), k_c);
+	glUniform1f(glGetUniformLocation(prog, "ogc_friction"), friction);
+	glUniform1f(glGetUniformLocation(prog, "ogc_eps"), eps);
+	static const GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+	glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+	for (int k = 0; k < 3; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, out[k].texture, 0);
+	glDrawBuffers(3, buffers);
+	glViewport(0, 0, w, h);
+	glBindVertexArray(b.vao);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	for (int k = 1; k < 3; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, 0, 0);
+	glDrawBuffers(1, buffers);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	const std::vector<float> gf = out[0].Read(4), gd = out[1].Read(4), go = out[2].Read(4);
+	double ef = 0, eh = 0, fmax = 0, hmax = 0;
+	int in_contact = 0, counts_differ = 0;
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		Vec3 f(0, 0, 0);
+		Mat3 H;
+		const int c = energy.Add(k, PN, P0, f, H);
+		in_contact += c > 0 ? 1 : 0;
+		counts_differ += c != int(gf[q + 3]) ? 1 : 0;
+		ef = std::max(ef, double(Length(f - Vec3(gf[q], gf[q + 1], gf[q + 2]))));
+		fmax = std::max(fmax, double(Length(f)));
+		const double hd[6] = { H.c[0].x - gd[q], H.c[1].y - gd[q + 1], H.c[2].z - gd[q + 2], H.c[0].y - go[q], H.c[0].z - go[q + 1], H.c[1].z - go[q + 2] };
+		for (double d : hd) eh = std::max(eh, std::fabs(d));
+		hmax = std::max({ hmax, std::fabs(double(H.c[0].x)), std::fabs(double(H.c[1].y)), std::fabs(double(H.c[2].z)) });
+	}
+	char line[300];
+	std::snprintf(line, sizeof(line), "OGC's contact energy (%zu pairs within 2r): %d particles in contact, the forces as OgcContactEnergy's to %.2g N (of %.2g), "
+	              "the Hessian blocks to %.2g N/m (of %.2g), %d counts differ", energy.size(), in_contact, ef, fmax, eh, hmax, counts_differ);
+	Check(in_contact > 10 && counts_differ == 0 && ef < 1e-3 * fmax + 1e-3 && eh < 1e-3 * hmax + 1e-2, line);
+	for (GLuint q : { search, search_more, prog }) glDeleteProgram(q);
+	hash.Release();
+	lists.Release();
+	for (Texture* t : { &start, &gather, &now, &out[0], &out[1], &out[2] }) t->Release();
+}
+
 void CheckVelocitySelfCollision(gpu_blocks::Blocks& b, bool ogc = false) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
@@ -949,6 +1065,7 @@ int main(int argc, char** argv) {
 	std::snprintf(line, sizeof(line), "Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (%zu differ)", differ);
 	Check(differ == 0, line);
 	CheckVelocitySelfCollision(b, true);
+	CheckOgcEnergy(b);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

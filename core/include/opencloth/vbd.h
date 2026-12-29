@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 29 December 2026
 // opencloth/vbd.h: vertex block descent (#32), after A. H. Chen, Z. Liu,
 // Y. Yang and C. Yuksel, "Vertex Block Descent", ACM Transactions on Graphics
 // 43(4) (SIGGRAPH 2024), article 116.
@@ -117,6 +117,7 @@
 
 #include "opencloth/cloth.h"
 #include "opencloth/contact.h"
+#include "opencloth/ogc.h"
 #include "opencloth/energy.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/vec3.h"
@@ -180,6 +181,11 @@ public:
 	std::vector<VbdTriangle> triangles;
 	std::vector<VbdTet> tets;
 	std::vector<Contact> contacts;	// the obstacles' contacts this step (count 1 only)
+	// the cloth's contacts with itself as Offset Geometric Contact's energy
+	// in each vertex's step (#96; opencloth/ogc.h), at the positions as they
+	// are (Gauss-Seidel), the normal's side from x_t; none: the caller's
+	// collision pass after the step
+	const OgcContactEnergy* self_contacts = nullptr;
 	Vec3Array positions;			// during a step
 
 	// the energies: Clear(), then any of the Add...(), then Build()

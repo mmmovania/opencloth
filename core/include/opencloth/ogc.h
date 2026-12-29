@@ -34,6 +34,29 @@
 // OgcVertexTriangle and OgcEdgeEdge filter the proximity tests' contacts:
 // the same weights and normal, or false when OGC has no such contact.
 // SelfCollision with 'ogc' gathers through them (opencloth/ccd.h).
+//
+// OgcContactEnergy is OGC's contact energy for a solver that minimizes one
+// (VBD and AVBD, the paper's Algorithm 4): per contact, with d its distance
+// and r the contact radius (the thickness),
+//   g(d) = k/2 (r - d)^2             for tau <= d < r
+//   g(d) = -k' log d + b             for 0 < d < tau        (Eqs. 18 to 20)
+// tau = r/2 and k' = tau k (r - tau), so that g and g' are continuous. A
+// particle with weight w in the contact (1 the vertex, minus its barycentric
+// weight on the piece) gets the force -g'(d) w n and the Hessian block
+// g''(d) w^2 n n^T (along the normal; the curvature of d left out, so it
+// stays positive semidefinite). The pairs: those the proximity tests found
+// within a reach where the particles may go (SelfCollision::Gather without
+// 'ogc'); each, wherever the solver has the particles, is a contact if OGC
+// has it there within r; one that has crossed since the step's start (a
+// solver whose moves nothing bounds) has its normal to the side it started
+// on and a negative distance (the barrier's strongest push back). The friction is lagged as IPC's [Li et al. 2020]
+// (the paper's): the normal force lambda = -g'(d) of the positions as they
+// are, on the pair's sliding u since the step's start (the weighted sum of
+// its particles' moves, without its normal part), smoothed below eps:
+//   f = -mu lambda f1(|u|)/|u| w u,  H += mu lambda f1(|u|)/|u| w^2 (I - n n^T)
+// with f1(|u|)/|u| = 1/|u| sliding, 2/eps - |u|/eps^2 below eps (VBD's own
+// contacts' friction, VbdSolver).
+
 #pragma once
 
 #include "opencloth/broad_phase.h"
@@ -41,6 +64,7 @@
 
 #include <cstdint>
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -57,8 +81,10 @@ struct OgcTopology {
 	std::vector<int> vertex_owner, edge_owner;
 	// an edge's number from its particles (the lower first)
 	std::map<std::pair<int, int>, int> edge_of;
+	std::map<std::tuple<int, int, int>, int> triangle_of;		// a triangle's number from its particles (sorted)
 	void Build(const CollisionMesh& mesh);
 	int Edge(int a, int b) const;
+	int Triangle(int a, int b, int c) const;
 };
 
 // the block tests (Eqs. 8 and 9), for a point x: in vertex u's block, in
@@ -81,5 +107,29 @@ bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Co
 // or the triangle: the particles with a weight in c), or the two edges
 // again; the normal along the closest points, from 'start' when they touch.
 void OgcEvaluate(const Contact& gathered, const Points& x, Contact& out, const Points* start = nullptr);
+
+// g's first and second derivatives at distance d (k the stiffness, r the
+// radius; d at least r / 1000, a touching pair's)
+void OgcEnergyDerivatives(Real d, Real k, Real r, Real& g1, Real& g2);
+
+class OgcContactEnergy {
+public:
+	Real stiffness = Real(1e4);		// k (N/m)
+	Real radius = Real(0.01);		// r: the contact radius
+	Real friction = 0;				// mu
+	Real friction_epsilon = Real(1e-4);	// eps (m): eps_v h, a step's sliding below which it is (smoothly) static
+	// the pairs to watch: 'pairs' (contacts of the proximity tests, as
+	// SelfCollision::Gather gives them) on mesh/topology, each particle's
+	void Build(const CollisionMesh& mesh, const OgcTopology& topology, const std::vector<Contact>& pairs);
+	// particle v's contacts' forces and Hessian blocks at x added to f and H
+	// (start: the normal's side for a touching pair); how many contacts
+	int Add(int v, const Points& x, const Points& start, Vec3& f, Mat3& H) const;
+	std::size_t size() const { return pairs_.size(); }
+private:
+	const OgcTopology* topology_ = nullptr;
+	struct Pair { int i[4]; int triangle; };		// a vertex and a triangle (its number), or (triangle -1) two edges
+	std::vector<Pair> pairs_;
+	std::vector<int> first_, list_;		// particle v's pairs: list_[first_[v] .. first_[v + 1])
+};
 
 }	// namespace opencloth
