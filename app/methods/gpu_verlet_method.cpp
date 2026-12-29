@@ -216,6 +216,7 @@ protected:
 		vself_.regather = collision.regather;
 		vself_.broad_phase = collision.gpu_broad_phase;
 		vself_.bounds = collision.gpu_bounds;
+		vself_.ogc = collision.ogc;
 		const float h = float(dt / substeps), frame = float(dt);
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
@@ -244,6 +245,7 @@ protected:
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
+			ContactModelUI();
 			BroadPhaseUI();
 			BoundsUI();
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
@@ -442,6 +444,7 @@ protected:
 		self_.friction = collision.self_friction;
 		self_.broad_phase = collision.gpu_broad_phase;
 		self_.bounds = collision.gpu_bounds;
+		self_.ogc = collision.ogc;
 		const float hf = float(h);
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
@@ -453,6 +456,7 @@ protected:
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
+			ContactModelUI();
 			BroadPhaseUI();
 			BoundsUI();
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");

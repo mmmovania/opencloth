@@ -288,7 +288,7 @@ function checkBounds(gl, b, bvh) {
 // start and refitted to the boxes from the start to the end; returns the
 // search's lists (each particle's number of contacts, then its codes sorted;
 // the number alone when the lists cannot hold them all)
-function checkSelfCollision(gl, b, bvh) {
+function checkSelfCollision(gl, b, bvh, ogc = false) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(9);
 	const thickness = 0.01, spacing = 0.1, motion = 0.03, friction = 0.3, maxCorrection = 0.1;
 	const x0 = new Float32Array(4 * n), x1 = new Float32Array(4 * n), pins = new Float32Array(4 * n), invMass = new Float64Array(n);
@@ -308,7 +308,7 @@ function checkSelfCollision(gl, b, bvh) {
 	const passes = bvh ? hash.build(b, start.texture, start.texture, scene.columns, scene.rows, thickness, 0.5 * spacing) +
 		hash.refit(b, start.texture, now.texture, scene.columns, scene.rows, thickness)
 		: hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
-	const variant = bvh ? '#define BVH\n' : '';
+	const variant = (bvh ? '#define BVH\n' : '') + (ogc ? '#define OGC\n' : '');		// OGC: Offset Geometric Contact's sets (#96)
 	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_GATHER);
 	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + variant + COLLISION_SELF_GATHER);
 	const lists = new CodeLists(gl, w, h);		// the searches': each particle's number of contacts, then their codes
@@ -349,7 +349,7 @@ function checkSelfCollision(gl, b, bvh) {
 	// the CPU: the same pairs, the same push and friction
 	const cpu = new SelfCollision();
 	cpu.init(scene.cloth);
-	Object.assign(cpu, { thickness, maxCorrection, jacobi: true });
+	Object.assign(cpu, { thickness, maxCorrection, jacobi: true, ogc });
 	const pick = (a) => ({ x: Float64Array.from({ length: n }, (_, k) => a[4 * k]), y: Float64Array.from({ length: n }, (_, k) => a[4 * k + 1]), z: Float64Array.from({ length: n }, (_, k) => a[4 * k + 2]) });
 	const S0 = pick(x0), X = pick(x1);
 	const pairs = cpu.gather(S0, X, 0), vt = cpu.gathered.filter((c) => c.w[0] === 1).length;
@@ -363,7 +363,7 @@ function checkSelfCollision(gl, b, bvh) {
 		return { e, moved };
 	};
 	const a = worst(gotPush);
-	log(`self-collision of scene 5's layers (${bvh ? 'the linear BVH, built and refitted' : 'the box hash'}, ${passes} passes): ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m (at most ${most} contacts a particle)`,
+	log(`self-collision of scene 5's layers (${bvh ? 'the linear BVH, built and refitted' : 'the box hash'}${ogc ? ", Offset Geometric Contact's sets" : ''}, ${passes} passes): ${pairs} pairs (${vt} vertex-triangle, ${pairs - vt} edge-edge), one push apart moves ${a.moved} particles, GPU as SelfCollision (Jacobi) to ${a.e.toExponential(1)} m (at most ${most} contacts a particle)`,
 		a.e < 1e-5 && pairs > n / 20 && vt > 0 && pairs > vt);
 	cpu.applyGatheredFriction(S0, friction, X, invMass);
 	const f = worst(gotRub);
@@ -391,7 +391,7 @@ function checkSelfCollision(gl, b, bvh) {
 // frame (the box hash of the paths, self_gather.frag within twice the
 // thickness), then 4 sweeps of self_velocity.frag, against CollisionPass's
 // gatherAhead and applyVelocities (as OpenCloth_GpuChecks)
-function checkVelocitySelfCollision(gl, b) {
+function checkVelocitySelfCollision(gl, b, ogc = false) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(11);
 	const thickness = 0.01, spacing = 0.1, friction = 0.3, step = 1 / 600, frame = 1 / 60, separationTime = 0.02, sweeps = 4, reach = 2 * thickness;
 	const x0 = new Float32Array(4 * n), x1 = new Float32Array(4 * n), ahead = new Float32Array(4 * n), v = new Float32Array(4 * n), pins = new Float32Array(4 * n);
@@ -424,8 +424,9 @@ function checkVelocitySelfCollision(gl, b) {
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 		b.pass(prog, { framebuffer: fb, w, h });
 	};
-	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_VELOCITY);
-	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + COLLISION_SELF_GATHER);
+	const o = ogc ? '#define OGC\n' : '';
+	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + o + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + o + COLLISION_SELF_VELOCITY);
+	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + o + COLLISION_SELF_GATHER);
 	for (const prog of [search, more]) {
 		gl.useProgram(prog);
 		bind(gl, prog, 'gather_tex', 0, gather.texture);
@@ -466,6 +467,7 @@ function checkVelocitySelfCollision(gl, b) {
 	pass.init(scene.cloth, spacing);
 	Object.assign(pass, { thickness, selfFriction: friction, separationTime, velocitySweeps: sweeps });
 	pass.self.jacobi = true;
+	pass.self.ogc = ogc;
 	const pick = (a) => ({ x: Float64Array.from({ length: n }, (_, k) => a[4 * k]), y: Float64Array.from({ length: n }, (_, k) => a[4 * k + 1]), z: Float64Array.from({ length: n }, (_, k) => a[4 * k + 2]) });
 	const S0 = pick(x0), A1 = pick(ahead), X = pick(x1), V = pick(v);
 	const pairs = pass.gatherAhead(S0, A1);
@@ -476,7 +478,7 @@ function checkVelocitySelfCollision(gl, b) {
 		ev = Math.max(ev, Math.hypot(gotV[4 * k] - V.x[k], gotV[4 * k + 1] - V.y[k], gotV[4 * k + 2] - V.z[k]));
 		if (Math.hypot(V.x[k] - v[4 * k], V.y[k] - v[4 * k + 1], V.z[k] - v[4 * k + 2]) > 1e-6) changed++;
 	}
-	log(`self-collision on the velocities (scene 5's layers): ${pairs} pairs gathered ahead, ${sweeps} sweeps change ${changed} velocities, ` +
+	log(`self-collision on the velocities (scene 5's layers${ogc ? ', Offset Geometric Contact\'s sets' : ''}): ${pairs} pairs gathered ahead, ${sweeps} sweeps change ${changed} velocities, ` +
 		`GPU as CollisionPass.applyVelocities to ${ex.toExponential(1)} m and ${ev.toExponential(1)} m/s (at most ${most} contacts a particle)`,
 		ex < 1e-5 && ev < 1e-3 && pairs > n / 20 && changed > 0);
 	gl.deleteProgram(search);
@@ -553,6 +555,10 @@ try {
 	checkBounds(gl, b, false);
 	checkBounds(gl, b, true);
 	checkVelocitySelfCollision(gl, b);
+	const ogcHash = checkSelfCollision(gl, b, false, true), ogcBvh = checkSelfCollision(gl, b, true, true);
+	const ogcDiffer = ogcHash.filter((c, k) => c !== ogcBvh[k]).length;
+	log(`Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (${ogcDiffer} differ)`, ogcDiffer === 0);
+	checkVelocitySelfCollision(gl, b, true);
 	checkField(gl, b, cell);
 	b.release();
 } catch (e) {

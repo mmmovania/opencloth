@@ -20,6 +20,8 @@
 //                        for it (app/contact_bench.h): the GPU methods' benchmark
 //   --gpu-broad-phase hash the GPU self-collision's broad phase: the box hash
 //                        instead of the linear BVH (#40; the default)
+//   --contact-model ogc  the self-collision's contacts by Offset Geometric
+//                        Contact's sets (#96) instead of the proximity tests
 //   --gpu-bounds off     the GPU self-collision without the displacement
 //                        bounds (#95; every particle at most 10 m/s)
 #include <GL/glew.h>
@@ -434,6 +436,7 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
 		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
 		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "hash") == 0 ? 0 : 1;
+		else if (!std::strcmp(argv[i], "--contact-model") && i + 1 < argc) ClothMethod::collision.ogc = std::strcmp(argv[++i], "ogc") == 0;
 		else if (!std::strcmp(argv[i], "--gpu-bounds") && i + 1 < argc) ClothMethod::collision.gpu_bounds = std::strcmp(argv[++i], "off") != 0;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
@@ -441,7 +444,7 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash] [--gpu-bounds off] [--contact-model ogc]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -608,8 +611,8 @@ int main(int argc, char** argv) {
 	}
 	if (benched) {
 		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current(), benched->SceneTime());
-		std::printf("  broad phase: %s; displacement bounds (#95) %s\n", ClothMethod::collision.gpu_broad_phase ? "linear BVH (#40)" : "box hash",
-		            ClothMethod::collision.gpu_bounds ? "on" : "off");
+		std::printf("  broad phase: %s; displacement bounds (#95) %s; contact model: %s\n", ClothMethod::collision.gpu_broad_phase ? "linear BVH (#40)" : "box hash",
+		            ClothMethod::collision.gpu_bounds ? "on" : "off", ClothMethod::collision.ogc ? "Offset Geometric Contact (#96)" : "proximity");
 		const std::string stages = gpu_stages::Get().Line();
 		if (!stages.empty())
 			std::printf("  GPU time a frame by stage: %s\n", stages.c_str());

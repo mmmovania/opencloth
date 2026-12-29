@@ -170,6 +170,7 @@ export class ClothMethod {
 		if (!this.passReady) return;
 		Object.assign(pass, { selfCollision: on && c.self, ccd: on && c.ccd, thickness: c.thickness, selfFriction: c.selfFriction, iterations: c.iterations,
 			passes: c.passes, impactZones: c.impactZones, untangle: c.untangle, obstacleFriction });
+		pass.self.ogc = c.ogc;		// the contact model (#96)
 		const t0 = performance.now();
 		this.passStats = pass.apply(start, q, this.particles.invMass, h, (X, from, out) => { for (const k of this.sceneContacts(X, from)) out.push(k); });
 		this.passMs += performance.now() - t0;
@@ -232,6 +233,7 @@ export class ClothMethod {
 		if (c.self) {
 			const t0 = performance.now();
 			Object.assign(this.pass, { thickness: c.thickness, selfFriction: c.selfFriction });
+			this.pass.self.ogc = c.ogc;
 			this.pass.gatherAhead(p, this.ahead(dt, dt));
 			this.velocitySelf = true;
 			this.substepCount = 0;
@@ -517,8 +519,9 @@ ClothMethod.viewPending = false;
 // a step, they went stale over a hundred-odd substeps and a tightening twist
 // crumpled). show*: the debug drawing.
 // gpuBroadPhase: the GPU methods' self-collision broad phase (0 the box hash, 1 the linear BVH, #40);
-// gpuBounds: the position-based GPU methods' displacement bounds (Offset Geometric Contact, #95)
-ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
+// gpuBounds: the GPU methods' displacement bounds (Offset Geometric Contact, #95);
+// ogc: the contact model, Offset Geometric Contact's sets (#96) or the proximity tests (CPU and GPU)
+ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, ogc: false, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
 	predictive: true, untangle: true, regather: 8, broadPhase: 'BVH (refitted)', showBvh: false, bvhLevel: 3,
 	showPairs: false, showZones: false, showUntangle: false };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)

@@ -81,11 +81,32 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #ifndef OWN_BOX
 #define OWN_BOX(b) (b)
 #endif
+// with OGC defined, Offset Geometric Contact's contact sets (#96,
+// collision/ogc.glsl): a vertex only with the piece of a triangle whose
+// block holds it, taken from the piece's owner triangle; two edges only by
+// their insides; a particle with no weight in a contact not in it. The
+// sweeps take a vertex's contact again on the same piece (ogc_evaluate),
+// the piece found again where the pair was gathered.
+#ifdef OGC
+#include "collision/ogc.glsl"
+#endif
 
-void vt(int v, ivec3 t, int p) {
+// vertex v against triangle t (number tid), for particle p
+void vt(int v, ivec3 t, int tid, int p) {
 	vec4 w;
 	vec3 n;
 	float distance;
+#ifdef OGC
+	bool at_gather = searching || evaluate_now == 0;
+	if (!vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                     at_gather ? reach : 1e30, w, n, distance)) return;
+	if (at_gather && !ogc_vertex_triangle(v, t, tid, w)) return;
+	if (evaluate_now != 0) { vec4 w0 = w; vec3 n0 = n; ogc_evaluate(v, t, w0, n0, w, n, distance); }
+	ivec4 i = ivec4(v, t);
+	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
+	if (share != 0.0) use(i, w, n, distance, share);
+#else
 	if ((searching || evaluate_now == 0) &&
 	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
 	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
@@ -96,6 +117,7 @@ void vt(int v, ivec3 t, int p) {
 	                     1e30, w, n, distance)) return;
 	ivec4 i = ivec4(v, t);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+#endif
 }
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
@@ -106,17 +128,25 @@ void ee(ivec2 a, ivec2 b, int p) {
 	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
+#ifdef OGC
+	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+#endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
 	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
-	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
+#ifdef OGC
+	if (share == 0.0) return;
+#endif
+	use(i, w, n, distance, share);
 }
 
 // particle p's own triangles and edges: those of the quads round it (whose
 // first corners are it and the three before it) that have it
 ivec3 own_tri[8];
+int own_tri_id[8];		// their numbers (triangle_of's)
 ivec2 own_edge[8];
 int own_triangles = 0, own_edges = 0;
 void own_primitives(int p) {
@@ -129,8 +159,8 @@ void own_primitives(int p) {
 			int k = o.y * grid.x + o.x;
 			ivec3 t0, t1;
 			if (quad(k, t0, t1)) {
-				if (in3(t0, p)) own_tri[own_triangles++] = t0;
-				if (in3(t1, p)) own_tri[own_triangles++] = t1;
+				if (in3(t0, p)) { own_tri_id[own_triangles] = 2 * k; own_tri[own_triangles++] = t0; }
+				if (in3(t1, p)) { own_tri_id[own_triangles] = 2 * k + 1; own_tri[own_triangles++] = t1; }
 			}
 			ivec2 e[3];
 			owned_edges(k, e);
@@ -142,8 +172,8 @@ void own_primitives(int p) {
 // the three roles, for a pair the broad phase found: (1) p, the vertex,
 // against triangle 'id' (t); (2) p's own triangle m against vertex r; (3)
 // p's own edge a against edge 'id' (eb)
-void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p, t, p); }
-void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], p); }
+void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p, t, id, p); }
+void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
 #ifdef BVH
@@ -286,8 +316,8 @@ void gathered_contacts(int p) {
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
-		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, p); }
-		else if (role == 2) vt(other, own_tri[own], p);
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
 }

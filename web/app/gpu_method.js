@@ -75,6 +75,12 @@ const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, 
 const BVH = '#define BVH\n';
 // the GPU self-collision's broad phase (ClothMethod.collision.gpuBroadPhase): the linear BVH, or the box hash
 const useBvh = () => ClothMethod.collision.gpuBroadPhase === 1;
+// the contact model (ClothMethod.collision.ogc): Offset Geometric Contact's
+// sets (#96; OGC defined in self_contacts.glsl, collision/ogc.glsl), or the
+// proximity tests; and the variant key of the passes: +1 the BVH, +2 OGC
+const OGC = '#define OGC\n';
+const variantKey = () => (useBvh() ? 1 : 0) + (ClothMethod.collision.ogc ? 2 : 0);
+const contactModelUI = (folder) => folder.add(ClothMethod.collision, 'ogc').name('contact model: OGC (#96)');
 // the setting in a GPU method's panel
 const broadPhaseUI = (folder) => folder.add(ClothMethod.collision, 'gpuBroadPhase', { 'box hash': 0, 'linear BVH (Karras 2012)': 1 }).name('broad phase');
 // shaders/collision/self_contacts.glsl's contact lists here: a pass draws 4
@@ -652,6 +658,7 @@ const gpuMethod = (Reference) => class extends Reference {
 			folder.add(c, 'self').name('self-collision (#76)');
 			folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 			folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
+			contactModelUI(folder);
 			folder.add(c, 'regather', 1, 32, 1).name('gather again every (substeps)');
 			broadPhaseUI(folder);
 		}
@@ -711,22 +718,25 @@ const positionSelf = (Base) => class extends Base {
 		const u = (value) => ({ value });
 		return { ...this.selfSearchPasses(''), selfLimit: this.pass(S.COLLISION_SELF_LIMIT, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), bound_tex: u(null), max_move: u(0), bounded: u(0) }) };
 	}
-	// the search, the pushes and the friction, for the box hash ('') or the BVH (BVH)
-	selfSearchPasses(variant) {
-		const u = (value) => ({ value });
+	// the search, the pushes and the friction, for the box hash ('') or the
+	// BVH (BVH), with the proximity tests or (ogc) OGC's sets; the bounds
+	// with every distance, either way
+	selfSearchPasses(variant, ogc = false) {
+		const u = (value) => ({ value }), o = ogc ? OGC : '';
 		return {
-			selfSearch: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_GATHER, selfUniforms()),
-			selfMore: this.pass(LIST_TEXTURES + SECOND_LIST + variant + S.COLLISION_SELF_GATHER, selfUniforms()),
-			selfPush: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
-			selfFriction: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
+			selfSearch: this.pass(LIST_TEXTURES + variant + o + S.COLLISION_SELF_GATHER, selfUniforms()),
+			selfMore: this.pass(LIST_TEXTURES + SECOND_LIST + variant + o + S.COLLISION_SELF_GATHER, selfUniforms()),
+			selfPush: this.pass(LIST_TEXTURES + variant + o + S.COLLISION_SELF_PUSH, { ...selfUniforms(), max_correction: u(0.1) }),
+			selfFriction: this.pass(LIST_TEXTURES + variant + o + S.COLLISION_SELF_FRICTION, { ...selfUniforms(), friction: u(0.3) }),
 			selfBound: this.pass(LIST_TEXTURES + variant + S.COLLISION_SELF_BOUND, boundUniforms()),
 		};
 	}
-	// those of the broad phase chosen (the BVH's made the first time)
+	// those of the broad phase and contact model chosen (each set made the first time)
 	selfSearchSet() {
-		if (!useBvh()) return this.passes;
-		if (!this.selfBvhPasses) this.selfBvhPasses = this.selfSearchPasses(BVH);
-		return this.selfBvhPasses;
+		const key = variantKey();
+		if (key === 0) return this.passes;
+		this.selfVariants = this.selfVariants || {};
+		return this.selfVariants[key] || (this.selfVariants[key] = this.selfSearchPasses(key & 1 ? BVH : '', (key & 2) !== 0));
 	}
 	// the self-collision's settings: the CPU methods' collision settings
 	drawUI(folder) {
@@ -736,6 +746,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
+		contactModelUI(folder);
 		broadPhaseUI(folder);
 		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
 	}
@@ -1090,19 +1101,22 @@ class VelocitySelf {
 	// where the pairs start and where they are 'span' seconds ahead, their box
 	// hash (boxes over the paths grown by twice the thickness; the cell allows
 	// paths maxSpeed x span long, as the last sweep keeps them), the search
-	// the search and the sweeps of the broad phase chosen (the BVH's made the first time)
+	// the search and the sweeps of the broad phase and contact model chosen
+	// (each set made the first time)
 	searchSet() {
-		if (!useBvh()) return this.passes;
-		if (!this.bvhPasses) {
-			const u = (value) => ({ value });
-			this.bvhPasses = {
-				search: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_GATHER, selfUniforms()),
-				more: this.m.pass(LIST_TEXTURES + SECOND_LIST + BVH + S.COLLISION_SELF_GATHER, selfUniforms()),
-				sweep: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
+		const key = variantKey();
+		if (key === 0) return this.passes;
+		this.variants = this.variants || {};
+		if (!this.variants[key]) {
+			const u = (value) => ({ value }), v = (key & 1 ? BVH : '') + (key & 2 ? OGC : '');
+			this.variants[key] = {
+				search: this.m.pass(LIST_TEXTURES + v + S.COLLISION_SELF_GATHER, selfUniforms()),
+				more: this.m.pass(LIST_TEXTURES + SECOND_LIST + v + S.COLLISION_SELF_GATHER, selfUniforms()),
+				sweep: this.m.pass(LIST_TEXTURES + v + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
 					separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0), bound_tex: u(null), bounded: u(0) }),
 			};
 		}
-		return this.bvhPasses;
+		return this.variants[key];
 	}
 	gather(span) {
 		const m = this.m, P = { ...this.passes, ...this.searchSet() }, A = P.ahead.uniforms;

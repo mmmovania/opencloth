@@ -113,6 +113,7 @@ public:
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		int gpu_broad_phase = 1;		// the GPU methods': 0 the box hash, 1 the linear BVH (#40; 11 to 48 % less time than the hash on the contact scenes)
 		bool gpu_bounds = true;			// the GPU methods' displacement bounds (OGC, #95)
+		bool ogc = false;				// the contact model: the proximity tests, or Offset Geometric Contact's sets (#96; CPU and GPU)
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
 		// debug drawing: the close pairs (yellow), the rigid impact zones
@@ -138,6 +139,8 @@ public:
 	double Stretch() const override;
 
 protected:
+	// the contact model setting (#96), in the CPU's and the GPU's panels
+	static void ContactModelUI();
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }

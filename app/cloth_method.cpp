@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 29 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -188,12 +188,24 @@ void ClothMethod::InitCollisionPass() {
 	pass_ready_ = true;
 }
 
+void ClothMethod::ContactModelUI() {
+	int model = collision.ogc ? 1 : 0;
+	const char* const names[] = { "proximity", "Offset Geometric Contact" };
+	if (ImGui::Combo("contact model", &model, names, 2)) collision.ogc = model == 1;
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Proximity: every vertex closer than the thickness to a triangle, every edge to an edge.\n"
+		                  "Offset Geometric Contact (Chen et al. 2025, #96): a vertex only with the one piece of a\n"
+		                  "triangle (corner, edge, inside) whose offset block holds it, a piece triangles share once,\n"
+		                  "two edges only by their insides.");
+}
+
 void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction) {
 	const bool on = Collides() && pass_ready_;
 	pass_.self_collision = on && collision.self;
 	pass_.ccd = on && collision.ccd;
 	pass_.thickness = collision.thickness;
 	pass_.self_friction = collision.self_friction;
+	pass_.self().ogc = collision.ogc;
 	pass_.iterations = collision.iterations;
 	pass_.passes = collision.passes;
 	pass_.impact_zones = collision.impact_zones;
@@ -360,6 +372,7 @@ void ClothMethod::BeforeStep(opencloth::Real dt) {
 			const auto t0 = std::chrono::steady_clock::now();
 			pass_.thickness = collision.thickness;
 			pass_.self_friction = collision.self_friction;
+			pass_.self().ogc = collision.ogc;
 			ahead_.resize(p.size());
 			const opencloth::Real fall = opencloth::Real(0.5 * 9.81) * dt * dt;
 			for (std::size_t i = 0; i < p.size(); i++) {
@@ -593,6 +606,7 @@ void ClothMethod::DrawCollisionUI() {
 		return;
 	ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
 	if (collision.self) {
+		ContactModelUI();
 		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
 		if (!PositionBased()) {

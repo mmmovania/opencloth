@@ -340,7 +340,7 @@ struct CodeLists {
 // opencloth::SelfCollision in Jacobi form on the CPU (Gather, ApplyGathered,
 // ApplyGatheredFriction), every pair found by its broad phase; through the
 // box hash, or with 'bvh' the linear BVH (#40). Returns the search's lists.
-std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh) {
+std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh, bool ogc = false) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
@@ -392,9 +392,11 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 		if (bvh) tree.Use(program, 7, unit_a, unit_b, thickness);
 		else hash.Use(program, 4, unit_a, unit_b, thickness);
 	};
-	auto make = [bvh](const char* source) {
-		return bvh ? gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(source, "BVH").c_str())
-		           : gpu_cloth::Program(gpu_cloth::kPassVertex, source);
+	auto make = [bvh, ogc](const char* source) {		// with OGC: Offset Geometric Contact's sets (#96)
+		std::string s = source;
+		if (bvh) s = gpu_cloth::WithDefine(s.c_str(), "BVH");
+		if (ogc) s = gpu_cloth::WithDefine(s.c_str(), "OGC");
+		return gpu_cloth::Program(gpu_cloth::kPassVertex, s.c_str());
 	};
 	const GLuint search = make(gpu_shaders::kCollisionSelfGather);
 	const GLuint search_more = make(gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
@@ -455,6 +457,7 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 	cpu.thickness = Real(thickness);
 	cpu.max_correction = Real(max_correction);
 	cpu.jacobi = true;
+	cpu.ogc = ogc;
 	const std::size_t count = static_cast<std::size_t>(n);
 	std::vector<Real> sx(count), sy(count), sz(count), x(count), y(count), z(count);
 	for (int k = 0; k < n; k++) {
@@ -480,9 +483,10 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 	int moved = 0;
 	const double e_push = worst(got_push, moved);
 	char line[400];
-	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers (%s, built in %d passes, %.2f ms): %zu pairs (%zu vertex-triangle, %zu edge-edge), "
+	std::snprintf(line, sizeof(line), "self-collision of scene 5's layers (%s%s, built in %d passes, %.2f ms): %zu pairs (%zu vertex-triangle, %zu edge-edge), "
 	              "one push apart moves %d particles, GPU as SelfCollision (Jacobi) to %.2g m (the search %.2f ms, at most %d contacts a particle; a push %.2f ms)",
-	              bvh ? "the linear BVH, built and refitted" : "the box hash", build_passes, build_ms, pairs, vt, pairs - vt, moved, e_push, search_ms, most, push_ms);
+	              bvh ? "the linear BVH, built and refitted" : "the box hash", ogc ? ", Offset Geometric Contact's sets" : "", build_passes, build_ms, pairs, vt,
+	              pairs - vt, moved, e_push, search_ms, most, push_ms);
 	Check(e_push < 1e-5 && pairs > std::size_t(n / 20) && vt > 0 && pairs > vt, line);
 	cpu.ApplyGatheredFriction(s0, Real(friction), x.data(), y.data(), z.data(), inv_mass.data());
 	const double e_rub = worst(got_rub, moved);
@@ -635,7 +639,7 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 	out.Release();
 }
 
-void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
+void CheckVelocitySelfCollision(gpu_blocks::Blocks& b, bool ogc = false) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
@@ -681,9 +685,14 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	hash.Create(n);
 	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * reach + 2 * 0.05f;		// the paths' boxes (up to about 4 cm)
 	hash.Build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, cell);
-	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
-	const GLuint search_more = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
-	const GLuint sweep = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfVelocity);
+	auto make = [ogc](const char* source, const char* define) {		// with OGC: Offset Geometric Contact's sets (#96)
+		std::string s = define ? gpu_cloth::WithDefine(source, define) : std::string(source);
+		if (ogc) s = gpu_cloth::WithDefine(s.c_str(), "OGC");
+		return gpu_cloth::Program(gpu_cloth::kPassVertex, s.c_str());
+	};
+	const GLuint search = make(gpu_shaders::kCollisionSelfGather, nullptr);
+	const GLuint search_more = make(gpu_shaders::kCollisionSelfGather, "SECOND_LIST");
+	const GLuint sweep = make(gpu_shaders::kCollisionSelfVelocity, nullptr);
 	static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
 	// draws 'program' into the textures 'out' at once
 	auto mrt = [&](GLuint program, std::initializer_list<Texture*> out) {
@@ -751,6 +760,7 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	pass.separation_time = Real(separation_time);
 	pass.velocity_sweeps = sweeps;
 	pass.self().jacobi = true;
+	pass.self().ogc = ogc;
 	std::vector<Real> sx(count), sy(count), sz(count), ax(count), ay(count), az(count), x(count), y(count), z(count), vx(count), vy(count), vz(count);
 	for (std::size_t i = 0; i < count; i++) {
 		const std::size_t q = 4 * i;
@@ -771,43 +781,45 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 		if (Length(Vec3(vx[i] - v[q], vy[i] - v[q + 1], vz[i] - v[q + 2])) > Real(1e-6)) changed++;
 	}
 	char line[400];
-	std::snprintf(line, sizeof(line), "self-collision on the velocities (scene 5's layers): %zu pairs gathered ahead, %d sweeps change %d velocities, "
+	std::snprintf(line, sizeof(line), "self-collision on the velocities (scene 5's layers%s): %zu pairs gathered ahead, %d sweeps change %d velocities, "
 	              "GPU as CollisionPass::ApplyVelocities to %.2g m and %.2g m/s (the search %.2f ms, at most %d contacts a particle; the sweeps %.2f ms)",
-	              pairs, sweeps, changed, ex, ev, search_ms, most, sweeps_ms);
+	              ogc ? ", Offset Geometric Contact's sets" : "", pairs, sweeps, changed, ex, ev, search_ms, most, sweeps_ms);
 	Check(ex < 1e-5 && ev < 1e-3 && pairs > std::size_t(n / 20) && changed > 0, line);
 
 	// the displacement bounds in the last sweep (#95): one more sweep with
 	// each particle's bound 0 to 8 mm, the speed limit out of the way: every
 	// particle that can move ends within its bound of where the pairs were
 	// gathered (start_tex), and one cut back moves at (x - from) / h
-	std::vector<float> bounds(4 * count, 0.0f);
-	for (std::size_t i = 0; i < count; i++) bounds[4 * i] = 0.002f * float(i % 5);
-	Texture bound_tex;
-	bound_tex.Create(w, h, 4, bounds.data());
-	glUseProgram(sweep);
-	gpu_blocks::Bind(sweep, "bound_tex", 14, bound_tex.texture);
-	glUniform1i(glGetUniformLocation(sweep, "bounded"), 1);
-	glUniform1i(glGetUniformLocation(sweep, "limit"), 1);
-	glUniform1f(glGetUniformLocation(sweep, "max_speed"), 1e6f);
-	gpu_blocks::Bind(sweep, "now_tex", 0, now[cur].texture);
-	gpu_blocks::Bind(sweep, "v_tex", 1, vel[cur].texture);
-	mrt(sweep, { &now[1 - cur], &vel[1 - cur] });
-	const std::vector<float> cut_x = now[1 - cur].Read(4), cut_v = vel[1 - cur].Read(4);
-	double over = 0, ev_cut = 0;
-	int cut = 0;
-	for (std::size_t i = 0; i < count; i++) {
-		const std::size_t q = 4 * i;
-		if (pins[q] > 0.5f) continue;
-		const Vec3 at(x0[q], x0[q + 1], x0[q + 2]), end(cut_x[q], cut_x[q + 1], cut_x[q + 2]);
-		over = std::max(over, double(Length(end - at)) - double(bounds[q]));
-		if (Length(end - at) < Real(bounds[q]) * Real(0.999)) continue;
-		cut++;
-		ev_cut = std::max(ev_cut, double(Length(Vec3(cut_v[q], cut_v[q + 1], cut_v[q + 2]) - (end - at) / Real(step))));
+	if (!ogc) {		// once, with the proximity tests
+		std::vector<float> bounds(4 * count, 0.0f);
+		for (std::size_t i = 0; i < count; i++) bounds[4 * i] = 0.002f * float(i % 5);
+		Texture bound_tex;
+		bound_tex.Create(w, h, 4, bounds.data());
+		glUseProgram(sweep);
+		gpu_blocks::Bind(sweep, "bound_tex", 14, bound_tex.texture);
+		glUniform1i(glGetUniformLocation(sweep, "bounded"), 1);
+		glUniform1i(glGetUniformLocation(sweep, "limit"), 1);
+		glUniform1f(glGetUniformLocation(sweep, "max_speed"), 1e6f);
+		gpu_blocks::Bind(sweep, "now_tex", 0, now[cur].texture);
+		gpu_blocks::Bind(sweep, "v_tex", 1, vel[cur].texture);
+		mrt(sweep, { &now[1 - cur], &vel[1 - cur] });
+		const std::vector<float> cut_x = now[1 - cur].Read(4), cut_v = vel[1 - cur].Read(4);
+		double over = 0, ev_cut = 0;
+		int cut = 0;
+		for (std::size_t i = 0; i < count; i++) {
+			const std::size_t q = 4 * i;
+			if (pins[q] > 0.5f) continue;
+			const Vec3 at(x0[q], x0[q + 1], x0[q + 2]), end(cut_x[q], cut_x[q + 1], cut_x[q + 2]);
+			over = std::max(over, double(Length(end - at)) - double(bounds[q]));
+			if (Length(end - at) < Real(bounds[q]) * Real(0.999)) continue;
+			cut++;
+			ev_cut = std::max(ev_cut, double(Length(Vec3(cut_v[q], cut_v[q + 1], cut_v[q + 2]) - (end - at) / Real(step))));
+		}
+		std::snprintf(line, sizeof(line), "displacement bounds in the last sweep: %d particles cut back, each within its bound to %.2g m, at its move's velocity to %.2g m/s",
+		              cut, over, ev_cut);
+		Check(over < 1e-6 && cut > 0 && ev_cut < 1e-2, line);
+		bound_tex.Release();
 	}
-	std::snprintf(line, sizeof(line), "displacement bounds in the last sweep: %d particles cut back, each within its bound to %.2g m, at its move's velocity to %.2g m/s",
-	              cut, over, ev_cut);
-	Check(over < 1e-6 && cut > 0 && ev_cut < 1e-2, line);
-	bound_tex.Release();
 	glDeleteProgram(search);
 	glDeleteProgram(search_more);
 	glDeleteProgram(sweep);
@@ -930,6 +942,13 @@ int main(int argc, char** argv) {
 	CheckBounds(b, false);
 	CheckBounds(b, true);
 	CheckVelocitySelfCollision(b);
+	// Offset Geometric Contact's sets (#96): the same against the CPU's SelfCollision with 'ogc'
+	const std::vector<std::vector<int>> ogc_hash = CheckSelfCollision(b, false, true), ogc_bvh = CheckSelfCollision(b, true, true);
+	differ = 0;
+	for (std::size_t i = 0; i < ogc_hash.size(); i++) differ += ogc_hash[i] != ogc_bvh[i] ? 1 : 0;
+	std::snprintf(line, sizeof(line), "Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (%zu differ)", differ);
+	Check(differ == 0, line);
+	CheckVelocitySelfCollision(b, true);
 	CheckField(b, cell);
 	b.Release();
 	glfwDestroyWindow(window);

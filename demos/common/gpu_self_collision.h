@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace gpu_cloth {
@@ -56,12 +57,17 @@ struct GpuSelfCollision {
 	gpu_blocks::Blocks blocks;
 	gpu_blocks::BoxHash hash;
 	// the broad phase: 0 the box hash, 1 the linear BVH (#40; made and its
-	// programs compiled when first chosen); the search, the pushes, the
-	// friction and the sweeps for each (BVH defined in self_contacts.glsl)
+	// programs compiled when first chosen)
 	int broad_phase = 0;
 	gpu_blocks::BoxBvh bvh;
 	bool bvh_built = false;			// this frame: refitted after the first build
-	GLuint variant[2][4] = {};
+	// the contact model: the proximity tests, or Offset Geometric Contact's
+	// sets (#96; OGC defined in self_contacts.glsl, collision/ogc.glsl)
+	bool ogc = false;
+	// the search, the pushes, the friction, the sweeps and the second search
+	// for each broad phase (+1 the BVH) and contact model (+2 OGC), each set
+	// compiled when first chosen
+	GLuint variant[4][5] = {};
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
 	// the displacement bounds after Offset Geometric Contact (#95; Chen et
 	// al., SIGGRAPH 2025): with 'bounds' each particle of a position-based
@@ -94,7 +100,7 @@ struct GpuSelfCollision {
 	static const int kListLayers = 8;
 	static const int kListCodes = 4 * kListLayers - 1, kAllCodes = kListCodes + 4 * kListLayers;
 	GLuint lists = 0, lists_fb = 0, more = 0, more_fb = 0, copy_fb = 0;
-	GLuint search_more[2] = {};		// self_gather.frag with SECOND_LIST, for the hash and the BVH
+	GLuint search_more = 0;			// self_gather.frag with SECOND_LIST, of the variant chosen
 	// --gpu-bench: after each search the most contacts a particle had and how
 	// many particles had more than the lists hold (searching again), the most
 	// of each over the run
@@ -128,12 +134,7 @@ struct GpuSelfCollision {
 		glGenFramebuffers(1, &copy_fb);
 		for (Target* t : { &from, &verlet_v[0], &verlet_v[1] }) t->Create(gpu.width, gpu.height, nullptr);
 		ahead = Program(kPassVertex, gpu_shaders::kCollisionSelfAhead);
-		sweep = Program(kPassVertex, gpu_shaders::kCollisionSelfVelocity);
-		search = Program(kPassVertex, gpu_shaders::kCollisionSelfGather);
-		search_more[0] = Program(kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
-		push = Program(kPassVertex, gpu_shaders::kCollisionSelfPush);
-		rub = Program(kPassVertex, gpu_shaders::kCollisionSelfFriction);
-		variant[0][0] = search; variant[0][1] = push; variant[0][2] = rub; variant[0][3] = sweep;
+		Variant(0);
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
 		limit = Program(kPassVertex, gpu_shaders::kCollisionSelfLimit);
 		bound_program[0] = Program(kPassVertex, gpu_shaders::kCollisionSelfBound);
@@ -152,10 +153,11 @@ struct GpuSelfCollision {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { variant[0][0], variant[0][1], variant[0][2], variant[0][3], copy, ahead, limit, bound_program[0], search_more[0] }) glDeleteProgram(p);
-		if (variant[1][0]) {
-			for (GLuint p : variant[1]) glDeleteProgram(p);
-			glDeleteProgram(search_more[1]);
+		for (GLuint p : { copy, ahead, limit, bound_program[0] }) glDeleteProgram(p);
+		for (auto& v : variant)
+			for (GLuint p : v)
+				if (p) glDeleteProgram(p);
+		if (bound_program[1]) {
 			glDeleteProgram(bound_program[1]);
 			bvh.Release();
 			if (bound_bvh.leaves) bound_bvh.Release();
@@ -221,20 +223,31 @@ struct GpuSelfCollision {
 		                             { "bound_tex", bound.texture } });
 		std::swap(gpu.cur, gpu.spare);
 	}
-	// the programs of the broad phase chosen (the BVH's made the first time)
+	// the programs of the broad phase and contact model chosen (made the
+	// first time; the BVH too)
 	void SelectBroadPhase(GpuCloth& gpu) {
-		const int b = broad_phase != 0 ? 1 : 0;
+		const int b = broad_phase != 0 ? 1 : 0, v = b + (ogc ? 2 : 0);
 		if (b == 1) BvhPrograms(gpu);
-		search = variant[b][0]; push = variant[b][1]; rub = variant[b][2]; sweep = variant[b][3];
+		Variant(v);
+		search = variant[v][0]; push = variant[v][1]; rub = variant[v][2]; sweep = variant[v][3]; search_more = variant[v][4];
 	}
-	// the BVH's programs and the BVH, made the first time they are needed
+	// variant v's programs (v & 1: BVH, v & 2: OGC), compiled the first time
+	void Variant(int v) {
+		if (variant[v][0]) return;
+		const char* const sources[5] = { gpu_shaders::kCollisionSelfGather, gpu_shaders::kCollisionSelfPush, gpu_shaders::kCollisionSelfFriction,
+		                                 gpu_shaders::kCollisionSelfVelocity, gpu_shaders::kCollisionSelfGather };
+		for (int k = 0; k < 5; k++) {
+			std::string source = sources[k];
+			if (k == 4) source = gpu_cloth::WithDefine(source.c_str(), "SECOND_LIST");
+			if (v & 1) source = gpu_cloth::WithDefine(source.c_str(), "BVH");
+			if (v & 2) source = gpu_cloth::WithDefine(source.c_str(), "OGC");
+			variant[v][k] = Program(kPassVertex, source.c_str());
+		}
+	}
+	// the BVH's bounds program and the BVH, made the first time they are needed
 	void BvhPrograms(GpuCloth& gpu) {
-		if (!variant[1][0]) {
-			const char* const sources[4] = { gpu_shaders::kCollisionSelfGather, gpu_shaders::kCollisionSelfPush,
-			                                 gpu_shaders::kCollisionSelfFriction, gpu_shaders::kCollisionSelfVelocity };
-			for (int k = 0; k < 4; k++) variant[1][k] = Program(kPassVertex, gpu_cloth::WithDefine(sources[k], "BVH").c_str());
+		if (!bound_program[1]) {
 			bound_program[1] = Program(kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfBound, "BVH").c_str());
-			search_more[1] = Program(kPassVertex, gpu_cloth::WithDefine(gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "BVH").c_str(), "SECOND_LIST").c_str());
 			bvh.Create(gpu.width * gpu.height);
 		}
 	}
@@ -464,7 +477,7 @@ private:
 	// cannot draw into it), then its layers copied into the lists' last 8;
 	// a particle the first list holds writes zeros at once
 	void SearchMore(GpuCloth& gpu, GLuint g, GLuint s, float reach) {
-		const GLuint p = search_more[broad_phase != 0 ? 1 : 0];
+		const GLuint p = search_more;
 		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
 		gpu.Use(p);
 		UseBroadPhase(p, 4, 1, 0);		// gather_tex on 0, start_tex on 1
