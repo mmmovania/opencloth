@@ -134,7 +134,8 @@ struct GpuSelfCollision {
 		glGenFramebuffers(1, &copy_fb);
 		for (Target* t : { &from, &verlet_v[0], &verlet_v[1] }) t->Create(gpu.width, gpu.height, nullptr);
 		ahead = Program(kPassVertex, gpu_shaders::kCollisionSelfAhead);
-		Variant(0);
+		Variant(0);		// the hash and the proximity tests to start with (SelectBroadPhase picks at each frame), so that push and sweep say it was made
+		search = variant[0][0]; push = variant[0][1]; rub = variant[0][2]; sweep = variant[0][3]; search_more = variant[0][4];
 		copy = Program(kPassVertex, gpu_shaders::kCommonCopy);
 		limit = Program(kPassVertex, gpu_shaders::kCollisionSelfLimit);
 		bound_program[0] = Program(kPassVertex, gpu_shaders::kCollisionSelfBound);
