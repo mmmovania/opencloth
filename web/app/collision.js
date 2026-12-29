@@ -469,7 +469,11 @@ export function ogcDerivatives(d, k, r) {
 // (H row-major, 9) at X, the side and the friction's sliding from S; how many.
 // correct(v, X, S, invMass): OGC's contacts as hard constraints (XPBD's,
 // OgcContactEnergy::Correct): particle v's correction [x, y, z, count], the
-// mean of its contacts'; project(X, S, invMass): every particle's (Jacobi)
+// mean of its contacts'; project(X, S, invMass): every particle's (Jacobi).
+// projections(X, S): OGC's contacts as projective terms (PD's,
+// OgcContactEnergy::Projections): [{ i, w, m (9, row-major), target }];
+// addProjection(v, X, S, Y, invMass): particle v's row of them
+// ({ a (9), b, off, count }, AddProjection's)
 export class OgcContactEnergy {
 	constructor() { Object.assign(this, { stiffness: 1e4, radius: 0.01, friction: 0, frictionEpsilon: 1e-4, pairs: [], first: null, list: null }); }
 	build(mesh, topology, pairs) {
@@ -486,16 +490,65 @@ export class OgcContactEnergy {
 	// pair q at X: [contact, v's weight, normal, distance] if OGC has it within
 	// r (turned to the side it started on), else null
 	evaluate(q, v, X, S) {
+		const e = this.evaluatePair(q, X, S);
+		if (!e) return null;
+		const [c, n, d] = e;
+		let w = 0;
+		for (let m = 0; m < 4; m++) if (c.i[m] === v) w = c.w[m];
+		return w === 0 ? null : [c, w, n, d];
+	}
+	// the same for the pair: [contact, normal, distance] or null
+	evaluatePair(q, X, S) {
 		const c = q.triangle >= 0 ? ogcVertexTriangle(this.topology, q.i[0], q.triangle, q.i[1], q.i[2], q.i[3], X, this.radius, S)
 			: ogcEdgeEdge(q.i[0], q.i[1], q.i[2], q.i[3], X, this.radius, S);
 		if (!c) return null;
-		let w = 0;
-		for (let m = 0; m < 4; m++) if (c.i[m] === v) w = c.w[m];
-		if (w === 0) return null;
 		let n = c.n, d = c.distance, s0 = 0;
 		for (let m = 0; m < 4; m++) s0 += c.w[m] * dot(n, at(S, c.i[m]));
 		if (s0 < 0) { n = scale(n, -1); d = -d; }		// crossed since the start: to the side it started on
-		return [c, w, n, d];
+		return [c, n, d];
+	}
+	// a contact's projective term: [M (9, row-major), p]
+	projectionOf(c, n, d, X, S) {
+		let from = [0, 0, 0];
+		for (let k = 0; k < 4; k++) from = add(from, scale(at(S, c.i[k]), c.w[k]));
+		const target = add(scale(n, this.radius), sub(from, scale(n, dot(from, n))));
+		let kf = 0;
+		if (this.friction > 0) {		// the lagged friction's stiffness, on the pair's sliding since the start
+			const lambda = this.stiffness * (this.radius - d), u = OgcContactEnergy.sliding(c, n, X, S), ul = length(u), eps = this.frictionEpsilon;
+			kf = this.friction * lambda * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
+		}
+		const m = new Float64Array(9);
+		for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) m[3 * a + b] = this.stiffness * n[a] * n[b] + kf * ((a === b ? 1 : 0) - n[a] * n[b]);
+		return [m, target];
+	}
+	projections(X, S) {
+		const out = [];
+		if (!this.first) return out;
+		for (const q of this.pairs) {
+			const e = this.evaluatePair(q, X, S);
+			if (!e) continue;
+			const [c, n, d] = e, [m, target] = this.projectionOf(c, n, d, X, S);
+			out.push({ i: c.i.slice(), w: c.w.slice(), m, target });
+		}
+		return out;
+	}
+	addProjection(v, X, S, Y, invMass) {
+		const out = { a: new Float64Array(9), b: [0, 0, 0], off: [0, 0, 0], count: 0 };
+		if (!this.first || v + 1 >= this.first.length) return out;
+		const mv = (m, x) => [m[0] * x[0] + m[1] * x[1] + m[2] * x[2], m[3] * x[0] + m[4] * x[1] + m[5] * x[2], m[6] * x[0] + m[7] * x[1] + m[8] * x[2]];
+		for (let k = this.first[v]; k < this.first[v + 1]; k++) {
+			const e = this.evaluate(this.pairs[this.list[k]], v, X, S);
+			if (!e) continue;
+			const [c, w, n, d] = e, [m, target] = this.projectionOf(c, n, d, X, S);
+			let zy = [0, 0, 0];
+			for (let l = 0; l < 4; l++) zy = add(zy, scale(at(Y, c.i[l]), c.w[l]));
+			for (let j = 0; j < 9; j++) out.a[j] += w * w * m[j];
+			out.b = add(out.b, scale(mv(m, sub(target, zy)), w));
+			for (let l = 0; l < 4; l++)
+				if (c.i[l] !== v && invMass[c.i[l]] > 0) out.off = add(out.off, scale(mv(m, sub(at(X, c.i[l]), at(Y, c.i[l]))), w * c.w[l]));
+			out.count++;
+		}
+		return out;
 	}
 	// the pair's sliding since the start, its normal part left out
 	static sliding(c, n, X, S) {

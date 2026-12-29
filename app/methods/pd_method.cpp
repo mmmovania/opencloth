@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 29 December 2026
 // app/methods/pd_method.cpp: projective dynamics (opencloth/pd.h, #33), after
 // Liu, Bargteil, O'Brien and Kavan, "Fast Simulation of Mass-Spring Systems"
 // (SIGGRAPH Asia 2013), and Bouaziz, Martin, Liu, Kavan and Pauly,
@@ -8,7 +8,10 @@
 // cloth is the mass-spring methods' springs, or strain constraints on its
 // triangles (the soft body: on its tetrahedra) with the bending springs.
 // Contacts on the positions after the solve with Coulomb friction, and
-// self-collision, as XPBD's.
+// self-collision, as XPBD's; with OGC's contact model (#96) the
+// self-contacts are projective terms in the solve instead (the global step
+// then by conjugate gradients, opencloth/pd.h), each particle kept within
+// its displacement bound.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -42,10 +45,16 @@ public:
 		AdvanceWind(dt);
 		for (int s = 0; s < substeps_; s++) {
 			solver_.Predict(p, h, WindForces(), mouse);
+			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			// with OGC's contact model the self-contacts as projective terms in
+			// the solve (#96): the pairs on the paths to y, the bounds at the
+			// start, kept after each iteration
+			const opencloth::Vec3Array& y = solver_.Inertia();
+			solver_.self_contacts = SelfContactEnergy(start, opencloth::Points{ y.x.data(), y.y.data(), y.z.data() }, h);
+			solver_.after_iteration = SelfBoundsAfterIteration(start, q);
 			solver_.Solve(p, h);
 			// the obstacles' contacts on the solved positions, with Coulomb
 			// friction on how far a particle slid, and self-collision and CCD when they are on
-			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
 			CollideStep(start, opencloth::Real(s + 1) * h, h, q);
 			solver_.Finish(p, h);
 		}
@@ -54,6 +63,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
+	int SelfContactsInSolver() const override { return kAsProjections; }		// OGC's contacts as projective terms (#96)
 	void InitSolver() override {
 		rest_ = cloth_.particles;		// the cloth as it was made
 		Build();

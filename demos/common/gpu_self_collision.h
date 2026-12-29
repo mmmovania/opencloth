@@ -229,12 +229,13 @@ struct GpuSelfCollision {
 		glUniform1f(loc(program, "ogc_friction"), friction);
 		glUniform1f(loc(program, "ogc_eps"), 0.01f * h);		// VBD's eps_v, 0.01 m/s
 	}
-	// XPBD with OGC's contact model (#96): the self-contacts as hard
-	// constraints in its iterations (gpu_xpbd.h; xpbd/spring.glsl with
-	// SELF_CONTACTS, collision/ogc_constraint.glsl), the lists from
-	// EnergyBegin. ConstraintBind: the lists on 'unit', the bounds on the next
-	// and the constraints' uniforms for an iteration's last pass (its program
-	// in use); EnergyEnd after the iterations.
+	// XPBD and PD with OGC's contact model (#96): the self-contacts as hard
+	// constraints in XPBD's iterations (gpu_xpbd.h; xpbd/spring.glsl with
+	// SELF_CONTACTS, collision/ogc_constraint.glsl) or as projective terms in
+	// PD's (gpu_pd.h; pd/iterate.frag with SELF_CONTACTS, collision/
+	// ogc_projection.glsl), the lists from EnergyBegin. ConstraintBind: the
+	// lists on 'unit', the bounds on the next and the uniforms for an
+	// iteration's pass (its program in use); EnergyEnd after the iterations.
 	void ConstraintBind(GpuCloth& gpu, GLuint program, int unit, float h) {
 		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
 		glActiveTexture(GLenum(GL_TEXTURE0 + unit));
@@ -248,6 +249,8 @@ struct GpuSelfCollision {
 		glUniform1f(loc(program, "reach"), Thickness());		// a contact: within the thickness, where the particles are
 		glUniform1i(loc(program, "evaluate_now"), 0);
 		glUniform1f(loc(program, "ogc_friction"), friction);
+		glUniform1f(loc(program, "ogc_k"), energy_k);			// PD's
+		glUniform1f(loc(program, "ogc_eps"), 0.01f * h);
 		glUniform1f(loc(program, "max_move"), max_speed * h);
 		glUniform1i(loc(program, "bounded"), bounds ? 1 : 0);
 	}

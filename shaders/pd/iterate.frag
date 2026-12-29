@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // shaders/pd/iterate.frag: GPU PD (projective dynamics, Bouaziz et al. 2014;
 // Liu et al. 2013), one iteration (Wang 2015): the local step's projections
 // and one Jacobi sweep of the global step at once, then Chebyshev's blend, as
@@ -11,6 +11,14 @@
 //   x^(k+1)_i = omega (x^_i - x^(k-1)_i) + x^(k-1)_i                 (before_tex: x^(k-1))
 // A pinned particle stays at y. The last iteration ('last') then pushes the
 // positions out of the obstacles, w their push (for the friction).
+// With SELF_CONTACTS (#96, OGC's contact model) the particle's contacts with
+// the cloth itself are projective terms too (collision/ogc_projection.glsl,
+// at x^k): their 3 x 3 block joins A_ii (so the sweep solves a 3 x 3 system),
+// their parts join b and the neighbours' sum. A particle with contacts takes
+// the sweep's x^ as it is (omega 1): the spectral radius Chebyshev's omega
+// comes from is the springs', not the contacts'. Every iteration ends with
+// the particle within its displacement bound from the substep's start
+// (start_tex; collision/ogc_bounds.glsl), after the obstacles.
 #include "common/grid.glsl"
 #include "common/triangles.glsl"
 #include "common/rotation.glsl"
@@ -22,6 +30,10 @@ uniform float triangle_w;	// the triangles' weight per area, 2 mu (0: none)
 uniform float h, omega;
 uniform bool last;
 #include "collision/obstacles.glsl"
+#ifdef SELF_CONTACTS
+uniform sampler2D start_tex;		// the substep's start
+#include "collision/ogc_projection.glsl"
+#endif
 layout(location = 0) out vec4 frag;
 bool free_particle(ivec2 t) { return texelFetch(pin_tex, t, 0).r < 0.5; }
 void main() {
@@ -80,6 +92,13 @@ void main() {
 						off += (w * (cc[o].x * cc[m].x + cc[o].y * cc[m].y)) * (xs[m] - ys[m]);
 			}
 		vec3 before = texelFetch(before_tex, c, 0).xyz;
+#ifdef SELF_CONTACTS
+		mat3 ca;
+		vec3 cb, coff;
+		if (ogc_projection(c.y * grid.x + c.x, ca, cb, coff) > 0)
+			x = y + inverse(mat3(diag) + ca) * (b + cb - off - coff);
+		else
+#endif
 		x = omega * ((y + (b - off) / diag) - before) + before;
 	}
 	float w = 0.0;
@@ -89,5 +108,8 @@ void main() {
 		w = length(pushed - x);
 		x = pushed;
 	}
+#ifdef SELF_CONTACTS
+	if (pin.r < 0.5) x = ogc_bounded(c, x);
+#endif
 	frag = vec4(x, w);
 }

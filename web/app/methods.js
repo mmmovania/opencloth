@@ -1994,6 +1994,11 @@ export class Pd extends ClothMethod {
 		this.advanceWind(dt);
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces(), mouse.index !== -1 ? mouse : null);
+			// with OGC's contact model the self-contacts as projective terms in the solve (#96): the pairs on the
+			// paths to y, the bounds at the start, kept after each iteration
+			const from = { x: p.x, y: p.y, z: p.z };
+			sv.selfContacts = this.selfContactEnergy(from, sv.y, h);
+			sv.afterIteration = sv.selfContacts ? () => this.keepWithinBounds(from, sv.positions) : null;
 			sv.solve(p);
 			if (this.usesPass()) {
 				this.collideStep({ x: p.x, y: p.y, z: p.z }, (s + 1) * h, h, sv.positions);

@@ -323,6 +323,18 @@ for (let open = 0; open < 2; open++) {
 		const slid = sliding(apply(Q()));
 		check(stuck < 1e-5 && Math.abs(slid - 0.0004) < 2e-5, `OGC constraints: friction takes back the slide (left ${stuck.toExponential(1)} with mu 1, ${slid.toExponential(2)} m with mu 0.1)`);
 	}
+	// OGC's contacts as projective terms (addProjection, PD's; test_ogc's TestProjection): the vertex free (mass 1),
+	// the triangle pinned, k 1e6 against m/h^2 = 1: one global step puts it at r to within 1e-5 m
+	{
+		const tm = mesh(4, [0, 1, 2]), tt = col.ogcTopology(tm), S = pos([[0, 0, 0], [1, 0, 0], [0, 0, 1], [0.3, 0.004, 0.3]]);
+		const terms = new col.OgcContactEnergy();
+		Object.assign(terms, { radius: r, stiffness: 1e6 });
+		terms.build(tm, tt, [col.vertexTriangleProximity(3, 0, 1, 2, S, 2 * r)]);
+		const row = terms.addProjection(3, S, S, S, [0, 0, 0, 1]), all = terms.projections(S, S);
+		const uy = (row.b[1] - row.off[1]) / (1 + row.a[4]);
+		check(row.count === 1 && all.length === 1 && Math.abs(all[0].target[1] - r) < 1e-12 && Math.abs(uy - (r - 0.004)) < 1e-5,
+			`OGC projective terms: one global step moves the vertex ${uy.toFixed(6)} m (the gap ${(r - 0.004).toFixed(6)} m)`);
+	}
 	X.x[4] = 0.7; X.z[4] = 0.2;
 	check(count(m, topo, 4, X, r, true).length === 1, 'OGC: over a triangle\'s inside, one');
 	// a saddle vertex's block is empty

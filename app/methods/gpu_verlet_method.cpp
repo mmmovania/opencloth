@@ -450,9 +450,10 @@ protected:
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
 	}
-	// VBD and AVBD (kAsEnergy) and XPBD (kAsConstraints) with OGC's contact
-	// model (#96): the self-contacts in the solver (gpu_cloth.h's
-	// SelfInSolver), as OGC's energy or as constraints; else null (then
+	// VBD and AVBD (kAsEnergy), XPBD (kAsConstraints) and PD (kAsProjections)
+	// with OGC's contact model (#96): the self-contacts in the solver
+	// (gpu_cloth.h's SelfInSolver), as OGC's energy, constraints or
+	// projective terms; else null (then
 	// PositionSelf's pushes after it)
 	const gpu_cloth::SelfInSolver* PositionSelfInSolver(opencloth::Real h, int in_solver) {
 		if (!collision.self || !collision.ogc || !self_.push)
@@ -466,10 +467,10 @@ protected:
 		const float hf = float(h);
 		self_.BeginFrame(gpu_, hf);
 		energy_.begin = [this, hf](GLuint y) { self_.EnergyBegin(gpu_, y, hf); };
-		if (in_solver == kAsConstraints)
-			energy_.bind = [this, hf](GLuint program, int unit) { self_.ConstraintBind(gpu_, program, unit, hf); };
-		else
+		if (in_solver == kAsEnergy)
 			energy_.bind = [this, hf](GLuint program, int unit) { self_.EnergyBind(gpu_, program, unit, hf); };
+		else		// XPBD's constraints, PD's projections: with the bounds
+			energy_.bind = [this, hf](GLuint program, int unit) { self_.ConstraintBind(gpu_, program, unit, hf); };
 		energy_.end = [this, hf] { self_.EnergyEnd(gpu_, hf); };
 		return &energy_;
 	}
@@ -702,7 +703,8 @@ private:
 // Verlet, or each triangle's strain with the bending springs) with the
 // global step by one Jacobi sweep an iteration and Chebyshev acceleration
 // (Wang 2015) (opencloth::GridPd on the CPU, demos/common/gpu_pd.h); GPU PBD's
-// self-collision on the positions.
+// self-collision on the positions, or with OGC's contact model (#96) the
+// self-contacts as projective terms in the iterations.
 class GpuPdMethod : public GpuPositionMethod {
 public:
 	const char* Name() const override { return "GPU PD (GLSL)"; }
@@ -719,7 +721,9 @@ protected:
 		if (solver_.material == 1) solver_.stiffness.ks_bend = SceneBending(k.ks_bend);
 		solver_.mu = opencloth::MembraneLameFromYoung(opencloth::Real(young_), opencloth::Real(poisson_)).mu;
 		solver_.rho = chebyshev_ == 0 ? opencloth::Real(0) : chebyshev_ == 1 ? opencloth::Real(rho_) : -opencloth::Real(1);
-		pd_.Step(gpu_, solver_, cloth_.particles, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
+		const gpu_cloth::SelfInSolver* in_solver = PositionSelfInSolver(dt / substeps_, kAsProjections);
+		pd_.Step(gpu_, solver_, cloth_.particles, substeps_, dt, DragIndex(), MouseTarget(), o, in_solver ? nullptr : PositionSelf(o, dt / substeps_),
+		         in_solver);
 		solver_.stiffness = k;
 	}
 	void InitSolver() override { CreateGpu(); }
@@ -756,7 +760,7 @@ protected:
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("The mouse a spring force, as PD's. In the 0.1");
 		ImGui::TextDisabled("scene no friction; in a contact scene Coulomb's.");
-		PositionSelfUI();
+		PositionSelfUI(kAsProjections);		// OGC's contacts as projective terms in the iterations with that contact model (#96)
 		ImGui::Text("%d passes a step", pd_.passes);
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}

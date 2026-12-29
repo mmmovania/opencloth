@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_pd.h: projective dynamics (Liu, Bargteil, O'Brien and
 // Kavan, SIGGRAPH Asia 2013; Bouaziz, Martin, Liu, Kavan and Pauly, SIGGRAPH
 // 2014) in GLSL fragment shaders with the global step by Jacobi sweeps and
@@ -22,6 +22,14 @@
 //   3. 'self' if given (the self-collision on the positions,
 //      gpu_self_collision.h), then in a contact scene pbd/friction.frag
 // then, once a step, the normals. Nothing is read back.
+//
+// With a SelfInSolver (gpu_cloth.h; #96, OGC's contact model) the cloth's
+// contacts with itself are projective terms in the global step instead of
+// 3.'s pushes: after 1. its 'begin' searches the pairs within reach of y into
+// the lists; every iteration, pd/iterate.frag compiled with SELF_CONTACTS
+// (collision/ogc_projection.glsl) gets them from its 'bind', adds each
+// particle's contact terms to its row and keeps it within its displacement
+// bound; its 'end' then takes 3.'s place (the bounds of the next substep).
 #pragma once
 
 #include "gpu_cloth.h"
@@ -37,6 +45,7 @@ struct GpuPd {
 	Target y, extra;				// y; Chebyshev's third iterate
 	Target tri[2], area;			// the rest shape
 	GLuint iterate = 0;
+	GLuint iterate_self = 0;		// with SELF_CONTACTS, compiled when first used
 	int width = 0, height = 0, rows = 0;
 	float last_h = 0;				// the last substep's (0: none yet, at rest)
 	float rho = 0;					// the spectral radius of the last step, for the panel
@@ -71,6 +80,7 @@ struct GpuPd {
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
 		glDeleteProgram(iterate);
+		glDeleteProgram(iterate_self);
 		*this = GpuPd();
 	}
 
@@ -78,9 +88,14 @@ struct GpuPd {
 	// particles' masses, for the spectral radius), the dragged particle (-1:
 	// none) and the mouse, the obstacles 'o' (gpu_obstacles.h; in a contact
 	// scene Coulomb's friction after the iterations), and 'self' after the
-	// iterations if given
+	// iterations if given, or 'in_solver' (OGC's contacts as projective terms
+	// in the iterations) if given
 	void Step(GpuCloth& gpu, const opencloth::GridPd& g, const opencloth::ParticleData& p, int substeps, opencloth::Real dt, int drag,
-	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr) {
+	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr,
+	          const SelfInSolver* in_solver = nullptr) {
+		if (in_solver && !iterate_self)
+			iterate_self = Program(kPassVertex, WithDefine(gpu_shaders::kPdIterate, "SELF_CONTACTS").c_str());
+		const GLuint iterate = in_solver ? iterate_self : this->iterate;		// this step's
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -131,6 +146,7 @@ struct GpuPd {
 			gpu.Pass(integrate, y, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
 			std::swap(gpu.prev, gpu.cur);
 			passes++;
+			if (in_solver) in_solver->begin(y.texture);		// the self-contacts' pairs, within reach of y
 			// 2. the iterations: x^0 = x^-1 = y, the iterates in cur, spare
 			// and extra in turn (prev, the substep's start, untouched)
 			Target* ring[3] = { &gpu.cur, &gpu.spare, &extra };
@@ -140,6 +156,12 @@ struct GpuPd {
 				gpu.Use(iterate);
 				glUniform1f(omega_loc, omegas[std::size_t(it)]);
 				glUniform1i(last_loc, it + 1 == iterations ? 1 : 0);
+				if (in_solver) {		// the lists and bounds on units the pass leaves, x_t as start_tex
+					in_solver->bind(iterate, 13);
+					gpu.Pass(iterate, *ring[out], { { "x_tex", now }, { "before_tex", before }, { "y_tex", y.texture }, { "pin_tex", pins },
+					                                 { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture }, { "area_tex", area.texture },
+					                                 { "start_tex", gpu.prev.texture } });
+				} else
 				gpu.Pass(iterate, *ring[out], { { "x_tex", now }, { "before_tex", before }, { "y_tex", y.texture }, { "pin_tex", pins },
 				                                 { "tri0_tex", tri[0].texture }, { "tri1_tex", tri[1].texture }, { "area_tex", area.texture } });
 				before = now;
@@ -151,8 +173,10 @@ struct GpuPd {
 			const int final_slot = (out + 2) % 3;
 			if (final_slot == 1) std::swap(gpu.cur, gpu.spare);
 			else if (final_slot == 2) std::swap(gpu.cur, extra);
-			// 3. the self-collision, then the friction with the obstacles
-			if (self)
+			// 3. the self-collision (in the solver: the bounds), then the friction with the obstacles
+			if (in_solver)
+				in_solver->end();
+			else if (self)
 				self();
 			if (rub) {
 				gpu.Pass(friction, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", pins } });

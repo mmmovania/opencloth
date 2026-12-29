@@ -1,10 +1,13 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/pd.cpp: see opencloth/pd.h.
 #include "opencloth/pd.h"
+
+#include "opencloth/ogc.h"
 
 #include "opencloth/energy.h"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdlib>
 
@@ -80,8 +83,8 @@ bool PdSolver::Factor(const ParticleData& p, Real h) {
 			particle_.push_back(int(i));
 		}
 	// the matrix's entries, (particle, particle, value) with a <= b counted once
-	struct Entry { int a, b; Real v; };
-	std::vector<Entry> entries;
+	std::vector<Entry>& entries = entries_;
+	entries.clear();
 	for (const PdSpring& s : springs) {
 		entries.push_back(Entry{ s.a, s.a, s.weight });
 		entries.push_back(Entry{ s.b, s.b, s.weight });
@@ -193,11 +196,27 @@ void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 	element_ay_.resize(3 * elements.size());
 	for (std::size_t k = 0; k < elements.size(); k++)
 		Columns(elements[k], y_, &element_ay_[3 * k]);
-	const bool chebyshev = rho > 0;
+	const bool chebyshev = rho > 0, contacts = self_contacts && self_contacts->size() > 0;
 	if (chebyshev) { prev1_ = positions; prev2_ = positions; }
+	const Points start{ p.x.data(), p.y.data(), p.z.data() };
+	if (contacts) {
+		// the pattern: the springs', the elements' and every pair's blocks
+		std::vector<std::set<std::uint32_t>> cols(n);
+		for (const Entry& en : entries_) { cols[std::size_t(en.a)].insert(std::uint32_t(en.b)); cols[std::size_t(en.b)].insert(std::uint32_t(en.a)); }
+		for (std::size_t k = 0; k < self_contacts->size(); k++) {
+			const int* q = self_contacts->PairParticles(k);
+			for (int a = 0; a < 4; a++)
+				for (int b = 0; b < 4; b++) cols[std::size_t(q[a])].insert(std::uint32_t(q[b]));
+		}
+		pattern_.Build(std::move(cols));
+		cg_iterations_ = 0;
+	}
 	Real omega = 1;
 	for (int it = 0; it < iterations; it++) {
 		Project(positions);
+		if (contacts) {
+			SolveWithContacts(p, start);
+		} else {
 		for (std::size_t r = 0; r < m; r++) {
 			const std::size_t i = std::size_t(particle_[r]);
 			rx_[r] = bx_[i]; ry_[r] = by_[i]; rz_[r] = bz_[i];
@@ -208,7 +227,11 @@ void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 			const std::size_t i = std::size_t(particle_[r]);
 			positions.x[i] = y_.x[i] + rx_[r]; positions.y[i] = y_.y[i] + ry_[r]; positions.z[i] = y_.z[i] + rz_[r];
 		}
-		if (!chebyshev) continue;
+		}
+		if (!chebyshev) {
+			if (after_iteration) after_iteration();
+			continue;
+		}
 		const int k = it - chebyshev_delay;		// Wang 2015: from the delay on
 		omega = k < 0 ? Real(1.0) : (k == 0 ? Real(2.0) / (Real(2.0) - rho * rho) : Real(4.0) / (Real(4.0) - rho * rho * omega));
 		for (std::size_t i = 0; i < n; i++) {
@@ -218,7 +241,44 @@ void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
 			Set(prev1_, i, x);
 			Set(positions, i, x);
 		}
+		if (after_iteration) {
+			after_iteration();
+			prev1_ = positions;		// the iterate as the caller left it
+		}
 	}
+}
+
+void PdSolver::SolveWithContacts(const ParticleData& p, const Points& start) {
+	const std::size_t n = p.size();
+	const Points x{ positions.x.data(), positions.y.data(), positions.z.data() };
+	std::vector<OgcProjection> terms;
+	self_contacts->Projections(x, start, terms);
+	// the matrix: M / h^2, the springs' and elements' entries (times I), the terms' w_k w_l M
+	blocks_.assign(pattern_.Blocks(), Mat3());
+	for (std::size_t i = 0; i < n; i++) blocks_[pattern_.diag[i]] = Mat3(p.mass[i] / (h_ * h_));
+	for (const Entry& en : entries_) {
+		const std::uint32_t a = std::uint32_t(en.a), b = std::uint32_t(en.b);
+		blocks_[pattern_.Slot(a, b)] += Mat3(en.v);
+		if (a != b) blocks_[pattern_.Slot(b, a)] += Mat3(en.v);
+	}
+	rhs_.resize(n);
+	for (std::size_t i = 0; i < n; i++) rhs_[i] = Vec3(bx_[i], by_[i], bz_[i]);
+	for (const OgcProjection& t : terms) {
+		Vec3 zy(0, 0, 0);
+		for (int k = 0; k < 4; k++) zy += t.w[k] * Get(y_, std::size_t(t.i[k]));
+		const Vec3 r = t.m * (t.target - zy);
+		for (int k = 0; k < 4; k++) {
+			rhs_[std::size_t(t.i[k])] += t.w[k] * r;
+			for (int l = 0; l < 4; l++)
+				blocks_[pattern_.Slot(std::uint32_t(t.i[k]), std::uint32_t(t.i[l]))] += (t.w[k] * t.w[l]) * t.m;
+		}
+	}
+	// from the iterate: u = x - y (0 for the pinned)
+	u_.resize(n);
+	for (std::size_t i = 0; i < n; i++) u_[i] = p.inv_mass[i] > 0 ? Get(positions, i) - Get(y_, i) : Vec3(0, 0, 0);
+	cg_iterations_ += BlockJacobiPcg(pattern_, blocks_, p.inv_mass, rhs_, u_, Real(1e-4), 100, pcg_);
+	for (std::size_t i = 0; i < n; i++)
+		if (p.inv_mass[i] > 0) Set(positions, i, Get(y_, i) + u_[i]);
 }
 
 void PdSolver::Finish(ParticleData& p, Real h) {

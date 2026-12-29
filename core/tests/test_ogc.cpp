@@ -1,5 +1,5 @@
 // Last modified: 29 December 2026
-// test_ogc: Offset Geometric Contact's contact sets (opencloth/ogc.h, #96), its energy and constraints,
+// test_ogc: Offset Geometric Contact's contact sets (opencloth/ogc.h, #96), its energy, constraints and projective terms,
 // and SelfCollision gathering through them. Run by ctest, or on its own;
 // prints each failed check and returns 1 if any failed.
 #include "opencloth/ccd.h"
@@ -373,9 +373,43 @@ static void TestConstraint() {
 	CHECK(near(sliding(q), 0.0004, 2e-5));
 }
 
+// OGC's contacts as projective terms (AddProjection, Projections; PD's, #96):
+// the vertex of TestConstraint free (mass 1), the triangle pinned, k 10^6 N/m
+// against m/h^2 = 1: one global step for the vertex alone, (m/h^2 I + A) u =
+// b - off with y where it is, puts it at r to within m/h^2 / k of the gap;
+// Projections' term has its target's normal part at r
+static void TestProjection() {
+	const Real r = Real(0.01), k = Real(1e6);
+	Positions s;
+	s.Add(Vec3(0, 0, 0)); s.Add(Vec3(1, 0, 0)); s.Add(Vec3(0, 0, 1));
+	s.Add(Vec3(Real(0.3), Real(0.004), Real(0.3)));
+	const CollisionMesh mesh = Mesh(4, { 0, 1, 2 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	Contact pair;
+	CHECK(VertexTriangleProximity(3, 0, 1, 2, s.P(), 2 * r, pair));
+	OgcContactEnergy terms;
+	terms.radius = r;
+	terms.stiffness = k;
+	terms.Build(mesh, topology, { pair });
+	const Real inv_mass[4] = { 0, 0, 0, 1 };
+	Mat3 A;
+	Vec3 b(0, 0, 0), off(0, 0, 0);
+	CHECK(terms.AddProjection(3, s.P(), s.P(), s.P(), inv_mass, A, b, off) == 1);
+	std::vector<OgcProjection> all;
+	terms.Projections(s.P(), s.P(), all);
+	CHECK(all.size() == 1 && near(all[0].target.y, r, 1e-9));
+	// u = (I + A)^-1 (b - off): A = k n n^T along y here
+	const Vec3 rhs = b - off;
+	const Real uy = rhs.y / (1 + A.c[1].y);
+	std::printf("OGC's projective terms: one global step moves the vertex %.6f m (the gap %.6f m)\n", double(uy), double(r - Real(0.004)));
+	CHECK(near(uy, r - Real(0.004), 1e-5) && near(rhs.x, 0, 1e-9) && near(rhs.z, 0, 1e-9));
+}
+
 int main() {
 	TestEnergy();
 	TestConstraint();
+	TestProjection();
 	TestSharedPieces();
 	TestSaddle();
 	TestEdges();

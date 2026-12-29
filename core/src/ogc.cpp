@@ -179,14 +179,10 @@ void OgcContactEnergy::Build(const CollisionMesh& mesh, const OgcTopology& topol
 		for (int m = 0; m < 4; m++) list_[std::size_t(fill[std::size_t(pairs_[k].i[m])]++)] = int(k);
 }
 
-bool OgcContactEnergy::Evaluate(const Pair& q, int v, const Points& x, const Points& start, Contact& c, Real& w) const {
+bool OgcContactEnergy::Evaluate(const Pair& q, const Points& x, const Points& start, Contact& c) const {
 	const bool on = q.triangle >= 0 ? OgcVertexTriangle(*topology_, q.i[0], q.triangle, q.i[1], q.i[2], q.i[3], x, radius, c, &start)
 	                                : OgcEdgeEdge(q.i[0], q.i[1], q.i[2], q.i[3], x, radius, c, &start);
 	if (!on) return false;
-	w = 0;
-	for (int m = 0; m < 4; m++)
-		if (c.i[m] == v) w = c.w[m];
-	if (w == 0) return false;
 	// a pair that has crossed since the start (where nothing bounds the
 	// moves, as on the CPU): the normal to the side it started on, the
 	// distance negative, the strongest push back
@@ -194,6 +190,14 @@ bool OgcContactEnergy::Evaluate(const Pair& q, int v, const Points& x, const Poi
 	for (int m = 0; m < 4; m++) s0 += c.w[m] * Dot(c.n, start(c.i[m]));
 	if (s0 < 0) { c.n = -c.n; c.distance = -c.distance; }
 	return true;
+}
+
+bool OgcContactEnergy::Evaluate(const Pair& q, int v, const Points& x, const Points& start, Contact& c, Real& w) const {
+	if (!Evaluate(q, x, start, c)) return false;
+	w = 0;
+	for (int m = 0; m < 4; m++)
+		if (c.i[m] == v) w = c.w[m];
+	return w != 0;
 }
 
 int OgcContactEnergy::Add(int v, const Points& x, const Points& start, Vec3& f, Mat3& H) const {
@@ -258,6 +262,57 @@ void OgcContactEnergy::Project(const Points& x, const Points& start, const Real*
 	dx.assign(n, Vec3(0, 0, 0));
 	for (std::size_t v = 0; v < n; v++)
 		if (first_[v] < first_[v + 1]) Correct(int(v), x, start, inv_mass, dx[v]);
+}
+
+void OgcContactEnergy::Projection(const Contact& c, const Points& x, const Points& start, Mat3& m, Vec3& target) const {
+	const Mat3 nn = OuterProduct(c.n, c.n);
+	Vec3 from(0, 0, 0);
+	for (int k = 0; k < 4; k++) from += c.w[k] * start(c.i[k]);
+	target = radius * c.n + (from - Dot(from, c.n) * c.n);
+	m = stiffness * nn;
+	if (friction > 0) {		// the lagged friction's stiffness, on the pair's sliding since the start
+		const Real lambda = stiffness * (radius - c.distance);
+		Vec3 rel(0, 0, 0);
+		for (int k = 0; k < 4; k++) rel += c.w[k] * (x(c.i[k]) - start(c.i[k]));
+		const Vec3 u = rel - Dot(rel, c.n) * c.n;
+		const Real ul = Length(u), eps = friction_epsilon;
+		const Real f1_over = ul >= eps ? Real(1) / ul : Real(2) / eps - ul / (eps * eps);
+		m += (friction * lambda * f1_over) * (Mat3(Real(1)) - nn);
+	}
+}
+
+void OgcContactEnergy::Projections(const Points& x, const Points& start, std::vector<OgcProjection>& out) const {
+	out.clear();
+	if (!topology_) return;
+	for (const Pair& q : pairs_) {
+		Contact c;
+		if (!Evaluate(q, x, start, c)) continue;
+		OgcProjection t;
+		for (int k = 0; k < 4; k++) { t.i[k] = c.i[k]; t.w[k] = c.w[k]; }
+		Projection(c, x, start, t.m, t.target);
+		out.push_back(t);
+	}
+}
+
+int OgcContactEnergy::AddProjection(int v, const Points& x, const Points& start, const Points& y, const Real* inv_mass, Mat3& a, Vec3& b,
+                                    Vec3& off) const {
+	int count = 0;
+	if (!topology_ || std::size_t(v) + 1 >= first_.size()) return 0;
+	for (int k = first_[std::size_t(v)]; k < first_[std::size_t(v) + 1]; k++) {
+		Contact c;
+		Real w;
+		if (!Evaluate(pairs_[std::size_t(list_[std::size_t(k)])], v, x, start, c, w)) continue;
+		Mat3 m;
+		Vec3 target, zy(0, 0, 0);
+		Projection(c, x, start, m, target);
+		for (int l = 0; l < 4; l++) zy += c.w[l] * y(c.i[l]);
+		a += (w * w) * m;
+		b += w * (m * (target - zy));
+		for (int l = 0; l < 4; l++)
+			if (c.i[l] != v && inv_mass[c.i[l]] > 0) off += (w * c.w[l]) * (m * (x(c.i[l]) - y(c.i[l])));
+		count++;
+	}
+	return count;
 }
 
 }	// namespace opencloth

@@ -4712,6 +4712,11 @@ export class VbdSolver {
 // factored once (BandedCholesky). Springs weigh ks; elements 2 mu times their
 // area or volume. Pinned particles stay where they are put. Chebyshev
 // acceleration (Wang 2015) with rho > 0, after chebyshevDelay iterations.
+// With selfContacts (#96, OGC's contact model; collision.OgcContactEnergy)
+// the self-contacts are projective terms in the global step, which then
+// assembles its matrix with them (blockPattern) and solves it by
+// blockJacobiPcg from the iterate (PdSolver::SolveWithContacts);
+// afterIteration is called after each iteration.
 export class PdSolver {
 	constructor() {
 		this.gravity = [0, -9.81, 0];
@@ -4719,6 +4724,8 @@ export class PdSolver {
 		this.rho = 0;
 		this.chebyshevDelay = 4;
 		this.factorizations = 0;
+		this.selfContacts = null;		// the self-contacts as projective terms (#96)
+		this.afterIteration = null;
 		this.clear();
 	}
 	clear() { this.springs = []; this.elements = []; this.dirty = true; }
@@ -4760,6 +4767,7 @@ export class PdSolver {
 					for (let j = 0; j < e.c[k].length; j++) v += e.c[k][j] * e.c[l][j];
 					entries.push([e.v[k], e.v[l], e.weight * v]);
 				}
+		this.entries = entries;		// for the global step with the self-contacts
 		let bw = 0;
 		for (const [a, b] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) bw = Math.max(bw, Math.abs(this.index[a] - this.index[b]));
 		this.matrix = new BandedCholesky(this.particle.length, bw);
@@ -4829,6 +4837,14 @@ export class PdSolver {
 			say[3 * k] = y.x[s.a] - y.x[s.b]; say[3 * k + 1] = y.y[s.a] - y.y[s.b]; say[3 * k + 2] = y.z[s.a] - y.z[s.b];
 		}
 		const elementAy = elements.map((e) => this.columns(e, y));
+		const contacts = this.selfContacts && this.selfContacts.size > 0, start = { x: p.x, y: p.y, z: p.z };
+		if (contacts) {		// the pattern: the springs', the elements' and every pair's blocks
+			const cols = Array.from({ length: n }, () => new Set());
+			for (const [a, b] of this.entries) { cols[a].add(b); cols[b].add(a); }
+			for (const q of this.selfContacts.pairs) for (const a of q.i) for (const b of q.i) cols[a].add(b);
+			this.pattern = blockPattern(cols);
+			this.cgIterations = 0;
+		}
 		for (let it = 0; it < this.iterations; it++) {
 			// local: w A^T (p - A y) for each constraint's projection p at the positions
 			bx.fill(0); by.fill(0); bz.fill(0);
@@ -4849,11 +4865,14 @@ export class PdSolver {
 					}
 				}
 			}
-			// global: the three solves with the one factored matrix
-			for (let row = 0; row < m; row++) { const i = particle[row]; rx[row] = bx[i]; ry[row] = by[i]; rz[row] = bz[i]; }
-			this.matrix.solve3(rx, ry, rz);
-			for (let row = 0; row < m; row++) { const i = particle[row]; q.x[i] = y.x[i] + rx[row]; q.y[i] = y.y[i] + ry[row]; q.z[i] = y.z[i] + rz[row]; }
-			if (!cheb) continue;
+			// global: the three solves with the one factored matrix (with the self-contacts: by conjugate gradients)
+			if (contacts) this.solveWithContacts(p, start);
+			else {
+				for (let row = 0; row < m; row++) { const i = particle[row]; rx[row] = bx[i]; ry[row] = by[i]; rz[row] = bz[i]; }
+				this.matrix.solve3(rx, ry, rz);
+				for (let row = 0; row < m; row++) { const i = particle[row]; q.x[i] = y.x[i] + rx[row]; q.y[i] = y.y[i] + ry[row]; q.z[i] = y.z[i] + rz[row]; }
+			}
+			if (!cheb) { if (this.afterIteration) this.afterIteration(); continue; }
 			const k = it - this.chebyshevDelay;
 			omega = k < 0 ? 1 : k === 0 ? 2 / (2 - rho2) : 4 / (4 - rho2 * omega);
 			for (let i = 0; i < n; i++) {
@@ -4863,7 +4882,39 @@ export class PdSolver {
 					prev2[c][i] = prev1[c][i]; prev1[c][i] = v; q[c][i] = v;
 				}
 			}
+			if (this.afterIteration) {
+				this.afterIteration();
+				for (const c of ['x', 'y', 'z']) prev1[c].set(q[c]);		// the iterate as the caller left it
+			}
 		}
+	}
+	// the global step with the self-contacts at the iterate: the matrix with their terms, x - y by conjugate gradients
+	solveWithContacts(p, start) {
+		const n = p.n, q = this.positions, y = this.y, pat = this.pattern, h2 = this.h * this.h;
+		const terms = this.selfContacts.projections(q, start), A = new Float64Array(9 * pat.col.length);
+		const addI = (slot, v) => { A[9 * slot] += v; A[9 * slot + 4] += v; A[9 * slot + 8] += v; };
+		for (let i = 0; i < n; i++) addI(pat.diag[i], p.mass[i] / h2);
+		for (const [a, b, v] of this.entries) { addI(pat.slot(a, b), v); if (a !== b) addI(pat.slot(b, a), v); }
+		const rhs = new Float64Array(3 * n), u = new Float64Array(3 * n);
+		for (let i = 0; i < n; i++) { rhs[3 * i] = this.bx[i]; rhs[3 * i + 1] = this.by[i]; rhs[3 * i + 2] = this.bz[i]; }
+		for (const t of terms) {
+			const zy = [0, 0, 0];
+			for (let k = 0; k < 4; k++) { zy[0] += t.w[k] * y.x[t.i[k]]; zy[1] += t.w[k] * y.y[t.i[k]]; zy[2] += t.w[k] * y.z[t.i[k]]; }
+			const d = [t.target[0] - zy[0], t.target[1] - zy[1], t.target[2] - zy[2]], m = t.m;
+			const r = [m[0] * d[0] + m[1] * d[1] + m[2] * d[2], m[3] * d[0] + m[4] * d[1] + m[5] * d[2], m[6] * d[0] + m[7] * d[1] + m[8] * d[2]];
+			for (let k = 0; k < 4; k++) {
+				for (let c = 0; c < 3; c++) rhs[3 * t.i[k] + c] += t.w[k] * r[c];
+				for (let l = 0; l < 4; l++) {
+					const o = 9 * pat.slot(t.i[k], t.i[l]), ww = t.w[k] * t.w[l];
+					for (let e = 0; e < 9; e++) A[o + e] += ww * m[e];
+				}
+			}
+		}
+		for (let i = 0; i < n; i++)
+			if (p.invMass[i] > 0) { u[3 * i] = q.x[i] - y.x[i]; u[3 * i + 1] = q.y[i] - y.y[i]; u[3 * i + 2] = q.z[i] - y.z[i]; }
+		this.cgIterations += blockJacobiPcg(pat, A, p.invMass, rhs, u, 1e-4, 100);
+		for (let i = 0; i < n; i++)
+			if (p.invMass[i] > 0) { q.x[i] = y.x[i] + u[3 * i]; q.y[i] = y.y[i] + u[3 * i + 1]; q.z[i] = y.z[i] + u[3 * i + 2]; }
 	}
 	finish(p, h) {
 		const q = this.positions;

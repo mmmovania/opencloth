@@ -144,10 +144,10 @@ public:
 protected:
 	// how a solver takes the self-contacts with OGC's contact model (#96):
 	// after it (the collision pass's pushes), inside it as OGC's energy (VBD,
-	// AVBD), or inside it as hard constraints (XPBD)
-	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2 };
+	// AVBD), as hard constraints (XPBD) or as projective terms (PD)
+	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2, kAsProjections = 3 };
 	// the contact model setting (#96), in the CPU's and the GPU's panels;
-	// with kAsEnergy the stiffness of OGC's energy
+	// with kAsEnergy or kAsProjections the contacts' stiffness
 	static void ContactModelUI(int in_solver = kNotInSolver);
 	// how the solver takes the self-contacts (SelfContactEnergy)
 	virtual int SelfContactsInSolver() const { return kNotInSolver; }
@@ -166,6 +166,9 @@ protected:
 	// (OgcContactEnergy::Project, Jacobi), then 'then' (the predictive
 	// contacts, if any), then q within the bounds; else 'then' alone
 	std::function<void()> SelfContactConstraints(const opencloth::Points& start, opencloth::Vec3Array& q, std::function<void()> then);
+	// PD's (kAsProjections): q kept within the bounds after each iteration
+	// with the self-contacts in the solver, else nullptr
+	std::function<void()> SelfBoundsAfterIteration(const opencloth::Points& start, opencloth::Vec3Array& q);
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }

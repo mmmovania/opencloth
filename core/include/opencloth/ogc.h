@@ -69,6 +69,19 @@
 // static and kinetic): - m_k^-1 w_k min(|u| / S, mu dlambda) u / |u|. A particle takes the mean of its contacts' (Jacobi, as the GPU's
 // fragments must), and the solver keeps it within OGC's displacement bounds
 // after each iteration, so no pair crosses between the contacts' checks.
+//
+// For projective dynamics (#96) each contact is a projective term [Bouaziz
+// et al. 2014, whose collisions are such temporary terms]: on the pair's
+// z = sum_k w_k x_k, the energy 1/2 (z - p)^T M (z - p) with the projection
+// p = r n + (z_start)_t (the normal part at r, the tangential part where the
+// pair started: no sliding), M = k n n^T + k_f (I - n n^T), k OGC's
+// stiffness and k_f = mu lambda f1(|u|)/|u| the lagged friction's (lambda =
+// k (r - d), as the energy's). Its rows of the global step (for x - y):
+// A_kl += w_k w_l M, b_k += w_k M (p - sum_l w_l y_l). OgcContactEnergy::
+// Projections gives each contact's (PdSolver adds them to its matrix and
+// solves it by conjugate gradients, the matrix no longer the one it
+// factored); AddProjection gives one particle's row, as a Jacobi sweep
+// takes it (GPU PD).
 
 #pragma once
 
@@ -125,6 +138,14 @@ void OgcEvaluate(const Contact& gathered, const Points& x, Contact& out, const P
 // radius; d at least r / 1000, a touching pair's)
 void OgcEnergyDerivatives(Real d, Real k, Real r, Real& g1, Real& g2);
 
+// a contact as a projective term (above): its particles and weights, M and p
+struct OgcProjection {
+	int i[4];
+	Real w[4];
+	Mat3 m;
+	Vec3 target;
+};
+
 class OgcContactEnergy {
 public:
 	Real stiffness = Real(1e4);		// k (N/m)
@@ -142,7 +163,14 @@ public:
 	int Correct(int v, const Points& x, const Points& start, const Real* inv_mass, Vec3& dx) const;
 	// every particle's correction at x, for a Jacobi iteration (x += dx after)
 	void Project(const Points& x, const Points& start, const Real* inv_mass, std::vector<Vec3>& dx) const;
+	// OGC's contacts at x as projective terms (above), each once
+	void Projections(const Points& x, const Points& start, std::vector<OgcProjection>& out) const;
+	// particle v's row of them (a Jacobi sweep's, for x - y): A += w^2 M,
+	// b += w M (p - sum_l w_l y_l), off += sum over the others l (free:
+	// inv_mass > 0) of w w_l M (x_l - y_l); how many contacts
+	int AddProjection(int v, const Points& x, const Points& start, const Points& y, const Real* inv_mass, Mat3& a, Vec3& b, Vec3& off) const;
 	std::size_t size() const { return pairs_.size(); }
+	const int* PairParticles(std::size_t k) const { return pairs_[k].i; }		// pair k's four particles
 private:
 	const OgcTopology* topology_ = nullptr;
 	struct Pair { int i[4]; int triangle; };		// a vertex and a triangle (its number), or (triangle -1) two edges
@@ -151,6 +179,9 @@ private:
 	// pair q at x: true with its contact if OGC has it within r, the normal
 	// and distance turned to the side it started on; v's weight in it
 	bool Evaluate(const Pair& q, int v, const Points& x, const Points& start, Contact& c, Real& w) const;
+	bool Evaluate(const Pair& q, const Points& x, const Points& start, Contact& c) const;		// the same, for the pair
+	// contact c's projective term: M and p
+	void Projection(const Contact& c, const Points& x, const Points& start, Mat3& m, Vec3& target) const;
 };
 
 }	// namespace opencloth

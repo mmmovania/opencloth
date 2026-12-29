@@ -197,11 +197,13 @@ void ClothMethod::ContactModelUI(int in_solver) {
 		                  "Offset Geometric Contact (Chen et al. 2025, #96): a vertex only with the one piece of a\n"
 		                  "triangle (corner, edge, inside) whose offset block holds it, a piece triangles share once,\n"
 		                  "two edges only by their insides.%s", in_solver == kAsEnergy ? "\nHere as OGC's contact energy in the solve."
-		                  : in_solver == kAsConstraints ? "\nHere as hard constraints in the iterations, within OGC's displacement bounds." : "");
-	if (in_solver == kAsEnergy && collision.ogc) {
+		                  : in_solver == kAsConstraints ? "\nHere as hard constraints in the iterations, within OGC's displacement bounds."
+		                  : in_solver == kAsProjections ? "\nHere as projective terms in the global step, within OGC's displacement bounds." : "");
+	if ((in_solver == kAsEnergy || in_solver == kAsProjections) && collision.ogc) {
 		ImGui::SliderFloat("contact energy k (N/m)", &collision.ogc_stiffness, 1e2f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("OGC's energy k/2 (r - d)^2 within the thickness r, a log barrier below r/2 (Eq. 18).");
+			ImGui::SetTooltip(in_solver == kAsEnergy ? "OGC's energy k/2 (r - d)^2 within the thickness r, a log barrier below r/2 (Eq. 18)."
+			                                         : "The projective term's weight: k/2 (d - r)^2 along the normal within the thickness r.");
 	}
 }
 
@@ -249,6 +251,12 @@ std::function<void()> ClothMethod::SelfContactConstraints(const opencloth::Point
 		if (then) then();
 		KeepWithinBounds(start, q);
 	};
+}
+
+std::function<void()> ClothMethod::SelfBoundsAfterIteration(const opencloth::Points& start, opencloth::Vec3Array& q) {
+	if (!self_in_solver_)
+		return nullptr;
+	return [this, start, &q]() { KeepWithinBounds(start, q); };
 }
 
 void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction) {

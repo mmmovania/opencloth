@@ -720,8 +720,11 @@ void CheckOgcTopology(gpu_blocks::Blocks& b) {
 // particles are now (between), against opencloth::OgcContactEnergy. With
 // 'constraints' instead each particle's correction by OGC's contacts as
 // constraints (collision/ogc_constraint.glsl, GPU XPBD's; shaders/debug/
-// ogc_constraint.frag) against OgcContactEnergy::Correct
-void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false) {
+// ogc_constraint.frag) against OgcContactEnergy::Correct; with 'projections'
+// each particle's row of them as projective terms (collision/
+// ogc_projection.glsl, GPU PD's; shaders/debug/ogc_projection.frag; y the
+// positions gathered) against OgcContactEnergy::AddProjection
+void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projections = false) {
 	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
 	const ParticleData& p = scene.cloth.particles;
 	const int n = int(p.size()), w = scene.columns, h = n / w;
@@ -776,7 +779,10 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false) {
 	hash.Build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, float(1.5 * std::sqrt(2.0)) * spacing + 2 * reach + 0.05f);
 	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
 	const GLuint search_more = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
-	const GLuint prog = gpu_cloth::Program(gpu_cloth::kPassVertex, constraints ? gpu_shaders::kDebugOgcConstraint : gpu_shaders::kDebugOgcEnergy);
+	const GLuint prog = gpu_cloth::Program(gpu_cloth::kPassVertex, projections ? gpu_shaders::kDebugOgcProjection
+	                                       : constraints ? gpu_shaders::kDebugOgcConstraint : gpu_shaders::kDebugOgcEnergy);
+	Texture extra;
+	extra.Create(w, h, 4, nullptr);
 	for (GLuint q : { search, search_more }) {
 		glUseProgram(q);
 		gpu_blocks::Bind(q, "gather_tex", 0, gather.texture);
@@ -798,7 +804,46 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false) {
 	glUniform1f(glGetUniformLocation(prog, "reach"), thickness);
 	glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
 	glUniform1f(glGetUniformLocation(prog, "ogc_friction"), friction);
-	if (constraints) {
+	if (projections) {
+		gpu_blocks::Bind(prog, "pin_tex", 2, pin.texture);
+		gpu_blocks::Bind(prog, "y_tex", 3, gather.texture);
+		glUniform1f(glGetUniformLocation(prog, "ogc_k"), k_c);
+		glUniform1f(glGetUniformLocation(prog, "ogc_eps"), eps);
+		static const GLenum four[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+		Texture* targets[4] = { &out[0], &out[1], &out[2], &extra };
+		glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+		for (int k = 0; k < 4; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, targets[k]->texture, 0);
+		glDrawBuffers(4, four);
+		glViewport(0, 0, w, h);
+		glBindVertexArray(b.vao);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		for (int k = 1; k < 4; k++) glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D, 0, 0);
+		glDrawBuffers(1, four);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		const std::vector<float> gb = out[0].Read(4), go = out[1].Read(4), gd = out[2].Read(4), gx = extra.Read(4);
+		double eb = 0, eo = 0, ea = 0, bmax = 0, omax = 0, amax = 0;
+		int in_contact = 0, counts_differ = 0;
+		for (int k = 0; k < n; k++) {
+			const std::size_t q = 4 * std::size_t(k);
+			Mat3 A;
+			Vec3 bb(0, 0, 0), off(0, 0, 0);
+			const int c = energy.AddProjection(k, PN, P0, PG, inv_mass.data(), A, bb, off);
+			in_contact += c > 0 ? 1 : 0;
+			counts_differ += c != int(gb[q + 3]) ? 1 : 0;
+			eb = std::max(eb, double(Length(bb - Vec3(gb[q], gb[q + 1], gb[q + 2]))));
+			eo = std::max(eo, double(Length(off - Vec3(go[q], go[q + 1], go[q + 2]))));
+			bmax = std::max(bmax, double(Length(bb)));
+			omax = std::max(omax, double(Length(off)));
+			const double ad[6] = { A.c[0].x - gd[q], A.c[1].y - gd[q + 1], A.c[2].z - gd[q + 2], A.c[0].y - gx[q], A.c[0].z - gx[q + 1], A.c[1].z - gx[q + 2] };
+			for (double d : ad) ea = std::max(ea, std::fabs(d));
+			amax = std::max({ amax, std::fabs(double(A.c[0].x)), std::fabs(double(A.c[1].y)), std::fabs(double(A.c[2].z)) });
+		}
+		char line[360];
+		std::snprintf(line, sizeof(line), "OGC's contacts as projective terms (%zu pairs within 2r): %d particles in contact, b, the neighbours' sum and A's "
+		              "blocks as OgcContactEnergy::AddProjection's to %.2g N (of %.2g), %.2g N (of %.2g), %.2g N/m (of %.2g), %d counts differ",
+		              energy.size(), in_contact, eb, bmax, eo, omax, ea, amax, counts_differ);
+		Check(in_contact > 10 && counts_differ == 0 && eb < 1e-3 * bmax + 1e-3 && eo < 1e-3 * omax + 1e-3 && ea < 1e-3 * amax + 1e-2, line);
+	} else if (constraints) {
 		gpu_blocks::Bind(prog, "pin_tex", 2, pin.texture);
 		glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
 		glViewport(0, 0, w, h);
@@ -858,7 +903,7 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false) {
 	for (GLuint q : { search, search_more, prog }) glDeleteProgram(q);
 	hash.Release();
 	lists.Release();
-	for (Texture* t : { &start, &gather, &now, &out[0], &out[1], &out[2], &pin }) t->Release();
+	for (Texture* t : { &start, &gather, &now, &out[0], &out[1], &out[2], &pin, &extra }) t->Release();
 }
 
 void CheckVelocitySelfCollision(gpu_blocks::Blocks& b, bool ogc = false) {
@@ -1173,6 +1218,7 @@ int main(int argc, char** argv) {
 	CheckVelocitySelfCollision(b, true);
 	CheckOgcEnergy(b);
 	CheckOgcEnergy(b, true);
+	CheckOgcEnergy(b, false, true);
 	CheckOgcTopology(b);
 	CheckField(b, cell);
 	b.Release();

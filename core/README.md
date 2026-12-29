@@ -319,7 +319,10 @@ the local step (every p, on its own) and the global step (M/h^2 + sum w A^T A)(x
 sum w A^T (p - A y), whose matrix depends on the masses, h and the constraints only: `Predict()`
 factors it (`BandedCholesky`) when one of them changed, and each iteration is three solves. Pinned
 particles stay where the caller puts them. The mouse is a force on y; contacts are the caller's, on
-`positions`; Chebyshev acceleration (Wang 2015) with `rho` > 0 after `chebyshev_delay` iterations.
+`positions`; Chebyshev acceleration (Wang 2015) with `rho` > 0 after `chebyshev_delay` iterations. With `self_contacts` (#96, OGC's contact model) the cloth's
+contacts with itself are projective terms in the global step, which then assembles its matrix with them
+(`block_sparse.h`) and solves it by block-Jacobi preconditioned conjugate gradients from the iterate;
+`after_iteration` keeps the positions within OGC's displacement bounds.
 
 `#include "opencloth/fast_projection.h"`: `FastProjectionSolver`, inextensible cloth by fast
 projection (Goldenthal, Harmon, Fattal, Bercovier and Grinspun, "Efficient Simulation of
@@ -365,7 +368,9 @@ edge or the inside, whose block holds it, a piece triangles share once; two edge
 insides); `SelfCollision::ogc` gathers through them. `OgcContactEnergy`: OGC's contact energy
 (k/2 (r - d)^2, a log barrier below r/2, lagged friction) for a solver's vertex steps, in
 `VbdSolver` and `GridVbd` (`self_contacts`); `Correct()` / `Project()`: the same contacts as hard
-constraints (zero compliance, position-based friction) for XPBD's iterations. `SelfCollision::Bounds()`: OGC's per-vertex
+constraints (zero compliance, position-based friction) for XPBD's iterations; `Projections()` /
+`AddProjection()`: as projective terms (the normal part at the radius, the tangential part where the pair
+started) for PD's global step. `SelfCollision::Bounds()`: OGC's per-vertex
 displacement bounds. `test_ogc` checks them against brute force and the energy's gradient.
 
 The GPU methods' CPU twins, each the same computation as the shaders operation for operation, so

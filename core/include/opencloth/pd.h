@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/pd.h: projective dynamics (#33), after T. Liu, A. W. Bargteil,
 // J. F. O'Brien and L. Kavan, "Fast Simulation of Mass-Spring Systems", ACM
 // Transactions on Graphics 32(6) (SIGGRAPH Asia 2013), and S. Bouaziz,
@@ -41,6 +41,18 @@
 // on 'positions' after Solve(), as for XPBD. There is no damping besides
 // implicit Euler's own.
 //
+// With 'self_contacts' (#96, OGC's contact model) the cloth's contacts with
+// itself are projective terms in the solve (OgcContactEnergy::Projections:
+// the normal part of each pair projected to the contact radius, its
+// tangential part kept where it started, with the lagged friction's
+// stiffness). They change the global matrix with every local step, so it can
+// no longer be the one factored: each global step then assembles the matrix
+// with them (opencloth/block_sparse.h, the pattern of the springs, the
+// elements and every pair the search found) and solves it by block-Jacobi
+// preconditioned conjugate gradients, from the iterate. 'after_iteration' is
+// called after each iteration (the caller keeps 'positions' within OGC's
+// displacement bounds there).
+//
 // With 'rho' > 0, the iterations are Chebyshev accelerated (Wang, "A
 // Chebyshev Semi-Iterative Approach for Accelerating Projective and
 // Position-based Dynamics", SIGGRAPH Asia 2015), from the 'chebyshev_delay'
@@ -55,13 +67,18 @@
 #pragma once
 
 #include "opencloth/banded_cholesky.h"
+#include "opencloth/block_sparse.h"
 #include "opencloth/cloth.h"
+#include "opencloth/contact.h"		// Points
 #include "opencloth/mass_spring.h"
 #include "opencloth/vec3.h"
 
+#include <functional>
 #include <vector>
 
 namespace opencloth {
+
+class OgcContactEnergy;
 
 struct PdSpring {
 	int a, b;
@@ -83,6 +100,8 @@ public:
 	int iterations = 10;		// local and global steps per step
 	Real rho = 0;				// Chebyshev acceleration's spectral radius (0: none)
 	int chebyshev_delay = 4;	// iterations before it starts
+	const OgcContactEnergy* self_contacts = nullptr;	// the self-contacts as projective terms (#96), or none
+	std::function<void()> after_iteration;			// called after each iteration, with 'positions' as they are
 
 	std::vector<PdSpring> springs;
 	std::vector<PdElement> elements;
@@ -120,6 +139,8 @@ public:
 	std::size_t MatrixSize() const { return matrix_.size(); }
 	std::size_t MatrixBandwidth() const { return matrix_.bandwidth(); }
 	int Factorizations() const { return factorizations_; }
+	// with self_contacts: the conjugate gradients' iterations in the last Solve()
+	int ContactSolveIterations() const { return cg_iterations_; }
 
 private:
 	BandedCholesky matrix_;
@@ -135,6 +156,18 @@ private:
 	// A y, the same in every iteration of a step: each spring's y_a - y_b, and
 	// each element's F at y (three columns)
 	std::vector<Vec3> spring_ay_, element_ay_;
+	// the matrix's entries, (particle, particle, value) with a <= b counted
+	// once, kept for the global step with the self-contacts
+	struct Entry { int a, b; Real v; };
+	std::vector<Entry> entries_;
+	BlockPattern pattern_;
+	std::vector<Mat3> blocks_;
+	std::vector<Vec3> rhs_, u_;
+	PcgScratch pcg_;
+	int cg_iterations_ = 0;
+	// the global step with the self-contacts at x (start: x_t): the matrix
+	// assembled with their terms, solved for x - y into 'positions'
+	void SolveWithContacts(const ParticleData& p, const Points& start);
 
 	bool Factor(const ParticleData& p, Real h);
 	// the local step: the right-hand side sum w A^T (p - A y) for the

@@ -11,14 +11,12 @@
 // mu dlambda (position-based friction, Macklin et al. 2014):
 //   - m^-1 w min(|u| / S, mu dlambda) u / |u|
 // The particle takes the mean of its contacts' (Jacobi: a fragment moves only
-// itself). ogc_bounded then keeps it within its OGC displacement bound from
-// the substep's start (bound_tex, collision/self_bound.frag; at most
-// max_move), so that no pair crosses between the iterations' checks. The
-// includer declares x_tex, start_tex and pin_tex (r 1 pinned, g the mass).
+// itself). ogc_bounded (collision/ogc_bounds.glsl) then keeps it within its
+// OGC displacement bound from the substep's start, so that no pair crosses
+// between the iterations' checks. The includer declares x_tex, start_tex and
+// pin_tex (r 1 pinned, g the mass).
 #include "collision/ogc_contacts.glsl"
-uniform sampler2D bound_tex;
-uniform float max_move;
-uniform int bounded;
+#include "collision/ogc_bounds.glsl"
 float ogc_inverse_mass(int k) {
 	int w = textureSize(pin_tex, 0).x;
 	vec2 pm = texelFetch(pin_tex, ivec2(k % w, k / w), 0).rg;
@@ -52,10 +50,4 @@ vec3 ogc_correction(int p, float own, out int count) {
 	if (own > 0.0) gathered_contacts(p);
 	count = ogc_count;
 	return ogc_count > 0 ? ogc_sum / float(ogc_count) : vec3(0.0);
-}
-// x kept within texel c's bound from the substep's start
-vec3 ogc_bounded(ivec2 c, vec3 x) {
-	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
-	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
-	return l > most ? from + (most / l) * d : x;
 }

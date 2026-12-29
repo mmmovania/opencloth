@@ -749,7 +749,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'thickness', 0.002, 0.03, 0.001).name('thickness (m)');
 		folder.add(c, 'iterations', 1, 10, 1).name('pushes apart');
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
-		contactModelUI(folder, !!this.takesContactEnergy);		// GPU VBD and AVBD: OGC's energy in the solve
+		contactModelUI(folder, !!this.takesContactEnergy);		// GPU VBD, AVBD (OGC's energy) and PD (projective terms): their stiffness
 		broadPhaseUI(folder);
 		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
 	}
@@ -2273,11 +2273,16 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 		super(renderer);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
+		const iterateUniforms = () => ({ x_tex: u(null), before_tex: u(null), y_tex: u(null), pin_tex: u(null), tri0_tex: u(null),
+			tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(), spring_w: V3(), triangle_w: u(0), h: u(0), omega: u(1), last: u(false) });
 		this.passes = {
 			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
 				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), mouse_spring: V3() }),
-			iterate: this.pass(S.PD_ITERATE, { x_tex: u(null), before_tex: u(null), y_tex: u(null), pin_tex: u(null), tri0_tex: u(null),
-				tri1_tex: u(null), area_tex: u(null), grid: u([1, 1]), rest: V3(), spring_w: V3(), triangle_w: u(0), h: u(0), omega: u(1), last: u(false) }),
+			iterate: this.pass(S.PD_ITERATE, iterateUniforms()),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts as projective terms in each iteration
+			iterateSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.PD_ITERATE, { ...iterateUniforms(), start_tex: u(null), lists: u(null),
+				bound_tex: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_friction: u(0), ogc_k: u(1e4), ogc_eps: u(1e-4),
+				max_move: u(1), bounded: u(0) }),
 			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
@@ -2285,6 +2290,7 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 		};
 		this.passCount = 0;
 		this.rhoUsed = 0;
+		this.takesContactEnergy = true;		// the contacts' stiffness setting: PD's projective terms (#96)
 	}
 	get name() { return 'GPU PD (GLSL)'; }
 	get description() {
@@ -2335,7 +2341,9 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 
 	gpuStep(dt) {
 		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
-		const I = P.integrate.uniforms, T = P.iterate.uniforms, F = P.friction.uniforms;
+		// with OGC's contact model the self-contacts as projective terms in the iterations (#96): the SELF_CONTACTS pass
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc, PI = inSolver ? P.iterateSelf : P.iterate;
+		const I = P.integrate.uniforms, T = PI.uniforms, F = P.friction.uniforms;
 		const o = this.sceneObstacles(dt);
 		I.gravity.value.fromArray(g.gravity);
 		I.damping.value = this.lastH > 0 ? h / this.lastH : 1;		// Verlet's velocity of the last substep's h
@@ -2363,7 +2371,7 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 		// Chebyshev's omega for each iteration (the same every substep)
 		const rho = this.rhoUsed = g.radius(this.particles, h), iterations = Math.max(1, g.iterations), omegas = [];
 		for (let it = 0, w = 1; it < iterations; it++) omegas.push(w = GridPd.omega(it, g.chebyshevDelay, rho, w));
-		if (ClothMethod.collision.self) this.selfBegin(h);
+		if (self) this.selfBegin(h);
 		this.passCount = 0;
 		for (let s = 0; s < this.substeps; s++) {
 			// 1. y; the current positions become the previous
@@ -2373,6 +2381,11 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 			this.run(P.integrate, this.yTarget);
 			[this.prev, this.cur] = [this.cur, this.prev];
 			this.passCount++;
+			if (inSolver) {		// the self-contacts' pairs, within reach of y
+				this.selfEnergyBegin(this.yTarget.texture);
+				this.selfConstraintUniforms(T);
+				Object.assign(T, { start_tex: { value: this.prev.texture }, ogc_k: { value: ClothMethod.collision.ogcStiffness }, ogc_eps: { value: 0.01 * h } });
+			}
 			// 2. the iterations, the iterates in cur, spare and extra in turn
 			const ring = [this.cur, this.spare, this.extra];
 			let now = this.yTarget.texture, before = now, out = 0;
@@ -2381,7 +2394,7 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 				T.before_tex.value = before;
 				T.omega.value = omegas[it];
 				T.last.value = it + 1 === iterations;
-				this.run(P.iterate, ring[out]);
+				this.run(PI, ring[out]);
 				before = now;
 				now = ring[out].texture;
 				out = (out + 1) % 3;
@@ -2390,7 +2403,8 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 			const last = ring[(out + 2) % 3];
 			[this.cur, this.spare, this.extra] = [last, ...ring.filter((t) => t !== last)];
 			// 3. the self-collision, then the friction
-			if (ClothMethod.collision.self) this.selfSubstep(o);
+			if (inSolver) this.selfEnergyEnd();		// in the solver: the bounds
+			else if (self) this.selfSubstep(o);
 			if (rub) {
 				F.x_tex.value = this.cur.texture;
 				F.prev_tex.value = this.prev.texture;
