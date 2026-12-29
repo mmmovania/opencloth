@@ -1,9 +1,13 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // app/methods/explicit_euler_method.cpp: the mass-spring cloth with explicit Euler,
 // midpoint (RK2) or Runge-Kutta (RK4) integration, as in the
 // OpenCloth_ExplicitEuler demo, and with semi-implicit (symplectic) Euler, as in
 // the OpenCloth_SemiImplicit demo. Both need small steps, so each 1/60 s step
 // is split into substeps.
+// With OGC's contact model (#96) the self-contacts are forces in every
+// evaluation (RK4's four), capped for the explicit step
+// (OgcContactEnergy::AddExplicit), the particles kept within OGC's
+// displacement bounds after each substep.
 //
 // How small: the springs' damping kd is per spring, so per kg it grows as the
 // particles get lighter (as quads^2), and a strongly damped mode lambda needs
@@ -64,12 +68,14 @@ public:
 		const int substeps = Substeps();
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		AdvanceWind(dt);
+		const opencloth::OgcContactEnergy* contacts = nullptr;		// the self-contacts as forces (#96), or none
 		auto compute_forces = [&]() {
 			forces_.external = WindForces();
 			opencloth::ComputeForces(p, springs_, forces_, mouse, f_);
+			AddContactForces(contacts, h, nullptr, f_);
 		};
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart(h);
+			contacts = SubstepStart(h);
 			compute_forces();
 			if (semi_implicit_)
 				opencloth::IntegrateSemiImplicitEuler(p, f_, h);
@@ -112,6 +118,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsForces; }		// OGC's forces, capped (#96)
 	void InitSolver() override {
 		springs_ = opencloth::MakeSprings(cloth_, SceneSprings(stiffness_));
 		f_.resize(cloth_.particles.size());

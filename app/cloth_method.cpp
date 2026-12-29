@@ -199,8 +199,9 @@ void ClothMethod::ContactModelUI(int in_solver) {
 		                  "two edges only by their insides.%s", in_solver == kAsEnergy ? "\nHere as OGC's contact energy in the solve."
 		                  : in_solver == kAsConstraints ? "\nHere as hard constraints in the iterations, within OGC's displacement bounds."
 		                  : in_solver == kAsProjections ? "\nHere as projective terms in the global step, within OGC's displacement bounds."
-		                  : in_solver == kAsImplicit ? "\nHere as OGC's energy in the implicit step, within OGC's displacement bounds." : "");
-	if ((in_solver == kAsEnergy || in_solver == kAsProjections || in_solver == kAsImplicit) && collision.ogc) {
+		                  : in_solver == kAsImplicit ? "\nHere as OGC's energy in the implicit step, within OGC's displacement bounds."
+		                  : in_solver == kAsForces ? "\nHere as OGC's forces, capped for the explicit step, within OGC's displacement bounds." : "");
+	if ((in_solver == kAsEnergy || in_solver == kAsProjections || in_solver == kAsImplicit || in_solver == kAsForces) && collision.ogc) {
 		ImGui::SliderFloat("contact energy k (N/m)", &collision.ogc_stiffness, 1e2f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip(in_solver != kAsProjections ? "OGC's energy k/2 (r - d)^2 within the thickness r, a log barrier below r/2 (Eq. 18)."
@@ -438,7 +439,7 @@ void ClothMethod::BeforeStep(opencloth::Real dt) {
 		// its self-collision: the pairs that may come within the thickness
 		// over the step, on the straight paths the velocities and gravity give
 		// (with the self-contacts in the solve, #96: those, in each substep)
-		if (collision.self && pass_ready_ && !(collision.ogc && SelfContactsInSolver() == kAsImplicit)) {
+		if (collision.self && pass_ready_ && !(collision.ogc && SubstepContacts())) {
 			const auto t0 = std::chrono::steady_clock::now();
 			pass_.thickness = collision.thickness;
 			pass_.self_friction = collision.self_friction;
@@ -476,9 +477,9 @@ void ClothMethod::HoldSubstep(opencloth::Real until, opencloth::Real h, openclot
 	}
 }
 
-const opencloth::OgcContactEnergy* ClothMethod::SubstepStart(opencloth::Real h) {
+const opencloth::OgcContactEnergy* ClothMethod::SubstepStart(opencloth::Real h, const opencloth::Vec3Array* x_last) {
 	const opencloth::ParticleData& p = cloth_.particles;
-	if (collision.ogc && SelfContactsInSolver() == kAsImplicit) {		// the self-contacts in the solve (#96)
+	if (collision.ogc && SubstepContacts()) {		// the self-contacts in the step (#96)
 		self_in_solver_ = false;
 		if (!Collides() || !pass_ready_ || !collision.self) return nullptr;
 		const auto t0 = std::chrono::steady_clock::now();
@@ -486,9 +487,11 @@ const opencloth::OgcContactEnergy* ClothMethod::SubstepStart(opencloth::Real h) 
 		const opencloth::Real fall = opencloth::Real(0.5 * 9.81) * h * h;
 		ahead_.resize(p.size());
 		for (std::size_t i = 0; i < p.size(); i++) {
-			ahead_.x[i] = p.x[i] + h * p.vx[i];
-			ahead_.y[i] = p.y[i] + h * p.vy[i] - fall;
-			ahead_.z[i] = p.z[i] + h * p.vz[i];
+			const opencloth::Real vx = x_last ? (p.x[i] - x_last->x[i]) / h : p.vx[i], vy = x_last ? (p.y[i] - x_last->y[i]) / h : p.vy[i],
+			                      vz = x_last ? (p.z[i] - x_last->z[i]) / h : p.vz[i];
+			ahead_.x[i] = p.x[i] + h * vx;
+			ahead_.y[i] = p.y[i] + h * vy - fall;
+			ahead_.z[i] = p.z[i] + h * vz;
 		}
 		const opencloth::OgcContactEnergy* e = SelfContactEnergy(opencloth::Points{ sub_start_.x.data(), sub_start_.y.data(), sub_start_.z.data() },
 		                                                         opencloth::Points{ ahead_.x.data(), ahead_.y.data(), ahead_.z.data() }, h);
@@ -521,8 +524,20 @@ const opencloth::OgcContactEnergy* ClothMethod::SubstepStart(opencloth::Real h) 
 	return nullptr;
 }
 
-void ClothMethod::CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last) {
-	if (self_in_solver_ && SelfContactsInSolver() == kAsImplicit) {		// the self-contacts were in the solve: the bounds
+void ClothMethod::AddContactForces(const opencloth::OgcContactEnergy* e, opencloth::Real h, const opencloth::Vec3Array* v, opencloth::Vec3Array& f) const {
+	if (!e) return;
+	const opencloth::ParticleData& p = cloth_.particles;
+	const opencloth::Points x{ p.x.data(), p.y.data(), p.z.data() };
+	const opencloth::Points vel = v ? opencloth::Points{ v->x.data(), v->y.data(), v->z.data() } : opencloth::Points{ p.vx.data(), p.vy.data(), p.vz.data() };
+	for (std::size_t i = 0; i < p.size(); i++) {
+		if (!(p.inv_mass[i] > 0)) continue;
+		opencloth::Vec3 add(0, 0, 0);
+		if (e->AddExplicit(int(i), x, vel, h, p.mass[i], add)) { f.x[i] += add.x; f.y[i] += add.y; f.z[i] += add.z; }
+	}
+}
+
+void ClothMethod::CollideSelf(opencloth::Real h, opencloth::Vec3Array* x_last) {
+	if (self_in_solver_ && SubstepContacts()) {		// the self-contacts were in the step: the bounds
 		opencloth::ParticleData& p = cloth_.particles;
 		if (self_bounds_.size() != p.size() || sub_start_.size() != p.size()) return;
 		for (std::size_t i = 0; i < p.size(); i++) {
@@ -533,6 +548,7 @@ void ClothMethod::CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_l
 				const opencloth::Vec3 d = (b / l) * e;
 				p.x[i] = s.x + d.x; p.y[i] = s.y + d.y; p.z[i] = s.z + d.z;
 				p.vx[i] = d.x / h; p.vy[i] = d.y / h; p.vz[i] = d.z / h;		// the move it is left
+				if (x_last) x_last->set(i, p.x[i] - d.x, p.y[i] - d.y, p.z[i] - d.z);		// Verlet's velocity, the same
 			}
 		}
 		return;

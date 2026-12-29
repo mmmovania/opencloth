@@ -455,11 +455,71 @@ static void TestImplicit() {
 	CHECK(c > 0 && vx < 1 && vx > 0);
 }
 
+// the explicit methods' capped forces (AddExplicit): a 2 g vertex dropped
+// onto a pinned triangle from 15 mm (5 mm above r) with gravity,
+// semi-implicit Euler at the contact scenes' substep (1/960 s); uncapped,
+// h sqrt(k / m) = 2.3 > 2 and the barrier stiffer: unstable. Capped and
+// damped, it bounces lower each time, comes to rest within r and never
+// reaches the triangle; friction slows a slide, resting on it, without
+// reversing it.
+static void TestExplicit() {
+	const Real r = Real(0.01), h = Real(1.0 / 960), m = Real(0.002);
+	Positions s, vel;
+	s.Add(Vec3(0, 0, 0)); s.Add(Vec3(1, 0, 0)); s.Add(Vec3(0, 0, 1));
+	s.Add(Vec3(Real(0.3), Real(0.015), Real(0.3)));
+	for (int k = 0; k < 4; k++) vel.Add(Vec3(0, 0, 0));
+	const CollisionMesh mesh = Mesh(4, { 0, 1, 2 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	Contact pair;
+	CHECK(VertexTriangleProximity(3, 0, 1, 2, s.P(), 2 * r, pair));
+	OgcContactEnergy e;
+	e.radius = r;
+	e.stiffness = Real(1e4);
+	e.friction_epsilon = Real(0.01) * h;
+	e.Build(mesh, topology, { pair });
+	Real lowest = 1, highest = 0, late_high = 0;
+	bool finite = true;
+	for (int step = 0; step < 4000; step++) {
+		Vec3 f(0, -Real(9.81) * m, 0);
+		e.AddExplicit(3, s.P(), vel.P(), h, m, f);
+		vel.y[3] += h * f.y / m;
+		s.y[3] += h * vel.y[3];
+		finite = finite && std::isfinite(s.y[3]);
+		lowest = std::min(lowest, s.y[3]);
+		highest = std::max(highest, s.y[3]);
+		if (step >= 3000) late_high = std::max(late_high, s.y[3]);
+	}
+	std::printf("OGC's capped forces in an explicit step: a 2 g vertex dropped from 15 mm (r 10 mm) comes no nearer than %.2f mm, "
+	            "at most %.2f mm in the last quarter\n", double(lowest) * 1000, double(late_high) * 1000);
+	CHECK(finite && lowest > Real(0.5) * r && highest <= Real(0.015) && late_high < r);
+	// resting where the capped force holds its weight: r - g h^2 / kappa
+	s.y[3] = r - Real(9.81) * h * h / Real(kOgcExplicitCap);
+	vel.y[3] = 0;
+	// sliding at 1 m/s along x with mu 0.5, resting on it: the friction slows it, never reverses it
+	e.friction = Real(0.5);
+	vel.x[3] = 1;
+	Real vx = 1;
+	bool slowing = true;
+	for (int step = 0; step < 400; step++) {
+		Vec3 f(0, -Real(9.81) * m, 0);
+		e.AddExplicit(3, s.P(), vel.P(), h, m, f);
+		vel.x[3] += h * f.x / m;
+		vel.y[3] += h * f.y / m;
+		s.y[3] += h * vel.y[3];
+		slowing = slowing && vel.x[3] >= -1e-9 && vel.x[3] <= vx + 1e-9;
+		vx = vel.x[3];
+	}
+	std::printf("  sliding at 1 m/s with friction 0.5: %.3f m/s after 400 substeps\n", double(vx));
+	CHECK(slowing && vx < 1);
+}
+
 int main() {
 	TestEnergy();
 	TestConstraint();
 	TestProjection();
 	TestImplicit();
+	TestExplicit();
 	TestSharedPieces();
 	TestSaddle();
 	TestEdges();

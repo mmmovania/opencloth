@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // app/methods/verlet_method.cpp: the mass-spring cloth with position Verlet
 // integration, as in the OpenCloth_Verlet demo. Verlet keeps the previous
 // positions instead of velocities: x_new = x + (x - x_last) + dt^2/m f.
@@ -6,6 +6,9 @@
 // opencloth::VerletStableStep: with 24, a cloth of more than about 40 quads
 // per side is unstable (at 58 it needs 47); strain limiting keeps it from
 // flying apart, but it never settles.
+// With OGC's contact model (#96) the self-contacts are forces, capped for
+// the explicit step (OgcContactEnergy::AddExplicit), within OGC's
+// displacement bounds.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "../cloth_method.h"
@@ -34,10 +37,11 @@ public:
 		const opencloth::Real h = dt / opencloth::Real(substeps);
 		h_ = h;
 		for (int s = 0; s < substeps; s++) {
-			SubstepStart(h);
+			const opencloth::OgcContactEnergy* contacts = SubstepStart(h, &x_last_);		// the self-contacts as forces (#96), or none
 			opencloth::VerletVelocities(p, x_last_, h, v_);
 			forces_.external = WindForces(&v_);
 			opencloth::ComputeForces(p, v_, springs_, forces_, mouse, f_);
+			AddContactForces(contacts, h, &v_, f_);
 			opencloth::IntegrateVerlet(p, x_last_, f_, h);
 			CollideSceneVerlet(x_last_, opencloth::Real(s + 1) * h, h);
 			if (strain_limit_)
@@ -47,6 +51,7 @@ public:
 	}
 
 protected:
+	int SelfContactsInSolver() const override { return kAsForces; }		// OGC's forces, capped (#96)
 	void InitSolver() override {
 		UpdateSprings();
 		const opencloth::ParticleData& p = cloth_.particles;

@@ -442,6 +442,10 @@ export const OGC_EDGE_SLACK = 0.05;
 // b = gamma max(d - standoff, 0), so two pieces never come nearer than it (on the GPU
 // touching layers otherwise close in below what single precision tells apart)
 export const OGC_STANDOFF = 1e-3;
+// the explicit methods' cap on a contact's stiffness and friction (#96; opencloth::kOgcExplicitCap)
+export const OGC_EXPLICIT_CAP = 0.5;
+// their contacts' damping, of the capped spring's critical damping (#96; opencloth::kOgcExplicitDamping)
+export const OGC_EXPLICIT_DAMPING = 0.5;
 // a gathered contact where it is now, on the same piece (opencloth::OgcEvaluate)
 export function ogcEvaluate(g, X, start = null) {
 	if (g.w[0] !== 1) return edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, 1e30, start);
@@ -609,6 +613,33 @@ export class OgcContactEnergy {
 			let z = [0, 0, 0];
 			for (let l = 0; l < 4; l++) if (c.i[l] !== p) z = add(z, scale(at(V, c.i[l]), c.w[l]));
 			out.off = add(out.off, scale([m[0] * z[0] + m[1] * z[1] + m[2] * z[2], m[3] * z[0] + m[4] * z[1] + m[5] * z[2], m[6] * z[0] + m[7] * z[1] + m[8] * z[2]], share));
+			out.count++;
+		}
+		return out;
+	}
+	// particle p's contact forces at X for an explicit step of h (#96;
+	// opencloth::OgcContactEnergy::AddExplicit): w lambda n, lambda = -g'(d) at most
+	// OGC_EXPLICIT_CAP m / (h^2 w^2) (r - d), damped (OGC_EXPLICIT_DAMPING), and the
+	// lagged friction, at most what stops p's part of the sliding; { f, count }
+	addExplicit(p, X, V, h, mass) {
+		const out = { f: [0, 0, 0], count: 0 };
+		if (!this.first || p + 1 >= this.first.length) return out;
+		const cap = OGC_EXPLICIT_CAP * mass / (h * h);
+		for (let k = this.first[p]; k < this.first[p + 1]; k++) {
+			const e = this.evaluate(this.pairs[this.list[k]], p, X, X);
+			if (!e) continue;
+			const [c, share, n, d] = e, [g1] = ogcDerivatives(d, this.stiffness, this.radius), s2 = share * share;
+			const lambda = Math.min(-g1, cap / s2 * (this.radius - d));		// a force the step can take
+			let rel = [0, 0, 0];
+			for (let l = 0; l < 4; l++) rel = add(rel, scale(at(V, c.i[l]), c.w[l]));
+			const vn = dot(rel, n), damping = OGC_EXPLICIT_DAMPING * 2 * Math.sqrt(OGC_EXPLICIT_CAP) * mass / (h * s2);
+			out.f = add(out.f, scale(n, share * Math.max(lambda - damping * vn, 0)));		// damped, never pulling
+			if (this.friction > 0 && lambda > 0) {		// the lagged friction, at most what stops p's part of the sliding
+				const t = sub(rel, scale(n, vn)), tl = length(t), ul = h * tl, eps = this.frictionEpsilon;
+				const f1 = ul >= eps ? 1 : (2 - ul / eps) * ul / eps;
+				const force = Math.min(this.friction * lambda * f1, cap * h / s2 * tl);
+				if (tl > 0) out.f = sub(out.f, scale(t, share * force / tl));
+			}
 			out.count++;
 		}
 		return out;

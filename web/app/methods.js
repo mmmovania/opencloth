@@ -289,10 +289,14 @@ export class ClothMethod {
 		}
 	}
 	// where the velocities and gravity take the particles over 'span'
-	ahead(span) {
+	// (Verlet's xl and h: its velocity (x - xl) / h)
+	ahead(span, xl = null, h = 0) {
 		const p = this.particles, fall = 0.5 * 9.81 * span * span;
 		const a = (this.aheadX = this.aheadX && this.aheadX.x.length === p.n ? this.aheadX : { x: new Float64Array(p.n), y: new Float64Array(p.n), z: new Float64Array(p.n) });
-		for (let i = 0; i < p.n; i++) { a.x[i] = p.x[i] + span * p.vx[i]; a.y[i] = p.y[i] + span * p.vy[i] - fall; a.z[i] = p.z[i] + span * p.vz[i]; }
+		for (let i = 0; i < p.n; i++) {
+			const vx = xl ? (p.x[i] - xl.x[i]) / h : p.vx[i], vy = xl ? (p.y[i] - xl.y[i]) / h : p.vy[i], vz = xl ? (p.z[i] - xl.z[i]) / h : p.vz[i];
+			a.x[i] = p.x[i] + span * vx; a.y[i] = p.y[i] + span * vy - fall; a.z[i] = p.z[i] + span * vz;
+		}
 		return a;
 	}
 	afterStep(dt) {
@@ -323,18 +327,19 @@ export class ClothMethod {
 	// collideSelf), and every 'regather' substeps (and at least eight times a
 	// frame) the close pairs gathered again, on the paths over twice that
 	// A method with implicitContacts (implicit Euler, corotated FEM, meshless
-	// cloth) and OGC's contact model has its self-contacts in its step instead
-	// (#96, ClothMethod::SubstepStart): substepStart returns them (else null),
-	// and collideSelf keeps the particles within the displacement bounds, one
-	// cut back moving at the velocity of the move it is left.
-	substepStart(h) {
+	// cloth, IMEX, and as forces the explicit methods) and OGC's contact model
+	// has its self-contacts in its step instead (#96, ClothMethod::SubstepStart):
+	// substepStart returns them (else null; Verlet's velocities from xl), and
+	// collideSelf keeps the particles within the displacement bounds, one cut
+	// back moving at the velocity of the move it is left (Verlet's xl moved for it).
+	substepStart(h, xl = null) {
 		const p = this.particles, c = ClothMethod.collision;
 		if (c.ogc && this.implicitContacts) {
 			this.selfInSolver = false;
 			if (!this.collides() || !this.passReady || !c.self) return null;
 			const t0 = performance.now();
 			this.subStart = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
-			const e = this.selfContactEnergy(this.subStart, this.ahead(h), h);
+			const e = this.selfContactEnergy(this.subStart, this.ahead(h, xl, h), h);
 			this.passMs += performance.now() - t0;
 			return e;
 		}
@@ -347,6 +352,18 @@ export class ClothMethod {
 			this.passMs += performance.now() - t0;
 		}
 		return null;
+	}
+	// with them, as forces (the explicit methods): every free particle's contact
+	// forces at the positions and velocities now (OgcContactEnergy.addExplicit)
+	// added to f (ClothMethod::AddContactForces)
+	addContactForces(e, h, V, f) {
+		if (!e) return;
+		const p = this.particles;
+		for (let i = 0; i < p.n; i++) {
+			if (!(p.invMass[i] > 0)) continue;
+			const r = e.addExplicit(i, p, V, h, p.mass[i]);
+			if (r.count) { f.x[i] += r.f[0]; f.y[i] += r.f[1]; f.z[i] += r.f[2]; }
+		}
 	}
 	// a force-based method's substep end, after the obstacles and the strain
 	// limit: the gathered pairs stopped at the thickness by impulses on the
@@ -362,6 +379,7 @@ export class ClothMethod {
 					const k = b[i] / l;
 					p.x[i] = S.x[i] + k * ex; p.y[i] = S.y[i] + k * ey; p.z[i] = S.z[i] + k * ez;
 					p.vx[i] = k * ex / h; p.vy[i] = k * ey / h; p.vz[i] = k * ez / h;		// the move it is left
+					if (xl) { xl.x[i] = p.x[i] - k * ex; xl.y[i] = p.y[i] - k * ey; xl.z[i] = p.z[i] - k * ez; }		// Verlet's velocity, the same
 				}
 			}
 			return;
@@ -725,6 +743,7 @@ export class ExplicitEuler extends MassSpringMethod {
 		super({ substeps: 48, damping: -1.25 });
 		this.integrator = 'explicit Euler';
 		this.stability = { plots: false };
+		this.implicitContacts = true;		// OGC's forces, capped for the explicit step, with that contact model (#96)
 	}
 	stableStep(r) { return core.explicitStableStep(r); }
 	bounded() { return this.integrator !== 'Runge-Kutta (RK4)'; }
@@ -752,9 +771,10 @@ export class ExplicitEuler extends MassSpringMethod {
 		const p = this.particles, mouse = this.mouse(), h = dt / substeps;
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
-		const forces = () => { this.forces.external = this.windForces(); core.computeForces(p, v, this.springs, this.forces, mouse, this.f); };
+		let contacts = null;		// the self-contacts as forces (#96), or none
+		const forces = () => { this.forces.external = this.windForces(); core.computeForces(p, v, this.springs, this.forces, mouse, this.f); this.addContactForces(contacts, h, v, this.f); };
 		for (let s = 0; s < substeps; s++) {
-			this.substepStart(h);
+			contacts = this.substepStart(h);
 			forces();
 			if (this.integrator === 'midpoint (RK2)') core.integrateMidpoint(p, this.f, h, forces);
 			else if (this.integrator === 'Runge-Kutta (RK4)') core.integrateRK4(p, this.f, h, forces);
@@ -799,9 +819,10 @@ export class SemiImplicitEuler extends ExplicitEuler {
 		const v = core.velocitiesOf(p);
 		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
-			this.substepStart(h);
+			const contacts = this.substepStart(h);		// the self-contacts as forces (#96), or none
 			this.forces.external = this.windForces();
 			core.computeForces(p, v, this.springs, this.forces, mouse, this.f);
+			this.addContactForces(contacts, h, v, this.f);
 			core.integrateSemiImplicitEuler(p, this.f, h);
 			this.collideSubstep((s + 1) * h, h, (i, nx, ny, nz) => this.contact(i, nx, ny, nz));
 			if (this.strainLimit) core.limitStrain(p, this.springs, h, this.maxStretch);
@@ -817,7 +838,10 @@ export class SemiImplicitEuler extends ExplicitEuler {
 
 // position Verlet, the velocity in x - x_last (OpenCloth_Verlet)
 export class Verlet extends MassSpringMethod {
-	constructor() { super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } }); }
+	constructor() {
+		super({ substeps: 24, damping: -1.25, stiffness: { kdStruct: -0.25, kdShear: -0.25, kdBend: -0.25 } });
+		this.implicitContacts = true;		// OGC's forces, capped for the explicit step, with that contact model (#96)
+	}
 	get name() { return 'Verlet'; }
 	get description() { return 'Mass-spring cloth, position Verlet: the velocity is in x - x_last.'; }
 	// with 24 substeps a cloth of more than about 40 quads per side is unstable
@@ -852,10 +876,11 @@ export class Verlet extends MassSpringMethod {
 		this.lastH = h;
 		this.advanceWind(dt);
 		for (let s = 0; s < substeps; s++) {
-			this.substepStart(h);
+			const contacts = this.substepStart(h, xl);		// the self-contacts as forces (#96), or none
 			core.verletVelocities(p, xl, h, this.v);
 			this.forces.external = this.windForces(this.v);
 			core.computeForces(p, this.v, this.springs, this.forces, mouse, this.f);
+			this.addContactForces(contacts, h, this.v, this.f);
 			core.integrateVerlet(p, xl, this.f, h);
 			// Verlet keeps the velocity as x - x_last: the contact acts on that
 			const hit = (i, nx, ny, nz) => {

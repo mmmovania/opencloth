@@ -20,8 +20,27 @@
 // push, the particle's diagonal block D = sum w^2 M and the others' part
 // sum w M sum_{l != p} w_l v_l at the velocities v_tex; the particle then
 // solves (m I + h^2 D) v' = m v + h f_c - h^2 off.
+// With OGC_FORCE instead (the explicit methods: explicit_euler/step.frag and
+// stage.frag, mass_spring/verlet.frag with SELF_CONTACTS), ogc_force gives
+// the contacts' force at x for an explicit step of h, capped for the
+// particle's mass m as opencloth::OgcContactEnergy::AddExplicit: w lambda n
+// with lambda = min(-g'(d), ogc_cap m / (h^2 w^2) (r - d)), and the lagged
+// friction -w F u/|u|, F = min(mu lambda f1(|u|), ogc_cap m |rel_t| / (h w^2))
+// (ogc_cap = opencloth::kOgcExplicitCap); the push damped, max(lambda -
+// c v_n, 0), c = ogc_damping 2 sqrt(ogc_cap) m / (h w^2) (ogc_damping =
+// opencloth::kOgcExplicitDamping, of the capped spring's critical
+// damping). The includer may define
+// OGC_VELOCITY(k) for particle k's velocity (Verlet's, from the positions
+// before); else v_tex's.
 #define start_tex x_tex
 #include "collision/ogc_contacts.glsl"
+#ifdef OGC_FORCE
+#ifndef OGC_VELOCITY
+#define OGC_VELOCITY(k) particle(v_tex, k)
+#endif
+uniform float ogc_cap, ogc_damping;
+float ogc_mass;
+#endif
 vec3 ogc_sum, ogc_off;
 mat3 ogc_D;
 int ogc_count, ogc_p;
@@ -29,7 +48,21 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float g1, g2;
 	ogc_derivatives(distance, ogc_k, thickness, g1, g2);
-#if defined(OGC_PRODUCT) || defined(OGC_LOCAL)
+#ifdef OGC_FORCE
+	float s2 = share * share, cap = ogc_cap * ogc_mass / (h * h * s2);
+	float lambda = min(-g1, cap * (thickness - distance));		// a force the step can take
+	vec3 rel = w.x * OGC_VELOCITY(i.x) + w.y * OGC_VELOCITY(i.y) + w.z * OGC_VELOCITY(i.z) + w.w * OGC_VELOCITY(i.w);
+	float vn = dot(rel, n), damping = ogc_damping * 2.0 * sqrt(ogc_cap) * ogc_mass / (h * s2);
+	vec3 f = (share * max(lambda - damping * vn, 0.0)) * n;		// damped, never pulling
+	if (ogc_friction > 0.0 && lambda > 0.0) {		// the lagged friction, at most what stops p's part of the sliding
+		vec3 t = rel - vn * n;
+		float tl = length(t), ul = h * tl, eps = ogc_eps;
+		float f1 = ul >= eps ? 1.0 : (2.0 - ul / eps) * ul / eps;
+		float force = min(ogc_friction * lambda * f1, cap * h * tl);
+		if (tl > 0.0) f -= (share * force / tl) * t;
+	}
+	ogc_sum += f;
+#elif defined(OGC_PRODUCT) || defined(OGC_LOCAL)
 	mat3 nn = outerProduct(n, n), m = g2 * nn;
 	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
 		vec3 rel = w.x * particle(v_tex, i.x) + w.y * particle(v_tex, i.y) + w.z * particle(v_tex, i.z) + w.w * particle(v_tex, i.w);
@@ -75,3 +108,14 @@ int ogc_local(int p, out vec3 f, out mat3 D, out vec3 off) {
 	off = ogc_off;
 	return ogc_count;
 }
+#ifdef OGC_FORCE
+// particle p's contact force for an explicit step (OGC_FORCE), its mass m; how many in count
+vec3 ogc_force(int p, float m, out int count) {
+	ogc_sum = vec3(0.0);
+	ogc_count = 0;
+	ogc_mass = m;
+	gathered_contacts(p);
+	count = ogc_count;
+	return ogc_sum;
+}
+#endif

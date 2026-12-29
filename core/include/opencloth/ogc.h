@@ -98,6 +98,24 @@
 // other particles explicit (AddLocalImplicit): the particle solves
 // (m I + h^2 D) v'' = m v' + h f_c - h^2 off, D = sum w^2 M and off =
 // sum w M sum_{l != p} w_l v_l at the velocities before the step.
+//
+// The explicit methods (#96: explicit and semi-implicit Euler, midpoint,
+// RK4, Verlet) take each contact OGC has at x within r as a force,
+// AddExplicit: on particle p, with its weight w in the contact, w lambda n,
+// lambda = -g'(d), and the lagged friction -w mu lambda f1(|u|) u/|u| on the
+// sliding u = h (sum_l w_l v_l)_t. An explicit step is stable only while
+// h^2 k / m stays small, and OGC's energy is stiff (k = 10^4 N/m, the
+// barrier far stiffer below r/2), so each is capped for p's mass m:
+// lambda <= kappa m / (h^2 w^2) (r - d), a spring's force that the step can
+// take, and the friction at kappa m |rel_t| / (h w^2), what stops p's part
+// of the sliding in one step, kappa = kOgcExplicitCap. The normal push is
+// damped, max(lambda - c v_n, 0) with v_n = (sum_l w_l v_l) . n and c =
+// zeta 2 sqrt(kappa) m / (h w^2), zeta = kOgcExplicitDamping of the capped
+// spring's critical damping: undamped, the push is a stiff spring that
+// switches on and off as the pair enters and leaves r, and the explicit
+// step gained energy at each switch (a dropped vertex bounced ever higher).
+// The bounds, not the force, keep the cloth from passing through itself;
+// the force keeps the layers apart.
 
 #pragma once
 
@@ -157,6 +175,11 @@ constexpr double kOgcEdgeSlack = 0.05;
 // precision tells apart on the GPU (without it, touching layers close in to
 // ~1e-9 m and rounding passes them through)
 constexpr double kOgcStandoff = 1e-3;
+// the explicit methods' cap on a contact's stiffness and friction, kappa
+// (#96; AddExplicit, collision/ogc_implicit.glsl's OGC_FORCE)
+constexpr double kOgcExplicitCap = 0.5;
+// their contacts' damping, of the capped spring's critical damping (#96)
+constexpr double kOgcExplicitDamping = 0.5;
 
 // The contact 'c' (gathered by the above) where it is now, on the same
 // piece: the vertex against the piece's closest point (a vertex, a segment
@@ -226,6 +249,9 @@ public:
 	// particle p's own block of them (IMEX's, above): its push f, D and off
 	// added (v: the velocities before the step); how many contacts
 	int AddLocalImplicit(int p, const Points& x, const Points& v, Real h, Vec3& f, Mat3& d, Vec3& off) const;
+	// particle p's contact forces at x for an explicit step of h (above; v
+	// the velocities there, 'mass' p's) added to f; how many contacts
+	int AddExplicit(int p, const Points& x, const Points& v, Real h, Real mass, Vec3& f) const;
 	std::size_t size() const { return pairs_.size(); }
 	const int* PairParticles(std::size_t k) const { return pairs_[k].i; }		// pair k's four particles
 private:

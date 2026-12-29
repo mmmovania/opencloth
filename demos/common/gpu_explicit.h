@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_explicit.h: the mass-spring cloth with explicit (forward)
 // Euler, semi-implicit (symplectic) Euler, midpoint (RK2) or Runge-Kutta
 // (RK4) in GLSL fragment shaders, on a GpuCloth (gpu_cloth.h): the passes of
@@ -24,6 +24,12 @@
 //      (implicit_euler/strain_limit.frag, the velocity changed by the
 //      correction / h), as GPU Implicit Euler's
 // then, once a step, the normals. Nothing is read back.
+// With 'in_solver' (#96, OGC's contact model: gpu_cloth.h's SelfInSolver)
+// the passes are compiled with SELF_CONTACTS, each force with the particle's
+// contacts with the cloth itself, capped for the explicit step (collision/
+// ogc_implicit.glsl's OGC_FORCE): begin at the substep's start (the search),
+// bind before the passes (the lists on unit 14), end after the strain limit
+// (the displacement bounds).
 #pragma once
 
 #include "gpu_cloth.h"
@@ -39,6 +45,7 @@ struct GpuExplicit {
 	// (x, v), twice; made at the first step that needs them
 	Target stage[2][4];
 	GLuint step = 0, strain = 0, stages = 0;
+	GLuint step_self = 0, stages_self = 0;		// with SELF_CONTACTS (#96), made the first time
 	int width = 0, height = 0, rows = 0;		// as the GpuCloth's
 
 	// the velocities start at 0
@@ -62,6 +69,8 @@ struct GpuExplicit {
 		glDeleteProgram(step);
 		glDeleteProgram(stages);
 		glDeleteProgram(strain);
+		for (GLuint q : { step_self, stages_self })
+			if (q) glDeleteProgram(q);
 		*this = GpuExplicit();
 	}
 	static void Delete(Target& t) {
@@ -74,10 +83,15 @@ struct GpuExplicit {
 	// obstacles 'o' (gpu_obstacles.h)
 	void Step(GpuCloth& gpu, const opencloth::GridExplicitEuler& g, int substeps, opencloth::Real dt, int drag,
 	          const opencloth::Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const SubstepHooks* hooks = nullptr) {
+	          const SubstepHooks* hooks = nullptr, const SelfInSolver* in_solver = nullptr) {
 		glDisable(GL_DEPTH_TEST);
 		typedef opencloth::GridExplicitEuler G;
 		const bool staged = g.integrator == G::kMidpoint || g.integrator == G::kRK4;
+		if (in_solver && !step_self) {
+			step_self = Program(kPassVertex, WithDefine(gpu_shaders::kExplicitEulerStep, "SELF_CONTACTS").c_str());
+			stages_self = Program(kPassVertex, WithDefine(gpu_shaders::kExplicitEulerStage, "SELF_CONTACTS").c_str());
+		}
+		const GLuint step = in_solver ? step_self : this->step, stages = in_solver ? stages_self : this->stages;
 		if (staged && !stage[0][0].texture)
 			for (auto& set : stage)
 				for (Target& t : set)
@@ -119,10 +133,12 @@ struct GpuExplicit {
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
+			if (in_solver) in_solver->begin(vel.texture);		// the self-contacts' pairs ahead
 			// 1. forces, velocities and positions, the obstacles; the held
 			// particles where they are at the substep's end
 			gpu.Use(first);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
+			if (in_solver) in_solver->bind(first, 14);		// the lists, past every pass's textures
 			if (!staged) {
 				gpu.PassN(step, { &gpu.spare, &vel_spare },
 				          { { "x_tex", gpu.cur.texture }, { "v_tex", vel.texture }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
@@ -167,6 +183,7 @@ struct GpuExplicit {
 				std::swap(vel, vel_spare);
 			}
 			if (hooks && hooks->end) hooks->end(s);
+			if (in_solver) in_solver->end();		// the bounds
 		}
 		gpu.Normals();
 	}

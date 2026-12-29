@@ -148,8 +148,11 @@ protected:
 	// after it (the collision pass's pushes), inside it as OGC's energy (VBD,
 	// AVBD), as hard constraints (XPBD), as projective terms (PD) or as terms
 	// of an implicit step for the velocities (implicit Euler, corotated FEM,
-	// meshless cloth)
-	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2, kAsProjections = 3, kAsImplicit = 4 };
+	// meshless cloth, IMEX) or as forces in an explicit one (explicit and
+	// semi-implicit Euler, midpoint, RK4, Verlet)
+	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2, kAsProjections = 3, kAsImplicit = 4, kAsForces = 5 };
+	// kAsImplicit or kAsForces: the contacts found at each substep's start (SubstepStart)
+	bool SubstepContacts() const { return SelfContactsInSolver() == kAsImplicit || SelfContactsInSolver() == kAsForces; }
 	// the contact model setting (#96), in the CPU's and the GPU's panels;
 	// with kAsEnergy or kAsProjections the contacts' stiffness
 	static void ContactModelUI(int in_solver = kNotInSolver);
@@ -274,15 +277,19 @@ protected:
 	// and again every collision.regather substeps (SubstepStart(h)), are
 	// stopped at the thickness by impulses. Verlet passes x_last, its
 	// velocity being (x - x_last) / h.
-	// A method of kAsImplicit with OGC's contact model has its self-contacts
-	// in its solve instead (#96): SubstepStart() returns them (the pairs from
-	// where the particles are to where their velocities and gravity take them
-	// in h; else nullptr), and CollideSelf() keeps the particles within OGC's
-	// displacement bounds from the substep's start, one cut back moving at the
-	// velocity of the move it is left.
-	const opencloth::OgcContactEnergy* SubstepStart(opencloth::Real h);
+	// A method of kAsImplicit or kAsForces with OGC's contact model has its
+	// self-contacts in its step instead (#96): SubstepStart() returns them
+	// (the pairs from where the particles are to where their velocities and
+	// gravity take them in h; Verlet's velocities from x_last; else nullptr),
+	// and CollideSelf() keeps the particles within OGC's displacement bounds
+	// from the substep's start, one cut back moving at the velocity of the
+	// move it is left (Verlet's x_last moved for it).
+	const opencloth::OgcContactEnergy* SubstepStart(opencloth::Real h, const opencloth::Vec3Array* x_last = nullptr);
+	// with them, kAsForces: every free particle's contact forces at the
+	// positions and velocities now (OgcContactEnergy::AddExplicit) added to f
+	void AddContactForces(const opencloth::OgcContactEnergy* e, opencloth::Real h, const opencloth::Vec3Array* v, opencloth::Vec3Array& f) const;
 	int substep_count_ = 0;
-	void CollideSelf(opencloth::Real h, const opencloth::Vec3Array* x_last = nullptr);
+	void CollideSelf(opencloth::Real h, opencloth::Vec3Array* x_last = nullptr);
 	// true for the position-based methods (PBD, XPBD, SBD, VBD, PD, ESIC):
 	// they call CollideStep() in each substep; the others get the collision
 	// pass once a step (AfterStep)

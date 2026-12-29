@@ -249,6 +249,8 @@ struct GpuSelfCollision {
 		glUniform1f(loc(program, "ogc_k"), energy_k);
 		glUniform1f(loc(program, "ogc_friction"), friction);
 		glUniform1f(loc(program, "ogc_eps"), 0.01f * h);		// VBD's eps_v, 0.01 m/s
+		glUniform1f(loc(program, "ogc_cap"), float(opencloth::kOgcExplicitCap));		// the explicit methods' (OGC_FORCE)
+		glUniform1f(loc(program, "ogc_damping"), float(opencloth::kOgcExplicitDamping));
 	}
 	// XPBD and PD with OGC's contact model (#96): the self-contacts as hard
 	// constraints in XPBD's iterations (gpu_xpbd.h; xpbd/spring.glsl with
@@ -275,8 +277,10 @@ struct GpuSelfCollision {
 		glUniform1f(loc(program, "max_move"), max_speed * h);
 		glUniform1i(loc(program, "bounded"), bounds ? 1 : 0);
 	}
-	// GPU Implicit Euler, Corotated FEM and Meshless Cloth with OGC's contact
-	// model (#96): the self-contacts as OGC's energy in their implicit step
+	// GPU Implicit Euler, Corotated FEM, Meshless Cloth and IMEX with OGC's
+	// contact model (#96), and the explicit methods (forces, OGC_FORCE;
+	// GPU Mass Spring Verlet with ImplicitBegin's verlet and VerletEnd):
+	// the self-contacts as OGC's energy in their implicit step
 	// (gpu_implicit.h; implicit_euler/b.frag and multiply.frag with
 	// SELF_CONTACTS, collision/ogc_implicit.glsl). ImplicitBegin, at a
 	// substep's start (velocities v): where the velocities and gravity take
@@ -286,14 +290,14 @@ struct GpuSelfCollision {
 	// particle cut back moving at the velocity of the move it is left
 	// (self_limit.frag with VELOCITY, into the spare targets), then the next
 	// substep's bounds. With BeginFrame at the frame's start.
-	void ImplicitBegin(GpuCloth& gpu, GLuint v, float h) {
+	void ImplicitBegin(GpuCloth& gpu, GLuint v, float h, bool verlet = false) {
 		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
 		{
 			const gpu_stages::Scope stage(gpu_stages::kLimit);
 			gpu.Use(ahead);
 			glUniform1f(loc(ahead, "span"), h);
 			glUniform1f(loc(ahead, "h"), h);
-			glUniform1i(loc(ahead, "verlet"), 0);
+			glUniform1i(loc(ahead, "verlet"), verlet ? 1 : 0);		// Verlet's velocity: (x - prev) / h
 			glUniform1f(loc(ahead, "max_speed"), max_speed);
 			gpu.PassN(ahead, { &hash_x, &gather }, { { "x_tex", gpu.cur.texture }, { "v_tex", v }, { "prev_tex", gpu.prev.texture } });
 		}
@@ -303,12 +307,7 @@ struct GpuSelfCollision {
 	void ImplicitEnd(GpuCloth& gpu, Target& vel, Target& vel_spare, float h) {
 		{
 			const gpu_stages::Scope stage(gpu_stages::kLimit);
-			auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
-			if (!limit_velocity) limit_velocity = Program(kPassVertex, WithDefine(gpu_shaders::kCollisionSelfLimit, "VELOCITY").c_str());
-			gpu.Use(limit_velocity);
-			glUniform1f(loc(limit_velocity, "max_move"), max_speed * h);
-			glUniform1i(loc(limit_velocity, "bounded"), bounds ? 1 : 0);
-			glUniform1f(loc(limit_velocity, "h"), h);
+			LimitVelocityProgram(gpu, h, false);
 			gpu.PassN(limit_velocity, { &gpu.spare, &vel_spare }, { { "x_tex", gpu.cur.texture }, { "prev_tex", hash_x.texture }, { "pin_tex", gpu.pins.texture },
 			                                                       { "bound_tex", bound.texture }, { "v_tex", vel.texture } });
 			std::swap(gpu.cur, gpu.spare);
@@ -316,6 +315,34 @@ struct GpuSelfCollision {
 		}
 		passes++;
 		if (bounds) Bounds(gpu, h, hash_x.texture);		// each particle's radius from its move in this substep
+	}
+	// GPU Mass Spring Verlet's (its velocity in x - prev; ImplicitBegin with
+	// verlet): the positions kept within the bounds from where the substep
+	// started (hash_x), a particle cut back with its previous position there,
+	// so that it moves at the velocity of the move it is left (self_limit.frag
+	// with VELOCITY and verlet); then the next substep's bounds
+	void VerletEnd(GpuCloth& gpu, float h) {
+		{
+			const gpu_stages::Scope stage(gpu_stages::kLimit);
+			LimitVelocityProgram(gpu, h, true);
+			gpu.PassN(limit_velocity, { &gpu.spare, &gpu.spare2 }, { { "x_tex", gpu.cur.texture }, { "prev_tex", hash_x.texture }, { "pin_tex", gpu.pins.texture },
+			                                                       { "bound_tex", bound.texture }, { "v_tex", gpu.prev.texture } });
+			std::swap(gpu.cur, gpu.spare);
+			std::swap(gpu.prev, gpu.spare2);
+		}
+		passes++;
+		if (bounds) Bounds(gpu, h, hash_x.texture);
+	}
+	// self_limit.frag with VELOCITY in use, its uniforms set (verlet: output 1
+	// the previous positions)
+	void LimitVelocityProgram(GpuCloth& gpu, float h, bool verlet) {
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		if (!limit_velocity) limit_velocity = Program(kPassVertex, WithDefine(gpu_shaders::kCollisionSelfLimit, "VELOCITY").c_str());
+		gpu.Use(limit_velocity);
+		glUniform1f(loc(limit_velocity, "max_move"), max_speed * h);
+		glUniform1i(loc(limit_velocity, "bounded"), bounds ? 1 : 0);
+		glUniform1f(loc(limit_velocity, "h"), h);
+		glUniform1i(loc(limit_velocity, "verlet"), verlet ? 1 : 0);
 	}
 	void EnergyEnd(GpuCloth& gpu, float h) {
 		Limit(gpu, h);

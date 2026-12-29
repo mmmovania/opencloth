@@ -902,11 +902,50 @@ void CheckOgcEnergy(gpu_blocks::Blocks& b, bool constraints = false, bool projec
 			extra4.Release();
 			glDeleteProgram(q);
 		}
+		// the explicit methods' forces (FORCE), capped for a particle of mass 'mass': 0.05 kg puts the cap
+		// (kappa m / (h^2 w^2)) near k, so some contacts are capped and some not
+		double ex = 0, xmax = 0;
+		{
+			const float mass = 0.05f;
+			const GLuint q = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kDebugOgcImplicit, "FORCE").c_str());
+			glUseProgram(q);
+			gpu_blocks::Bind(q, "x_tex", 0, now.texture);
+			gpu_blocks::Bind(q, "v_tex", 1, vt.texture);
+			lists.Bind(q);
+			glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+			glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+			glUniform1f(glGetUniformLocation(q, "reach"), thickness);
+			glUniform1i(glGetUniformLocation(q, "evaluate_now"), 0);
+			glUniform1f(glGetUniformLocation(q, "ogc_friction"), friction);
+			glUniform1f(glGetUniformLocation(q, "ogc_k"), k_c);
+			glUniform1f(glGetUniformLocation(q, "ogc_eps"), eps);
+			glUniform1f(glGetUniformLocation(q, "ogc_cap"), float(kOgcExplicitCap));
+			glUniform1f(glGetUniformLocation(q, "ogc_damping"), float(kOgcExplicitDamping));
+			glUniform1f(glGetUniformLocation(q, "h"), h);
+			glUniform1f(glGetUniformLocation(q, "mass"), mass);
+			glBindFramebuffer(GL_FRAMEBUFFER, out[0].framebuffer);
+			glViewport(0, 0, w, h_rows);
+			glBindVertexArray(b.vao);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			const std::vector<float> g = out[0].Read(4);
+			for (int k = 0; k < n; k++) {
+				const std::size_t i = 4 * std::size_t(k);
+				Vec3 f(0, 0, 0);
+				const int c = energy.AddExplicit(k, PN, PV, Real(h), Real(mass), f);
+				counts_differ += c != int(g[i + 3]) ? 1 : 0;
+				ex = std::max(ex, double(Length(f - Vec3(g[i], g[i + 1], g[i + 2]))));
+				xmax = std::max(xmax, double(Length(f)));
+			}
+			glDeleteProgram(q);
+		}
 		char line[320];
 		std::snprintf(line, sizeof(line), "OGC's contacts in an implicit step and IMEX's own blocks (%zu pairs within 2r): %d particles in contact, the pushes as "
 		              "OgcContactEnergy::AddImplicit's to %.2g N (of %.2g), the blocks times a vector to %.2g (of %.2g), %d counts differ",
 		              energy.size(), in_contact, ef, fmax, ep, pmax, counts_differ);
 		Check(in_contact > 10 && counts_differ == 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3, line);
+		std::snprintf(line, sizeof(line), "OGC's contacts as the explicit methods' capped forces: as OgcContactEnergy::AddExplicit's to %.2g N (of %.2g)", ex, xmax);
+		Check(counts_differ == 0 && xmax > 0 && ex < 1e-3 * xmax + 1e-4, line);
 		vt.Release();
 		wt.Release();
 		for (GLuint q : { search, search_more, prog }) glDeleteProgram(q);

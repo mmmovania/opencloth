@@ -343,7 +343,7 @@ struct GpuCloth {
 			glDeleteFramebuffers(1, &t->framebuffer);
 			*t = Target();
 		}
-		for (GLuint p : { integrate, constraints, friction, normal, draw, spring_verlet, strain_limit })
+		for (GLuint p : { integrate, constraints, friction, normal, draw, spring_verlet, spring_verlet_self, strain_limit })
 			glDeleteProgram(p);
 		glDeleteFramebuffers(1, &two_targets);
 		glDeleteBuffers(2, elements);
@@ -542,15 +542,22 @@ struct GpuCloth {
 	}
 
 	// one step of the mass-spring solver (opencloth::GridSpringVerlet's
-	// parameters), with the obstacles 'o' and their friction
+	// parameters), with the obstacles 'o' and their friction; with
+	// 'in_solver' (#96, OGC's contact model) verlet.frag compiled with
+	// SELF_CONTACTS: the forces with the self-contacts, capped for the
+	// explicit step (begin at each substep's start, bind before the pass,
+	// the lists on unit 14, end after the strain limit: the bounds)
+	GLuint spring_verlet_self = 0;
 	void StepSprings(const GridSpringVerlet& g, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
-	                 const SubstepHooks* hooks = nullptr) {
+	                 const SubstepHooks* hooks = nullptr, const SelfInSolver* in_solver = nullptr) {
 		glDisable(GL_DEPTH_TEST);
-		Forget();		// the drawing and the panel used OpenGL since the last step
+		if (in_solver && !spring_verlet_self)
+			spring_verlet_self = Program(kPassVertex, WithDefine(gpu_shaders::kMassSpringVerlet, "SELF_CONTACTS").c_str());
+		Forget();		// the drawing and the panel used OpenGL since the last step (and making a program)
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
-		const GLuint v = spring_verlet, l = strain_limit;
+		const GLuint v = in_solver ? spring_verlet_self : spring_verlet, l = strain_limit;
 		Use(v);
 		glUniform2i(loc(v, "grid"), width, rows);
 		glUniform3f(loc(v, "rest"), float(g.rest()[0]), float(g.rest()[1]), float(g.rest()[2]));
@@ -573,11 +580,13 @@ struct GpuCloth {
 
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
+			if (in_solver) in_solver->begin(cur.texture);		// the self-contacts' pairs ahead (the velocity from prev)
 			// 1. forces and Verlet into the spare textures: the new positions, and
 			// the current ones as the previous; the held particles where they are
 			// at the substep's end
 			Use(v);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
+			if (in_solver) in_solver->bind(v, 14);		// the lists, past the pass's textures
 			Pass2(v, spare, spare2, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(cur, spare);
 			std::swap(prev, spare2);
@@ -586,6 +595,7 @@ struct GpuCloth {
 			std::swap(cur, spare);
 			std::swap(prev, spare2);
 			if (hooks && hooks->end) hooks->end(s);
+			if (in_solver) in_solver->end();		// the bounds
 		}
 		Normals();
 	}

@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // shaders/explicit_euler/stage.frag: one stage of GPU Midpoint (RK2) and GPU
 // Runge-Kutta (RK4), as opencloth::IntegrateMidpoint and IntegrateRK4 take
 // them. The stage's slope at the state (x_tex, v_tex) being evaluated is
@@ -12,6 +12,10 @@
 // The host sets ch and w for each stage:
 //   midpoint   ch h/2, then the last with w h (no sum: x0 + h k_mid)
 //   RK4        ch h/2, h/2, h and w h/6, h/3, h/3, then the last with w h/6
+// Compiled with SELF_CONTACTS (#96, OGC's contact model): f has the
+// particle's contacts with the cloth itself at the stage's state, capped
+// for the explicit step (collision/ogc_implicit.glsl's OGC_FORCE; h the
+// substep).
 // (RK4's sum starts from x0 so that the last stage reads 5 textures: the sum
 // of the weighted slopes in another order than the CPU's, rounding only).
 // A pinned particle's slope is 0, so it stays where it started, at rest; at
@@ -28,6 +32,10 @@ uniform int read_sum, last;
 #include "common/grid.glsl"
 #include "common/drag.glsl"
 #include "mass_spring/forces.glsl"
+#ifdef SELF_CONTACTS
+#define OGC_FORCE
+#include "collision/ogc_implicit.glsl"
+#endif
 #include "collision/held.glsl"
 #include "collision/respond.glsl"
 layout(location = 0) out vec4 x_out;
@@ -43,7 +51,12 @@ void main() {
 	if (pin.r < 0.5) {
 		vec3 x = texelFetch(x_tex, c, 0).xyz;
 		kx = texelFetch(v_tex, c, 0).xyz;
-		kv = spring_force(c, layer_rows(c), x, kx, pin.g) / pin.g;
+		vec3 f = spring_force(c, layer_rows(c), x, kx, pin.g);
+#ifdef SELF_CONTACTS
+		int count;
+		f += ogc_force(c.y * grid.x + c.x, pin.g, count);
+#endif
+		kv = f / pin.g;
 	}
 	vec3 bx, bv;		// base: the running sum, or the state at the start
 	if (read_sum != 0) {

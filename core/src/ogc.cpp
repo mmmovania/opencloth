@@ -397,6 +397,34 @@ int OgcContactEnergy::AddLocalImplicit(int p, const Points& x, const Points& v, 
 	return count;
 }
 
+int OgcContactEnergy::AddExplicit(int p, const Points& x, const Points& v, Real h, Real mass, Vec3& f) const {
+	int count = 0;
+	if (!topology_ || std::size_t(p) + 1 >= first_.size()) return 0;
+	const Real cap = Real(kOgcExplicitCap) * mass / (h * h);
+	for (int k = first_[std::size_t(p)]; k < first_[std::size_t(p) + 1]; k++) {
+		Contact c;
+		Real share;
+		if (!Evaluate(pairs_[std::size_t(list_[std::size_t(k)])], p, x, x, c, share)) continue;
+		Real g1, g2;
+		OgcEnergyDerivatives(c.distance, stiffness, radius, g1, g2);
+		const Real s2 = share * share;
+		const Real lambda = std::min(-g1, cap / s2 * (radius - c.distance));		// a force the step can take
+		Vec3 rel(0, 0, 0);
+		for (int l = 0; l < 4; l++) rel += c.w[l] * v(c.i[l]);
+		const Real vn = Dot(rel, c.n), damping = Real(kOgcExplicitDamping) * 2 * std::sqrt(Real(kOgcExplicitCap)) * mass / (h * s2);
+		f += (share * std::max(lambda - damping * vn, Real(0))) * c.n;		// damped, never pulling
+		if (friction > 0 && lambda > 0) {		// the lagged friction, at most what stops p's part of the sliding
+			const Vec3 t = rel - vn * c.n;
+			const Real tl = Length(t), ul = h * tl, eps = friction_epsilon;
+			const Real f1 = ul >= eps ? Real(1) : (Real(2) - ul / eps) * ul / eps;
+			const Real force = std::min(friction * lambda * f1, cap * h / s2 * tl);
+			if (tl > 0) f -= (share * force / tl) * t;
+		}
+		count++;
+	}
+	return count;
+}
+
 void OgcAddForces(const std::vector<OgcImplicitTerm>& terms, Real scale, const Real* inv_mass, std::vector<Vec3>& b) {
 	for (const OgcImplicitTerm& t : terms)
 		for (int k = 0; k < 4; k++)

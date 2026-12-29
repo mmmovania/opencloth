@@ -13,7 +13,9 @@
 // Compiled with VELOCITY (#96: the implicit methods with OGC's contacts in
 // their solve, after their substep): also the velocities (v_tex, output 1),
 // a particle cut back moving at the velocity of the move it is left,
-// (x - from) / h.
+// (x - from) / h. With 'verlet' (GPU Mass Spring Verlet, its velocity in
+// x - prev: v_tex its previous positions) output 1 is the previous
+// positions instead, from for one cut back: the same velocity.
 uniform sampler2D x_tex, prev_tex, pin_tex, bound_tex;	// pin_tex: r 1 pinned
 uniform float max_move;
 uniform int bounded;
@@ -21,6 +23,7 @@ layout(location = 0) out vec4 x_out;
 #ifdef VELOCITY
 uniform sampler2D v_tex;
 uniform float h;
+uniform int verlet;
 layout(location = 1) out vec4 v_out;
 #endif
 void main() {
@@ -36,7 +39,7 @@ void main() {
 		if (l > most) {
 			x = from + (most / l) * d;
 #ifdef VELOCITY
-			v.xyz = (x - from) / h;
+			v.xyz = verlet != 0 ? from : (x - from) / h;
 #endif
 		}
 	}

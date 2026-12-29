@@ -80,7 +80,7 @@ class CodeLists {
 }
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_IMPLICIT, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments, OGC_STANDOFF } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments, OGC_STANDOFF, OGC_EXPLICIT_CAP, OGC_EXPLICIT_DAMPING } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -632,6 +632,39 @@ function checkOgcEnergy(gl, b, constraints = false, projections = false, implici
 			`to ${ef.toExponential(1)} N (of ${fmax.toExponential(1)}), the blocks times a vector to ${ep.toExponential(1)} (of ${pmax.toExponential(1)}), ` +
 			`${differ} counts differ (${over} particles with more pairs than the lists' 31 left out)`,
 			inContact > 10 && differ === 0 && ef < 1e-3 * fmax + 1e-3 && ep < 1e-3 * pmax + 1e-3);
+		{		// the explicit methods' forces (FORCE), capped for a particle of 0.05 kg: the cap near k, some contacts capped and some not
+			const mass = 0.05, q = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + '#define FORCE\n' + DEBUG_OGC_IMPLICIT);
+			gl.useProgram(q);
+			bind(gl, q, 'x_tex', 0, now.texture);
+			bind(gl, q, 'v_tex', 1, vt.texture);
+			lists.bind(q, 11);
+			gl.uniform2i(gl.getUniformLocation(q, 'grid'), scene.columns, scene.rows);
+			gl.uniform1f(gl.getUniformLocation(q, 'thickness'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'reach'), thickness);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_friction'), friction);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_k'), kc);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_eps'), eps);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_cap'), OGC_EXPLICIT_CAP);
+			gl.uniform1f(gl.getUniformLocation(q, 'ogc_damping'), OGC_EXPLICIT_DAMPING);
+			gl.uniform1f(gl.getUniformLocation(q, 'h'), step);
+			gl.uniform1f(gl.getUniformLocation(q, 'mass'), mass);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out[0].texture, 0);
+			b.pass(q, { framebuffer: fb, w, h });
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			const g = out[0].read();
+			let ex = 0, xmax = 0, xdiffer = 0;
+			for (let k = 0; k < n; k++) {
+				if (listed[4 * k] > 31) continue;
+				const f = energy.addExplicit(k, PN, PV, step, mass);
+				if (f.count !== g[4 * k + 3]) xdiffer++;
+				ex = Math.max(ex, Math.hypot(f.f[0] - g[4 * k], f.f[1] - g[4 * k + 1], f.f[2] - g[4 * k + 2]));
+				xmax = Math.max(xmax, Math.hypot(...f.f));
+			}
+			log(`OGC's contacts as the explicit methods' capped forces: as OgcContactEnergy.addExplicit's to ${ex.toExponential(1)} N (of ${xmax.toExponential(1)})`,
+				xdiffer === 0 && xmax > 0 && ex < 1e-3 * xmax + 1e-4);
+			gl.deleteProgram(q);
+		}
 		gl.deleteFramebuffer(fb);
 		for (const q of [search, more, prog]) gl.deleteProgram(q);
 		for (const t of [start, gather, now, ...out, lists, hash, pin, vt, wt]) t.release();

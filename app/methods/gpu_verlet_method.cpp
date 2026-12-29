@@ -242,12 +242,15 @@ protected:
 	}
 	// GPU Implicit Euler, Corotated FEM, Meshless Cloth and IMEX with OGC's
 	// contact model (#96): the self-contacts as OGC's energy in their implicit
-	// step (IMEX's: each particle's own block)
+	// step (IMEX's: each particle's own block); the explicit methods as forces,
+	// capped for the explicit step (GPU Mass Spring Verlet with 'verlet': its
+	// velocity from the positions before, VerletEnd)
 	// (gpu_cloth.h's SelfInSolver; gpu_self_collision.h's ImplicitBegin,
 	// EnergyBind, ImplicitEnd), else null (then SelfHooks' sweeps); vel and
 	// vel_spare the solver's velocities
 	gpu_cloth::SelfInSolver implicit_in_;
-	const gpu_cloth::SelfInSolver* ImplicitSelfInSolver(opencloth::Real dt, int substeps, gpu_cloth::Target* vel, gpu_cloth::Target* vel_spare) {
+	const gpu_cloth::SelfInSolver* ImplicitSelfInSolver(opencloth::Real dt, int substeps, gpu_cloth::Target* vel, gpu_cloth::Target* vel_spare,
+	                                                     bool verlet = false) {
 		if (!collision.self || !collision.ogc || !vself_.sweep)
 			return nullptr;
 		vself_.thickness = collision.thickness;
@@ -258,9 +261,12 @@ protected:
 		vself_.energy_k = collision.ogc_stiffness;
 		const float h = float(dt / substeps);
 		vself_.BeginFrame(gpu_, h, vself_.hash_x.texture);		// each particle's radius from its last move
-		implicit_in_.begin = [this, h](GLuint v) { vself_.ImplicitBegin(gpu_, v, h); };
+		implicit_in_.begin = [this, h, verlet](GLuint v) { vself_.ImplicitBegin(gpu_, v, h, verlet); };
 		implicit_in_.bind = [this, h](GLuint program, int unit) { vself_.EnergyBind(gpu_, program, unit, h); };
-		implicit_in_.end = [this, vel, vel_spare, h] { vself_.ImplicitEnd(gpu_, *vel, *vel_spare, h); };
+		if (verlet)
+			implicit_in_.end = [this, h] { vself_.VerletEnd(gpu_, h); };
+		else
+			implicit_in_.end = [this, vel, vel_spare, h] { vself_.ImplicitEnd(gpu_, *vel, *vel_spare, h); };
 		return &implicit_in_;
 	}
 	// its settings in the panel ('in_solver': the implicit methods, kAsImplicit)
@@ -914,7 +920,9 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		gpu_.StepSprings(g, Substeps(), dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, Substeps(), nullptr, nullptr));
+		// with OGC's contact model the self-contacts as forces in the pass (#96), else the sweeps
+		const gpu_cloth::SelfInSolver* in_solver = ImplicitSelfInSolver(dt, Substeps(), nullptr, nullptr, true);
+		gpu_.StepSprings(g, Substeps(), dt, DragIndex(), MouseTarget(), with, in_solver ? nullptr : SelfHooks(dt, Substeps(), nullptr, nullptr), in_solver);
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -948,7 +956,7 @@ protected:
 			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
-		SelfUI();
+		SelfUI(kAsForces);		// with OGC's contact model, the self-contacts as forces (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -1159,7 +1167,10 @@ protected:
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
 		gpu_obstacles::Obstacles with = o;
 		if (!o.coulomb) with.friction = float(solver_.friction);
-		explicit_.Step(gpu_, g, Substeps(), dt, DragIndex(), MouseTarget(), with, SelfHooks(dt, Substeps(), &explicit_.vel, &explicit_.vel_spare));
+		// with OGC's contact model the self-contacts as forces in the passes (#96), else the sweeps
+		const gpu_cloth::SelfInSolver* in_solver = ImplicitSelfInSolver(dt, Substeps(), &explicit_.vel, &explicit_.vel_spare);
+		explicit_.Step(gpu_, g, Substeps(), dt, DragIndex(), MouseTarget(), with, in_solver ? nullptr : SelfHooks(dt, Substeps(), &explicit_.vel, &explicit_.vel_spare),
+		               in_solver);
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -1216,7 +1227,7 @@ protected:
 		}
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("Contact: 'stop' is friction 1 here.");
-		SelfUI();
+		SelfUI(kAsForces);		// with OGC's contact model, the self-contacts as forces (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 

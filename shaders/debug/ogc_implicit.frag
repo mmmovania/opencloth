@@ -6,7 +6,9 @@
 // opencloth::OgcContactEnergy::AddImplicit: (the contacts' push, the number
 // of contacts), or compiled with PRODUCT (A's contact part times w_tex,
 // before h^2, the number), or with LOCAL (GPU IMEX's, AddLocalImplicit: the
-// push and the number, the others' part, D's diagonal, D's xy, xz, yz).
+// push and the number, the others' part, D's diagonal, D's xy, xz, yz), or
+// with FORCE (the explicit methods', AddExplicit: the capped force for a
+// particle of mass 'mass', the number).
 uniform sampler2D x_tex, v_tex, w_tex;
 uniform float h;
 #ifdef PRODUCT
@@ -14,6 +16,10 @@ uniform float h;
 #endif
 #ifdef LOCAL
 #define OGC_LOCAL
+#endif
+#ifdef FORCE
+#define OGC_FORCE
+uniform float mass;
 #endif
 #include "collision/ogc_implicit.glsl"
 layout(location = 0) out vec4 frag;
@@ -33,6 +39,10 @@ void main() {
 	off_out = vec4(off, 0.0);
 	diagonal_out = vec4(D[0][0], D[1][1], D[2][2], 0.0);
 	cross_out = vec4(D[1][0], D[2][0], D[2][1], 0.0);
+#elif defined(FORCE)
+	int count;
+	vec3 f = ogc_force(p, mass, count);
+	frag = vec4(f, float(count));
 #else
 	int count;
 	vec3 sum = ogc_implicit(p, count);
