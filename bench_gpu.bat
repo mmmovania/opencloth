@@ -8,6 +8,7 @@ rem   bench_gpu.bat 16 5       GPU PBD in scene 5 only
 rem   bench_gpu.bat "17 18 19" "3 5"   several methods and scenes: each list in quotes
 rem   bench_gpu.bat "16 24" "4 5" "--gpu-broad-phase hash"   with more of the app's options
 rem                            (the box hash instead of the BVH, #40), in quotes
+rem   bench_gpu.bat "16 18" "4 5" "--gpu-bounds off"   without the displacement bounds (#95)
 rem
 rem Writes everything to gpu_bench.md (and shows it as it goes).
 setlocal enabledelayedexpansion

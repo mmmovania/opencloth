@@ -1215,6 +1215,7 @@ if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body =
 const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
 if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 if (new URLSearchParams(window.location.search).get('broadphase') === 'hash') ClothMethod.collision.gpuBroadPhase = 0;		// the GPU self-collision's box hash instead of the linear BVH (#40)
+if (new URLSearchParams(window.location.search).get('bounds') === 'off') ClothMethod.collision.gpuBounds = false;		// the GPU self-collision without the displacement bounds (#95)
 const setup = Number(new URLSearchParams(window.location.search).get('scene'));
 if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 const shape = Number(new URLSearchParams(window.location.search).get('shape'));

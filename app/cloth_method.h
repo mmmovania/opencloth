@@ -112,7 +112,7 @@ public:
 		int regather = 8;
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		int gpu_broad_phase = 1;		// the GPU methods': 0 the box hash, 1 the linear BVH (#40; 11 to 48 % less time than the hash on the contact scenes)
-		bool gpu_bounds = true;			// the position-based GPU methods' displacement bounds (OGC, #95)
+		bool gpu_bounds = true;			// the GPU methods' displacement bounds (OGC, #95)
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
 		// debug drawing: the close pairs (yellow), the rigid impact zones

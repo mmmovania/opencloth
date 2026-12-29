@@ -709,6 +709,39 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	              "GPU as CollisionPass::ApplyVelocities to %.2g m and %.2g m/s (the search %.2f ms, at most %d contacts a particle; the sweeps %.2f ms)",
 	              pairs, sweeps, changed, ex, ev, search_ms, most, sweeps_ms);
 	Check(ex < 1e-5 && ev < 1e-3 && pairs > std::size_t(n / 20) && changed > 0, line);
+
+	// the displacement bounds in the last sweep (#95): one more sweep with
+	// each particle's bound 0 to 8 mm, the speed limit out of the way: every
+	// particle that can move ends within its bound of where the pairs were
+	// gathered (start_tex), and one cut back moves at (x - from) / h
+	std::vector<float> bounds(4 * count, 0.0f);
+	for (std::size_t i = 0; i < count; i++) bounds[4 * i] = 0.002f * float(i % 5);
+	Texture bound_tex;
+	bound_tex.Create(w, h, 4, bounds.data());
+	glUseProgram(sweep);
+	gpu_blocks::Bind(sweep, "bound_tex", 14, bound_tex.texture);
+	glUniform1i(glGetUniformLocation(sweep, "bounded"), 1);
+	glUniform1i(glGetUniformLocation(sweep, "limit"), 1);
+	glUniform1f(glGetUniformLocation(sweep, "max_speed"), 1e6f);
+	gpu_blocks::Bind(sweep, "now_tex", 0, now[cur].texture);
+	gpu_blocks::Bind(sweep, "v_tex", 1, vel[cur].texture);
+	mrt(sweep, { &now[1 - cur], &vel[1 - cur] });
+	const std::vector<float> cut_x = now[1 - cur].Read(4), cut_v = vel[1 - cur].Read(4);
+	double over = 0, ev_cut = 0;
+	int cut = 0;
+	for (std::size_t i = 0; i < count; i++) {
+		const std::size_t q = 4 * i;
+		if (pins[q] > 0.5f) continue;
+		const Vec3 at(x0[q], x0[q + 1], x0[q + 2]), end(cut_x[q], cut_x[q + 1], cut_x[q + 2]);
+		over = std::max(over, double(Length(end - at)) - double(bounds[q]));
+		if (Length(end - at) < Real(bounds[q]) * Real(0.999)) continue;
+		cut++;
+		ev_cut = std::max(ev_cut, double(Length(Vec3(cut_v[q], cut_v[q + 1], cut_v[q + 2]) - (end - at) / Real(step))));
+	}
+	std::snprintf(line, sizeof(line), "displacement bounds in the last sweep: %d particles cut back, each within its bound to %.2g m, at its move's velocity to %.2g m/s",
+	              cut, over, ev_cut);
+	Check(over < 1e-6 && cut > 0 && ev_cut < 1e-2, line);
+	bound_tex.Release();
 	glDeleteProgram(search);
 	glDeleteProgram(sweep);
 	hash.Release();

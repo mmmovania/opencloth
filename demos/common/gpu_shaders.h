@@ -5086,7 +5086,7 @@ void main() {
 // shaders/collision/self_velocity.frag
 const char* const kCollisionSelfVelocity =
 R"glsl(#version 330 core
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // shaders/collision/self_velocity.frag: one of the force-based methods'
 // self-collision sweeps (#76), after a substep's solver, as
 // opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
@@ -5110,9 +5110,15 @@ R"glsl(#version 330 core
 // most max_speed, so its path stays inside the box the hash's cell allows
 // (gpu_self_collision.h's GatherAhead): what the search finds is all there
 // is to find. In place of CCD; above any speed of the scenes.
-uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
+// With 'bounded' the last sweep also keeps each particle within its own
+// displacement bound (bound_tex's r; #95, Offset Geometric Contact,
+// self_bound.frag) of where it was at the last gathering (start_tex): what
+// it has moved since, over the substeps, as OGC measures from where it last
+// found the bounds; a particle cut back gets the velocity of its move in
+// the substep, (x - from) / h.
+uniform sampler2D v_tex, prev_tex, pin_tex, bound_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float h, friction, separation_time, max_speed;
-uniform int verlet_first, verlet_last, limit;
+uniform int verlet_first, verlet_last, limit, bounded;
 // Last modified: 28 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
@@ -5207,13 +5213,13 @@ const ivec3 kNeighbours[12] = ivec3[12](
 // (integer division is slow on GPUs; the neighbours' tests below have none)
 ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
 // whether texel n is not a neighbour on the grid of a texel whose layer's
-// rows are 'rows': off its sides, or in another layer
+)glsl"
+R"glsl(// rows are 'rows': off its sides, or in another layer
 bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
 // texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
 ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
 // particle k's xyz in a texture with a texel a particle
-)glsl"
-R"glsl(vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
 
 // the two triangles of the quad whose first corner is k (false: k on its
 // grid's last column or row), the corners in MakeGrid's order
@@ -5356,14 +5362,14 @@ int bvh_log2(int x) { return 31 - bvh_clz(uint(x)); }
 // primitives of a kind entered there (box_run): those entered from another
 // cell of the same slot are skipped (box_entry), and a pair of boxes that
 // share several cells is taken only in the cell of the lowest corner of
-// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+)glsl"
+R"glsl(// their overlap (box_pair), so each pair once, as the CPU's stamps do.
 // Last modified: 23 December 2026
 // shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
 // the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
 // side 'hash_cell', each cell hashed to one of 'hash_size' slots.
 // hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
-)glsl"
-R"glsl(// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// sort orders the pairs by slot, and LowerBound gives each slot's first pair
 // (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
 // hash_start(s + 1) - 1. A slot can hold particles of several cells (the
 // hash's collisions): a query keeps only those whose own cell is the one it
@@ -5513,7 +5519,8 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               reach, w, n, distance)) return;
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+)glsl"
+R"glsl(	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
@@ -5525,8 +5532,7 @@ ivec3 own_tri[8];
 ivec2 own_edge[8];
 int own_triangles = 0, own_edges = 0;
 void own_primitives(int p) {
-)glsl"
-R"glsl(	own_triangles = own_edges = 0;
+	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
 	for (int dj = -1; dj <= 0; dj++)
 		for (int di = -1; di <= 0; di++) {
@@ -5710,14 +5716,14 @@ vec3 velocity(int k) {
 
 vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
 float hits = 0.0, own_inv_mass = 0.0;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+)glsl"
+R"glsl(void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	float end = distance;
 	if (end >= thickness) return;
 	// where it was along the normal at the substep's start, its relative velocity
 	vec3 rel0 = w.x * particle(from_tex, i.x) + w.y * particle(from_tex, i.y) + w.z * particle(from_tex, i.z) + w.w * particle(from_tex, i.w);
 	vec3 u = w.x * velocity(i.x) + w.y * velocity(i.y) + w.z * velocity(i.z) + w.w * velocity(i.w);
-)glsl"
-R"glsl(	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
+	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
 	if (denom <= 1e-12) return;
 	float start = dot(n, rel0), un = dot(n, u);
 	float goal = start >= thickness ? thickness : start + (thickness - start) * min(1.0, h / separation_time);
@@ -5750,6 +5756,15 @@ void main() {
 			vec3 from = particle(from_tex, p), d = x - from;
 			float l = length(d), most = max_speed * h, s = length(v);
 			if (l > most) x = from + (most / l) * d;
+			if (bounded != 0) {
+				vec3 at = particle(start_tex, p), e = x - at;
+				float le = length(e), b = texelFetch(bound_tex, c, 0).r;
+				if (le > b) {
+					x = at + (b / le) * e;
+					v = (x - from) / h;
+					s = length(v);
+				}
+			}
 			if (s > max_speed) v *= max_speed / s;
 		}
 	}

@@ -61,9 +61,9 @@ struct GpuSelfCollision {
 	bool bvh_built = false;			// this frame: refitted after the first build
 	GLuint variant[2][4] = {};
 	Target hash_x, gather;			// the positions the hash was built from; where the pairs are gathered
-	// the position-based methods' displacement bounds after Offset Geometric
-	// Contact (#95; Chen et al., SIGGRAPH 2025): with 'bounds' each particle
-	// moves at most its own bound in a substep (self_bound.frag: gamma times
+	// the displacement bounds after Offset Geometric Contact (#95; Chen et
+	// al., SIGGRAPH 2025): with 'bounds' each particle of a position-based
+	// method moves at most its own bound in a substep (self_bound.frag: gamma times
 	// its distance to the nearest primitive it is not part of, within the
 	// query radius), and no more than max_speed h still; found at the end of
 	// each substep for the next (and at the frame's start)
@@ -71,6 +71,12 @@ struct GpuSelfCollision {
 	float gamma = 0.45f;			// OGC's gamma_p (below 1/2)
 	Target bound;					// r: each particle's bound
 	GLuint bound_program[2] = {};	// self_bound.frag, for the hash and the BVH
+	// the force-based methods' bounds: found at each gathering, where the
+	// particles were (hash_x), through a BVH of their own (the broad phase's
+	// boxes follow the paths ahead, which the sweeps' searches again need),
+	// built at the frame's first gathering and refitted at the others
+	gpu_blocks::BoxBvh bound_bvh;
+	bool bound_bvh_built = false;
 	// each particle's contacts: their number, then up to 31 codes, in the 8
 	// layers of a texture array (the search draws them at once: 'lists_fb')
 	static const int kListLayers = 8;
@@ -143,6 +149,7 @@ struct GpuSelfCollision {
 			for (GLuint p : variant[1]) glDeleteProgram(p);
 			glDeleteProgram(bound_program[1]);
 			bvh.Release();
+			if (bound_bvh.leaves) bound_bvh.Release();
 		}
 		*this = GpuSelfCollision();
 	}
@@ -195,14 +202,18 @@ struct GpuSelfCollision {
 	// the programs of the broad phase chosen (the BVH's made the first time)
 	void SelectBroadPhase(GpuCloth& gpu) {
 		const int b = broad_phase != 0 ? 1 : 0;
-		if (b == 1 && !variant[1][0]) {
+		if (b == 1) BvhPrograms(gpu);
+		search = variant[b][0]; push = variant[b][1]; rub = variant[b][2]; sweep = variant[b][3];
+	}
+	// the BVH's programs and the BVH, made the first time they are needed
+	void BvhPrograms(GpuCloth& gpu) {
+		if (!variant[1][0]) {
 			const char* const sources[4] = { gpu_shaders::kCollisionSelfGather, gpu_shaders::kCollisionSelfPush,
 			                                 gpu_shaders::kCollisionSelfFriction, gpu_shaders::kCollisionSelfVelocity };
 			for (int k = 0; k < 4; k++) variant[1][k] = Program(kPassVertex, gpu_cloth::WithDefine(sources[k], "BVH").c_str());
 			bound_program[1] = Program(kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfBound, "BVH").c_str());
 			bvh.Create(gpu.width * gpu.height);
 		}
-		search = variant[b][0]; push = variant[b][1]; rub = variant[b][2]; sweep = variant[b][3];
 	}
 	// the broad phase of the boxes from the positions in a to those in b,
 	// grown by 'margin', the hash's cells 'cell' wide; the BVH built once a
@@ -298,7 +309,7 @@ struct GpuSelfCollision {
 	// substeps to the next), not the whole frame, so the cells stay small.
 	void BeginVelocityFrame(GpuCloth& gpu, GLuint v, float dt, float h) {
 		substep_count = 0;
-		bvh_built = false;
+		bvh_built = bound_bvh_built = false;
 		SelectBroadPhase(gpu);
 		GatherAhead(gpu, v, regather > 0 ? 2.0f * float(Every(dt, h)) * h : dt, h);
 	}
@@ -370,6 +381,31 @@ private:
 		gpu.PassTo(lists_fb, kListLayers, search, { { "gather_tex", gather.texture }, { "start_tex", hash_x.texture } });
 		Stats(gpu);
 		passes++;
+		if (bounds) GatherBounds(gpu, span);
+	}
+	// the force-based methods' bounds where the particles are at a gathering
+	// (hash_x), for what they move until the next ('span' covers it): the
+	// query radius the thickness + max_speed span / gamma; through bound_bvh
+	void GatherBounds(GpuCloth& gpu, float span) {
+		BvhPrograms(gpu);
+		if (!bound_bvh.leaves) bound_bvh.Create(gpu.width * gpu.height);
+		const float query = Thickness() + max_speed * span / gamma;
+		gpu.Forget();
+		passes += 1 + (bound_bvh_built ? bound_bvh.Refit(blocks, hash_x.texture, hash_x.texture, columns, rows, query)
+		                               : bound_bvh.Build(blocks, hash_x.texture, hash_x.texture, columns, rows, query, 0.5f * spacing));
+		bound_bvh_built = true;
+		gpu.Forget();
+		const GLuint p = bound_program[1];
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		gpu.Use(p);
+		bound_bvh.Use(p, 7, 1, 0, query);		// gather_tex on 0, start_tex on 1
+		glUniform2i(loc(p, "grid"), columns, rows);
+		glUniform1f(loc(p, "thickness"), Thickness());
+		glUniform1f(loc(p, "reach"), query);
+		glUniform1i(loc(p, "evaluate_now"), 0);
+		glUniform1f(loc(p, "gamma"), gamma);
+		gpu.Forget();
+		gpu.Pass(p, bound, { { "gather_tex", hash_x.texture }, { "start_tex", hash_x.texture } });
 	}
 	// the codes' texture array on unit 11 for 'program' (in use)
 	void BindLists(GpuCloth& gpu, GLuint program) {
@@ -425,6 +461,11 @@ private:
 		glUniform1f(loc(sweep, "friction"), friction);
 		glUniform1f(loc(sweep, "separation_time"), separation_time);
 		glUniform1f(loc(sweep, "max_speed"), max_speed);
+		glUniform1i(loc(sweep, "bounded"), bounds ? 1 : 0);
+		glActiveTexture(GL_TEXTURE14);		// the bounds on unit 14 (the sweeps bind 0 to 6, the BVH 7 to 10, the codes 11, the hash 12 and 13, the field 15)
+		glBindTexture(GL_TEXTURE_2D, bound.texture);
+		glActiveTexture(GL_TEXTURE0);
+		glUniform1i(loc(sweep, "bound_tex"), 14);
 	}
 };
 

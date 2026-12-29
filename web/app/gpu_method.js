@@ -290,7 +290,9 @@ const gpuMethod = (Reference) => class extends Reference {
 	// buildBoxBvh() builds it over the boxes of the positions in a and b
 	// grown by 'margin', the codes in cells of 'quantum'; refitBoxBvh() gives
 	// the same tree the boxes of new positions; both return its uniforms
-	// (collision/bvh.glsl, boxes.glsl) and passes
+	// (collision/bvh.glsl, boxes.glsl) and passes. makeBoxBvh() returns a
+	// tree's targets: this.bvh the broad phase's, VelocitySelf another for
+	// the bounds (both take the tree T, this.bvh unless given)
 	makeBoxBvh() {
 		const u = (value) => ({ value });
 		const boxes = () => ({ box_a: u(null), box_b: u(null), box_margin: u(0), grid: u([1, 1]), bvh_pairs: u(null), bvh_nodes: u(null),
@@ -306,24 +308,24 @@ const gpuMethod = (Reference) => class extends Reference {
 		let levels = 1;
 		while ((1 << levels) <= leaves) levels++;
 		const side = sideFor(leaves), boxSide = sideFor(2 * leaves), tableSide = sideFor(2 * leaves * levels);
-		this.bvh = { leaves, levels, pairs: [this.target(1, side, side), this.target(1, side, side)], nodes: this.target(1, side, side),
+		const T = { leaves, levels, pairs: [this.target(1, side, side), this.target(1, side, side)], nodes: this.target(1, side, side),
 			boxes: this.target(1, boxSide, boxSide), table: [this.target(1, tableSide, tableSide), this.target(1, tableSide, tableSide)], final: 0 };
-		this.targets.push(...this.bvh.pairs, this.bvh.nodes, this.bvh.boxes, ...this.bvh.table);
+		this.targets.push(...T.pairs, T.nodes, T.boxes, ...T.table);
+		return T;
 	}
-	buildBoxBvh(a, b, margin, quantum) {
-		if (!this.bvh) this.makeBoxBvh();
-		const P = this.bvhPasses, T = this.bvh, grid = [this.width, this.rows];
+	buildBoxBvh(a, b, margin, quantum, T = this.bvh || (this.bvh = this.makeBoxBvh())) {
+		const P = this.bvhPasses, grid = [this.width, this.rows];
 		Object.assign(P.keys.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: grid },
 			particles: { value: this.width * this.height }, pairs_w: { value: T.pairs[0].width }, bvh_quantum: { value: quantum } });
 		this.run(P.keys, T.pairs[0]);
 		const sorted = this.sortPairs(T.pairs);
 		Object.assign(P.nodes.uniforms, { bvh_pairs: { value: T.pairs[0].texture }, bvh_count: { value: T.leaves }, out_w: { value: T.nodes.width } });
 		this.run(P.nodes, T.nodes);
-		const refit = this.refitBoxBvh(a, b, margin);
+		const refit = this.refitBoxBvh(a, b, margin, T);
 		return { uniforms: refit.uniforms, passes: 2 + sorted + refit.passes };
 	}
-	refitBoxBvh(a, b, margin) {
-		const P = this.bvhPasses, T = this.bvh, grid = [this.width, this.rows];
+	refitBoxBvh(a, b, margin, T = this.bvh) {
+		const P = this.bvhPasses, grid = [this.width, this.rows];
 		for (let k = 0; k < T.levels; k++) {
 			Object.assign(P.table.uniforms, { box_a: { value: a }, box_b: { value: b }, box_margin: { value: margin }, grid: { value: grid },
 				bvh_pairs: { value: T.pairs[0].texture }, bvh_table: { value: T.table[(k + 1) % 2].texture }, bvh_count: { value: T.leaves },
@@ -993,9 +995,10 @@ class VelocitySelf {
 			ahead: m.pass(S.COLLISION_SELF_AHEAD, { x_tex: u(null), v_tex: u(null), prev_tex: u(null), span: u(0), h: u(0), verlet: u(0), max_speed: u(10) }),
 			search: m.pass(LIST_TEXTURES + S.COLLISION_SELF_GATHER, selfUniforms()),
 			sweep: m.pass(LIST_TEXTURES + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
-				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0) }),
+				separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0), bound_tex: u(null), bounded: u(0) }),
 			copy: m.pass(S.COMMON_COPY, { src: u(null) }),
 		};
+		this.gamma = 0.45;		// OGC's bounds (#95): a particle moves at most gamma of its distance to the nearest primitive
 		this.sweeps = 4;		// CollisionPass velocitySweeps
 		this.maxSpeed = 10;		// the displacement limit (m/s; the last sweep)
 		this.passCount = 0;
@@ -1008,13 +1011,15 @@ class VelocitySelf {
 		this.lists = m.target(4);		// the search's: each particle's number of contacts, then up to 15 codes
 		this.from = m.target();			// the substep's start
 		this.work = [m.target(2), m.target(2)];		// Verlet's sweeps: (x, v)
-		return [this.ahead, this.lists, this.from, ...this.work, ...m.makeBoxHash()];
+		this.bound = m.target();		// each particle's displacement bound (#95; r)
+		this.boundBvh = null;			// the bounds' BVH, made the first time
+		return [this.ahead, this.lists, this.from, ...this.work, this.bound, ...m.makeBoxHash()];
 	}
 	thickness() { return Math.min(ClothMethod.collision.thickness, 0.2 * this.spacing); }
 	// the frame's first gather looks as far ahead as the others (twice the
 	// substeps to the next), not the whole frame, so the cells stay small
 	frame(dt, h, verlet) {
-		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0, built: false });
+		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0, built: false, boundBuilt: false });
 		this.gather(ClothMethod.collision.regather > 0 ? 2 * this.every() * h : dt);
 	}
 	// the substeps between gathers: collision.regather, at least eight times a frame
@@ -1033,7 +1038,7 @@ class VelocitySelf {
 			this.bvhPasses = {
 				search: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_GATHER, selfUniforms()),
 				sweep: this.m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_VELOCITY, { ...selfUniforms(), v_tex: u(null), prev_tex: u(null), h: u(0), friction: u(0.3),
-					separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0) }),
+					separation_time: u(0.02), verlet_first: u(0), verlet_last: u(0), max_speed: u(10), limit: u(0), bound_tex: u(null), bounded: u(0) }),
 			};
 		}
 		return this.bvhPasses;
@@ -1054,6 +1059,26 @@ class VelocitySelf {
 		Object.assign(P.sweep.uniforms, uniforms, common, { evaluate_now: { value: 1 }, from_tex: { value: this.from.texture } });
 		for (let k = 0; k < 4; k++) P.sweep.uniforms[`list${k}`].value = this.lists.textures[k];
 		this.passCount += passes + 2;
+		if (ClothMethod.collision.gpuBounds) this.gatherBounds(start, span);
+	}
+	// the bounds where the particles are at a gather ('x'), for what they move
+	// until the next ('span' covers it): the query radius the thickness +
+	// maxSpeed span / gamma; through a BVH of their own (the broad phase's
+	// boxes follow the paths ahead, which the sweeps' searches need), built
+	// at the frame's first gather and refitted at the others
+	gatherBounds(x, span) {
+		const m = this.m, t = this.thickness(), query = t + this.maxSpeed * span / this.gamma;
+		if (!this.boundBvh) {
+			const u = (value) => ({ value });
+			this.boundPass = m.pass(LIST_TEXTURES + BVH + S.COLLISION_SELF_BOUND, { ...selfUniforms(), gamma: u(0.45) });
+			this.boundBvh = m.makeBoxBvh();
+		}
+		const { uniforms, passes } = this.boundBuilt ? m.refitBoxBvh(x, x, query, this.boundBvh) : m.buildBoxBvh(x, x, query, 0.5 * this.spacing, this.boundBvh);
+		this.boundBuilt = true;
+		Object.assign(this.boundPass.uniforms, uniforms, { gather_tex: { value: x }, start_tex: { value: x }, pin_tex: { value: m.pinTexture },
+			thickness: { value: t }, reach: { value: query }, evaluate_now: { value: 0 }, gamma: { value: this.gamma } });
+		m.run(this.boundPass, this.bound);
+		this.passCount += passes + 1;
 	}
 	// at a substep's start: its positions, and the pairs gathered again when it is time
 	begin() {
@@ -1071,6 +1096,8 @@ class VelocitySelf {
 		U.h.value = this.h;
 		U.friction.value = ClothMethod.collision.selfFriction;
 		U.max_speed.value = this.maxSpeed;
+		U.bound_tex.value = this.bound.texture;		// the last sweep within the bounds (#95)
+		U.bounded.value = ClothMethod.collision.gpuBounds ? 1 : 0;
 		const prev = m.state.textures[1];
 		let src = m.state;
 		for (let k = 0; k < this.sweeps; k++) {

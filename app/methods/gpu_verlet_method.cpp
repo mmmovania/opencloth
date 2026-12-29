@@ -212,12 +212,22 @@ protected:
 		vself_.friction = collision.self_friction;
 		vself_.regather = collision.regather;
 		vself_.broad_phase = collision.gpu_broad_phase;
+		vself_.bounds = collision.gpu_bounds;
 		const float h = float(dt / substeps), frame = float(dt);
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
 		hooks_.begin = [this, vel, h, frame](int) { vself_.SubstepBegin(gpu_, vel ? vel->texture : 0, h, frame); };
 		hooks_.end = [this, vel, vel_spare, h](int) { vself_.SubstepEnd(gpu_, vel, vel_spare, h, vel == nullptr); };
 		return &hooks_;
+	}
+	// the displacement bounds (#95), in both modes' settings
+	static void BoundsUI() {
+		ImGui::Checkbox("displacement bounds (OGC, #95)", &collision.gpu_bounds);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Each particle moves at most 0.45 of its distance to the nearest primitive it is not part of\n"
+			                  "(Offset Geometric Contact, Chen et al. 2025): in a substep for the position-based methods,\n"
+			                  "between gatherings for the force-based ones; the cloth cannot pass through itself.\n"
+			                  "Off: every particle at most 10 m/s.");
 	}
 	// the GPU self-collision's broad phase (#40), in both modes' settings
 	static void BroadPhaseUI() {
@@ -232,6 +242,7 @@ protected:
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			ImGui::SliderInt("gather again every (substeps)", &collision.regather, 1, 32);
 			BroadPhaseUI();
+			BoundsUI();
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
 			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep, the last");
 			ImGui::TextDisabled("keeping speeds to %.0f m/s (in place of CCD): %d passes", double(vself_.max_speed), vself_.passes);
@@ -440,11 +451,7 @@ protected:
 			ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 			BroadPhaseUI();
-			ImGui::Checkbox("displacement bounds (OGC, #95)", &collision.gpu_bounds);
-			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("Each particle moves at most 0.45 of its distance to the nearest primitive it is not part of\n"
-				                  "in a substep (Offset Geometric Contact, Chen et al. 2025): the cloth cannot pass through\n"
-				                  "itself. Off: every particle at most 10 m/s.");
+			BoundsUI();
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
 			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (in", double(self_.max_speed));
 			ImGui::TextDisabled("place of CCD); the hash of the substep's paths");

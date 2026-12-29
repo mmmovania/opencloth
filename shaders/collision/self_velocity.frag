@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // shaders/collision/self_velocity.frag: one of the force-based methods'
 // self-collision sweeps (#76), after a substep's solver, as
 // opencloth::CollisionPass::ApplyVelocities (Bridson, Fedkiw and Anderson
@@ -22,9 +22,15 @@
 // most max_speed, so its path stays inside the box the hash's cell allows
 // (gpu_self_collision.h's GatherAhead): what the search finds is all there
 // is to find. In place of CCD; above any speed of the scenes.
-uniform sampler2D v_tex, prev_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
+// With 'bounded' the last sweep also keeps each particle within its own
+// displacement bound (bound_tex's r; #95, Offset Geometric Contact,
+// self_bound.frag) of where it was at the last gathering (start_tex): what
+// it has moved since, over the substeps, as OGC measures from where it last
+// found the bounds; a particle cut back gets the velocity of its move in
+// the substep, (x - from) / h.
+uniform sampler2D v_tex, prev_tex, pin_tex, bound_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float h, friction, separation_time, max_speed;
-uniform int verlet_first, verlet_last, limit;
+uniform int verlet_first, verlet_last, limit, bounded;
 #include "collision/self_contacts.glsl"
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 v_out;
@@ -79,6 +85,15 @@ void main() {
 			vec3 from = particle(from_tex, p), d = x - from;
 			float l = length(d), most = max_speed * h, s = length(v);
 			if (l > most) x = from + (most / l) * d;
+			if (bounded != 0) {
+				vec3 at = particle(start_tex, p), e = x - at;
+				float le = length(e), b = texelFetch(bound_tex, c, 0).r;
+				if (le > b) {
+					x = at + (b / le) * e;
+					v = (x - from) / h;
+					s = length(v);
+				}
+			}
 			if (s > max_speed) v *= max_speed / s;
 		}
 	}
