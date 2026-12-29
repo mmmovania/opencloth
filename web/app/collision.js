@@ -466,7 +466,10 @@ export function ogcDerivatives(d, k, r) {
 }
 // the pairs (contacts of the proximity tests, gather()'s), each particle's;
 // add(v, X, S, f, H): particle v's contacts' forces and Hessian blocks
-// (H row-major, 9) at X, the side and the friction's sliding from S; how many
+// (H row-major, 9) at X, the side and the friction's sliding from S; how many.
+// correct(v, X, S, invMass): OGC's contacts as hard constraints (XPBD's,
+// OgcContactEnergy::Correct): particle v's correction [x, y, z, count], the
+// mean of its contacts'; project(X, S, invMass): every particle's (Jacobi)
 export class OgcContactEnergy {
 	constructor() { Object.assign(this, { stiffness: 1e4, radius: 0.01, friction: 0, frictionEpsilon: 1e-4, pairs: [], first: null, list: null }); }
 	build(mesh, topology, pairs) {
@@ -480,29 +483,40 @@ export class OgcContactEnergy {
 		Object.assign(this, { first, list });
 	}
 	get size() { return this.pairs.length; }
+	// pair q at X: [contact, v's weight, normal, distance] if OGC has it within
+	// r (turned to the side it started on), else null
+	evaluate(q, v, X, S) {
+		const c = q.triangle >= 0 ? ogcVertexTriangle(this.topology, q.i[0], q.triangle, q.i[1], q.i[2], q.i[3], X, this.radius, S)
+			: ogcEdgeEdge(q.i[0], q.i[1], q.i[2], q.i[3], X, this.radius, S);
+		if (!c) return null;
+		let w = 0;
+		for (let m = 0; m < 4; m++) if (c.i[m] === v) w = c.w[m];
+		if (w === 0) return null;
+		let n = c.n, d = c.distance, s0 = 0;
+		for (let m = 0; m < 4; m++) s0 += c.w[m] * dot(n, at(S, c.i[m]));
+		if (s0 < 0) { n = scale(n, -1); d = -d; }		// crossed since the start: to the side it started on
+		return [c, w, n, d];
+	}
+	// the pair's sliding since the start, its normal part left out
+	static sliding(c, n, X, S) {
+		let rel = [0, 0, 0];
+		for (let m = 0; m < 4; m++) rel = add(rel, scale(sub(at(X, c.i[m]), at(S, c.i[m])), c.w[m]));
+		return sub(rel, scale(n, dot(rel, n)));
+	}
 	add(v, X, S, f, H) {
 		let count = 0;
 		if (!this.first || v + 1 >= this.first.length) return 0;
 		for (let k = this.first[v]; k < this.first[v + 1]; k++) {
-			const q = this.pairs[this.list[k]];
-			const c = q.triangle >= 0 ? ogcVertexTriangle(this.topology, q.i[0], q.triangle, q.i[1], q.i[2], q.i[3], X, this.radius, S)
-				: ogcEdgeEdge(q.i[0], q.i[1], q.i[2], q.i[3], X, this.radius, S);
-			if (!c) continue;
-			let w = 0;
-			for (let m = 0; m < 4; m++) if (c.i[m] === v) w = c.w[m];
-			if (w === 0) continue;
-			let n = c.n, d = c.distance, s0 = 0;
-			for (let m = 0; m < 4; m++) s0 += c.w[m] * dot(n, at(S, c.i[m]));
-			if (s0 < 0) { n = scale(n, -1); d = -d; }		// crossed since the start: to the side it started on
+			const e = this.evaluate(this.pairs[this.list[k]], v, X, S);
+			if (!e) continue;
+			const [c, w, n, d] = e;
 			const [g1, g2] = ogcDerivatives(d, this.stiffness, this.radius);
 			for (let a = 0; a < 3; a++) {
 				f[a] -= g1 * w * n[a];
 				for (let b = 0; b < 3; b++) H[3 * a + b] += g2 * w * w * n[a] * n[b];
 			}
 			if (this.friction > 0 && g1 < 0) {		// the friction, on the pair's sliding since the start
-				let rel = [0, 0, 0];
-				for (let m = 0; m < 4; m++) rel = add(rel, scale(sub(at(X, c.i[m]), at(S, c.i[m])), c.w[m]));
-				const u = sub(rel, scale(n, dot(rel, n))), ul = length(u), eps = this.frictionEpsilon;
+				const u = OgcContactEnergy.sliding(c, n, X, S), ul = length(u), eps = this.frictionEpsilon;
 				const kf = this.friction * (-g1) * (ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps));
 				for (let a = 0; a < 3; a++) {
 					f[a] -= kf * w * u[a];
@@ -512,6 +526,41 @@ export class OgcContactEnergy {
 			count++;
 		}
 		return count;
+	}
+	correct(v, X, S, invMass) {
+		const out = [0, 0, 0, 0];
+		if (!this.first || v + 1 >= this.first.length || !(invMass[v] > 0)) return out;
+		let sum = [0, 0, 0], count = 0;
+		for (let k = this.first[v]; k < this.first[v + 1]; k++) {
+			const e = this.evaluate(this.pairs[this.list[k]], v, X, S);
+			if (!e) continue;
+			const [c, w, n, d] = e;
+			const violation = d - this.radius;		// C
+			if (violation >= 0) continue;
+			let s = 0;
+			for (let m = 0; m < 4; m++) s += c.w[m] * c.w[m] * invMass[c.i[m]];
+			if (s <= 1e-12) continue;
+			const dlambda = -violation / s;
+			let dx = scale(n, invMass[v] * w * dlambda);
+			if (this.friction > 0) {		// the pair's sliding since the start, taken back up to mu dlambda
+				const u = OgcContactEnergy.sliding(c, n, X, S), ul = length(u);
+				if (ul > 1e-12) dx = sub(dx, scale(u, invMass[v] * w * Math.min(ul / s, this.friction * dlambda) / ul));
+			}
+			sum = add(sum, dx);
+			count++;
+		}
+		if (count > 0) { out[0] = sum[0] / count; out[1] = sum[1] / count; out[2] = sum[2] / count; }
+		out[3] = count;
+		return out;
+	}
+	project(X, S, invMass) {
+		const n = this.first ? this.first.length - 1 : 0, dx = new Float64Array(3 * n);
+		for (let v = 0; v < n; v++) {
+			if (this.first[v] === this.first[v + 1]) continue;
+			const c = this.correct(v, X, S, invMass);
+			dx[3 * v] = c[0]; dx[3 * v + 1] = c[1]; dx[3 * v + 2] = c[2];
+		}
+		return dx;
 	}
 }
 

@@ -213,6 +213,20 @@ export class ClothMethod {
 			if (l > b && l > 0) { q.x[i] = start.x[i] + ex * b / l; q.y[i] = start.y[i] + ey * b / l; q.z[i] = start.z[i] + ez * b / l; }
 		}
 	}
+	// XPBD's (ClothMethod::SelfContactConstraints): what its iterations do
+	// after each, with the self-contacts in the solver: OGC's contacts as hard
+	// constraints on q (OgcContactEnergy.project, Jacobi), then 'then' (the
+	// predictive contacts, if any), then q within the bounds; else 'then'
+	selfContactConstraints(start, q, then) {
+		if (!this.selfInSolver) return then;
+		const invMass = this.particles.invMass;
+		return () => {
+			const dx = this.selfEnergy.project(q, start, invMass);
+			for (let i = 0; 3 * i < dx.length; i++) { q.x[i] += dx[3 * i]; q.y[i] += dx[3 * i + 1]; q.z[i] += dx[3 * i + 2]; }
+			if (then) then();
+			this.keepWithinBounds(start, q);
+		};
+	}
 	// a position-based method's substep in a contact scene or with the pass
 	// on, from 'start' to its end positions q, 'until' seconds into the step:
 	// the held particles where they are then, the obstacles' contacts with
@@ -228,7 +242,7 @@ export class ClothMethod {
 	predictContacts(start, until, q) {
 		if (!ClothMethod.collision.predictive || !this.usesPass() || !this.passReady) return null;
 		if (this.inContactScene()) this.contactScene.holdAt(this.sceneTime + until, q);
-		this.pass.selfCollision = this.collides() && ClothMethod.collision.self;
+		this.pass.selfCollision = this.collides() && ClothMethod.collision.self && !this.selfInSolver;		// in the solver: the obstacles only
 		this.pass.thickness = ClothMethod.collision.thickness;
 		const t0 = performance.now();
 		this.pass.predict(start, q, (X, from, out) => { for (const k of this.sceneContacts(X, from)) out.push(k); });
@@ -1600,9 +1614,12 @@ export class Xpbd extends ClothMethod {
 		for (let s = 0; s < this.substeps; s++) {
 			sv.predict(p, h, this.windForces());
 			if (this.usesPass()) {
-				// predictive contacts, the ground the collision pass's (with its friction)
+				// predictive contacts, the ground the collision pass's (with its friction);
+				// with OGC's contact model the self-contacts as constraints in the
+				// iterations (#96), the pairs on the paths to the prediction
 				const start = { x: p.x, y: p.y, z: p.z };
-				sv.afterIteration = this.predictContacts(start, (s + 1) * h, sv.predicted);
+				this.selfContactEnergy(start, sv.predicted, h);
+				sv.afterIteration = this.selfContactConstraints(start, sv.predicted, this.predictContacts(start, (s + 1) * h, sv.predicted));
 				sv.project(p, mouse, null, h);
 				sv.afterIteration = null;
 				this.collideStep(start, (s + 1) * h, h, sv.predicted);

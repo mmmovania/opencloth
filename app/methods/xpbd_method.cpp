@@ -1,11 +1,13 @@
-// Last modified: 22 December 2026
+// Last modified: 29 December 2026
 // app/methods/xpbd_method.cpp: extended position based dynamics
 // (opencloth/xpbd.h, #31), after Macklin, Mueller and Chentanez (MIG 2016) and
 // "Small Steps in Physics Simulation" (Macklin et al., SCA 2019). The
 // constraints are the mass-spring methods' springs, with their stiffness in
 // N/m as compliance, so XPBD settles to the same shape as they do whatever
 // the iterations; PBD's triangle bending can be added with a stiffness of its
-// own. Self-collision and CCD are the collision pass every CPU method has.
+// own. Self-collision and CCD are the collision pass every CPU method has;
+// with OGC's contact model (#96) the self-contacts are hard constraints in
+// the iterations instead, each particle kept within its displacement bound.
 #include "methods.h"
 #include "mass_spring_ui.h"
 #include "real_slider.h"
@@ -39,7 +41,11 @@ public:
 			// predictive contacts (#34): the obstacles and the close pairs kept
 			// inside the iterations
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			// with OGC's contact model the self-contacts in the iterations (#96):
+			// the pairs on the paths to the prediction, the bounds at the start
+			SelfContactEnergy(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, h);
 			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
+			solver_.after_iteration = SelfContactConstraints(start, q, solver_.after_iteration);
 			solver_.Project(p, mouse, NoGround(), h);		// the ground is the collision pass's, with its friction
 			// the obstacles' contacts on the predicted positions, with Coulomb
 			// friction on how far a particle slid, and self-collision and CCD
@@ -52,6 +58,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
+	int SelfContactsInSolver() const override { return kAsConstraints; }		// OGC's contacts as constraints (#96)
 	void InitSolver() override { BuildConstraints(); }
 
 	void BuildConstraints() {

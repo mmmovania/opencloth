@@ -188,7 +188,7 @@ void ClothMethod::InitCollisionPass() {
 	pass_ready_ = true;
 }
 
-void ClothMethod::ContactModelUI(bool energy) {
+void ClothMethod::ContactModelUI(int in_solver) {
 	int model = collision.ogc ? 1 : 0;
 	const char* const names[] = { "proximity", "Offset Geometric Contact" };
 	if (ImGui::Combo("contact model", &model, names, 2)) collision.ogc = model == 1;
@@ -196,8 +196,9 @@ void ClothMethod::ContactModelUI(bool energy) {
 		ImGui::SetTooltip("Proximity: every vertex closer than the thickness to a triangle, every edge to an edge.\n"
 		                  "Offset Geometric Contact (Chen et al. 2025, #96): a vertex only with the one piece of a\n"
 		                  "triangle (corner, edge, inside) whose offset block holds it, a piece triangles share once,\n"
-		                  "two edges only by their insides.%s", energy ? "\nHere as OGC's contact energy in the solve." : "");
-	if (energy && collision.ogc) {
+		                  "two edges only by their insides.%s", in_solver == kAsEnergy ? "\nHere as OGC's contact energy in the solve."
+		                  : in_solver == kAsConstraints ? "\nHere as hard constraints in the iterations, within OGC's displacement bounds." : "");
+	if (in_solver == kAsEnergy && collision.ogc) {
 		ImGui::SliderFloat("contact energy k (N/m)", &collision.ogc_stiffness, 1e2f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("OGC's energy k/2 (r - d)^2 within the thickness r, a log barrier below r/2 (Eq. 18).");
@@ -236,6 +237,20 @@ void ClothMethod::KeepWithinBounds(const opencloth::Points& start, opencloth::Ve
 	}
 }
 
+std::function<void()> ClothMethod::SelfContactConstraints(const opencloth::Points& start, opencloth::Vec3Array& q, std::function<void()> then) {
+	if (!self_in_solver_)
+		return then;
+	const opencloth::Real* inv_mass = cloth_.particles.inv_mass.data();
+	return [this, start, &q, inv_mass, then]() {
+		self_energy_.Project(opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, start, inv_mass, self_dx_);
+		for (std::size_t i = 0; i < self_dx_.size() && i < q.size(); i++) {
+			q.x[i] += self_dx_[i].x; q.y[i] += self_dx_[i].y; q.z[i] += self_dx_[i].z;
+		}
+		if (then) then();
+		KeepWithinBounds(start, q);
+	};
+}
+
 void ClothMethod::RunPass(const opencloth::Points& start, opencloth::Vec3Array& q, opencloth::Real h, bool obstacle_friction) {
 	const bool on = Collides() && pass_ready_;
 	pass_.self_collision = on && collision.self && !self_in_solver_;
@@ -267,7 +282,7 @@ void ClothMethod::PredictContacts(const opencloth::Points& start, opencloth::Rea
 	if (!collision.predictive || !Collides() || !pass_ready_)
 		return;
 	HoldStep(until, q);
-	pass_.self_collision = collision.self;
+	pass_.self_collision = collision.self && !self_in_solver_;		// with the self-contacts in the solver: the obstacles only
 	pass_.thickness = collision.thickness;
 	const auto t0 = std::chrono::steady_clock::now();
 	pass_.Predict(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() },
@@ -646,7 +661,7 @@ void ClothMethod::DrawCollisionUI() {
 		return;
 	ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.001f, 0.05f, "%.3f", ImGuiSliderFlags_Logarithmic);
 	if (collision.self) {
-		ContactModelUI(TakesContactEnergy());
+		ContactModelUI(SelfContactsInSolver());
 		ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderInt("push iterations", &collision.iterations, 1, 20);
 		if (!PositionBased()) {

@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_xpbd.h: extended position based dynamics (Macklin,
 // Mueller and Chentanez, "XPBD: Position-Based Simulation of Compliant
 // Constrained Dynamics", MIG 2016; "Small Steps in Physics Simulation",
@@ -23,6 +23,15 @@
 //   3. 'self' if given (the self-collision on the positions,
 //      gpu_self_collision.h), then in a contact scene pbd/friction.frag
 // then, once a step, the normals. Nothing is read back.
+//
+// With a SelfInSolver (gpu_cloth.h; #96, OGC's contact model) the cloth's
+// contacts with itself are hard constraints in the iterations instead of 3.'s
+// pushes: after 1. its 'begin' searches the pairs within reach of where the
+// particles go into the lists; the last pass of each iteration, compiled with
+// SELF_CONTACTS (xpbd/spring.glsl, collision/ogc_constraint.glsl), gets them
+// from its 'bind', moves each particle by the mean of its contacts'
+// corrections and keeps it within its displacement bound; its 'end' then
+// takes 3.'s place (the bounds of the next substep).
 #pragma once
 
 #include "gpu_cloth.h"
@@ -38,6 +47,7 @@ struct GpuXpbd {
 	Target lambda[2][2];				// [texture][ping-pong]: lambda 0, lambda 1
 	int live[2] = { 0, 0 };				// which of each holds the multipliers
 	GLuint group = 0, jacobi = 0;
+	GLuint group_self = 0, jacobi_self = 0;		// with SELF_CONTACTS, compiled when first used
 	int width = 0, height = 0, rows = 0;
 	float last_h = 0;					// the last substep's (0: none yet, at rest)
 	int passes = 0;						// a step's, for the panel
@@ -60,17 +70,23 @@ struct GpuXpbd {
 				glDeleteTextures(1, &p.texture);
 				glDeleteFramebuffers(1, &p.framebuffer);
 			}
-		glDeleteProgram(group);
-		glDeleteProgram(jacobi);
+		for (GLuint prog : { group, jacobi, group_self, jacobi_self })
+			glDeleteProgram(prog);
 		*this = GpuXpbd();
 	}
 
 	// one step of dt in 'substeps' substeps with g's parameters, the dragged
 	// particle (-1: none) and the mouse, the obstacles 'o' (gpu_obstacles.h;
 	// in a contact scene Coulomb's friction after the iterations), and 'self'
-	// after the iterations if given
+	// after the iterations if given, or 'in_solver' (OGC's contacts as
+	// constraints in the iterations) if given
 	void Step(GpuCloth& gpu, const opencloth::GridXpbd& g, int substeps, opencloth::Real dt, int drag, const opencloth::Vec3& target,
-	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr) {
+	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr, const SelfInSolver* in_solver = nullptr) {
+		if (in_solver && !group_self) {
+			group_self = Program(kPassVertex, WithDefine(gpu_shaders::kXpbdGroup, "SELF_CONTACTS").c_str());
+			jacobi_self = Program(kPassVertex, WithDefine(gpu_shaders::kXpbdJacobi, "SELF_CONTACTS").c_str());
+		}
+		const GLuint group = in_solver ? group_self : this->group, jacobi = in_solver ? jacobi_self : this->jacobi;		// this step's
 		glDisable(GL_DEPTH_TEST);
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
@@ -139,9 +155,11 @@ struct GpuXpbd {
 				glClearBufferfv(GL_COLOR, 0, zero);
 			}
 			passes++;
+			if (in_solver) in_solver->begin(gpu.cur.texture);		// the self-contacts' pairs, within reach of the prediction
 			// 2. the iterations
 			for (int it = 0; it < g.iterations; it++) {
 				if (g.jacobi) {
+					if (in_solver) { gpu.Use(jacobi); in_solver->bind(jacobi, 13); }		// the lists and bounds on units the pass leaves
 					Target &l0 = lambda[0][live[0]], &l1 = lambda[1][live[1]];
 					gpu.PassN(jacobi, { &gpu.spare, &lambda[0][1 - live[0]], &lambda[1][1 - live[1]] },
 					          { { "x_tex", gpu.cur.texture }, { "start_tex", gpu.prev.texture }, { "pin_tex", pins },
@@ -158,6 +176,7 @@ struct GpuXpbd {
 					glUniform1i(d_loc, dir);
 					glUniform1i(group_loc, groups[k] % 2);
 					glUniform1i(last_loc, k + 1 == groups.size() ? 1 : 0);
+					if (in_solver && k + 1 == groups.size()) in_solver->bind(group, 13);
 					gpu.PassN(group, { &gpu.spare, &lambda[t][1 - live[t]] },
 					          { { "x_tex", gpu.cur.texture }, { "start_tex", gpu.prev.texture }, { "pin_tex", pins },
 					            { "lambda_tex", lambda[t][live[t]].texture } });
@@ -166,8 +185,10 @@ struct GpuXpbd {
 					passes++;
 				}
 			}
-			// 3. the self-collision, then the friction with the obstacles
-			if (self)
+			// 3. the self-collision (in the solver: the bounds), then the friction with the obstacles
+			if (in_solver)
+				in_solver->end();
+			else if (self)
 				self();
 			if (rub) {
 				gpu.Pass(friction, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", pins } });

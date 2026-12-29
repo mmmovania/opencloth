@@ -450,10 +450,11 @@ protected:
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
 	}
-	// VBD and AVBD with OGC's contact model (#96): the self-contacts as OGC's
-	// energy in the solve (gpu_vbd.h's SelfEnergy), else null (then
+	// VBD and AVBD (kAsEnergy) and XPBD (kAsConstraints) with OGC's contact
+	// model (#96): the self-contacts in the solver (gpu_cloth.h's
+	// SelfInSolver), as OGC's energy or as constraints; else null (then
 	// PositionSelf's pushes after it)
-	const gpu_cloth::SelfEnergy* PositionSelfEnergy(opencloth::Real h) {
+	const gpu_cloth::SelfInSolver* PositionSelfInSolver(opencloth::Real h, int in_solver) {
 		if (!collision.self || !collision.ogc || !self_.push)
 			return nullptr;
 		self_.thickness = collision.thickness;
@@ -465,18 +466,23 @@ protected:
 		const float hf = float(h);
 		self_.BeginFrame(gpu_, hf);
 		energy_.begin = [this, hf](GLuint y) { self_.EnergyBegin(gpu_, y, hf); };
-		energy_.bind = [this, hf](GLuint program, int unit) { self_.EnergyBind(gpu_, program, unit, hf); };
+		if (in_solver == kAsConstraints)
+			energy_.bind = [this, hf](GLuint program, int unit) { self_.ConstraintBind(gpu_, program, unit, hf); };
+		else
+			energy_.bind = [this, hf](GLuint program, int unit) { self_.EnergyBind(gpu_, program, unit, hf); };
 		energy_.end = [this, hf] { self_.EnergyEnd(gpu_, hf); };
 		return &energy_;
 	}
-	// its settings in the panel ('energy': OGC's energy in the solve)
-	void PositionSelfUI(bool energy = false) {
+	// its settings in the panel ('in_solver': the self-contacts in the
+	// solver with OGC's contact model, kAsEnergy or kAsConstraints)
+	void PositionSelfUI(int in_solver = kNotInSolver) {
+		const bool energy = in_solver != kNotInSolver;
 		ImGui::Checkbox("self-collision (#76)", &collision.self);
 		if (collision.self) {
 			ImGui::SliderFloat("thickness (m)", &collision.thickness, 0.002f, 0.03f, "%.3f");
 			if (!energy || !collision.ogc) ImGui::SliderInt("pushes apart", &collision.iterations, 1, 10);
 			ImGui::SliderFloat("friction between layers", &collision.self_friction, 0.0f, 1.0f, "%.2f");
-			ContactModelUI(energy);
+			ContactModelUI(in_solver);
 			BroadPhaseUI();
 			BoundsUI();
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
@@ -487,7 +493,7 @@ protected:
 	}
 
 	gpu_cloth::GpuSelfCollision self_;
-	gpu_cloth::SelfEnergy energy_;
+	gpu_cloth::SelfInSolver energy_;
 };
 
 class GpuPbdMethod : public GpuPositionMethod {
@@ -552,7 +558,9 @@ private:
 // substeps of 2 iterations, the springs of Verlet with kd -0.25, softer in a
 // contact scene) on the grid, the multipliers in textures, the springs group
 // by group (or Jacobi) (opencloth::GridXpbd on the CPU,
-// demos/common/gpu_xpbd.h); GPU PBD's self-collision on the positions.
+// demos/common/gpu_xpbd.h); GPU PBD's self-collision on the positions, or
+// with OGC's contact model (#96) the self-contacts as hard constraints in
+// the iterations.
 class GpuXpbdMethod : public GpuPositionMethod {
 public:
 	const char* Name() const override { return "GPU XPBD (GLSL)"; }
@@ -565,7 +573,8 @@ protected:
 	void GpuStep(opencloth::Real dt, const gpu_obstacles::Obstacles& o) override {
 		opencloth::GridXpbd g = solver_;
 		g.stiffness = SceneSprings(solver_.stiffness);		// softer in a contact scene
-		xpbd_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
+		const gpu_cloth::SelfInSolver* in_solver = PositionSelfInSolver(dt / substeps_, kAsConstraints);
+		xpbd_.Step(gpu_, g, substeps_, dt, DragIndex(), MouseTarget(), o, in_solver ? nullptr : PositionSelf(o, dt / substeps_), in_solver);
 	}
 	void InitSolver() override {
 		solver_.Init(cloth_.particles, scene.quads, Spacing());
@@ -603,7 +612,7 @@ protected:
 		MouseSliders(solver_.mouse);
 		ImGui::TextDisabled("In the 0.1 scene no friction; in a contact scene");
 		ImGui::TextDisabled("Coulomb's, after the iterations.");
-		PositionSelfUI();
+		PositionSelfUI(kAsConstraints);		// OGC's contacts as constraints in the iterations with that contact model (#96)
 		ImGui::Text("%d passes a step", xpbd_.passes);
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
@@ -790,7 +799,7 @@ protected:
 		if (solver_.material == 1) solver_.stiffness.ks_bend = SceneBending(k.ks_bend);
 		solver_.lame = opencloth::MembraneLameFromYoung(opencloth::Real(young_), opencloth::Real(poisson_));
 		// the self-collision: OGC's energy in the solve with that contact model (#96), else the pushes after it
-		const gpu_cloth::SelfEnergy* energy = PositionSelfEnergy(dt / substeps_);
+		const gpu_cloth::SelfInSolver* energy = PositionSelfInSolver(dt / substeps_, kAsEnergy);
 		vbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, energy ? nullptr : PositionSelf(o, dt / substeps_), energy);
 		solver_.stiffness = k;
 	}
@@ -846,7 +855,7 @@ protected:
 			ImGui::TextDisabled("Chebyshev. Contacts found at y, penalties with");
 			ImGui::TextDisabled("friction in the solve, then pushed out.");
 		}
-		PositionSelfUI(true);		// OGC's energy in the solve with that contact model (#96)
+		PositionSelfUI(kAsEnergy);		// OGC's energy in the solve with that contact model (#96)
 		ImGui::Text("%d passes a step", vbd_.passes);
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}

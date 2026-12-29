@@ -142,11 +142,15 @@ public:
 	double Stretch() const override;
 
 protected:
+	// how a solver takes the self-contacts with OGC's contact model (#96):
+	// after it (the collision pass's pushes), inside it as OGC's energy (VBD,
+	// AVBD), or inside it as hard constraints (XPBD)
+	enum { kNotInSolver = 0, kAsEnergy = 1, kAsConstraints = 2 };
 	// the contact model setting (#96), in the CPU's and the GPU's panels;
-	// with 'energy', the stiffness of OGC's energy (the solvers that take it)
-	static void ContactModelUI(bool energy = false);
-	// whether the solver takes the self-contacts as OGC's energy (SelfContactEnergy)
-	virtual bool TakesContactEnergy() const { return false; }
+	// with kAsEnergy the stiffness of OGC's energy
+	static void ContactModelUI(int in_solver = kNotInSolver);
+	// how the solver takes the self-contacts (SelfContactEnergy)
+	virtual int SelfContactsInSolver() const { return kNotInSolver; }
 	// the self-contacts in the solver (OGC's energy, #96): with self-collision
 	// and OGC's contact model on, the pairs the particles may meet on their
 	// way from 'start' to 'ahead' (within twice the thickness), for the
@@ -157,6 +161,11 @@ protected:
 	// bounds from 'start' (found by SelfContactEnergy there), as the GPU's
 	// (nothing else stops a fast pair crossing between the contacts' checks)
 	void KeepWithinBounds(const opencloth::Points& start, opencloth::Vec3Array& q) const;
+	// XPBD's (kAsConstraints): what its iterations do after each, with the
+	// self-contacts in the solver: OGC's contacts as hard constraints on q
+	// (OgcContactEnergy::Project, Jacobi), then 'then' (the predictive
+	// contacts, if any), then q within the bounds; else 'then' alone
+	std::function<void()> SelfContactConstraints(const opencloth::Points& start, opencloth::Vec3Array& q, std::function<void()> then);
 	// false for a method that simulates the grid cloth only (the GPU methods):
 	// it gets the cloth whatever the scene's body
 	virtual bool CanSimulateSoftBody() const { return true; }
@@ -345,6 +354,7 @@ private:
 	bool self_in_solver_ = false;		// the self-contacts are the solver's (SelfContactEnergy)
 	opencloth::OgcContactEnergy self_energy_;
 	std::vector<opencloth::Real> self_bounds_;
+	std::vector<opencloth::Vec3> self_dx_;		// SelfContactConstraints' corrections
 	opencloth::CollisionPassStats pass_stats_;
 	double pass_ms_ = 0;				// the collision pass, per step
 	opencloth::Vec3Array frame_start_, corrected_, delta_;		// AfterStep()

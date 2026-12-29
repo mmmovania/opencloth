@@ -31,7 +31,7 @@
 // pass of its own after the last (the VBD solve of no colour), so that the
 // dual step sees the positions before it, as VbdSolver's.
 //
-// With a SelfEnergy (#96: OGC's contact model), the cloth's contacts with
+// With a SelfInSolver (gpu_cloth.h; #96: OGC's contact model), the cloth's contacts with
 // itself are energies in the solve (vbd/solve.frag with SELF_CONTACTS,
 // collision/ogc_energy.glsl): after 2. its 'begin' searches the pairs
 // within reach of where the particles go (y) into the lists, each solve
@@ -48,13 +48,6 @@
 #include <vector>
 
 namespace gpu_cloth {
-
-// the self-contacts as energies in the solve (gpu_self_collision.h's EnergyBegin, EnergyBind, EnergyEnd)
-struct SelfEnergy {
-	std::function<void(GLuint y)> begin;
-	std::function<void(GLuint program, int unit)> bind;		// the program in use, the lists' texture unit
-	std::function<void()> end;
-};
 
 struct GpuVbd {
 	Target y, contact[3];			// y; each particle's contact
@@ -116,7 +109,7 @@ struct GpuVbd {
 	// particle (-1: none) and the mouse, the obstacles 'o' (gpu_obstacles.h),
 	// and 'self' after the iterations if given
 	void Step(GpuCloth& gpu, const opencloth::GridVbd& g, int substeps, opencloth::Real dt, int drag, const opencloth::Vec3& target,
-	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr, const SelfEnergy* energy = nullptr) {
+	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr, const SelfInSolver* energy = nullptr) {
 		if (energy && !solve_self) {
 			solve_self = Program(kPassVertex, WithDefine(gpu_shaders::kVbdSolve, "SELF_CONTACTS").c_str());
 			solve_avbd_self = Program(kPassVertex, WithDefine(WithDefine(gpu_shaders::kVbdSolve, "AVBD").c_str(), "SELF_CONTACTS").c_str());

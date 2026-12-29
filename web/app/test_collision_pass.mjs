@@ -298,6 +298,31 @@ for (let open = 0; open < 2; open++) {
 		'OGC: a vertex over the edge two triangles share, two proximity contacts, one OGC contact');
 	X.x[4] = 0; X.z[4] = 0;
 	check(count(m, topo, 4, X, r, false).length === 2 && count(m, topo, 4, X, r, true).length === 1, 'OGC: over a corner both share, one');
+	// OGC's contacts as constraints (OgcContactEnergy.correct, XPBD's; test_ogc's TestConstraint): a vertex 4 mm
+	// over a triangle, r 1 cm, unit masses: one Jacobi correction puts it at r; friction takes back a 1 mm slide
+	// with mu 1, 0.6 mm of it with mu 0.1
+	{
+		const tm = mesh(4, [0, 1, 2]), tt = col.ogcTopology(tm), Q = () => pos([[0, 0, 0], [1, 0, 0], [0, 0, 1], [0.3, 0.004, 0.3]]), S = Q();
+		const cons = new col.OgcContactEnergy(), inv = [1, 1, 1, 1];
+		cons.radius = r;
+		cons.build(tm, tt, [col.vertexTriangleProximity(3, 0, 1, 2, S, 2 * r)]);
+		const apply = (q) => { const dx = cons.project(q, S, inv); for (let i = 0; i < 4; i++) { q.x[i] += dx[3 * i]; q.y[i] += dx[3 * i + 1]; q.z[i] += dx[3 * i + 2]; } return q; };
+		const sliding = (q) => {
+			const c = col.vertexTriangleProximity(3, 0, 1, 2, q, 2 * r);
+			const rel = [0, 0, 0];
+			for (let k = 0; k < 4; k++) for (const [a, ax] of [[0, 'x'], [1, 'y'], [2, 'z']]) rel[a] += c.w[k] * (q[ax][c.i[k]] - S[ax][c.i[k]]);
+			const dn = rel[0] * c.n[0] + rel[1] * c.n[1] + rel[2] * c.n[2];
+			return Math.hypot(rel[0] - dn * c.n[0], rel[1] - dn * c.n[1], rel[2] - dn * c.n[2]);
+		};
+		const after = col.vertexTriangleProximity(3, 0, 1, 2, apply(Q()), 2 * r);
+		check(after && Math.abs(after.distance - r) < 1e-5, `OGC constraints: one correction puts the pair at r (${after && after.distance})`);
+		S.x[3] = 0.299;
+		cons.friction = 1;
+		const stuck = sliding(apply(Q()));
+		cons.friction = 0.1;
+		const slid = sliding(apply(Q()));
+		check(stuck < 1e-5 && Math.abs(slid - 0.0004) < 2e-5, `OGC constraints: friction takes back the slide (left ${stuck.toExponential(1)} with mu 1, ${slid.toExponential(2)} m with mu 0.1)`);
+	}
 	X.x[4] = 0.7; X.z[4] = 0.2;
 	check(count(m, topo, 4, X, r, true).length === 1, 'OGC: over a triangle\'s inside, one');
 	// a saddle vertex's block is empty

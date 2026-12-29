@@ -364,7 +364,8 @@ proximity tests' contacts to OGC's sets (a vertex only with the piece of a trian
 edge or the inside, whose block holds it, a piece triangles share once; two edges only by their
 insides); `SelfCollision::ogc` gathers through them. `OgcContactEnergy`: OGC's contact energy
 (k/2 (r - d)^2, a log barrier below r/2, lagged friction) for a solver's vertex steps, in
-`VbdSolver` and `GridVbd` (`self_contacts`). `SelfCollision::Bounds()`: OGC's per-vertex
+`VbdSolver` and `GridVbd` (`self_contacts`); `Correct()` / `Project()`: the same contacts as hard
+constraints (zero compliance, position-based friction) for XPBD's iterations. `SelfCollision::Bounds()`: OGC's per-vertex
 displacement bounds. `test_ogc` checks them against brute force and the energy's gradient.
 
 The GPU methods' CPU twins, each the same computation as the shaders operation for operation, so

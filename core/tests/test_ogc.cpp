@@ -1,5 +1,5 @@
 // Last modified: 29 December 2026
-// test_ogc: Offset Geometric Contact's contact sets (opencloth/ogc.h, #96)
+// test_ogc: Offset Geometric Contact's contact sets (opencloth/ogc.h, #96), its energy and constraints,
 // and SelfCollision gathering through them. Run by ctest, or on its own;
 // prints each failed check and returns 1 if any failed.
 #include "opencloth/ccd.h"
@@ -315,8 +315,67 @@ static void TestEnergy() {
 	CHECK(tested > 5 && worst < (sizeof(Real) == 4 ? 0.05 : 1e-3) * largest + 1e-6);
 }
 
+// OGC's contacts as constraints (OgcContactEnergy::Correct, XPBD's, #96): a
+// vertex 4 mm over a triangle's inside, r 1 cm, every particle free and of
+// mass 1. One Jacobi correction puts the pair at r (each particle has the one
+// contact); with friction the pair's sliding since the start is taken back,
+// all of it when it is less than mu times the normal correction, mu times
+// that when more
+static void TestConstraint() {
+	const Real r = Real(0.01);
+	Positions s, start;
+	for (Positions* q : { &s, &start }) {
+		q->Add(Vec3(0, 0, 0)); q->Add(Vec3(1, 0, 0)); q->Add(Vec3(0, 0, 1));
+		q->Add(Vec3(Real(0.3), Real(0.004), Real(0.3)));
+	}
+	const CollisionMesh mesh = Mesh(4, { 0, 1, 2 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	Contact pair;
+	CHECK(VertexTriangleProximity(3, 0, 1, 2, s.P(), 2 * r, pair));
+	OgcContactEnergy constraints;
+	constraints.radius = r;
+	constraints.Build(mesh, topology, { pair });
+	const std::vector<Real> inv_mass(4, Real(1));
+	auto apply = [&](Positions& q) {
+		std::vector<Vec3> dx;
+		constraints.Project(q.P(), start.P(), inv_mass.data(), dx);
+		CHECK(dx.size() == 4);
+		for (std::size_t i = 0; i < dx.size(); i++) { q.x[i] += dx[i].x; q.y[i] += dx[i].y; q.z[i] += dx[i].z; }
+	};
+	// the pair's sliding since the start (weights of the pair now)
+	auto sliding = [&](const Positions& q) {
+		Contact c;
+		VertexTriangleProximity(3, 0, 1, 2, q.P(), 2 * r, c);
+		Vec3 rel(0, 0, 0);
+		for (int m = 0; m < 4; m++) rel += c.w[m] * (q.P()(c.i[m]) - start.P()(c.i[m]));
+		return Length(rel - Dot(rel, c.n) * c.n);
+	};
+	Positions q = s;
+	apply(q);
+	Contact after;
+	CHECK(VertexTriangleProximity(3, 0, 1, 2, q.P(), 2 * r, after) && near(after.distance, r, 1e-5));
+	Vec3 dx;
+	constraints.Correct(3, q.P(), start.P(), inv_mass.data(), dx);
+	CHECK(Length(dx) < 1e-6);		// at r: nothing more
+	// 1 mm of sliding: below mu dlambda (6 mm / S) with mu 1, so it is taken back
+	start.x[3] = Real(0.299);
+	constraints.friction = 1;
+	q = s;
+	apply(q);
+	CHECK(sliding(q) < 1e-5);
+	// with mu 0.1, 0.6 mm of it
+	constraints.friction = Real(0.1);
+	q = s;
+	apply(q);
+	std::printf("OGC's constraints: the pair at %.5f m (r %.3f), the sliding left %.2g m (static) and %.2g m (mu 0.1)\n",
+	            double(after.distance), double(r), 0.0, double(sliding(q)));
+	CHECK(near(sliding(q), 0.0004, 2e-5));
+}
+
 int main() {
 	TestEnergy();
+	TestConstraint();
 	TestSharedPieces();
 	TestSaddle();
 	TestEdges();

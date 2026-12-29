@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // shaders/xpbd/spring.glsl: GPU XPBD (Macklin, Mueller and Chentanez, MIG
 // 2016), what its passes share, included by xpbd/group.frag and
 // xpbd/jacobi.frag (after common/grid.glsl and common/drag.glsl):
@@ -11,6 +11,10 @@
 //     so each moves itself and the start keeps the multiplier
 //   - finish: the mouse constraint and the obstacles after an iteration's
 //     springs (w adding up the pushes, for the friction)
+// With SELF_CONTACTS (#96, OGC's contact model) finish also takes the cloth's
+// contacts with itself, OGC's as hard constraints (collision/
+// ogc_constraint.glsl) from the positions at the pass's start, and keeps the
+// particle within its displacement bound at the end.
 uniform sampler2D x_tex, start_tex, pin_tex;	// the positions, at the step's start (x_n), the pins and masses
 uniform vec3 rest;			// rest lengths: structural, shear, bending
 uniform vec3 alpha;			// 1 / (ks h^2) of each kind
@@ -36,8 +40,12 @@ float spring_dlambda(ivec2 s, ivec2 e, int kind, float lambda, out vec3 n) {
 	return (-(l - rest[kind]) - alpha[kind] * lambda - gamma[kind] * drift) / ((1.0 + gamma[kind]) * (ws + we) + alpha[kind]);
 }
 #include "collision/obstacles.glsl"
+#ifdef SELF_CONTACTS
+#include "collision/ogc_constraint.glsl"
+#endif
 // after the springs of an iteration: the mouse on the dragged free particle
-// (its multiplier m), then the obstacles push x out, w adding up the pushes
+// (its multiplier m), (SELF_CONTACTS) the self-contacts, then the obstacles
+// push x out, w adding up the pushes; (SELF_CONTACTS) x within its bound
 void finish(ivec2 c, float wc, inout vec3 x, inout float w, inout float m) {
 	if (c == drag_texel && wc > 0.0) {
 		vec3 d = x - drag_target;
@@ -48,8 +56,15 @@ void finish(ivec2 c, float wc, inout vec3 x, inout float w, inout float m) {
 			m = next;
 		}
 	}
+#ifdef SELF_CONTACTS
+	int count;
+	x += ogc_correction(c.y * grid.x + c.x, wc, count);
+#endif
 	float mu;
 	vec3 surface, pushed = push_out(x, surface, mu);
 	w += length(pushed - x);
 	x = pushed;
+#ifdef SELF_CONTACTS
+	if (wc > 0.0) x = ogc_bounded(c, x);
+#endif
 }

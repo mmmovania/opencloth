@@ -72,7 +72,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
-	bool TakesContactEnergy() const override { return true; }		// OGC's energy in the solve (#96)
+	int SelfContactsInSolver() const override { return kAsEnergy; }		// OGC's energy in the solve (#96)
 	void InitSolver() override {
 		rest_ = cloth_.particles;		// the cloth as it was made
 		Build();

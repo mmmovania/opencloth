@@ -80,7 +80,7 @@ const useBvh = () => ClothMethod.collision.gpuBroadPhase === 1;
 // proximity tests; and the variant key of the passes: +1 the BVH, +2 OGC
 const OGC = '#define OGC\n';
 const variantKey = () => (useBvh() ? 1 : 0) + (ClothMethod.collision.ogc ? 2 : 0);
-const contactModelUI = (folder, energy = false) => {
+const contactModelUI = (folder, energy = false) => {		// energy: VBD's and AVBD's in-solver contacts (XPBD's constraints have no setting)
 	folder.add(ClothMethod.collision, 'ogc').name('contact model: OGC (#96)');
 	if (energy) folder.add(ClothMethod.collision, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (N/m)');		// VBD, AVBD: OGC's energy in the solve
 };
@@ -832,6 +832,16 @@ const positionSelf = (Base) => class extends Base {
 		const c = ClothMethod.collision;
 		Object.assign(U, { lists: { value: this.lists.array }, thickness: { value: this.selfThickness() }, reach: { value: this.selfThickness() },
 			evaluate_now: { value: 0 }, ogc_k: { value: c.ogcStiffness }, ogc_friction: { value: c.selfFriction }, ogc_eps: { value: 0.01 * this.selfH } });
+	}
+	// XPBD with OGC's contact model (#96; gpu_self_collision.h ConstraintBind):
+	// the self-contacts as hard constraints in its iterations (xpbd/spring.glsl
+	// with SELF_CONTACTS), the lists from selfEnergyBegin: an iteration's last
+	// pass's lists, bounds and uniforms; selfEnergyEnd() after the iterations
+	selfConstraintUniforms(U) {
+		const c = ClothMethod.collision;
+		Object.assign(U, { lists: { value: this.lists.array }, bound_tex: { value: this.bound.texture }, thickness: { value: this.selfThickness() },
+			reach: { value: this.selfThickness() }, evaluate_now: { value: 0 }, ogc_friction: { value: c.selfFriction },
+			max_move: { value: this.selfMaxSpeed * this.selfH }, bounded: { value: c.gpuBounds ? 1 : 0 } });
 	}
 	selfEnergyEnd() {
 		this.selfLimit(this.selfH);
@@ -1895,11 +1905,16 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 		const V3 = () => u(new THREE.Vector3());
 		const spring = () => ({ x_tex: u(null), start_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: V3(), alpha: V3(), gamma: V3(), on: V3(),
 			mouse: u(new THREE.Vector2()), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
+		const inSolver = () => ({ lists: u(null), bound_tex: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_friction: u(0),
+			max_move: u(1), bounded: u(0) });
 		this.passes = {
 			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: V3(),
 				damping: u(1), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() }),
 			group: this.pass(S.XPBD_GROUP, { ...spring(), lambda_tex: u(null), d: u(0), group: u(0), last: u(false) }),
 			jacobi: this.pass(S.XPBD_JACOBI, { ...spring(), lambda0_tex: u(null), lambda1_tex: u(null), relaxation: u(0.25) }),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts as constraints in each iteration's last pass
+			groupSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.XPBD_GROUP, { ...spring(), ...inSolver(), lambda_tex: u(null), d: u(0), group: u(0), last: u(false) }),
+			jacobiSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.XPBD_JACOBI, { ...spring(), ...inSolver(), lambda0_tex: u(null), lambda1_tex: u(null), relaxation: u(0.25) }),
 			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
@@ -1964,7 +1979,10 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 		setObstacles(I, o);
 		I.held_tex.value = this.heldTexture;
 		const on = j.ks.map((k) => (k > 0 ? 1 : 0));
-		const solver = j.jacobi ? P.jacobi.uniforms : P.group.uniforms;
+		// with OGC's contact model the self-contacts as constraints in the iterations (#96): the SELF_CONTACTS passes
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const PG = inSolver ? P.groupSelf : P.group, PJ = inSolver ? P.jacobiSelf : P.jacobi;
+		const solver = j.jacobi ? PJ.uniforms : PG.uniforms;
 		solver.pin_tex.value = this.pinTexture;
 		solver.start_tex.value = this.prev.texture;
 		solver.grid.value = [this.width, this.rows];
@@ -1989,7 +2007,6 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 		for (let dir = 0; dir < 6; dir++)
 			for (let k = 0; k < 2; k++)
 				if (on[GRID_SPRING_DIRECTIONS[dir][2]] || (dir === 5 && k === 1)) groups.push([dir, k]);
-		const self = ClothMethod.collision.self;
 		if (self) this.selfBegin(h);
 		let x = this.current;		// { target, index } of the positions
 		this.passCount = 0;
@@ -2004,23 +2021,27 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 			this.run(P.copy, this.prev);
 			x = { target: predicted, index: 0 };
 			this.passCount += 2;
+			if (inSolver) {		// the self-contacts' pairs, within reach of the prediction
+				this.selfEnergyBegin(predicted.texture);
+				this.selfConstraintUniforms(solver);
+			}
 			// 2. the iterations; the multipliers start at 0
 			if (j.jacobi) {
 				let live = 0;
 				this.clearTarget(this.trio[live]);
 				for (let it = 0; it < j.iterations; it++) {
-					const J = P.jacobi.uniforms, from = this.trio[live];
+					const J = PJ.uniforms, from = this.trio[live];
 					J.x_tex.value = x.target.textures[x.index];
 					J.lambda0_tex.value = from.textures[1];
 					J.lambda1_tex.value = from.textures[2];
 					live = 1 - live;
-					this.run(P.jacobi, this.trio[live]);
+					this.run(PJ, this.trio[live]);
 					x = { target: this.trio[live], index: 0 };
 				}
 				this.passCount += j.iterations;
 				this.lambdaAt = [{ target: this.trio[live], index: 1 }, { target: this.trio[live], index: 2 }];
 			} else {
-				const live = [0, 0], G = P.group.uniforms;
+				const live = [0, 0], G = PG.uniforms;
 				this.clearTarget(this.pair[0][0]);
 				this.clearTarget(this.pair[1][0]);
 				for (let it = 0; it < j.iterations; it++)
@@ -2030,7 +2051,7 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 						G.lambda_tex.value = this.pair[t][live[t]].textures[1];
 						G.d.value = dir; G.group.value = k; G.last.value = n === groups.length - 1;
 						live[t] = 1 - live[t];
-						this.run(P.group, this.pair[t][live[t]]);
+						this.run(PG, this.pair[t][live[t]]);
 						x = { target: this.pair[t][live[t]], index: 0 };
 					});
 				this.passCount += j.iterations * groups.length;
@@ -2043,7 +2064,8 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 				this.cur = this.plain[0];
 				this.spare = this.plain[1];
 				this.passCount++;
-				if (self) this.selfSubstep(o);
+				if (inSolver) this.selfEnergyEnd();		// in the solver: the bounds
+				else if (self) this.selfSubstep(o);
 				if (rub) {
 					F.x_tex.value = this.cur.texture;
 					F.prev_tex.value = this.prev.texture;
@@ -2569,8 +2591,8 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		// with SELF_CONTACTS (made the first time; their uniforms the plain ones', each step)
 		const energy = ClothMethod.collision.self && ClothMethod.collision.ogc;
 		if (energy) {
-			if (!P.solveSelf) P.solveSelf = this.pass('#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.solveUniforms());
-			if (aug && !P.solveAvbdSelf) P.solveAvbdSelf = this.pass('#define AVBD\n#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.avbdUniforms());
+			if (!P.solveSelf) P.solveSelf = this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.solveUniforms());
+			if (aug && !P.solveAvbdSelf) P.solveAvbdSelf = this.pass(LIST_TEXTURES + '#define AVBD\n#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.avbdUniforms());
 			for (const [plain, self] of [[P.solve, P.solveSelf], [P.solveAvbd, P.solveAvbdSelf]])
 				if (plain && self) for (const key of Object.keys(plain.uniforms)) self.uniforms[key].value = plain.uniforms[key].value;
 			for (const M of [P.solveSelf, P.solveAvbdSelf]) if (M) this.selfEnergyUniforms(M.uniforms);

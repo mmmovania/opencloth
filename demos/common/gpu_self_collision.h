@@ -171,7 +171,7 @@ struct GpuSelfCollision {
 	// at the frame's start (substeps of h): the passes counted from here, the
 	// bounds for the first substep
 	// VBD and AVBD with OGC's contact model (#96): the self-contacts as OGC's
-	// energy in their solve (gpu_vbd.h's SelfEnergy; vbd/solve.frag with
+	// energy in their solve (gpu_cloth.h's SelfInSolver; vbd/solve.frag with
 	// SELF_CONTACTS, collision/ogc_energy.glsl). EnergyBegin, after y: the
 	// pairs within twice the thickness on the paths from the substep's start
 	// (gpu.prev) to where the particles would go (y, kept within the bounds or
@@ -228,6 +228,28 @@ struct GpuSelfCollision {
 		glUniform1f(loc(program, "ogc_k"), energy_k);
 		glUniform1f(loc(program, "ogc_friction"), friction);
 		glUniform1f(loc(program, "ogc_eps"), 0.01f * h);		// VBD's eps_v, 0.01 m/s
+	}
+	// XPBD with OGC's contact model (#96): the self-contacts as hard
+	// constraints in its iterations (gpu_xpbd.h; xpbd/spring.glsl with
+	// SELF_CONTACTS, collision/ogc_constraint.glsl), the lists from
+	// EnergyBegin. ConstraintBind: the lists on 'unit', the bounds on the next
+	// and the constraints' uniforms for an iteration's last pass (its program
+	// in use); EnergyEnd after the iterations.
+	void ConstraintBind(GpuCloth& gpu, GLuint program, int unit, float h) {
+		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
+		glActiveTexture(GLenum(GL_TEXTURE0 + unit));
+		glBindTexture(GL_TEXTURE_2D_ARRAY, lists);
+		glActiveTexture(GLenum(GL_TEXTURE0 + unit + 1));
+		glBindTexture(GL_TEXTURE_2D, bound.texture);
+		glActiveTexture(GL_TEXTURE0);
+		glUniform1i(loc(program, "lists"), unit);
+		glUniform1i(loc(program, "bound_tex"), unit + 1);
+		glUniform1f(loc(program, "thickness"), Thickness());
+		glUniform1f(loc(program, "reach"), Thickness());		// a contact: within the thickness, where the particles are
+		glUniform1i(loc(program, "evaluate_now"), 0);
+		glUniform1f(loc(program, "ogc_friction"), friction);
+		glUniform1f(loc(program, "max_move"), max_speed * h);
+		glUniform1i(loc(program, "bounded"), bounds ? 1 : 0);
 	}
 	void EnergyEnd(GpuCloth& gpu, float h) {
 		Limit(gpu, h);

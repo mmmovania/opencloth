@@ -78,7 +78,7 @@ class CodeLists {
 		this.gl.deleteFramebuffer(this.copyFb);
 	}
 }
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
 
@@ -491,12 +491,16 @@ function checkVelocitySelfCollision(gl, b, ogc = false) {
 // OGC's contact energy (#96; collision/ogc_energy.glsl through
 // debug/ogc_energy.frag) on scene 5's layers jittered, the pairs within 2r
 // from x0 to where they are gathered, against OgcContactEnergy where they are now
-function checkOgcEnergy(gl, b) {
+// (with 'constraints': each particle's correction by OGC's contacts as
+// constraints, debug/ogc_constraint.frag, GPU XPBD's, against
+// OgcContactEnergy.correct)
+function checkOgcEnergy(gl, b, constraints = false) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w;
 	const thickness = 0.01, spacing = 0.1, friction = 0.3, kc = 1e4, eps = 1e-4, reach = 2 * thickness;
 	let seed = 13;
 	const r = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return 2 * seed / 2147483648 - 1; };
-	const x0 = new Float32Array(4 * n).fill(1), xg = new Float32Array(4 * n).fill(1), xn = new Float32Array(4 * n).fill(1);
+	const x0 = new Float32Array(4 * n).fill(1), xg = new Float32Array(4 * n).fill(1), xn = new Float32Array(4 * n).fill(1), pins = new Float32Array(4 * n);
+	for (let k = 0; k < n; k++) { pins[4 * k] = p.invMass[k] > 0 ? 0 : 1; pins[4 * k + 1] = p.invMass[k] > 0 ? Math.fround(1 / p.invMass[k]) : 1; }
 	const P0 = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) }, PG = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) };
 	const PN = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n) }, axes = ['x', 'y', 'z'];
 	for (let k = 0; k < n; k++)
@@ -520,7 +524,8 @@ function checkOgcEnergy(gl, b) {
 	hash.build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, 1.5 * Math.SQRT2 * spacing + 2 * reach + 0.05);
 	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER);
 	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + COLLISION_SELF_GATHER);
-	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + DEBUG_OGC_ENERGY);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + (constraints ? DEBUG_OGC_CONSTRAINT : DEBUG_OGC_ENERGY));
+	const pin = new Texture(gl, w, h, 4, pins);
 	for (const q of [search, more]) {
 		gl.useProgram(q);
 		bind(gl, q, 'gather_tex', 0, gather.texture);
@@ -538,8 +543,33 @@ function checkOgcEnergy(gl, b) {
 	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
 	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 	gl.uniform1f(gl.getUniformLocation(prog, 'reach'), thickness);
-	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_k'), kc);
 	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_friction'), friction);
+	if (constraints) {
+		bind(gl, prog, 'pin_tex', 2, pin.texture);
+		const fb = gl.createFramebuffer();
+		gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out[0].texture, 0);
+		b.pass(prog, { framebuffer: fb, w, h });
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		const g = out[0].read(), listed = lists.first[0].read();
+		let e = 0, largest = 0, inContact = 0, differ = 0, over = 0;
+		for (let k = 0; k < n; k++) {
+			if (listed[4 * k] > 31) { over++; continue; }		// more pairs than the web app's lists hold
+			const c = energy.correct(k, PN, P0, p.invMass);
+			if (c[3] > 0) inContact++;
+			if (c[3] !== g[4 * k + 3]) differ++;
+			e = Math.max(e, Math.hypot(c[0] - g[4 * k], c[1] - g[4 * k + 1], c[2] - g[4 * k + 2]));
+			largest = Math.max(largest, Math.hypot(c[0], c[1], c[2]));
+		}
+		log(`OGC's contacts as constraints (${energy.size} pairs within 2r): ${inContact} particles in contact, the corrections as OgcContactEnergy.correct's ` +
+			`to ${e.toExponential(1)} m (of ${largest.toExponential(1)}), ${differ} counts differ (${over} particles with more pairs than the lists' 31 left out)`,
+			inContact > 10 && differ === 0 && e < 1e-3 * largest + 1e-7);
+		gl.deleteFramebuffer(fb);
+		for (const q of [search, more, prog]) gl.deleteProgram(q);
+		for (const t of [start, gather, now, ...out, lists, hash, pin]) t.release();
+		return;
+	}
+	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_k'), kc);
 	gl.uniform1f(gl.getUniformLocation(prog, 'ogc_eps'), eps);
 	const fb = gl.createFramebuffer();
 	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
@@ -567,7 +597,7 @@ function checkOgcEnergy(gl, b) {
 		inContact > 10 && differ === 0 && ef < 1e-3 * fmax + 1e-3 && eh < 1e-3 * hmax + 1e-2);
 	gl.deleteFramebuffer(fb);
 	for (const q of [search, more, prog]) gl.deleteProgram(q);
-	for (const t of [start, gather, now, ...out, lists, hash]) t.release();
+	for (const t of [start, gather, now, ...out, lists, hash, pin]) t.release();
 }
 
 // collision/ogc.glsl's grid topology by arithmetic (#91) through
@@ -687,6 +717,7 @@ try {
 	log(`Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (${ogcDiffer} differ)`, ogcDiffer === 0);
 	checkVelocitySelfCollision(gl, b, true);
 	checkOgcEnergy(gl, b);
+	checkOgcEnergy(gl, b, true);
 	checkOgcTopology(gl, b);
 	checkField(gl, b, cell);
 	b.release();

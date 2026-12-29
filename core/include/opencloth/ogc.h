@@ -56,6 +56,19 @@
 //   f = -mu lambda f1(|u|)/|u| w u,  H += mu lambda f1(|u|)/|u| w^2 (I - n n^T)
 // with f1(|u|)/|u| = 1/|u| sliding, 2/eps - |u|/eps^2 below eps (VBD's own
 // contacts' friction, VbdSolver).
+//
+// For a position-based solver (XPBD's iterations, #96) the same contacts are
+// hard constraints C = d - r >= 0 instead (OgcContactEnergy::Correct): a
+// contact within r asks for dlambda = -C / S, S = sum_k w_k^2 m_k^-1 (zero
+// compliance: XPBD's alpha = 0, PBD's hard constraint, so no multiplier is
+// kept), and particle k's share m_k^-1 w_k dlambda n, which
+// puts the pair at r; with friction the pair's sliding u since the step's
+// start is taken back up to mu times the normal correction (position-based
+// friction, Macklin, Mueller, Chentanez and Kim, "Unified Particle Physics
+// for Real-Time Applications", SIGGRAPH 2014, Eqs. 24 and 25, one mu for
+// static and kinetic): - m_k^-1 w_k min(|u| / S, mu dlambda) u / |u|. A particle takes the mean of its contacts' (Jacobi, as the GPU's
+// fragments must), and the solver keeps it within OGC's displacement bounds
+// after each iteration, so no pair crosses between the contacts' checks.
 
 #pragma once
 
@@ -124,12 +137,20 @@ public:
 	// particle v's contacts' forces and Hessian blocks at x added to f and H
 	// (start: the normal's side for a touching pair); how many contacts
 	int Add(int v, const Points& x, const Points& start, Vec3& f, Mat3& H) const;
+	// OGC's contacts as hard constraints (above): particle v's correction at
+	// x, the mean of its contacts', into dx (0 for none); how many contacts
+	int Correct(int v, const Points& x, const Points& start, const Real* inv_mass, Vec3& dx) const;
+	// every particle's correction at x, for a Jacobi iteration (x += dx after)
+	void Project(const Points& x, const Points& start, const Real* inv_mass, std::vector<Vec3>& dx) const;
 	std::size_t size() const { return pairs_.size(); }
 private:
 	const OgcTopology* topology_ = nullptr;
 	struct Pair { int i[4]; int triangle; };		// a vertex and a triangle (its number), or (triangle -1) two edges
 	std::vector<Pair> pairs_;
 	std::vector<int> first_, list_;		// particle v's pairs: list_[first_[v] .. first_[v + 1])
+	// pair q at x: true with its contact if OGC has it within r, the normal
+	// and distance turned to the side it started on; v's weight in it
+	bool Evaluate(const Pair& q, int v, const Points& x, const Points& start, Contact& c, Real& w) const;
 };
 
 }	// namespace opencloth

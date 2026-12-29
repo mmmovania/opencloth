@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -169,6 +169,18 @@ inline GLuint Program(const char* vertex, const char* fragment, bool retrievable
 	if (!retrievable) NewPrograms().push_back(p);
 	return p;
 }
+
+// the self-contacts inside a solver (#96, OGC's contact model; gpu_self_collision.h's
+// EnergyBegin, EnergyBind or ConstraintBind, EnergyEnd): VBD and AVBD take them
+// as an energy (gpu_vbd.h), XPBD as constraints (gpu_xpbd.h). 'begin' fills the
+// lists from where the particles would go (y), 'bind' gives a pass's program
+// (in use) the lists on texture unit 'unit' (and XPBD's bounds on the next) and
+// the uniforms, 'end' keeps the positions within the bounds and finds the next
+struct SelfInSolver {
+	std::function<void(GLuint y)> begin;
+	std::function<void(GLuint program, int unit)> bind;
+	std::function<void()> end;
+};
 
 // a w x h texture of float RGBA texels, with a framebuffer to draw into it
 struct Target {
