@@ -204,7 +204,7 @@ protected:
 	bool ContactCounts(int& most, int& over, int& capacity) const override {
 		gpu_cloth::GpuSelfCollision& s = const_cast<GpuMethod*>(this)->Self();
 		if (!s.stats) return false;
-		most = s.most_contacts; over = s.most_over; capacity = 4 * gpu_cloth::GpuSelfCollision::kListLayers - 1;
+		most = s.most_contacts; over = s.most_over; capacity = gpu_cloth::GpuSelfCollision::kAllCodes;
 		return true;
 	}
 	gpu_cloth::SubstepHooks hooks_;

@@ -234,31 +234,58 @@ void CheckHash(gpu_blocks::Blocks& b, int w, int h, float radius) {
 // the self-collision search's codes (#76): the 8 layers of a texture array,
 // drawn at once, as gpu_self_collision.h has them
 struct CodeLists {
-	GLuint texture = 0, framebuffer = 0;
+	// the 16 layers gpu_self_collision.h's lists have: the search's 8, then
+	// the second search's (#91), drawn into 'more' and copied in
+	GLuint texture = 0, framebuffer = 0, more = 0, more_fb = 0, copy_fb = 0;
 	int w = 0, h = 0;
-	void Create(int w_, int h_) {
-		w = w_; h = h_;
-		glGenTextures(1, &texture);
-		glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
-		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, w, h, 8, 0, GL_RGBA, GL_FLOAT, nullptr);
+	static GLuint Array(int w, int h, int layers, GLuint& fb) {
+		GLuint t = 0;
+		glGenTextures(1, &t);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, t);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, w, h, layers, 0, GL_RGBA, GL_FLOAT, nullptr);
 		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glGenFramebuffers(1, &framebuffer);
-		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-		for (int k = 0; k < 8; k++) glFramebufferTextureLayer(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), texture, 0, k);
+		glGenFramebuffers(1, &fb);
+		glBindFramebuffer(GL_FRAMEBUFFER, fb);
+		for (int k = 0; k < 8; k++) glFramebufferTextureLayer(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), t, 0, k);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		return t;
 	}
-	void Release() { glDeleteTextures(1, &texture); glDeleteFramebuffers(1, &framebuffer); }
-	// draws 'program' (its uniforms set) into the 8 layers
-	void Draw(GLuint program, GLuint vao) const {
+	void Create(int w_, int h_) {
+		w = w_; h = h_;
+		texture = Array(w, h, 16, framebuffer);
+		more = Array(w, h, 8, more_fb);
+		glGenFramebuffers(1, &copy_fb);
+	}
+	void Release() {
+		glDeleteTextures(1, &texture);
+		glDeleteTextures(1, &more);
+		for (GLuint f : { framebuffer, more_fb, copy_fb }) glDeleteFramebuffers(1, &f);
+	}
+	// draws 'program' (its uniforms set) into the first 8 layers, or with
+	// 'second' (self_gather.frag with SECOND_LIST, its uniforms set but the
+	// lists') into 'more', then copied into the last 8
+	void Draw(GLuint program, GLuint vao, bool second = false) const {
 		static const GLenum buffers[8] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
 		                                   GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5, GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7 };
-		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		glUseProgram(program);
+		if (second) Bind(program);
+		glBindFramebuffer(GL_FRAMEBUFFER, second ? more_fb : framebuffer);
 		glDrawBuffers(8, buffers);
 		glViewport(0, 0, w, h);
-		glUseProgram(program);
 		glBindVertexArray(vao);
 		glDrawArrays(GL_TRIANGLES, 0, 3);
+		if (second) {
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, more_fb);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy_fb);
+			for (int k = 0; k < 8; k++) {
+				glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0 + k));
+				glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 8 + k);
+				glDrawBuffer(GL_COLOR_ATTACHMENT0);
+				glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			}
+			glReadBuffer(GL_COLOR_ATTACHMENT0);
+		}
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 	// on texture unit 11 as 'lists' of 'program' (in use)
@@ -273,10 +300,11 @@ struct CodeLists {
 	// depend on the order the search found them in)
 	std::vector<std::vector<int>> Codes() const {
 		const std::size_t texels = std::size_t(w) * std::size_t(h);
-		std::vector<std::vector<float>> layer(8, std::vector<float>(4 * texels));
-		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-		for (int k = 0; k < 8; k++) {
-			glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0 + k));
+		std::vector<std::vector<float>> layer(16, std::vector<float>(4 * texels));
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, copy_fb);
+		for (int k = 0; k < 16; k++) {
+			glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, k);
+			glReadBuffer(GL_COLOR_ATTACHMENT0);
 			glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, layer[std::size_t(k)].data());
 		}
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -284,9 +312,9 @@ struct CodeLists {
 		for (std::size_t i = 0; i < texels; i++) {
 			const int count = int(layer[0][4 * i]);
 			out[i].push_back(count);
-			if (count > 31) continue;
+			if (count > 63) continue;
 			std::vector<int> codes;
-			for (int k = 1; k <= count; k++) codes.push_back(int(layer[std::size_t(k / 4)][4 * i + std::size_t(k % 4)]));
+			for (int k = 1; k <= count; k++) codes.push_back(int(layer[std::size_t(k / 4)][4 * i + std::size_t(k % 4)]));		// the second list's go on from layer 8
 			std::sort(codes.begin(), codes.end());
 			out[i].insert(out[i].end(), codes.begin(), codes.end());
 		}
@@ -369,6 +397,7 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 		           : gpu_cloth::Program(gpu_cloth::kPassVertex, source);
 	};
 	const GLuint search = make(gpu_shaders::kCollisionSelfGather);
+	const GLuint search_more = make(gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
 	const GLuint push = make(gpu_shaders::kCollisionSelfPush);
 	CodeLists lists;		// the search's: each particle's number of contacts, then their codes
 	lists.Create(w, h);
@@ -389,18 +418,22 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 		lists.Bind(program);
 		gpu_blocks::Pass(program, b.vao, out);		// (no obstacles: their uniforms 0)
 	};
-	// the search, into the lists' 8 layers at once
+	// the search, into the lists' first 8 layers at once, then the second
+	// search into the last 8 (#91)
 	auto gather = [&]() {
 		// its positions on units 0 and 1: the samplers it does not use read unit
 		// 0, which must not hold a texture it writes
-		glUseProgram(search);
-		gpu_blocks::Bind(search, "gather_tex", 0, now.texture);
-		gpu_blocks::Bind(search, "start_tex", 1, start.texture);
-		use(search, 1, 0);
-		glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
-		glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
-		glUniform1f(glGetUniformLocation(search, "reach"), thickness);
+		for (GLuint q : { search, search_more }) {
+			glUseProgram(q);
+			gpu_blocks::Bind(q, "gather_tex", 0, now.texture);
+			gpu_blocks::Bind(q, "start_tex", 1, start.texture);
+			use(q, 1, 0);
+			glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+			glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+			glUniform1f(glGetUniformLocation(q, "reach"), thickness);
+		}
 		lists.Draw(search, b.vao);
+		lists.Draw(search_more, b.vao, true);
 	};
 	gather();
 	run(push, now, pushed);
@@ -460,6 +493,7 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 	Check(kept_w == n, "self-collision: the pushes out of the obstacles (w) kept");
 	std::vector<std::vector<int>> codes = lists.Codes();
 	glDeleteProgram(search);
+	glDeleteProgram(search_more);
 	glDeleteProgram(push);
 	glDeleteProgram(rub);
 	lists.Release();
@@ -529,47 +563,75 @@ void CheckBounds(gpu_blocks::Blocks& b, bool bvh) {
 			const double dist = double(Length((q1 + ti * (q2 - q1)) - (p1 + si * (p2 - p1))));
 			for (int m : { e.first, e.second, f.first, f.second }) de[std::size_t(m)] = std::min(de[std::size_t(m)], dist);
 		}
-	// on the GPU: the broad phase of the boxes there grown by the query
-	// radius, then self_bound.frag
-	Texture at_tex, out;
+	// on the GPU: the broad phase of the boxes there grown by half the
+	// thickness (the particle's own by the rest of its query radius in
+	// self_bound.frag), then self_bound.frag: every particle with radius
+	// 'query', then (adaptive) each its own from a move to 'before' (2 cm at
+	// most), thickness + max(2 |move|, floor_move) / gamma, at most 'query'
+	const float leaf_margin = 0.5f * thickness, floor_move = 0.004f;
+	std::vector<float> before(x);
+	std::vector<double> radius(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		for (int c = 0; c < 3; c++) before[q + std::size_t(c)] += 0.02f * u(rng) / std::sqrt(3.0f);
+		const double dx = double(x[q] - before[q]), dy = double(x[q + 1] - before[q + 1]), dz = double(x[q + 2] - before[q + 2]);
+		const double moved = 2.0 * std::sqrt(dx * dx + dy * dy + dz * dz);
+		radius[std::size_t(k)] = std::min(double(query), double(thickness) + std::max(moved, double(floor_move)) / gamma);
+	}
+	Texture at_tex, before_tex, out;
 	at_tex.Create(w, h, 4, x.data());
+	before_tex.Create(w, h, 4, before.data());
 	out.Create(w, h, 4, nullptr);
 	gpu_blocks::BoxHash hash;
 	gpu_blocks::BoxBvh tree;
 	if (bvh) {
 		tree.Create(n);
-		tree.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, query, 0.5f * spacing);
+		tree.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, leaf_margin, 0.5f * spacing);
 	} else {
 		hash.Create(n);
-		hash.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, query, float(1.5 * std::sqrt(2.0)) * spacing + 2 * query);
+		hash.Build(b, at_tex.texture, at_tex.texture, scene.columns, scene.rows, leaf_margin, float(1.5 * std::sqrt(2.0)) * spacing + 2 * query);
 	}
 	const GLuint prog = bvh ? gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfBound, "BVH").c_str())
 	                        : gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfBound);
-	glUseProgram(prog);
-	gpu_blocks::Bind(prog, "gather_tex", 0, at_tex.texture);
-	gpu_blocks::Bind(prog, "start_tex", 1, at_tex.texture);
-	if (bvh) tree.Use(prog, 7, 1, 0, query); else hash.Use(prog, 4, 1, 0, query);
-	glUniform2i(glGetUniformLocation(prog, "grid"), scene.columns, scene.rows);
-	glUniform1f(glGetUniformLocation(prog, "thickness"), thickness);
-	glUniform1f(glGetUniformLocation(prog, "reach"), query);
-	glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
-	glUniform1f(glGetUniformLocation(prog, "gamma"), gamma);
-	gpu_blocks::Pass(prog, b.vao, out);
-	const std::vector<float> got = out.Read(4);
-	double worst = 0, least = 1e30, most = 0;
-	for (int k = 0; k < n; k++) {
-		const double want = gamma * std::min(dv[std::size_t(k)], std::min(de[std::size_t(k)], dt[std::size_t(k)]));
-		worst = std::max(worst, std::fabs(double(got[4 * std::size_t(k)]) - want));
-		least = std::min(least, want);
-		most = std::max(most, want);
+	for (int adaptive = 0; adaptive < 2; adaptive++) {
+		glUseProgram(prog);
+		gpu_blocks::Bind(prog, "gather_tex", 0, at_tex.texture);
+		gpu_blocks::Bind(prog, "start_tex", 1, at_tex.texture);
+		gpu_blocks::Bind(prog, "motion_tex", 2, before_tex.texture);
+		if (bvh) tree.Use(prog, 7, 1, 0, leaf_margin); else hash.Use(prog, 4, 1, 0, leaf_margin);
+		glUniform2i(glGetUniformLocation(prog, "grid"), scene.columns, scene.rows);
+		glUniform1f(glGetUniformLocation(prog, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(prog, "reach"), query);
+		glUniform1i(glGetUniformLocation(prog, "evaluate_now"), 0);
+		glUniform1f(glGetUniformLocation(prog, "gamma"), gamma);
+		glUniform1i(glGetUniformLocation(prog, "adaptive"), adaptive);
+		glUniform1f(glGetUniformLocation(prog, "motion_scale"), 2.0f);
+		glUniform1f(glGetUniformLocation(prog, "floor_move"), floor_move);
+		gpu_blocks::Pass(prog, b.vao, out);
+		const std::vector<float> got = out.Read(4);
+		double worst = 0, least = 1e30, most = 0, fixed_sum = 0, own_sum = 0;
+		for (int k = 0; k < n; k++) {
+			const double nearest = std::min(dv[std::size_t(k)], std::min(de[std::size_t(k)], dt[std::size_t(k)]));		// at most 'query'
+			const double want = gamma * (adaptive ? std::min(nearest, radius[std::size_t(k)]) : nearest);
+			worst = std::max(worst, std::fabs(double(got[4 * std::size_t(k)]) - want));
+			least = std::min(least, want);
+			most = std::max(most, want);
+			own_sum += radius[std::size_t(k)];
+			fixed_sum += query;
+		}
+		char line[300];
+		if (!adaptive)
+			std::snprintf(line, sizeof(line), "displacement bounds (OGC) on scene 5's layers through %s: GPU as the CPU's brute force to %.2g m (bounds %.2g to %.2g m)",
+			              bvh ? "the linear BVH" : "the box hash", worst, least, most);
+		else
+			std::snprintf(line, sizeof(line), "displacement bounds, each particle's query radius its own (mean %.3g m, of %.3g m): GPU as the CPU's brute force to %.2g m (bounds %.2g to %.2g m)",
+			              own_sum / n, fixed_sum / n, worst, least, most);
+		Check(worst < 1e-5, line);
 	}
-	char line[240];
-	std::snprintf(line, sizeof(line), "displacement bounds (OGC) on scene 5's layers through %s: GPU as the CPU's brute force to %.2g m (bounds %.2g to %.2g m)",
-	              bvh ? "the linear BVH" : "the box hash", worst, least, most);
-	Check(worst < 1e-5, line);
 	glDeleteProgram(prog);
 	if (bvh) tree.Release(); else hash.Release();
 	at_tex.Release();
+	before_tex.Release();
 	out.Release();
 }
 
@@ -620,6 +682,7 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * reach + 2 * 0.05f;		// the paths' boxes (up to about 4 cm)
 	hash.Build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, cell);
 	const GLuint search = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfGather);
+	const GLuint search_more = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfGather, "SECOND_LIST").c_str());
 	const GLuint sweep = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kCollisionSelfVelocity);
 	static const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
 	// draws 'program' into the textures 'out' at once
@@ -636,16 +699,19 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 		glDrawBuffers(1, buffers);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	};
-	glUseProgram(search);
-	gpu_blocks::Bind(search, "gather_tex", 0, gather.texture);
-	gpu_blocks::Bind(search, "start_tex", 1, start.texture);
-	hash.Use(search, 4, 1, 0, reach);
-	glUniform2i(glGetUniformLocation(search, "grid"), scene.columns, scene.rows);
-	glUniform1f(glGetUniformLocation(search, "thickness"), thickness);
-	glUniform1f(glGetUniformLocation(search, "reach"), reach);
-	glUniform1i(glGetUniformLocation(search, "evaluate_now"), 0);
+	for (GLuint q : { search, search_more }) {
+		glUseProgram(q);
+		gpu_blocks::Bind(q, "gather_tex", 0, gather.texture);
+		gpu_blocks::Bind(q, "start_tex", 1, start.texture);
+		hash.Use(q, 4, 1, 0, reach);
+		glUniform2i(glGetUniformLocation(q, "grid"), scene.columns, scene.rows);
+		glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(q, "reach"), reach);
+		glUniform1i(glGetUniformLocation(q, "evaluate_now"), 0);
+	}
 	auto t0 = std::chrono::steady_clock::now();
 	lists.Draw(search, b.vao);
+	lists.Draw(search_more, b.vao, true);
 	const double search_ms = Ms(t0);
 	glUseProgram(sweep);
 	gpu_blocks::Bind(sweep, "from_tex", 2, start.texture);
@@ -743,6 +809,7 @@ void CheckVelocitySelfCollision(gpu_blocks::Blocks& b) {
 	Check(over < 1e-6 && cut > 0 && ev_cut < 1e-2, line);
 	bound_tex.Release();
 	glDeleteProgram(search);
+	glDeleteProgram(search_more);
 	glDeleteProgram(sweep);
 	hash.Release();
 	for (Texture* t : { &start, &gather, &now[0], &now[1], &vel[0], &vel[1], &pt }) t->Release();

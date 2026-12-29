@@ -18,8 +18,66 @@
 <pre id="out"></pre>
 <script type="module">
 import { Blocks, Texture, Field3D, SpatialHash, BoxHash, BoxBvh, GLSL_HEADER, GLSL_PASS_VERTEX, program, bind } from './app/gpu_blocks.js';
-// the contact lists as four textures (15 codes), as the app's (gpu_method.js)
-const LIST_TEXTURES = '#define LIST_TEXTURES\n';
+// the contact lists as the app keeps them (gpu_method.js makeLists): the
+// search draws 4 outputs (its number of contacts, then 15 codes), the second
+// search (SECOND_LIST, #91) the next 16, both copied into the 8 layers of a
+// texture array, which the passes after read as 'lists'
+const LIST_TEXTURES = '#define LIST_LAYERS 4\n', SECOND_LIST = '#define SECOND_LIST\n';
+class CodeLists {
+	constructor(gl, w, h) {
+		Object.assign(this, { gl, w, h });
+		this.first = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));
+		this.more = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));
+		this.array = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.array);
+		gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, w, h, 8);
+		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+		this.fb = gl.createFramebuffer();
+		this.copyFb = gl.createFramebuffer();
+	}
+	// 'search', then 'more' (their uniforms set), each into 4 textures copied into the array
+	search(b, search, more) {
+		this.draw(b, search, this.first, 0);
+		this.bind(more, 11);
+		this.draw(b, more, this.more, 4);
+	}
+	draw(b, prog, textures, layer) {
+		const gl = this.gl, { w, h } = this;
+		gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
+		textures.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
+		gl.drawBuffers(textures.map((_, k) => gl.COLOR_ATTACHMENT0 + k));
+		b.pass(prog, { framebuffer: this.fb, w, h });
+		gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb);
+		gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.copyFb);
+		for (let k = 0; k < textures.length; k++) {
+			gl.readBuffer(gl.COLOR_ATTACHMENT0 + k);
+			gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.array, 0, layer + k);
+			gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+			gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+		}
+		gl.readBuffer(gl.COLOR_ATTACHMENT0);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	}
+	// on texture unit 'unit' as 'lists' of 'prog'
+	bind(prog, unit) {
+		const gl = this.gl;
+		gl.useProgram(prog);
+		gl.activeTexture(gl.TEXTURE0 + unit);
+		gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.array);
+		gl.activeTexture(gl.TEXTURE0);
+		gl.uniform1i(gl.getUniformLocation(prog, 'lists'), unit);
+	}
+	// the layers as RGBA floats, 0 to 7
+	layers() { return [...this.first, ...this.more].map((t) => t.read()); }
+	release() {
+		[...this.first, ...this.more].forEach((t) => t.release());
+		this.gl.deleteTexture(this.array);
+		this.gl.deleteFramebuffer(this.fb);
+		this.gl.deleteFramebuffer(this.copyFb);
+	}
+}
 import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
 import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, closestPointOnTriangle, closestOnSegments } from './app/collision.js';
@@ -152,7 +210,8 @@ function checkHash(gl, b, w, h, radius) {
 // after Offset Geometric Contact, Eq. 21; gpu_checks CheckBounds): scene 5's
 // layers, jittered, each particle's 0.45 min(d_v, d_E, d_T) within a query
 // radius on the GPU, through the box hash or the BVH, against every
-// primitive on the CPU
+// primitive on the CPU: every particle's radius the query's, then each its
+// own (#91) from a move to 'before'
 function checkBounds(gl, b, bvh) {
 	const scene = makeContactScene(5), cloth = scene.cloth, p = cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(11);
 	const thickness = 0.01, spacing = 0.1, query = 0.08, gamma = 0.45;
@@ -186,25 +245,43 @@ function checkBounds(gl, b, bvh) {
 			const d = dist(P, Q);
 			for (const m of [a, c, e, f]) de[m] = Math.min(de[m], d);
 		}
-	const atTex = new Texture(gl, w, h, 4, x), out = new Texture(gl, w, h, 4), broad = bvh ? new BoxBvh(gl, n) : new BoxHash(gl, n);
-	if (bvh) broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, query, 0.5 * spacing);
-	else broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, query, 1.5 * Math.SQRT2 * spacing + 2 * query);
+	// the others' boxes grown by half the thickness, each particle's own by
+	// the rest of its radius (self_bound.frag)
+	const leafMargin = 0.5 * thickness, floorMove = 0.004, before = new Float32Array(x), radius = new Float64Array(n);
+	for (let k = 0; k < n; k++) {
+		for (let c = 0; c < 3; c++) before[4 * k + c] += 0.02 * (2 * r() - 1) / Math.sqrt(3);
+		const moved = 2 * Math.hypot(x[4 * k] - before[4 * k], x[4 * k + 1] - before[4 * k + 1], x[4 * k + 2] - before[4 * k + 2]);
+		radius[k] = Math.min(query, thickness + Math.max(moved, floorMove) / gamma);
+	}
+	const atTex = new Texture(gl, w, h, 4, x), beforeTex = new Texture(gl, w, h, 4, before), out = new Texture(gl, w, h, 4), broad = bvh ? new BoxBvh(gl, n) : new BoxHash(gl, n);
+	if (bvh) broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, leafMargin, 0.5 * spacing);
+	else broad.build(b, atTex.texture, atTex.texture, scene.columns, scene.rows, leafMargin, 1.5 * Math.SQRT2 * spacing + 2 * query);
 	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + (bvh ? '#define BVH\n' : '') + COLLISION_SELF_BOUND);
-	gl.useProgram(prog);
-	bind(gl, prog, 'gather_tex', 0, atTex.texture);
-	bind(gl, prog, 'start_tex', 1, atTex.texture);
-	broad.use(prog, 4, 1, 0, query);
-	gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
-	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
-	gl.uniform1f(gl.getUniformLocation(prog, 'reach'), query);
-	gl.uniform1f(gl.getUniformLocation(prog, 'gamma'), gamma);
-	b.pass(prog, out);
-	const got = out.read();
-	let worst = 0;
-	for (let k = 0; k < n; k++) worst = Math.max(worst, Math.abs(got[4 * k] - gamma * Math.min(dv[k], de[k], dt[k])));
-	log(`displacement bounds (OGC) on scene 5's layers through ${bvh ? 'the linear BVH' : 'the box hash'}: GPU as the CPU's brute force to ${worst.toExponential(2)} m`, worst < 1e-5);
+	for (const adaptive of [0, 1]) {
+		gl.useProgram(prog);
+		bind(gl, prog, 'gather_tex', 0, atTex.texture);
+		bind(gl, prog, 'start_tex', 1, atTex.texture);
+		bind(gl, prog, 'motion_tex', 2, beforeTex.texture);
+		broad.use(prog, 4, 1, 0, leafMargin);
+		gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
+		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+		gl.uniform1f(gl.getUniformLocation(prog, 'reach'), query);
+		gl.uniform1f(gl.getUniformLocation(prog, 'gamma'), gamma);
+		gl.uniform1i(gl.getUniformLocation(prog, 'adaptive'), adaptive);
+		gl.uniform1f(gl.getUniformLocation(prog, 'motion_scale'), 2);
+		gl.uniform1f(gl.getUniformLocation(prog, 'floor_move'), floorMove);
+		b.pass(prog, out);
+		const got = out.read();
+		let worst = 0;
+		for (let k = 0; k < n; k++) {
+			const nearest = Math.min(dv[k], de[k], dt[k]);
+			worst = Math.max(worst, Math.abs(got[4 * k] - gamma * (adaptive ? Math.min(nearest, radius[k]) : nearest)));
+		}
+		log(adaptive ? `displacement bounds, each particle's query radius its own: GPU as the CPU's brute force to ${worst.toExponential(2)} m`
+			: `displacement bounds (OGC) on scene 5's layers through ${bvh ? 'the linear BVH' : 'the box hash'}: GPU as the CPU's brute force to ${worst.toExponential(2)} m`, worst < 1e-5);
+	}
 	gl.deleteProgram(prog);
-	for (const t of [atTex, out, broad]) t.release();
+	for (const t of [atTex, beforeTex, out, broad]) t.release();
 }
 
 // through the box hash, or with 'bvh' the linear BVH (#40), built about the
@@ -233,24 +310,22 @@ function checkSelfCollision(gl, b, bvh) {
 		: hash.build(b, start.texture, now.texture, scene.columns, scene.rows, thickness, cell);
 	const variant = bvh ? '#define BVH\n' : '';
 	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_GATHER);
-	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));		// the search's: each particle's number of contacts, then their codes
-	const listsFb = gl.createFramebuffer();
-	gl.bindFramebuffer(gl.FRAMEBUFFER, listsFb);
-	lists.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.texture, 0));
-	gl.drawBuffers([0, 1, 2, 3].map((k) => gl.COLOR_ATTACHMENT0 + k));
-	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + variant + COLLISION_SELF_GATHER);
+	const lists = new CodeLists(gl, w, h);		// the searches': each particle's number of contacts, then their codes
 	// its positions on units 0 and 1: the samplers it does not use read unit 0,
 	// which must not hold a texture it writes (WebGL refuses the draw)
-	gl.useProgram(search);
-	bind(gl, search, 'gather_tex', 0, now.texture);
-	bind(gl, search, 'start_tex', 1, start.texture);
-	hash.use(search, 4, 1, 0, thickness);
-	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
-	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
-	gl.uniform1f(gl.getUniformLocation(search, 'reach'), thickness);
-	b.pass(search, { framebuffer: listsFb, w, h });
+	for (const prog of [search, more]) {
+		gl.useProgram(prog);
+		bind(gl, prog, 'gather_tex', 0, now.texture);
+		bind(gl, prog, 'start_tex', 1, start.texture);
+		hash.use(prog, 4, 1, 0, thickness);
+		gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
+		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+		gl.uniform1f(gl.getUniformLocation(prog, 'reach'), thickness);
+	}
+	lists.search(b, search, more);
 	let most = 0;
-	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
+	{ const counts = lists.first[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
 	const push = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_PUSH), rub = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + variant + COLLISION_SELF_FRICTION);
 	const run = (prog, x, out) => {
 		gl.useProgram(prog);
@@ -265,7 +340,7 @@ function checkSelfCollision(gl, b, bvh) {
 		gl.uniform1f(gl.getUniformLocation(prog, 'max_correction'), maxCorrection);
 		gl.uniform1f(gl.getUniformLocation(prog, 'friction'), friction);
 		gl.uniform1i(gl.getUniformLocation(prog, 'field_tex'), 15);		// a 3D sampler on a unit of its own, though unused
-		lists.forEach((t, k) => bind(gl, prog, `list${k}`, 8 + k, t.texture));		// the search's codes
+		lists.bind(prog, 11);		// the searches' codes
 		b.pass(prog, out);		// (no obstacles: their uniforms 0)
 	};
 	run(push, now, pushed);
@@ -296,17 +371,17 @@ function checkSelfCollision(gl, b, bvh) {
 	let keptW = 0;
 	for (let k = 0; k < n; k++) if (gotRub[4 * k + 3] === x1[4 * k + 3]) keptW++;
 	log('self-collision: the pushes out of the obstacles (w) kept', keptW === n);
-	const layers = lists.map((t) => t.read()), codes = [];
+	const layers = lists.layers(), codes = [];
 	for (let k = 0; k < n; k++) {
 		const count = layers[0][4 * k], own = [];
-		if (count <= 15) for (let c = 1; c <= count; c++) own.push(layers[c >> 2][4 * k + (c & 3)]);
+		if (count <= 31) for (let c = 1; c <= count; c++) own.push(layers[c >> 2][4 * k + (c & 3)]);
 		codes.push([count, ...own.sort((u, v) => u - v)].join(' '));
 	}
 	gl.deleteProgram(search);
+	gl.deleteProgram(more);
 	gl.deleteProgram(push);
 	gl.deleteProgram(rub);
-	gl.deleteFramebuffer(listsFb);
-	lists.forEach((t) => t.release());
+	lists.release();
 	for (const t of [start, now, pt, pushed, rubbed, hash]) t.release();
 	return codes;
 }
@@ -337,7 +412,7 @@ function checkVelocitySelfCollision(gl, b) {
 	}
 	const start = new Texture(gl, w, h, 4, x0), gather = new Texture(gl, w, h, 4, ahead), pt = new Texture(gl, w, h, 4, pins);
 	const now = [new Texture(gl, w, h, 4, x1), new Texture(gl, w, h, 4)], vel = [new Texture(gl, w, h, 4, v), new Texture(gl, w, h, 4)];
-	const lists = [0, 1, 2, 3].map(() => new Texture(gl, w, h, 4));
+	const lists = new CodeLists(gl, w, h);
 	const hash = new BoxHash(gl, n);
 	hash.build(b, start.texture, gather.texture, scene.columns, scene.rows, reach, 1.5 * Math.SQRT2 * spacing + 2 * reach + 2 * 0.05);
 	// draws 'prog' into the textures 'out' at once
@@ -350,21 +425,24 @@ function checkVelocitySelfCollision(gl, b) {
 		b.pass(prog, { framebuffer: fb, w, h });
 	};
 	const search = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_GATHER), sweep = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + COLLISION_SELF_VELOCITY);
-	gl.useProgram(search);
-	bind(gl, search, 'gather_tex', 0, gather.texture);
-	bind(gl, search, 'start_tex', 1, start.texture);
-	hash.use(search, 4, 1, 0, reach);
-	gl.uniform2i(gl.getUniformLocation(search, 'grid'), scene.columns, scene.rows);
-	gl.uniform1f(gl.getUniformLocation(search, 'thickness'), thickness);
-	gl.uniform1f(gl.getUniformLocation(search, 'reach'), reach);
-	gl.uniform1i(gl.getUniformLocation(search, 'evaluate_now'), 0);
-	mrt(search, lists);
+	const more = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + LIST_TEXTURES + SECOND_LIST + COLLISION_SELF_GATHER);
+	for (const prog of [search, more]) {
+		gl.useProgram(prog);
+		bind(gl, prog, 'gather_tex', 0, gather.texture);
+		bind(gl, prog, 'start_tex', 1, start.texture);
+		hash.use(prog, 4, 1, 0, reach);
+		gl.uniform2i(gl.getUniformLocation(prog, 'grid'), scene.columns, scene.rows);
+		gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+		gl.uniform1f(gl.getUniformLocation(prog, 'reach'), reach);
+		gl.uniform1i(gl.getUniformLocation(prog, 'evaluate_now'), 0);
+	}
+	lists.search(b, search, more);
 	let most = 0;
-	{ const counts = lists[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
+	{ const counts = lists.first[0].read(); for (let k = 0; k < n; k++) most = Math.max(most, counts[4 * k]); }
 	gl.useProgram(sweep);
 	bind(gl, sweep, 'from_tex', 2, start.texture);
 	bind(gl, sweep, 'pin_tex', 3, pt.texture);
-	lists.forEach((t, k) => bind(gl, sweep, `list${k}`, 4 + k, t.texture));		// the four lists on units 4 to 7
+	lists.bind(sweep, 11);		// the searches' codes on unit 11
 	bind(gl, sweep, 'prev_tex', 8, start.texture);
 	bind(gl, sweep, 'start_tex', 9, start.texture);
 	bind(gl, sweep, 'gather_tex', 10, gather.texture);
@@ -402,9 +480,10 @@ function checkVelocitySelfCollision(gl, b) {
 		`GPU as CollisionPass.applyVelocities to ${ex.toExponential(1)} m and ${ev.toExponential(1)} m/s (at most ${most} contacts a particle)`,
 		ex < 1e-5 && ev < 1e-3 && pairs > n / 20 && changed > 0);
 	gl.deleteProgram(search);
+	gl.deleteProgram(more);
 	gl.deleteProgram(sweep);
 	gl.deleteFramebuffer(fb);
-	for (const t of [start, gather, pt, ...now, ...vel, ...lists, hash]) t.release();
+	for (const t of [start, gather, pt, ...now, ...vel, lists, hash]) t.release();
 }
 
 function checkField(gl, b, cell) {

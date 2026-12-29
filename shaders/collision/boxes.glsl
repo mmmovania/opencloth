@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
 // as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
 // the CPU: a particle's box spans its positions in box_a and box_b (the
@@ -8,7 +8,11 @@
 // first (q < n), then the triangles (2 a particle: n <= q < 3n), then the
 // edges (3 a particle: 3n <= q < 6n), n the particles (primitive_box).
 // The includer includes collision/cloth_mesh.glsl first.
+// (BOX_TEXTURES: box_a and box_b name two of the includer's own textures,
+// one sampler fewer each; self_contacts.glsl's start_tex and gather_tex)
+#ifndef BOX_TEXTURES
 uniform sampler2D box_a, box_b;
+#endif
 uniform float box_margin;
 struct Box { vec3 lo, hi; };
 Box particle_box(int k) {
@@ -16,6 +20,7 @@ Box particle_box(int k) {
 	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
 }
 Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box grown(Box b, float g) { return Box(b.lo - g, b.hi + g); }
 Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
 Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
 // Box::Overlaps

@@ -17,8 +17,25 @@
 // against the triangles near it the first (collision/self_contacts.glsl,
 // with gather_tex = start_tex = the positions now and reach = r_q). Writes
 // b in r.
+//
+// The query radius of each particle its own (#91; OGC's small r_q): the
+// thickness + max(motion_scale |x - motion_tex|, floor_move) / gamma, at
+// most 'reach': the move it made (the position-based methods: the substep
+// before, twice) or is predicted to make (the force-based ones: the path
+// ahead), and at least floor_move. The bound stays safe whatever the
+// radii: a primitive nearer than a particle's radius is found by its walk,
+// so b <= gamma d for it, and one farther gets b <= gamma radius <= gamma d.
+// The walk grows only the particle's own boxes by its radius (OWN_BOX,
+// own_grow): the boxes of the others, in the hash or the BVH, are grown by
+// box_margin, so two overlap when their gap is under 2 box_margin +
+// own_grow = the radius. With adaptive 0, every particle's radius is reach.
+float own_grow = 0.0;
+#define OWN_BOX(b) grown(b, own_grow)
 #include "collision/self_contacts.glsl"
 uniform float gamma;
+uniform sampler2D motion_tex;
+uniform int adaptive;
+uniform float motion_scale, floor_move;
 layout(location = 0) out vec4 bound_out;
 float nearest[3];		// d_v, d_T, d_E: the roles 1, 2, 3
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
@@ -30,7 +47,15 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 }
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
-	nearest[0] = nearest[1] = nearest[2] = reach;
-	contacts(c.y * textureSize(gather_tex, 0).x + c.x);
+	int p = c.y * textureSize(gather_tex, 0).x + c.x;
+	float radius = reach;
+	if (adaptive != 0) {
+		float moved = motion_scale * length(particle(gather_tex, p) - particle(motion_tex, p));
+		radius = thickness + max(moved, floor_move) / gamma;
+		if (!(radius <= reach)) radius = reach;		// and if the positions before were not numbers
+	}
+	own_grow = max(radius - 2.0 * box_margin, 0.0);
+	nearest[0] = nearest[1] = nearest[2] = radius;
+	contacts(p);
 	bound_out = vec4(gamma * min(nearest[0], min(nearest[1], nearest[2])), 0.0, 0.0, 0.0);
 }

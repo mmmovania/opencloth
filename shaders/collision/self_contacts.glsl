@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 29 December 2026
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -23,8 +23,9 @@
 // keeps each particle's contacts as codes (contact_code: the role, which of
 // its own triangles or edges, the other primitive) in the LIST_LAYERS
 // layers of a texture array (4 values a layer: the number, then up to
-// 4 LIST_LAYERS - 1 codes: 31 with 8 layers; 15 in the web app's four
-// textures); the passes after it (the pushes apart, the
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers, 15 in the web app's 4; a
+// second search the next 4 LIST_LAYERS, for those with more: 63 and 31 in
+// all); the passes after it (the pushes apart, the
 // friction, the velocity sweeps) take them from there (gathered_contacts),
 // each contact's proximity computed again from the same positions, so the
 // same as the search found, in the same order: as the CPU gathers once and
@@ -43,31 +44,30 @@
 // the search found it, the gathered codes name it.
 uniform sampler2D gather_tex, start_tex;
 uniform sampler2D now_tex, from_tex;
-// self_gather.frag's codes: the layers of a texture array, or (LIST_TEXTURES,
-// the web app: three.js draws several outputs into separate textures, not
-// into the layers of an array) four textures
-#ifdef LIST_TEXTURES
-#define LIST_LAYERS 4
-uniform sampler2D list0, list1, list2, list3;
-vec4 list_layer(ivec2 c, int k) {
-	return k == 0 ? texelFetch(list0, c, 0) : k == 1 ? texelFetch(list1, c, 0) : k == 2 ? texelFetch(list2, c, 0) : texelFetch(list3, c, 0);
-}
-int list_width() { return textureSize(list0, 0).x; }
-#else
+// self_gather.frag's codes: the 2 LIST_LAYERS layers of a texture array,
+// the search's first LIST_LAYERS (the number of contacts, then the first
+// kListCodes codes), then (#91) the second search's (SECOND_LIST: the next
+// kMoreCodes, for a particle with more). LIST_LAYERS: the outputs of a pass,
+// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
+// (its passes draw into textures, copied into the array's layers).
 #ifndef LIST_LAYERS
 #define LIST_LAYERS 8
 #endif
 uniform highp sampler2DArray lists;
 vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
 int list_width() { return textureSize(lists, 0).x; }
-#endif
-const int kListCodes = 4 * LIST_LAYERS - 1;
+const int kListCodes = 4 * LIST_LAYERS - 1, kMoreCodes = 4 * LIST_LAYERS;
 uniform float thickness, reach;
 uniform int evaluate_now;
 bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
 int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/cloth_mesh.glsl"
+// the boxes span where the pairs start and where they are gathered: the
+// same textures (16 samplers at most in a WebGL2 fragment shader)
+#define BOX_TEXTURES
+#define box_a start_tex
+#define box_b gather_tex
 #include "collision/boxes.glsl"
 #ifdef BVH
 #include "collision/bvh.glsl"
@@ -75,6 +75,12 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #include "collision/box_hash.glsl"
 #endif
 #include "collision/proximity.glsl"
+// the particle's own boxes as the search takes them: as they are, or as
+// the includer defines OWN_BOX (self_bound.frag: grown by a query radius
+// of the particle's own)
+#ifndef OWN_BOX
+#define OWN_BOX(b) (b)
+#endif
 
 void vt(int v, ivec3 t, int p) {
 	vec4 w;
@@ -169,9 +175,9 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
-	Box bp = particle_box(p), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	int stack[kBvhStack];
 	int top = 0;
 	if (bvh_count == 1) {
@@ -209,9 +215,9 @@ const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
-	Box bp = particle_box(p), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
@@ -265,17 +271,18 @@ void contacts(int p) {
 #endif
 
 // the contacts self_gather.frag kept for particle p (its texel in the
-// layers of 'lists': the number, then the codes), each tested again as the
-// search did; more than kListCodes: the search again
+// layers of 'lists': the number, then the codes; past kListCodes the second
+// search's, from layer LIST_LAYERS), each tested again as the search did;
+// more than both hold: the search again
 void gathered_contacts(int p) {
 	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
 	vec4 layer = list_layer(c, 0);
 	int count = int(layer.x);
-	if (count > kListCodes) { contacts(p); return; }
+	if (count > kListCodes + kMoreCodes) { contacts(p); return; }
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		if (k % 4 == 0) layer = list_layer(c, k / 4);
+		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
