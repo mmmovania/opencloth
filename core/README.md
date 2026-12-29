@@ -365,7 +365,8 @@ conjugate gradients on it, the implicit solve of `CorotatedFem` and `MeshlessClo
 Yuksel, SIGGRAPH 2025). `OgcTopology` and `OgcVertexTriangle()` / `OgcEdgeEdge()` filter the
 proximity tests' contacts to OGC's sets (a vertex only with the piece of a triangle, a corner, an
 edge or the inside, whose block holds it, a piece triangles share once; two edges only by their
-insides); `SelfCollision::ogc` gathers through them. `OgcContactEnergy`: OGC's contact energy
+insides); `SelfCollision::ogc` gathers through them (with `ogc_edge_slack`, #91: the
+in-solver contacts' search also keeps two edges whose lines' closest points are within the slack of both). `OgcContactEnergy`: OGC's contact energy
 (k/2 (r - d)^2, a log barrier below r/2, lagged friction) for a solver's vertex steps, in
 `VbdSolver` and `GridVbd` (`self_contacts`); `Correct()` / `Project()`: the same contacts as hard
 constraints (zero compliance, position-based friction) for XPBD's iterations; `Projections()` /

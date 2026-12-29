@@ -125,6 +125,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -135,7 +153,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),

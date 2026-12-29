@@ -66,6 +66,7 @@ import { GRID_SPRING_DIRECTIONS, GridPd, gridTriangleRests, lameFromYoung } from
 // index lists' items a texel row (shaders/common/lists.glsl's kItemsWidth)
 const ITEMS_WIDTH = 256;
 import { obstacleUniforms, setObstacles, funnelField } from './gpu_obstacles.js';
+import { OGC_EDGE_SLACK } from './collision.js';
 
 // the uniforms of shaders/collision/hash.glsl and of the box hash (box_hash.glsl, boxes.glsl)
 const hashUniforms = () => ({ hash_cell: { value: 1 }, hash_size: { value: 1 }, hash_pairs: { value: null }, hash_starts: { value: null }, hash_x: { value: null },
@@ -96,7 +97,7 @@ const SECOND_LIST = '#define SECOND_LIST\n';
 // those of shaders/collision/self_contacts.glsl's passes
 const selfUniforms = () => ({ ...hashUniforms(), x_tex: { value: null }, pin_tex: { value: null }, gather_tex: { value: null }, start_tex: { value: null },
 	thickness: { value: 0.01 }, reach: { value: 0.01 }, evaluate_now: { value: 0 }, now_tex: { value: null }, from_tex: { value: null }, grid: { value: [1, 1] },
-	lists: { value: null } });
+	lists: { value: null }, ogc_edge_slack: { value: 0 } });
 
 // ---------------------------------------------------------------- the shaders: drawing (GLSL ES 3.0)
 // three.js adds the version line and its uniforms (projectionMatrix, ...);
@@ -820,12 +821,14 @@ const positionSelf = (Base) => class extends Base {
 		const t = this.selfThickness(), reach = 2 * t, cell = 1.5 * Math.SQRT2 * this.selfSpacing + 2 * (reach + this.selfMaxSpeed * h);
 		const { uniforms, passes } = this.buildBroadPhase(this.prev.texture, this.gather.texture, reach, cell, 0.5 * this.selfSpacing, this.selfBuilt);
 		this.selfBuilt = true;
-		const key = useBvh() ? 1 : 0;		// the proximity tests' passes
+		// OGC's sets, two edges kept within OGC_EDGE_SLACK of the thickness (#91): the pairs that may become OGC's within the substep
+		const key = (useBvh() ? 1 : 0) | 2;
 		this.selfVariants = this.selfVariants || {};
-		const P = key === 0 ? this.passes : (this.selfVariants[key] || (this.selfVariants[key] = this.selfSearchPasses(BVH, false)));
+		const P = this.selfVariants[key] || (this.selfVariants[key] = this.selfSearchPasses(key & 1 ? BVH : '', true));
 		Object.assign(P.selfSearch.uniforms, uniforms, { gather_tex: { value: this.gather.texture }, start_tex: { value: this.prev.texture },
-			thickness: { value: t }, reach: { value: reach }, evaluate_now: { value: 0 } });
+			thickness: { value: t }, reach: { value: reach }, evaluate_now: { value: 0 }, ogc_edge_slack: { value: OGC_EDGE_SLACK * t } });
 		this.searchLists(this.lists, P.selfSearch, P.selfMore);
+		P.selfSearch.uniforms.ogc_edge_slack.value = 0;		// the same passes search for the pushes with the exact sets
 		this.selfPasses += 3 + passes;
 	}
 	selfEnergyUniforms(U) {

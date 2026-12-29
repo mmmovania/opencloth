@@ -2349,6 +2349,24 @@ R"glsl(	                     reach, w, n, distance)) return;
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -2359,7 +2377,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -2488,7 +2506,8 @@ void contacts(int p) {
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
-			for (int x = lo.x; x <= hi.x; x++) {
+)glsl"
+R"glsl(			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
@@ -2516,8 +2535,7 @@ void contacts(int p) {
 				}
 				// 3. its edges against the edges
 				run = box_run(cell, 2);
-)glsl"
-R"glsl(				for (int s = run.x; s < run.y; s++) {
+				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
@@ -3214,6 +3232,25 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+)glsl"
+R"glsl(	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -3224,10 +3261,9 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
-)glsl"
-R"glsl(	if (evaluate_now != 0 &&
+	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
 	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
@@ -3386,7 +3422,8 @@ void contacts(int p) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
-					Box b = edge_box(eb);
+)glsl"
+R"glsl(					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int a = 0; a < own_edges; a++) {
 						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
@@ -3416,8 +3453,7 @@ void gathered_contacts(int p) {
 	for (int k = 1; k <= count; k++) {
 		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
 		int m = k % 4;
-)glsl"
-R"glsl(		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
 		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
@@ -4051,6 +4087,24 @@ R"glsl(	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x),
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -4061,7 +4115,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -4185,7 +4239,8 @@ void contacts(int p) {
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
-	// than the cell allows (an unstable step) loses its contacts beyond, and
+)glsl"
+R"glsl(	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
@@ -4210,8 +4265,7 @@ void contacts(int p) {
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), r = v / 8;
 					Box b = particle_box(r);
-)glsl"
-R"glsl(					if (!box_entry(b, v % 8, cell)) continue;
+					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
 						triangle_role(p, r, m);
@@ -4928,6 +4982,24 @@ R"glsl(	                     particle(start_tex, v), particle(start_tex, t.x), p
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -4938,7 +5010,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -5064,7 +5136,8 @@ void contacts(int p) {
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
-	hi = min(hi, lo + (kMaxCells - 1));
+)glsl"
+R"glsl(	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -5089,8 +5162,7 @@ void contacts(int p) {
 					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
-)glsl"
-R"glsl(						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
 						triangle_role(p, r, m);
 					}
 				}
@@ -6084,6 +6156,24 @@ R"glsl(	                     reach, w, n, distance)) return;
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -6094,7 +6184,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -6223,7 +6313,8 @@ void contacts(int p) {
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
-			for (int x = lo.x; x <= hi.x; x++) {
+)glsl"
+R"glsl(			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
@@ -6251,8 +6342,7 @@ void contacts(int p) {
 				}
 				// 3. its edges against the edges
 				run = box_run(cell, 2);
-)glsl"
-R"glsl(				for (int s = run.x; s < run.y; s++) {
+				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
@@ -6895,6 +6985,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -6904,8 +7012,9 @@ void ee(ivec2 a, ivec2 b, int p) {
 	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
-#ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+)glsl"
+R"glsl(#ifdef OGC
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -6929,8 +7038,7 @@ void own_primitives(int p) {
 	own_triangles = own_edges = 0;
 	ivec2 g = ivec2(p % grid.x, p / grid.x);
 	for (int dj = -1; dj <= 0; dj++)
-)glsl"
-R"glsl(		for (int di = -1; di <= 0; di++) {
+		for (int di = -1; di <= 0; di++) {
 			ivec2 o = g + ivec2(di, dj);
 			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
 			int k = o.y * grid.x + o.x;
@@ -7095,7 +7203,8 @@ void gathered_contacts(int p) {
 #endif
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
+)glsl"
+R"glsl(		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
@@ -7692,6 +7801,25 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+)glsl"
+R"glsl(	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -7702,12 +7830,11 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-)glsl"
-R"glsl(	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
@@ -7867,7 +7994,8 @@ void contacts(int p) {
 					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int a = 0; a < own_edges; a++) {
-						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+)glsl"
+R"glsl(						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
 						edge_role(p, id, eb, a);
 					}
 				}
@@ -7896,8 +8024,7 @@ void gathered_contacts(int p) {
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
-)glsl"
-R"glsl(		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
@@ -8531,6 +8658,25 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+)glsl"
+R"glsl(	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -8541,12 +8687,11 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
-)glsl"
-R"glsl(	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
 	               1e30, w, n, distance)) return;
 	ivec4 i = ivec4(a, b);
 	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
@@ -8706,7 +8851,8 @@ void contacts(int p) {
 					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int a = 0; a < own_edges; a++) {
-						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+)glsl"
+R"glsl(						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
 						edge_role(p, id, eb, a);
 					}
 				}
@@ -8735,8 +8881,7 @@ void gathered_contacts(int p) {
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
-)glsl"
-R"glsl(		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
@@ -9523,6 +9668,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -9533,7 +9696,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -9574,7 +9737,8 @@ void own_primitives(int p) {
 }
 
 // the three roles, for a pair the broad phase found: (1) p, the vertex,
-// against triangle 'id' (t); (2) p's own triangle m against vertex r; (3)
+)glsl"
+R"glsl(// against triangle 'id' (t); (2) p's own triangle m against vertex r; (3)
 // p's own edge a against edge 'id' (eb)
 void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p, t, id, p); }
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
@@ -9588,8 +9752,7 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
-)glsl"
-R"glsl(// the vertex, if their boxes overlap, an edge against p's edges whose boxes
+// the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
@@ -9759,7 +9922,8 @@ void main() {
 	int p = c.y * textureSize(x_tex, 0).x + c.x;
 	own_inv_mass = inv_mass(p);
 	vec3 x = here.xyz;
-	if (own_inv_mass > 0.0) {
+)glsl"
+R"glsl(	if (own_inv_mass > 0.0) {
 		gathered_contacts(p);
 		if (count > 0.0) x += sum / count;
 	}
@@ -10377,6 +10541,24 @@ R"glsl(	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x),
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -10387,7 +10569,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -10511,7 +10693,8 @@ void contacts(int p) {
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
-	// than the cell allows (an unstable step) loses its contacts beyond, and
+)glsl"
+R"glsl(	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
@@ -10536,8 +10719,7 @@ void contacts(int p) {
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), r = v / 8;
 					Box b = particle_box(r);
-)glsl"
-R"glsl(					if (!box_entry(b, v % 8, cell)) continue;
+					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
 						triangle_role(p, r, m);
@@ -11739,6 +11921,24 @@ R"glsl(	if (share != 0.0) use(i, w, n, distance, share);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -11749,7 +11949,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -11871,7 +12071,8 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
-	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+)glsl"
+R"glsl(	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
@@ -11896,8 +12097,7 @@ void contacts(int p) {
 				// 2. its triangles against the vertices
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
-)glsl"
-R"glsl(					int v = hash_particle(s), r = v / 8;
+					int v = hash_particle(s), r = v / 8;
 					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
@@ -12640,6 +12840,24 @@ R"glsl(	if (evaluate_now != 0) { vec4 w0 = w; vec3 n0 = n; ogc_evaluate(v, t, w0
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -12650,7 +12868,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -12770,7 +12988,8 @@ void contacts(int p) {
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+)glsl"
+R"glsl(	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
@@ -12790,8 +13009,7 @@ void contacts(int p) {
 						triangle_of(id, t);
 						if (in3(t, p)) continue;
 						Box b = triangle_box(t);
-)glsl"
-R"glsl(						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
 						vertex_role(p, id, t);
 					}
 				}
@@ -13537,6 +13755,24 @@ R"glsl(	if (evaluate_now != 0) { vec4 w0 = w; vec3 n0 = n; ogc_evaluate(v, t, w0
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -13547,7 +13783,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -13667,7 +13903,8 @@ void contacts(int p) {
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
-	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+)glsl"
+R"glsl(	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
@@ -13687,8 +13924,7 @@ void contacts(int p) {
 						triangle_of(id, t);
 						if (in3(t, p)) continue;
 						Box b = triangle_box(t);
-)glsl"
-R"glsl(						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
 						vertex_role(p, id, t);
 					}
 				}
@@ -19001,6 +19237,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -19011,7 +19265,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -19037,7 +19291,8 @@ void own_primitives(int p) {
 	for (int dj = -1; dj <= 0; dj++)
 		for (int di = -1; di <= 0; di++) {
 			ivec2 o = g + ivec2(di, dj);
-			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
+)glsl"
+R"glsl(			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
 			int k = o.y * grid.x + o.x;
 			ivec3 t0, t1;
 			if (quad(k, t0, t1)) {
@@ -19059,8 +19314,7 @@ void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
 #ifdef CONTACT_ENERGY
-)glsl"
-R"glsl(void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
+void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
@@ -19218,7 +19472,8 @@ void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
 }
 // the pair's sliding since the start (its particles' moves, weighted), its normal part left out
 vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
-	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
+)glsl"
+R"glsl(	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
 	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
 	return rel - dot(rel, n) * n;
 }
@@ -19235,8 +19490,7 @@ uniform int bounded;
 // x kept within texel c's bound from the substep's start
 vec3 ogc_bounded(ivec2 c, vec3 x) {
 	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
-)glsl"
-R"glsl(	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
+	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
 	return l > most ? from + (most / l) * d : x;
 }
 uniform float ogc_k, ogc_eps;
@@ -21898,6 +22152,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -21908,7 +22180,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -22003,7 +22275,8 @@ void contacts(int p) {
 	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
 		ivec4 node = bvh_node(stack[--top]);
 		for (int k = 0; k < 2; k++) {
-			int child = k == 0 ? node.x : node.y;
+)glsl"
+R"glsl(			int child = k == 0 ? node.x : node.y;
 			if (child < 0) {
 				int s = -1 - child;
 				Box b = bvh_leaf(s);
@@ -22028,8 +22301,7 @@ void contacts(int p) {
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
-)glsl"
-R"glsl(	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
@@ -22212,7 +22484,8 @@ void main() {
 					H += kh * outerProduct(n, n);
 					float geo = abs(lam) / l;
 					H[0][0] += geo * sqrt(max(0.0, 1.0 - n.x * n.x));
-					H[1][1] += geo * sqrt(max(0.0, 1.0 - n.y * n.y));
+)glsl"
+R"glsl(					H[1][1] += geo * sqrt(max(0.0, 1.0 - n.y * n.y));
 					H[2][2] += geo * sqrt(max(0.0, 1.0 - n.z * n.z));
 					continue;
 				}
@@ -22236,8 +22509,7 @@ void main() {
 					continue;
 				vec4 dm = t == 0 ? texelFetch(tri0_tex, first, 0) : texelFetch(tri1_tex, first, 0);
 				float det = abs(dm.x * dm.w - dm.y * dm.z);
-)glsl"
-R"glsl(				if (!(det > 0.0))		// none (or a degenerate one)
+				if (!(det > 0.0))		// none (or a degenerate one)
 					continue;
 				float area = 0.5 / det;
 				vec3 xs[3], ds[3], g3, damp_dx;
@@ -23250,6 +23522,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -23260,7 +23550,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -23360,7 +23650,8 @@ void contacts(int p) {
 				int s = -1 - child;
 				Box b = bvh_leaf(s);
 				if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(s), b, bp, bt, be);
-			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+)glsl"
+R"glsl(			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
 				stack[top++] = child;
 			}
 		}
@@ -23382,8 +23673,7 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
-)glsl"
-R"glsl(	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
@@ -23552,7 +23842,8 @@ uniform int d, group;
 uniform bool last;
 layout(location = 0) out vec4 x_out;
 layout(location = 1) out vec4 lambda_out;
-// the group of the spring starting at texel s
+)glsl"
+R"glsl(// the group of the spring starting at texel s
 int group_of(ivec2 s, ivec3 dir) {
 	int c = dir.x != 0 ? s.x : s.y;
 	return (dir.z == 2 ? c / 2 : c) % 2;
@@ -23580,8 +23871,7 @@ void main() {
 		}
 	}
 	if (last)
-)glsl"
-R"glsl(		finish(c, wc, x, w, lambda.z);		// the last pass reads lambda 1: the mouse's in z
+		finish(c, wc, x, w, lambda.z);		// the last pass reads lambda 1: the mouse's in z
 	x_out = vec4(x, w);
 	lambda_out = lambda;
 }
@@ -24374,6 +24664,24 @@ void vt(int v, ivec3 t, int tid, int p) {
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -24384,7 +24692,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -24494,7 +24802,8 @@ void contacts(int p) {
 #else
 // the search: every contact particle p is in, through the box hash. One
 // scan of the cells its own triangles' boxes overlap (its own box and its
-// edges' are inside them): there, (1) p, the vertex, against the
+)glsl"
+R"glsl(// edges' are inside them): there, (1) p, the vertex, against the
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
@@ -24510,8 +24819,7 @@ void contacts(int p) {
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
-)glsl"
-R"glsl(	hi = min(hi, lo + (kMaxCells - 1));
+	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
@@ -24684,7 +24992,8 @@ void main() {
 	ivec2 rows = layer_rows(c);
 	vec3 sum = vec3(0.0);
 	for (int d = 0; d < 6; d++) {
-		ivec3 dir = kDirections[d];
+)glsl"
+R"glsl(		ivec3 dir = kDirections[d];
 		if (on[dir.z] < 0.5)
 			continue;
 		vec3 n;
@@ -25479,6 +25788,24 @@ R"glsl(	if (share != 0.0) use(i, w, n, distance, share);
 	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
 #endif
 }
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
 void ee(ivec2 a, ivec2 b, int p) {
 	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
 	vec4 w;
@@ -25489,7 +25816,7 @@ void ee(ivec2 a, ivec2 b, int p) {
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
 	               reach, w, n, distance)) return;
 #ifdef OGC
-	if ((searching || evaluate_now == 0) && (w.x == 0.0 || w.y == 0.0 || w.z == 0.0 || w.w == 0.0)) return;		// a closest point at an end
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
 #endif
 	if (evaluate_now != 0 &&
 	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
@@ -25611,7 +25938,8 @@ void contacts(int p) {
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
-	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+)glsl"
+R"glsl(	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
@@ -25636,8 +25964,7 @@ void contacts(int p) {
 				// 2. its triangles against the vertices
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
-)glsl"
-R"glsl(					int v = hash_particle(s), r = v / 8;
+					int v = hash_particle(s), r = v / 8;
 					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {

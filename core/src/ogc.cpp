@@ -97,10 +97,20 @@ bool OgcVertexTriangle(const OgcTopology& topology, int p, int t, int a, int b, 
 	return true;		// the inside: its own block, t its only triangle
 }
 
-bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Contact& out, const Points* start) {
+bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Contact& out, const Points* start, Real slack) {
 	if (!EdgeEdgeProximity(p1, p2, q1, q2, x, reach, out, start))
 		return false;
-	return out.w[0] != 0 && out.w[1] != 0 && out.w[2] != 0 && out.w[3] != 0;		// both closest points inside their edges
+	if (out.w[0] != 0 && out.w[1] != 0 && out.w[2] != 0 && out.w[3] != 0)		// both closest points inside their edges
+		return true;
+	if (!(slack > 0))
+		return false;
+	// the lines' closest points: within slack of both edges, along each
+	const Vec3 d1 = x(p2) - x(p1), d2 = x(q2) - x(q1), r0 = x(p1) - x(q1);
+	const Real a11 = Dot(d1, d1), a22 = Dot(d2, d2), a12 = Dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= Real(1e-6) * a11 * a22) return true;		// nearly parallel
+	const Real s = (a12 * Dot(d2, r0) - a22 * Dot(d1, r0)) / den, t = (a11 * Dot(d2, r0) - a12 * Dot(d1, r0)) / den;
+	const Real m1 = slack / std::sqrt(a11), m2 = slack / std::sqrt(a22);
+	return s >= -m1 && s <= 1 + m1 && t >= -m2 && t <= 1 + m2;
 }
 
 void OgcEvaluate(const Contact& gathered, const Points& x, Contact& out, const Points* start) {

@@ -127,6 +127,14 @@ static void TestEdges() {
 	s.z[3] = 0;		// the second edge ends over the first's middle
 	CHECK(EdgeEdgeProximity(0, 1, 2, 3, s.P(), Real(0.01), c));
 	CHECK(!OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c));
+	// with a slack of 0.5 mm (#91, the in-solver search): kept while the lines'
+	// closest point is within it of the end, 0.2 mm short of the middle; not 1 mm short
+	const Real slack = Real(0.0005);
+	CHECK(OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c, nullptr, slack));
+	s.z[3] = Real(-0.0002);
+	CHECK(OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c, nullptr, slack));
+	s.z[3] = Real(-0.001);
+	CHECK(!OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c, nullptr, slack));
 }
 
 // scene 5's layers jittered: SelfCollision's OGC gather against a brute

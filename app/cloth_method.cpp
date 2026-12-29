@@ -213,9 +213,14 @@ const opencloth::OgcContactEnergy* ClothMethod::SelfContactEnergy(const openclot
 		return nullptr;
 	opencloth::SelfCollision& self = pass_.self();
 	self.thickness = collision.thickness;
-	self.ogc = false;		// the pairs within reach; the solver takes OGC's contacts among them where the particles are
-	self.Gather(start, ahead, collision.thickness);
+	// the pairs within reach that may be OGC's contacts within the substep
+	// (#91): OGC's sets, two edges kept with their lines' closest points
+	// within kOgcEdgeSlack of the thickness of both edges; the solver takes
+	// OGC's contacts among them where the particles are
 	self.ogc = true;
+	self.ogc_edge_slack = opencloth::Real(opencloth::kOgcEdgeSlack) * collision.thickness;
+	self.Gather(start, ahead, collision.thickness);
+	self.ogc_edge_slack = 0;
 	self_energy_.stiffness = opencloth::Real(collision.ogc_stiffness);
 	self_energy_.radius = collision.thickness;
 	self_energy_.friction = collision.self_friction;

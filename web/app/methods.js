@@ -195,9 +195,12 @@ export class ClothMethod {
 		if (!this.selfInSolver) return null;
 		const self = this.pass.self;
 		self.thickness = c.thickness;
-		self.ogc = false;		// the pairs within reach; the solver takes OGC's contacts among them where the particles are
-		self.gather(start, ahead, c.thickness);
+		// the pairs within reach that may be OGC's contacts within the substep (#91): OGC's sets, two edges kept with
+		// their lines' closest points within OGC_EDGE_SLACK of the thickness of both; the solver takes OGC's contacts among them
 		self.ogc = true;
+		self.ogcEdgeSlack = collision.OGC_EDGE_SLACK * c.thickness;
+		self.gather(start, ahead, c.thickness);
+		self.ogcEdgeSlack = 0;
 		if (!this.selfEnergy) this.selfEnergy = new collision.OgcContactEnergy();
 		Object.assign(this.selfEnergy, { stiffness: c.ogcStiffness, radius: c.thickness, friction: c.selfFriction, frictionEpsilon: 0.01 * h });
 		this.selfEnergy.build(self.mesh, self.ogcTopology, self.gathered);

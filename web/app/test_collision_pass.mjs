@@ -298,6 +298,14 @@ for (let open = 0; open < 2; open++) {
 		'OGC: a vertex over the edge two triangles share, two proximity contacts, one OGC contact');
 	X.x[4] = 0; X.z[4] = 0;
 	check(count(m, topo, 4, X, r, false).length === 2 && count(m, topo, 4, X, r, true).length === 1, 'OGC: over a corner both share, one');
+	// two edges, the second ending short of the first's middle: OGC's only with a slack beyond the gap (#91)
+	{
+		const E = pos([[-1, 0, 0], [1, 0, 0], [0, 0.005, -1], [0, 0.005, -0.0002]]);
+		const a = col.ogcEdgeEdge(0, 1, 2, 3, E, r), b = col.ogcEdgeEdge(0, 1, 2, 3, E, r, null, 0.0005);
+		E.z[3] = -0.001;
+		const c = col.ogcEdgeEdge(0, 1, 2, 3, E, r, null, 0.0005);
+		check(!a && b && !c, 'OGC: two edges short of each other kept within the slack only');
+	}
 	// OGC's contacts as constraints (OgcContactEnergy.correct, XPBD's; test_ogc's TestConstraint): a vertex 4 mm
 	// over a triangle, r 1 cm, unit masses: one Jacobi correction puts it at r; friction takes back a 1 mm slide
 	// with mu 1, 0.6 mm of it with mu 0.1

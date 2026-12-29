@@ -635,7 +635,7 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 		if (jacobi && std::make_pair(mesh_.edges[2 * f], mesh_.edges[2 * f + 1]) < std::make_pair(mesh_.edges[2 * e], mesh_.edges[2 * e + 1]))
 			std::swap(e, f);
 		const int p1 = int(mesh_.edges[2 * e]), p2 = int(mesh_.edges[2 * e + 1]), q1 = int(mesh_.edges[2 * f]), q2 = int(mesh_.edges[2 * f + 1]);
-		if (ogc ? OgcEdgeEdge(p1, p2, q1, q2, x1, reach, c, &x0) : EdgeEdgeProximity(p1, p2, q1, q2, x1, reach, c, &x0))
+		if (ogc ? OgcEdgeEdge(p1, p2, q1, q2, x1, reach, c, &x0, ogc_edge_slack) : EdgeEdgeProximity(p1, p2, q1, q2, x1, reach, c, &x0))
 			gathered_.push_back(c);
 	}
 	// how far each pair is inside the thickness at x1: what the iterations

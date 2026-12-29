@@ -420,11 +420,24 @@ export function ogcVertexTriangle(topo, p, t, a, b, c, X, reach, start = null) {
 	}
 	return out;
 }
-// two edges: edgeEdgeProximity's contact if both closest points are inside them
-export function ogcEdgeEdge(p1, p2, q1, q2, X, reach, start = null) {
+// two edges: edgeEdgeProximity's contact if both closest points are inside
+// them; with slack > 0 (m; #91, the in-solver contacts' search) also if the
+// lines' closest points are within slack of both edges, or nearly parallel
+// (opencloth::OgcEdgeEdge)
+export function ogcEdgeEdge(p1, p2, q1, q2, X, reach, start = null, slack = 0) {
 	const out = edgeEdgeProximity(p1, p2, q1, q2, X, reach, start);
-	return out && out.w[0] !== 0 && out.w[1] !== 0 && out.w[2] !== 0 && out.w[3] !== 0 ? out : null;
+	if (!out) return null;
+	if (out.w[0] !== 0 && out.w[1] !== 0 && out.w[2] !== 0 && out.w[3] !== 0) return out;
+	if (!(slack > 0)) return null;
+	const a = at(X, p1), q = at(X, q1), d1 = sub(at(X, p2), a), d2 = sub(at(X, q2), q), r0 = sub(a, q);
+	const a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return out;		// nearly parallel
+	const s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	const m1 = slack / Math.sqrt(a11), m2 = slack / Math.sqrt(a22);
+	return s >= -m1 && s <= 1 + m1 && t >= -m2 && t <= 1 + m2 ? out : null;
 }
+// the in-solver contacts' edge slack, times the thickness (opencloth::kOgcEdgeSlack, #91)
+export const OGC_EDGE_SLACK = 0.05;
 // a gathered contact where it is now, on the same piece (opencloth::OgcEvaluate)
 export function ogcEvaluate(g, X, start = null) {
 	if (g.w[0] !== 1) return edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, 1e30, start);
@@ -1479,7 +1492,8 @@ export class SelfCollision {
 			let e = ee[k], f = ee[k + 1];
 			// jacobi: the edges in the order of their particles, as the GPU takes them
 			if (this.jacobi && (E[2 * f] < E[2 * e] || (E[2 * f] === E[2 * e] && E[2 * f + 1] < E[2 * e + 1]))) [e, f] = [f, e];
-			const c = (this.ogc ? ogcEdgeEdge : edgeEdgeProximity)(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
+			const c = this.ogc ? ogcEdgeEdge(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0, this.ogcEdgeSlack || 0)
+				: edgeEdgeProximity(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
 			if (c) out.push(c);
 		}
 		// how far each pair is inside the thickness: the "normal force" of its friction

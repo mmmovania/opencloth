@@ -31,7 +31,9 @@ public:
 	// (CountContacts), then gives the most a particle had and the most
 	// particles that had more than its contact lists hold, false if it has none
 	virtual void CountContacts() {}
-	virtual bool ContactCounts(int& /*most*/, int& /*over*/, int& /*capacity*/) const { return false; }
+	// (in_solver: the lists were the in-solver contacts', where a particle
+	// over them keeps the first, rather than searching again)
+	virtual bool ContactCounts(int& /*most*/, int& /*over*/, int& /*capacity*/, bool& /*in_solver*/) const { return false; }
 	// a GPU method's self-collision searches since it was made (-1: not a GPU method)
 	virtual int SelfSearches() const { return -1; }
 	// how far the contact scene has run (s): the end of the last step

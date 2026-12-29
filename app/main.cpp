@@ -620,9 +620,10 @@ int main(int argc, char** argv) {
 		if (ClothMethod::collision.self && benched->SelfSearches() == 0)
 			std::printf("  self-collision: NOT RUN (on in the settings, but no search in the whole run)\n");
 		int most = 0, over = 0, capacity = 0;
-		if (benched->ContactCounts(most, over, capacity) && (most || over))
-			std::printf("  self-collision lists: at most %d contacts on a particle (they hold %d), at most %d particles over (searched again)\n",
-			            most, capacity, over);
+		bool in_solver = false;
+		if (benched->ContactCounts(most, over, capacity, in_solver) && (most || over))
+			std::printf("  self-collision lists: at most %d pairs on a particle (they hold %d), at most %d particles over (%s)\n", most, capacity, over,
+			            in_solver ? "the contacts in the solver: those keep their first pairs, the others DROPPED" : "searched again");
 	}
 
 	renderer.Shutdown();

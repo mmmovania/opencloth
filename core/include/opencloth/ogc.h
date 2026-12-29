@@ -125,8 +125,15 @@ bool InEdgeBlock(const OgcTopology& topology, int e, const Points& x, const Vec3
 bool OgcVertexTriangle(const OgcTopology& topology, int p, int t, int a, int b, int c, const Points& x, Real reach,
                        Contact& out, const Points* start = nullptr);
 // Edge (p1, p2) against edge (q1, q2): true with EdgeEdgeProximity's contact
-// if both closest points are inside their edges.
-bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Contact& out, const Points* start = nullptr);
+// if both closest points are inside their edges. With 'slack' > 0 (m; #91,
+// the in-solver contacts' search: pairs that may become OGC's within the
+// substep) also when the closest points of the two lines lie within slack of
+// both edges (along each), or the edges are nearly parallel.
+bool OgcEdgeEdge(int p1, int p2, int q1, int q2, const Points& x, Real reach, Contact& out, const Points* start = nullptr, Real slack = 0);
+// the in-solver contacts' edge slack, times the thickness (#91): on scene 5's
+// layers the lists it gives miss 0 to 5 of the ~2,430 OGC contacts a substep
+// later (12 without it) and no particle has more pairs than they hold
+constexpr double kOgcEdgeSlack = 0.05;
 
 // The contact 'c' (gathered by the above) where it is now, on the same
 // piece: the vertex against the piece's closest point (a vertex, a segment

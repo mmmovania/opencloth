@@ -201,10 +201,11 @@ protected:
 	// the self-collision in use (PBD: its own, on the positions)
 	virtual gpu_cloth::GpuSelfCollision& Self() { return vself_; }
 	void CountContacts() override { Self().stats = true; }
-	bool ContactCounts(int& most, int& over, int& capacity) const override {
+	bool ContactCounts(int& most, int& over, int& capacity, bool& in_solver) const override {
 		gpu_cloth::GpuSelfCollision& s = const_cast<GpuMethod*>(this)->Self();
 		if (!s.stats) return false;
 		most = s.most_contacts; over = s.most_over; capacity = gpu_cloth::GpuSelfCollision::kAllCodes;
+		in_solver = s.stats_in_solver;
 		return true;
 	}
 	int SelfSearches() const override { return const_cast<GpuMethod*>(this)->Self().searches; }

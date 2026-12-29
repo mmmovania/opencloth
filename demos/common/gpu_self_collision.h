@@ -37,6 +37,7 @@
 
 #include "gpu_blocks.h"
 #include "gpu_stages.h"
+#include "opencloth/ogc.h"		// kOgcEdgeSlack
 
 #include <algorithm>
 #include <cmath>
@@ -106,6 +107,7 @@ struct GpuSelfCollision {
 	// of each over the run
 	bool stats = false;
 	int most_contacts = 0, most_over = 0;
+	bool stats_in_solver = false;	// the counts are EnergyBegin's: a particle over the lists keeps its first pairs (the solver cannot search)
 	GLuint search = 0, push = 0, rub = 0, copy = 0, limit = 0;
 	// the force-based methods' (velocity mode, below): the substep's start
 	// positions, two velocities for Verlet's sweeps; the passes
@@ -175,9 +177,12 @@ struct GpuSelfCollision {
 	// SELF_CONTACTS, collision/ogc_energy.glsl). EnergyBegin, after y: the
 	// pairs within twice the thickness on the paths from the substep's start
 	// (gpu.prev) to where the particles would go (y, kept within the bounds or
-	// max_speed h: gather), by the proximity tests (the variant without OGC:
-	// the solve takes OGC's contacts among them where the particles are) into
-	// the lists. EnergyBind: the lists on 'unit' and the energy's uniforms for
+	// max_speed h: gather), by OGC's sets with two edges also kept when their
+	// lines' closest points are within opencloth::kOgcEdgeSlack of the
+	// thickness of both (#91: the pairs that may become OGC's contacts within
+	// the substep; the proximity tests' pairs overflowed the lists) into the
+	// lists; the solve takes OGC's exact contacts among them where the
+	// particles are. EnergyBind: the lists on 'unit' and the energy's uniforms for
 	// a solve pass (its program in use). EnergyEnd: the positions kept within
 	// the bounds and the next substep's found; no pushes, no friction pass
 	// (the energy has its friction).
@@ -198,7 +203,9 @@ struct GpuSelfCollision {
 		gpu.Forget();
 		passes += 2 + BuildBroadPhase(gpu.prev.texture, gather.texture);
 		gpu.Forget();
-		const int b = broad_phase != 0 ? 1 : 0;		// the proximity tests' variant
+		// OGC's sets, two edges kept within opencloth::kOgcEdgeSlack of the
+		// thickness (#91): the pairs that may become OGC's within the substep
+		const int b = (broad_phase != 0 ? 1 : 0) | 2;
 		Variant(b);
 		const GLuint p = variant[b][0], more_p = variant[b][4];
 		for (GLuint q : { p, more_p }) {
@@ -208,11 +215,17 @@ struct GpuSelfCollision {
 			glUniform1f(loc(q, "thickness"), Thickness());
 			glUniform1f(loc(q, "reach"), 2 * Thickness());
 			glUniform1i(loc(q, "evaluate_now"), 0);
+			glUniform1f(loc(q, "ogc_edge_slack"), float(opencloth::kOgcEdgeSlack) * Thickness());
 		}
 		gpu.Forget();
 		gpu_stages::Get().Enter(gpu_stages::kSearch);
 		gpu.PassTo(lists_fb, kListLayers, p, { { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
 		SearchMore(gpu, gather.texture, gpu.prev.texture, 2 * Thickness(), more_p);
+		for (GLuint q : { p, more_p }) {		// the same programs search for the pushes with the exact sets
+			gpu.Use(q);
+			glUniform1f(loc(q, "ogc_edge_slack"), 0.0f);
+		}
+		stats_in_solver = true;
 		Stats(gpu);
 		gpu_stages::Get().Enter(gpu_stages::kSolver);
 	}

@@ -128,6 +128,9 @@ public:
 	// their insides; the responses unchanged (a particle with no weight in a
 	// contact is not in it: not counted in Jacobi's means)
 	bool ogc = false;
+	// with ogc: OgcEdgeEdge's slack (m; #91): the in-solver contacts' search
+	// keeps the edge pairs that may become OGC's within the substep
+	Real ogc_edge_slack = 0;
 
 	// the cloth's triangles and edges; the broad phase is a refitted BVH
 	// unless another is given
