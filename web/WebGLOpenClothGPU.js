@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // WebGLOpenClothGPU.js: the GPU demos on their own pages, cloth in GLSL
 // fragment shaders. Loaded as WebGLOpenClothGPU.js it is GPU PBD
 // (WebGLOpenClothGPU.html): the cloth of Simon Green, "Stupid OpenGL Shader
@@ -18,13 +18,13 @@
 // on the GPU. Loaded as WebGLOpenClothGPU.js?imex it is GPU IMEX
 // (WebGLOpenClothGPUIMEX.html), the 0.1 demo OpenCloth_IMEX on the GPU; as
 // WebGLOpenClothGPU.js?xpbd GPU XPBD (WebGLOpenClothGPUXPBD.html), the demo
-// OpenCloth_Demo_xpbd on the GPU; as WebGLOpenClothGPU.js?sbd GPU SBD
-// (WebGLOpenClothGPUSBD.html), the demo OpenCloth_Demo_sbd on the GPU; as
+// cpu_xpbd on the GPU; as WebGLOpenClothGPU.js?sbd GPU SBD
+// (WebGLOpenClothGPUSBD.html), the demo cpu_sbd on the GPU; as
 // WebGLOpenClothGPU.js?pd GPU PD (WebGLOpenClothGPUPD.html), the demo
-// OpenCloth_Demo_pd on the GPU; as WebGLOpenClothGPU.js?vbd GPU VBD
-// (WebGLOpenClothGPUVBD.html), the demo OpenCloth_Demo_vbd on the GPU; as
+// cpu_pd on the GPU; as WebGLOpenClothGPU.js?vbd GPU VBD
+// (WebGLOpenClothGPUVBD.html), the demo cpu_vbd on the GPU; as
 // WebGLOpenClothGPU.js?avbd GPU AVBD (WebGLOpenClothGPUAVBD.html), the demo
-// OpenCloth_Demo_avbd on the GPU; as WebGLOpenClothGPU.js?fem GPU Corotated FEM
+// cpu_avbd on the GPU; as WebGLOpenClothGPU.js?fem GPU Corotated FEM
 // (WebGLOpenClothGPUFEM.html), the cloth of the Corotated FEM method on the GPU; as
 // WebGLOpenClothGPU.js?meshless GPU Meshless FEM (WebGLOpenClothGPUMeshless.html), the
 // soft body of the Meshless FEM method on the GPU (#81); as

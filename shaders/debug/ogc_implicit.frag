@@ -2,7 +2,7 @@
 // shaders/debug/ogc_implicit.frag: each particle's part of OGC's contacts in
 // an implicit step (collision/ogc_implicit.glsl, #96; GPU Implicit Euler's,
 // Corotated FEM's and Meshless Cloth's with SELF_CONTACTS), for
-// OpenCloth_GpuChecks and web/test_gpu_blocks.html to check against
+// gpu_checks and web/test_gpu_blocks.html to check against
 // opencloth::OgcContactEnergy::AddImplicit: (the contacts' push, the number
 // of contacts), or compiled with PRODUCT (A's contact part times w_tex,
 // before h^2, the number), or with LOCAL (GPU IMEX's, AddLocalImplicit: the

@@ -1,9 +1,9 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/imex_glsl: the mass-spring cloth with implicit-explicit (IMEX)
 // integration (Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999) simulated in GLSL
 // fragment shaders: the 0.1 demo OpenCloth_IMEX on the GPU
-// (OpenCloth_IMEX_GLSL(GPGPU)). The cloth hangs from two corners and falls
+// (glsl_imex). The cloth hangs from two corners and falls
 // onto an ellipsoid; drag it with the left mouse button.
 //
 // Each substep filters the forces through A = M + h^2 L, solved by

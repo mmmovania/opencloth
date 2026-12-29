@@ -1,7 +1,7 @@
 // Last modified: 29 December 2026
 // shaders/debug/ogc_projection.frag: each particle's row of OGC's contacts as
 // projective terms (collision/ogc_projection.glsl, #96; GPU PD's with
-// SELF_CONTACTS), for OpenCloth_GpuChecks and web/test_gpu_blocks.html to
+// SELF_CONTACTS), for gpu_checks and web/test_gpu_blocks.html to
 // check against opencloth::OgcContactEnergy::AddProjection: (b, the number of
 // contacts), (off), (A's diagonal), (A's xy, xz, yz).
 uniform sampler2D x_tex, start_tex, y_tex, pin_tex;

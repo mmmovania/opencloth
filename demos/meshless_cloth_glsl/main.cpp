@@ -1,8 +1,8 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // demos/meshless_cloth_glsl: the meshless cloth (W. Yuan, Y. Chen and
 // A. Gagalowicz, "Meshless Virtual Cloth", MIRAGE 2009; Yuan et al.'s MLPG
 // paper, CMES 2008) simulated in GLSL fragment shaders: the demo
-// OpenCloth_Demo_meshless_cloth on the GPU (OpenCloth_MeshlessCloth_GLSL(GPGPU),
+// cpu_meshless_cloth on the GPU (glsl_meshless_cloth,
 // #90). The demos' cloth, held at two corners, falls onto the ellipsoid; drag
 // it with the left mouse button.
 //

@@ -12360,7 +12360,7 @@ R"glsl(#version 330 core
 // Last modified: 29 December 2026
 // shaders/debug/ogc_constraint.frag: each particle's correction by OGC's
 // contacts as constraints (collision/ogc_constraint.glsl, #96; GPU XPBD's
-// with SELF_CONTACTS), for OpenCloth_GpuChecks and web/test_gpu_blocks.html
+// with SELF_CONTACTS), for gpu_checks and web/test_gpu_blocks.html
 // to check against opencloth::OgcContactEnergy::Correct: (dx, the number of
 // contacts).
 uniform sampler2D x_tex, start_tex, pin_tex;
@@ -13292,7 +13292,7 @@ const char* const kDebugOgcEnergy =
 R"glsl(#version 330 core
 // Last modified: 29 December 2026
 // shaders/debug/ogc_energy.frag: each particle's OGC contact energy force and
-// Hessian block (collision/ogc_energy.glsl, #96), for OpenCloth_GpuChecks and
+// Hessian block (collision/ogc_energy.glsl, #96), for gpu_checks and
 // web/test_gpu_blocks.html to check against opencloth::OgcContactEnergy:
 // (f, the number of contacts), (H's diagonal), (H's xy, xz, yz).
 uniform sampler2D x_tex, start_tex;
@@ -14213,7 +14213,7 @@ R"glsl(#version 330 core
 // shaders/debug/ogc_implicit.frag: each particle's part of OGC's contacts in
 // an implicit step (collision/ogc_implicit.glsl, #96; GPU Implicit Euler's,
 // Corotated FEM's and Meshless Cloth's with SELF_CONTACTS), for
-// OpenCloth_GpuChecks and web/test_gpu_blocks.html to check against
+// gpu_checks and web/test_gpu_blocks.html to check against
 // opencloth::OgcContactEnergy::AddImplicit: (the contacts' push, the number
 // of contacts), or compiled with PRODUCT (A's contact part times w_tex,
 // before h^2, the number), or with LOCAL (GPU IMEX's, AddLocalImplicit: the
@@ -15234,7 +15234,7 @@ R"glsl(#version 330 core
 // Last modified: 29 December 2026
 // shaders/debug/ogc_projection.frag: each particle's row of OGC's contacts as
 // projective terms (collision/ogc_projection.glsl, #96; GPU PD's with
-// SELF_CONTACTS), for OpenCloth_GpuChecks and web/test_gpu_blocks.html to
+// SELF_CONTACTS), for gpu_checks and web/test_gpu_blocks.html to
 // check against opencloth::OgcContactEnergy::AddProjection: (b, the number of
 // contacts), (off), (A's diagonal), (A's xy, xz, yz).
 uniform sampler2D x_tex, start_tex, y_tex, pin_tex;
@@ -16173,7 +16173,7 @@ const char* const kDebugOgcTopology =
 R"glsl(#version 330 core
 // Last modified: 29 December 2026
 // shaders/debug/ogc_topology.frag: collision/ogc.glsl's grid topology by
-// arithmetic (#91, #96), for OpenCloth_GpuChecks to check against
+// arithmetic (#91, #96), for gpu_checks to check against
 // opencloth::OgcTopology (built from the CPU's mesh) at every particle: its
 // owner triangle (its corners' sum and sum of squares) and neighbours
 // (their number, sum and sum of squares); and for each edge it owns
@@ -16315,9 +16315,9 @@ bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, 
 	if (!(distance < thickness)) return false;
 	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
 	distance = dot(n, p - q);
+	return true;
 )glsl"
-R"glsl(	return true;
-}
+R"glsl(}
 
 // edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
 bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,

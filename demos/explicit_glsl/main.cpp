@@ -1,10 +1,10 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/explicit_glsl: the mass-spring cloth with explicit (forward) Euler
-// (OpenCloth_ExplicitEuler_GLSL(GPGPU)) or, built with
+// (glsl_explicit_euler) or, built with
 // OPENCLOTH_SEMI_IMPLICIT, semi-implicit (symplectic) Euler
-// (OpenCloth_SemiImplicit_GLSL(GPGPU)), with OPENCLOTH_MIDPOINT midpoint
-// (RK2, OpenCloth_Midpoint_GLSL(GPGPU)) and with OPENCLOTH_RK4 classic
-// Runge-Kutta (OpenCloth_RK4_GLSL(GPGPU)), simulated in GLSL fragment
+// (glsl_semi_implicit_euler), with OPENCLOTH_MIDPOINT midpoint
+// (RK2, glsl_midpoint) and with OPENCLOTH_RK4 classic
+// Runge-Kutta (glsl_rk4), simulated in GLSL fragment
 // shaders: the 0.1 demos OpenCloth_ExplicitEuler (with its three integrators)
 // and OpenCloth_SemiImplicit on the GPU.
 // Every particle sums the forces of its own 12 springs (the point-centric

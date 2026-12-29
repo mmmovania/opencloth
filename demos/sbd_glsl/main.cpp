@@ -1,9 +1,9 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/sbd_glsl: strain based dynamics (Mueller, Chentanez, Kim and Macklin,
 // "Strain Based Dynamics", SCA 2014; M. M. Movania, "Simulating Soft Bodies
 // Using Strain Based Dynamics", Game Engine Gems 3, 2016) simulated in GLSL
-// fragment shaders: the demo OpenCloth_Demo_sbd on the GPU
-// (OpenCloth_SBD_GLSL(GPGPU)). The cloth hangs from two corners and falls
+// fragment shaders: the demo cpu_sbd on the GPU
+// (glsl_sbd). The cloth hangs from two corners and falls
 // onto an ellipsoid; drag it with the left mouse button.
 //
 // SBD constrains each triangle's strain in the material's own directions:

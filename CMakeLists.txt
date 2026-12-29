@@ -1,4 +1,4 @@
-# Last modified: 28 December 2026
+# Last modified: 29 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build
@@ -31,6 +31,9 @@
 
 cmake_minimum_required(VERSION 3.18)
 project(OpenCloth VERSION 0.5.0 LANGUAGES C CXX)	# C for GLEW when it is downloaded
+# the targets in folders in IDEs that show them (Visual Studio): Demos/CPU,
+# Demos/GPU/GLSL, Tests, libraries, as visual_studio_project/opencloth.sln
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 set(CMAKE_CXX_STANDARD 14)	# GLM 0.9.0 uses the register keyword, which C++17 removed
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -177,6 +180,7 @@ if(OPENCLOTH_APP)
 		${implot}/implot.cpp ${implot}/implot_items.cpp)
 	target_include_directories(opencloth_imgui PUBLIC ${imgui} ${imgui}/backends ${implot})
 	target_link_libraries(opencloth_imgui PUBLIC glfw OpenGL::GL)
+	set_target_properties(opencloth_imgui PROPERTIES FOLDER libraries)
 
 	set(app ${CMAKE_SOURCE_DIR}/app)
 	add_executable(OpenCloth_App
@@ -203,21 +207,28 @@ endif()
 # demos/: one small program per method on opencloth_core, a GLFW window and
 # nothing else (no ImGui), to read and learn from
 if(OPENCLOTH_DEMOS)
-	# demos/<folder> -> target; the GDC 2003 GPU cloth is OpenCloth_PBD_GLSL(GPGPU)
-	# in Visual Studio, but CMake target names cannot contain brackets
-	set(demo_targets explicit_euler=OpenCloth_Demo_explicit_euler semi_implicit_euler=OpenCloth_Demo_semi_implicit_euler
-		verlet=OpenCloth_Demo_verlet
-		implicit_euler=OpenCloth_Demo_implicit_euler imex=OpenCloth_Demo_imex corotated_fem=OpenCloth_Demo_corotated_fem meshless_fem=OpenCloth_Demo_meshless_fem meshless_cloth=OpenCloth_Demo_meshless_cloth wind=OpenCloth_Demo_wind pbd=OpenCloth_Demo_pbd xpbd=OpenCloth_Demo_xpbd sbd=OpenCloth_Demo_sbd vbd=OpenCloth_Demo_vbd avbd=OpenCloth_Demo_avbd pd=OpenCloth_Demo_pd esic=OpenCloth_Demo_esic pbd_glsl=OpenCloth_PBD_GLSL_GPGPU
-		spring_verlet_glsl=OpenCloth_MassSpring_Verlet_GLSL_GPGPU implicit_glsl=OpenCloth_ImplicitEuler_GLSL_GPGPU
-		explicit_glsl=OpenCloth_ExplicitEuler_GLSL_GPGPU imex_glsl=OpenCloth_IMEX_GLSL_GPGPU xpbd_glsl=OpenCloth_XPBD_GLSL_GPGPU sbd_glsl=OpenCloth_SBD_GLSL_GPGPU pd_glsl=OpenCloth_PD_GLSL_GPGPU vbd_glsl=OpenCloth_VBD_GLSL_GPGPU meshless_glsl=OpenCloth_MeshlessFEM_GLSL_GPGPU fem_tets_glsl=OpenCloth_CorotatedFEMTets_GLSL_GPGPU meshless_cloth_glsl=OpenCloth_MeshlessCloth_GLSL_GPGPU
-		bvh_glsl=OpenCloth_BVH_GLSL_GPGPU self_collision=OpenCloth_Demo_self_collision gpu_checks=OpenCloth_GpuChecks)
+	# demos/<folder> -> target: cpu_<method> for the CPU demos, glsl_<method>
+	# for the GLSL ones, gpu_checks; the same names as the Visual Studio
+	# projects, in the same folders (Demos/CPU, Demos/GPU/GLSL, Tests)
+	set(demo_targets explicit_euler=cpu_explicit_euler semi_implicit_euler=cpu_semi_implicit_euler
+		verlet=cpu_verlet
+		implicit_euler=cpu_implicit_euler imex=cpu_imex corotated_fem=cpu_corotated_fem meshless_fem=cpu_meshless_fem meshless_cloth=cpu_meshless_cloth wind=cpu_wind pbd=cpu_pbd xpbd=cpu_xpbd sbd=cpu_sbd vbd=cpu_vbd avbd=cpu_avbd pd=cpu_pd esic=cpu_esic pbd_glsl=glsl_pbd
+		spring_verlet_glsl=glsl_mass_spring_verlet implicit_glsl=glsl_implicit_euler
+		explicit_glsl=glsl_explicit_euler imex_glsl=glsl_imex xpbd_glsl=glsl_xpbd sbd_glsl=glsl_sbd pd_glsl=glsl_pd vbd_glsl=glsl_vbd meshless_glsl=glsl_meshless_fem fem_tets_glsl=glsl_corotated_fem_tets meshless_cloth_glsl=glsl_meshless_cloth
+		bvh_glsl=glsl_bvh self_collision=cpu_self_collision gpu_checks=gpu_checks)
 	function(opencloth_demo target demo)
 		add_executable(${target} ${CMAKE_SOURCE_DIR}/demos/${demo}/main.cpp ${CMAKE_SOURCE_DIR}/demos/common/viewer.h)
 		target_link_libraries(${target} PRIVATE opencloth_core glfw ${GLEW_TARGET} OpenGL::GL)
 		if(APPLE)
 			target_compile_definitions(${target} PRIVATE GL_SILENCE_DEPRECATION)
 		endif()
-		set_target_properties(${target} PROPERTIES FOLDER demos)
+		if(target MATCHES "^cpu_")
+			set_target_properties(${target} PROPERTIES FOLDER Demos/CPU)
+		elseif(target MATCHES "^glsl_")
+			set_target_properties(${target} PROPERTIES FOLDER Demos/GPU/GLSL)
+		else()
+			set_target_properties(${target} PROPERTIES FOLDER Tests)
+		endif()
 		if(opencloth_dlls)
 			add_custom_command(TARGET ${target} POST_BUILD
 				COMMAND ${CMAKE_COMMAND} -E copy_if_different ${opencloth_dlls} $<TARGET_FILE_DIR:${target}>
@@ -230,18 +241,18 @@ if(OPENCLOTH_DEMOS)
 		list(GET pair 1 target)
 		opencloth_demo(${target} ${demo})
 	endforeach()
-	# OpenCloth_SemiImplicit_GLSL(GPGPU): demos/explicit_glsl with semi-implicit Euler
-	opencloth_demo(OpenCloth_SemiImplicit_GLSL_GPGPU explicit_glsl)
-	target_compile_definitions(OpenCloth_SemiImplicit_GLSL_GPGPU PRIVATE OPENCLOTH_SEMI_IMPLICIT)
-	# OpenCloth_Midpoint_GLSL(GPGPU), OpenCloth_RK4_GLSL(GPGPU): the same with midpoint (RK2) and RK4
-	opencloth_demo(OpenCloth_Midpoint_GLSL_GPGPU explicit_glsl)
-	target_compile_definitions(OpenCloth_Midpoint_GLSL_GPGPU PRIVATE OPENCLOTH_MIDPOINT)
-	opencloth_demo(OpenCloth_RK4_GLSL_GPGPU explicit_glsl)
-	target_compile_definitions(OpenCloth_RK4_GLSL_GPGPU PRIVATE OPENCLOTH_RK4)
-	# OpenCloth_CorotatedFEM_GLSL(GPGPU): demos/implicit_glsl with corotated finite elements
-	opencloth_demo(OpenCloth_CorotatedFEM_GLSL_GPGPU implicit_glsl)
-	target_compile_definitions(OpenCloth_CorotatedFEM_GLSL_GPGPU PRIVATE OPENCLOTH_FEM)
-	# OpenCloth_AVBD_GLSL(GPGPU): demos/vbd_glsl with augmented VBD
-	opencloth_demo(OpenCloth_AVBD_GLSL_GPGPU vbd_glsl)
-	target_compile_definitions(OpenCloth_AVBD_GLSL_GPGPU PRIVATE OPENCLOTH_AVBD)
+	# glsl_semi_implicit_euler: demos/explicit_glsl with semi-implicit Euler
+	opencloth_demo(glsl_semi_implicit_euler explicit_glsl)
+	target_compile_definitions(glsl_semi_implicit_euler PRIVATE OPENCLOTH_SEMI_IMPLICIT)
+	# glsl_midpoint, glsl_rk4: the same with midpoint (RK2) and RK4
+	opencloth_demo(glsl_midpoint explicit_glsl)
+	target_compile_definitions(glsl_midpoint PRIVATE OPENCLOTH_MIDPOINT)
+	opencloth_demo(glsl_rk4 explicit_glsl)
+	target_compile_definitions(glsl_rk4 PRIVATE OPENCLOTH_RK4)
+	# glsl_corotated_fem: demos/implicit_glsl with corotated finite elements
+	opencloth_demo(glsl_corotated_fem implicit_glsl)
+	target_compile_definitions(glsl_corotated_fem PRIVATE OPENCLOTH_FEM)
+	# glsl_avbd: demos/vbd_glsl with augmented VBD
+	opencloth_demo(glsl_avbd vbd_glsl)
+	target_compile_definitions(glsl_avbd PRIVATE OPENCLOTH_AVBD)
 endif()

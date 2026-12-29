@@ -1,8 +1,8 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // demos/meshless_glsl: meshless finite elements (Mueller, Keiser, Nealen,
 // Pauly, Gross and Alexa, "Point Based Animation of Elastic, Plastic and
 // Melting Objects", SCA 2004) simulated in GLSL fragment shaders: the demo
-// OpenCloth_Demo_meshless_fem on the GPU (OpenCloth_MeshlessFEM_GLSL(GPGPU),
+// cpu_meshless_fem on the GPU (glsl_meshless_fem,
 // #81). The 0.1 demo's block of 10 x 5 x 5 phyxels (4 x 1 x 1 m, Young's
 // modulus 1.5 MPa, Poisson's ratio 0.4, 1000 kg/m^3) held at its x = 0 end
 // sags over the ground; drag it with the left mouse button.

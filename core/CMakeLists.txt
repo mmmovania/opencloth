@@ -1,4 +1,4 @@
-# Last modified: 26 December 2026
+# Last modified: 29 December 2026
 # opencloth_core: the cloth data and solvers shared by the demos (see README.md). It needs
 # only a C++14 compiler: no OpenGL, no window library, nothing from dep/.
 #
@@ -97,6 +97,7 @@ foreach(lib opencloth_core opencloth_core_float)
 	add_library(${lib} STATIC ${opencloth_core_sources})
 	target_include_directories(${lib} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 	target_compile_features(${lib} PUBLIC cxx_std_14)
+	set_target_properties(${lib} PROPERTIES FOLDER libraries)
 	if(MSVC)
 		target_compile_options(${lib} PRIVATE /W4)
 	else()
@@ -117,6 +118,7 @@ if(OPENCLOTH_BUILD_TESTS)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})
 			add_test(NAME ${test}${variant} COMMAND ${test}${variant})
+			set_target_properties(${test}${variant} PROPERTIES FOLDER Tests)
 		endforeach()
 	endforeach()
 	target_sources(test_solvers PRIVATE tests/reference_0_1.h)
@@ -126,4 +128,5 @@ if(OPENCLOTH_BUILD_TESTS)
 	# the solver comparison (#60): not a test either, run it by hand in a Release build
 	add_executable(bench_solvers tests/bench_solvers.cpp)
 	target_link_libraries(bench_solvers PRIVATE opencloth_core)
+	set_target_properties(bench_broad_phase bench_solvers PROPERTIES FOLDER Tests)
 endif()

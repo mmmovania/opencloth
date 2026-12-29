@@ -1,11 +1,11 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/pd_glsl: projective dynamics (Liu, Bargteil, O'Brien and Kavan, "Fast
 // Simulation of Mass-Spring Systems", SIGGRAPH Asia 2013; Bouaziz, Martin,
 // Liu, Kavan and Pauly, "Projective Dynamics", SIGGRAPH 2014) simulated in
 // GLSL fragment shaders, the global step by Jacobi sweeps with Chebyshev
 // acceleration (Wang, "A Chebyshev Semi-Iterative Approach for Accelerating
 // Projective and Position-based Dynamics", SIGGRAPH Asia 2015): the demo
-// OpenCloth_Demo_pd on the GPU (OpenCloth_PD_GLSL(GPGPU)). The cloth hangs
+// cpu_pd on the GPU (glsl_pd). The cloth hangs
 // from two corners and falls onto an ellipsoid; drag it with the left mouse
 // button.
 //

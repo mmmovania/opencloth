@@ -4,7 +4,7 @@
 // "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006:
 // their GPU implicit Euler and conjugate gradients (section 4), here with
 // Baraff and Witkin's springs instead of their finite elements. Shared by the
-// demo demos/implicit_glsl (OpenCloth_ImplicitEuler_GLSL(GPGPU)) and the
+// demo demos/implicit_glsl (glsl_implicit_euler) and the
 // OpenCloth app's GPU Implicit Euler method; the web app has the same in
 // web/app/gpu_method.js, and opencloth::GridImplicitEuler computes the same on
 // the CPU (see its header for the equations). OpenGL 3.3 core, GLEW.

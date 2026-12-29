@@ -1,5 +1,5 @@
-// Last modified: 24 December 2026
-// demos/pbd_glsl (OpenCloth_PBD_GLSL(GPGPU)): position-based cloth simulated
+// Last modified: 29 December 2026
+// demos/pbd_glsl (glsl_pbd): position-based cloth simulated
 // in GLSL fragment shaders, after Simon Green, "Stupid OpenGL Shader Tricks",
 // NVIDIA, Game Developers Conference 2003, which runs Thomas Jakobsen's
 // Verlet with constraints ("Advanced Character Physics", GDC 2001) on the GPU.

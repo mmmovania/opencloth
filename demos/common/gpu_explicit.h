@@ -2,9 +2,9 @@
 // demos/common/gpu_explicit.h: the mass-spring cloth with explicit (forward)
 // Euler, semi-implicit (symplectic) Euler, midpoint (RK2) or Runge-Kutta
 // (RK4) in GLSL fragment shaders, on a GpuCloth (gpu_cloth.h): the passes of
-// the demos demos/explicit_glsl (OpenCloth_ExplicitEuler_GLSL(GPGPU),
-// OpenCloth_SemiImplicit_GLSL(GPGPU), OpenCloth_Midpoint_GLSL(GPGPU),
-// OpenCloth_RK4_GLSL(GPGPU)) and of the OpenCloth app's GPU Explicit Euler,
+// the demos demos/explicit_glsl (glsl_explicit_euler,
+// glsl_semi_implicit_euler, glsl_midpoint,
+// glsl_rk4) and of the OpenCloth app's GPU Explicit Euler,
 // GPU Semi-implicit Euler, GPU Midpoint and GPU Runge-Kutta.
 // opencloth::GridExplicitEuler (core) is the same on the CPU, operation for
 // operation; the web app has it in web/app/gpu_method.js, from the same shaders.

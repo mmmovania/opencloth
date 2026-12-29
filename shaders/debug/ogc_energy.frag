@@ -1,6 +1,6 @@
 // Last modified: 29 December 2026
 // shaders/debug/ogc_energy.frag: each particle's OGC contact energy force and
-// Hessian block (collision/ogc_energy.glsl, #96), for OpenCloth_GpuChecks and
+// Hessian block (collision/ogc_energy.glsl, #96), for gpu_checks and
 // web/test_gpu_blocks.html to check against opencloth::OgcContactEnergy:
 // (f, the number of contacts), (H's diagonal), (H's xy, xz, yz).
 uniform sampler2D x_tex, start_tex;

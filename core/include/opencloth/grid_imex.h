@@ -1,9 +1,9 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // opencloth/grid_imex.h: implicit-explicit (IMEX) integration of the
 // mass-spring cloth (Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999; opencloth::Imex,
 // the 0.1 demo OpenCloth_IMEX) as fragment shaders compute it: the CPU
-// version of the demo demos/imex_glsl (OpenCloth_IMEX_GLSL(GPGPU)) and of the
+// version of the demo demos/imex_glsl (glsl_imex) and of the
 // apps' GPU IMEX (demos/common/gpu_imex.h, web/app/gpu_method.js), operation
 // for operation, to check the GPU against; web/app/core.js has it in
 // JavaScript.

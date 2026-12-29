@@ -22,10 +22,10 @@ set OPTIONS=%~3
 
 echo # GPU checks and benchmarks> %OUT%
 echo.>> %OUT%
-echo ## OpenCloth_GpuChecks>> %OUT%
+echo ## gpu_checks>> %OUT%
 echo.>> %OUT%
 echo ```>> %OUT%
-bin\OpenCloth_GpuChecks.exe >> %OUT% 2>&1
+bin\gpu_checks.exe >> %OUT% 2>&1
 echo ```>> %OUT%
 
 for %%m in (%METHODS%) do (

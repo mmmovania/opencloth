@@ -1,9 +1,9 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/xpbd_glsl: extended position based dynamics (Macklin, Mueller and
 // Chentanez, "XPBD: Position-Based Simulation of Compliant Constrained
 // Dynamics", MIG 2016; "Small Steps in Physics Simulation", Macklin et al.,
-// SCA 2019) simulated in GLSL fragment shaders: the demo OpenCloth_Demo_xpbd
-// on the GPU (OpenCloth_XPBD_GLSL(GPGPU)). The cloth hangs from two corners
+// SCA 2019) simulated in GLSL fragment shaders: the demo cpu_xpbd
+// on the GPU (glsl_xpbd). The cloth hangs from two corners
 // and falls onto an ellipsoid; drag it with the left mouse button.
 //
 // The springs of the mass-spring demos (ks 500, 500, 600 N/m, kd -0.25 N s/m)

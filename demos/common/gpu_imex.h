@@ -2,7 +2,7 @@
 // demos/common/gpu_imex.h: implicit-explicit (IMEX) integration of the
 // mass-spring cloth (Desbrun, Schröder and Barr, Graphics Interface 1999) in
 // GLSL fragment shaders, on a GpuCloth (gpu_cloth.h): the passes of the demo
-// demos/imex_glsl (OpenCloth_IMEX_GLSL(GPGPU)) and of the OpenCloth app's GPU
+// demos/imex_glsl (glsl_imex) and of the OpenCloth app's GPU
 // IMEX. opencloth::GridImex (core) is the same on the CPU, operation for
 // operation (its header has the equations); the web app has it in
 // web/app/gpu_method.js, from the same shaders.

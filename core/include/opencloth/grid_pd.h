@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // opencloth/grid_pd.h: projective dynamics (Liu, Bargteil, O'Brien and
 // Kavan, "Fast Simulation of Mass-Spring Systems", SIGGRAPH Asia 2013;
 // Bouaziz, Martin, Liu, Kavan and Pauly, "Projective Dynamics", SIGGRAPH
@@ -6,7 +6,7 @@
 // Jacobi sweep an iteration with Chebyshev acceleration (Wang, "A Chebyshev
 // Semi-Iterative Approach for Accelerating Projective and Position-based
 // Dynamics", SIGGRAPH Asia 2015): the CPU version of the demo demos/pd_glsl
-// (OpenCloth_PD_GLSL(GPGPU)) and of the apps' GPU PD (demos/common/gpu_pd.h,
+// (glsl_pd) and of the apps' GPU PD (demos/common/gpu_pd.h,
 // web/app/gpu_method.js), operation for operation, to check the GPU against;
 // web/app/core.js has it in JavaScript. The CPU method is
 // app/methods/pd_method.cpp (opencloth::PdSolver), which solves the global

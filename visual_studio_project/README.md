@@ -10,8 +10,10 @@ The libraries are built once per configuration, into `x64\Release\` or `x64\Debu
 
 Changing a path in the property sheet applies to every project that imports it. The projects themselves stay next to their sources.
 
+In the solution, `OpenCloth_App` is at the top; the demos are in solution folders by where they run, **Demos/CPU** (`cpu_<method>`) and **Demos/GPU/GLSL** (`glsl_<method>`), with CUDA and OpenCL folders to come; **Tests** holds `gpu_checks`, and **libraries** the core, GLFW and ImGui. A project's name is also its executable's (`bin\glsl_vbd.exe`), and CMake gives its targets the same names and folders.
+
 The 0.1 demos and their solution, `opencloth_v0.1.sln`, were removed after 0.4; they are in the `v0.4` tag.
 
 For Linux, macOS, or Windows without Visual Studio, use the CMake build described in the main README.
 
-_Last modified: 17 December 2026_
+_Last modified: 29 December 2026_

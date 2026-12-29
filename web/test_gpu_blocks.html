@@ -392,7 +392,7 @@ function checkSelfCollision(gl, b, bvh, ogc = false) {
 // 5's layers moving towards each other, the pairs gathered ahead over a
 // frame (the box hash of the paths, self_gather.frag within twice the
 // thickness), then 4 sweeps of self_velocity.frag, against CollisionPass's
-// gatherAhead and applyVelocities (as OpenCloth_GpuChecks)
+// gatherAhead and applyVelocities (as gpu_checks)
 function checkVelocitySelfCollision(gl, b, ogc = false) {
 	const scene = makeContactScene(5), p = scene.cloth.particles, n = p.n, w = scene.columns, h = n / w, r = random(11);
 	const thickness = 0.01, spacing = 0.1, friction = 0.3, step = 1 / 600, frame = 1 / 60, separationTime = 0.02, sweeps = 4, reach = 2 * thickness;
@@ -768,7 +768,7 @@ function checkOgcEnergy(gl, b, constraints = false, projections = false, implici
 
 // collision/ogc.glsl's grid topology by arithmetic (#91) through
 // debug/ogc_topology.frag at every particle and edge of scene 5, against
-// collision.js's ogcTopology from the CPU's mesh (as OpenCloth_GpuChecks)
+// collision.js's ogcTopology from the CPU's mesh (as gpu_checks)
 function checkOgcTopology(gl, b) {
 	const scene = makeContactScene(5), n = scene.cloth.particles.n, cols = scene.columns, rows = scene.rows, w = cols, h = n / w;
 	const cpu = new SelfCollision();

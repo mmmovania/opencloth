@@ -2,7 +2,7 @@
 // demos/common/gpu_vbd.h: vertex block descent (Chen, Liu, Yang and Yuksel,
 // "Vertex Block Descent", SIGGRAPH 2024) in GLSL fragment shaders, on a
 // GpuCloth (gpu_cloth.h): the passes of the demo demos/vbd_glsl
-// (OpenCloth_VBD_GLSL(GPGPU)) and of the OpenCloth app's GPU VBD.
+// (glsl_vbd) and of the OpenCloth app's GPU VBD.
 // opencloth::GridVbd (core) is the same on the CPU, operation for operation
 // (its header has the steps); the web app has it in web/app/gpu_method.js,
 // from the same shaders.

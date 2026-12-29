@@ -1,10 +1,10 @@
-// Last modified: 26 December 2026
+// Last modified: 29 December 2026
 // demos/fem_tets_glsl: corotated linear finite elements on a soft body's
 // tetrahedra (Mueller, Dorsey, McMillan, Jagnow and Cutler, "Stable Real-Time
 // Deformations", SCA 2002; Erleben, Sporring, Henriksen and Dohlmann,
 // "Physics-Based Animation", chapter 10) simulated in GLSL fragment shaders:
-// the demo OpenCloth_Demo_corotated_fem's beam on the GPU
-// (OpenCloth_CorotatedFEMTets_GLSL(GPGPU), #81). The 0.1 demo's beam of
+// the demo cpu_corotated_fem's beam on the GPU
+// (glsl_corotated_fem_tets, #81). The 0.1 demo's beam of
 // 10 x 3 x 3 cubes of 10 cm (450 tetrahedra, Young's modulus 5 MPa,
 // Poisson's ratio 0.33, 1000 kg/m^3; no plasticity) held at its x = 0 end
 // sags over the ground; drag it with the left mouse button.

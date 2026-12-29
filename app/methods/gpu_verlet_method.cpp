@@ -6,38 +6,38 @@
 //  - GPU PBD: the cloth of Simon Green, "Stupid OpenGL Shader Tricks", NVIDIA,
 //    GDC 2003: Thomas Jakobsen's position-based Verlet ("Advanced Character
 //    Physics", GDC 2001), with structural, shear and bending distance
-//    constraints solved per particle (Jacobi). Demo OpenCloth_PBD_GLSL(GPGPU);
+//    constraints solved per particle (Jacobi). Demo glsl_pbd;
 //    opencloth::JacobiVerlet computes the same on the CPU.
 //  - GPU Implicit Euler: the GPU implicit Euler and conjugate gradients of
 //    Rodriguez-Navarro and Susin, "Non structured meshes for Cloth GPU
 //    simulation using FEM" (VRIPHYS 2006), with Baraff and Witkin's springs.
-//    Demo OpenCloth_ImplicitEuler_GLSL(GPGPU); opencloth::GridImplicitEuler
+//    Demo glsl_implicit_euler; opencloth::GridImplicitEuler
 //    computes the same on the CPU.
 //  - GPU Mass Spring Verlet: the 0.1 demo OpenCloth_Verlet_GLSL(GPGPU):
 //    mass-spring forces on the grid and position Verlet, strain limiting and
-//    contact in a second pass. Demo OpenCloth_MassSpring_Verlet_GLSL(GPGPU);
+//    contact in a second pass. Demo glsl_mass_spring_verlet;
 //    opencloth::GridSpringVerlet computes the same on the CPU.
 //  - GPU Explicit Euler, Semi-implicit Euler, Midpoint and RK4 (#77): the
 //    0.1 demos OpenCloth_ExplicitEuler and OpenCloth_SemiImplicit. Demos in
 //    demos/explicit_glsl; opencloth::GridExplicitEuler on the CPU.
 //  - GPU IMEX (#77): the 0.1 demo OpenCloth_IMEX (Desbrun, Schröder and
 //    Barr, GI 1999), its filter by conjugate gradients. Demo
-//    OpenCloth_IMEX_GLSL(GPGPU); opencloth::GridImex on the CPU.
+//    glsl_imex; opencloth::GridImex on the CPU.
 //  - GPU XPBD (#78): extended position based dynamics (Macklin, Mueller and
 //    Chentanez, MIG 2016) on the grid's springs, the multipliers in textures,
 //    12 groups of springs that share no particle (or Jacobi). Demo
-//    OpenCloth_XPBD_GLSL(GPGPU); opencloth::GridXpbd on the CPU.
+//    glsl_xpbd; opencloth::GridXpbd on the CPU.
 //  - GPU SBD (#78): strain based dynamics (Mueller, Chentanez, Kim and
 //    Macklin, SCA 2014) on the grid's triangles, 8 groups of triangles that
 //    share no particle and 6 of bending triples (or Jacobi). Demo
-//    OpenCloth_SBD_GLSL(GPGPU); opencloth::GridSbd on the CPU.
+//    glsl_sbd; opencloth::GridSbd on the CPU.
 //  - GPU PD (#80): projective dynamics (Bouaziz et al. 2014), each iteration
 //    the local projections and one Jacobi sweep of the global step in one
 //    pass, with Chebyshev acceleration (Wang 2015). Demo
-//    OpenCloth_PD_GLSL(GPGPU); opencloth::GridPd on the CPU.
+//    glsl_pd; opencloth::GridPd on the CPU.
 //  - GPU VBD (#79): vertex block descent (Chen et al. 2024), the particles
 //    in five colours (i + 2j mod 5), one pass a colour, each a Newton step on
-//    its 3 x 3 block. Demo OpenCloth_VBD_GLSL(GPGPU); opencloth::GridVbd on
+//    its 3 x 3 block. Demo glsl_vbd; opencloth::GridVbd on
 //    the CPU.
 #include "methods.h"
 #include "mass_spring_ui.h"

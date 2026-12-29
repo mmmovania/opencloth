@@ -1,7 +1,7 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/vbd_glsl: vertex block descent (Chen, Liu, Yang and Yuksel, "Vertex
 // Block Descent", SIGGRAPH 2024) simulated in GLSL fragment shaders: the demo
-// OpenCloth_Demo_vbd on the GPU (OpenCloth_VBD_GLSL(GPGPU)). The cloth hangs
+// cpu_vbd on the GPU (glsl_vbd). The cloth hangs
 // from two corners and falls onto an ellipsoid; drag it with the left mouse
 // button.
 //
@@ -18,7 +18,7 @@
 // opencloth::GridVbd (core) is the same on the CPU, and the web app has it
 // too (web/app/gpu_method.js).
 //
-// Built with OPENCLOTH_AVBD (OpenCloth_AVBD_GLSL(GPGPU)), or with --avbd, it
+// Built with OPENCLOTH_AVBD (glsl_avbd), or with --avbd, it
 // is augmented VBD (Giles, Diaz and Yuksel, "Augmented Vertex Block Descent",
 // SIGGRAPH 2025) as the CPU AVBD: the structural and shear springs hard (an
 // inextensible cloth), the bending springs ramped, the contacts hard with the

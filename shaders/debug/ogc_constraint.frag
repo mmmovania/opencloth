@@ -1,7 +1,7 @@
 // Last modified: 29 December 2026
 // shaders/debug/ogc_constraint.frag: each particle's correction by OGC's
 // contacts as constraints (collision/ogc_constraint.glsl, #96; GPU XPBD's
-// with SELF_CONTACTS), for OpenCloth_GpuChecks and web/test_gpu_blocks.html
+// with SELF_CONTACTS), for gpu_checks and web/test_gpu_blocks.html
 // to check against opencloth::OgcContactEnergy::Correct: (dx, the number of
 // contacts).
 uniform sampler2D x_tex, start_tex, pin_tex;

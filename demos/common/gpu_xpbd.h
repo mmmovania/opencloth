@@ -4,7 +4,7 @@
 // Constrained Dynamics", MIG 2016; "Small Steps in Physics Simulation",
 // Macklin et al., SCA 2019) on the grid's springs in GLSL fragment shaders,
 // on a GpuCloth (gpu_cloth.h): the passes of the demo demos/xpbd_glsl
-// (OpenCloth_XPBD_GLSL(GPGPU)) and of the OpenCloth app's GPU XPBD.
+// (glsl_xpbd) and of the OpenCloth app's GPU XPBD.
 // opencloth::GridXpbd (core) is the same on the CPU, operation for operation
 // (its header has the equations); the web app has it in web/app/gpu_method.js,
 // from the same shaders.

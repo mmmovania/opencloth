@@ -1,13 +1,13 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // opencloth/grid_explicit_euler.h: the mass-spring cloth with explicit
 // (forward) Euler, semi-implicit (symplectic) Euler, midpoint (RK2) or
 // Runge-Kutta (RK4) as fragment shaders compute it: every particle sums the forces of its own springs (the point-centric
 // layout of Georgii and Westermann, "Mass-Spring Systems on the GPU",
 // Simulation Modelling Practice and Theory, 2005) and moves on its own, since a
 // fragment can only write its own texel. This is the CPU version of the demos
-// demos/explicit_glsl (OpenCloth_ExplicitEuler_GLSL(GPGPU),
-// OpenCloth_SemiImplicit_GLSL(GPGPU), OpenCloth_Midpoint_GLSL(GPGPU) and
-// OpenCloth_RK4_GLSL(GPGPU)) and of the apps' GPU Explicit Euler, GPU
+// demos/explicit_glsl (glsl_explicit_euler,
+// glsl_semi_implicit_euler, glsl_midpoint and
+// glsl_rk4) and of the apps' GPU Explicit Euler, GPU
 // Semi-implicit Euler, GPU Midpoint and GPU Runge-Kutta
 // (demos/common/gpu_explicit.h, web/app/gpu_method.js), operation for
 // operation, to check the GPU against; web/app/core.js has it in

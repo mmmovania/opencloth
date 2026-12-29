@@ -1,9 +1,9 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // demos/common/gpu_sbd.h: strain based dynamics (Mueller, Chentanez, Kim and
 // Macklin, "Strain Based Dynamics", SCA 2014; M. M. Movania, "Simulating
 // Soft Bodies Using Strain Based Dynamics", Game Engine Gems 3, 2016) on the
 // grid's triangles in GLSL fragment shaders, on a GpuCloth (gpu_cloth.h):
-// the passes of the demo demos/sbd_glsl (OpenCloth_SBD_GLSL(GPGPU)) and of
+// the passes of the demo demos/sbd_glsl (glsl_sbd) and of
 // the OpenCloth app's GPU SBD. opencloth::GridSbd (core) is the same on the
 // CPU, operation for operation (its header has the steps); the web app has it
 // in web/app/gpu_method.js, from the same shaders.

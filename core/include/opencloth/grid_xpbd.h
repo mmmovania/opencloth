@@ -1,10 +1,10 @@
-// Last modified: 24 December 2026
+// Last modified: 29 December 2026
 // opencloth/grid_xpbd.h: extended position based dynamics (Macklin, Mueller
 // and Chentanez, "XPBD: Position-Based Simulation of Compliant Constrained
 // Dynamics", Motion in Games 2016; Macklin, Storey, Lu, Terdiman, Chentanez,
 // Jeschke and Mueller, "Small Steps in Physics Simulation", SCA 2019) on the
 // grid's springs as fragment shaders compute it: the CPU version of the demo
-// demos/xpbd_glsl (OpenCloth_XPBD_GLSL(GPGPU)) and of the apps' GPU XPBD
+// demos/xpbd_glsl (glsl_xpbd) and of the apps' GPU XPBD
 // (demos/common/gpu_xpbd.h, web/app/gpu_method.js), operation for operation,
 // to check the GPU against; web/app/core.js has it in JavaScript. The CPU
 // method is app/methods/xpbd_method.cpp (opencloth::XpbdSolver), which solves

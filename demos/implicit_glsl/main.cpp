@@ -1,5 +1,5 @@
-// Last modified: 24 December 2026
-// demos/implicit_glsl (OpenCloth_ImplicitEuler_GLSL(GPGPU)): mass-spring cloth
+// Last modified: 29 December 2026
+// demos/implicit_glsl (glsl_implicit_euler): mass-spring cloth
 // with implicit (backward) Euler simulated in GLSL fragment shaders, after
 // J. Rodriguez-Navarro and A. Susin, "Non structured meshes for Cloth GPU
 // simulation using FEM", VRIPHYS 2006: their GPU implicit Euler and conjugate
@@ -18,7 +18,7 @@
 // Euler method; opencloth::GridImplicitEuler (core) is the same on the CPU,
 // and the web app has it too (web/app/gpu_method.js).
 //
-// Built with OPENCLOTH_FEM (OpenCloth_CorotatedFEM_GLSL(GPGPU)), or with
+// Built with OPENCLOTH_FEM (glsl_corotated_fem), or with
 // --fem, the cloth is corotated linear finite elements instead (#52), the
 // paper's own: each triangle a membrane of Young's modulus x thickness
 // 1000 N/m and Poisson's ratio 0.3 (Etzmuss, Keckeisen and Strasser 2003),

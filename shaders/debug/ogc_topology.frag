@@ -1,6 +1,6 @@
 // Last modified: 29 December 2026
 // shaders/debug/ogc_topology.frag: collision/ogc.glsl's grid topology by
-// arithmetic (#91, #96), for OpenCloth_GpuChecks to check against
+// arithmetic (#91, #96), for gpu_checks to check against
 // opencloth::OgcTopology (built from the CPU's mesh) at every particle: its
 // owner triangle (its corners' sum and sum of squares) and neighbours
 // (their number, sum and sum of squares); and for each edge it owns

@@ -5,75 +5,75 @@ VisualStudioVersion = 16.0.37903.5
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_App", "..\app\OpenCloth_App.vcxproj", "{8C63597A-D16F-53B9-A287-3CDB255389CC}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_explicit_euler", "..\demos\explicit_euler\OpenCloth_Demo_explicit_euler.vcxproj", "{42965D65-CCCF-5BFC-B429-8E03248FD4C4}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_explicit_euler", "..\demos\explicit_euler\cpu_explicit_euler.vcxproj", "{42965D65-CCCF-5BFC-B429-8E03248FD4C4}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_semi_implicit_euler", "..\demos\semi_implicit_euler\OpenCloth_Demo_semi_implicit_euler.vcxproj", "{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_semi_implicit_euler", "..\demos\semi_implicit_euler\cpu_semi_implicit_euler.vcxproj", "{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_verlet", "..\demos\verlet\OpenCloth_Demo_verlet.vcxproj", "{CD5D7386-1D8B-5843-9945-C83D5564ED9F}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_verlet", "..\demos\verlet\cpu_verlet.vcxproj", "{CD5D7386-1D8B-5843-9945-C83D5564ED9F}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_implicit_euler", "..\demos\implicit_euler\OpenCloth_Demo_implicit_euler.vcxproj", "{3E59140E-B3FE-5159-8672-AF8632F90D20}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_implicit_euler", "..\demos\implicit_euler\cpu_implicit_euler.vcxproj", "{3E59140E-B3FE-5159-8672-AF8632F90D20}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_imex", "..\demos\imex\OpenCloth_Demo_imex.vcxproj", "{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_imex", "..\demos\imex\cpu_imex.vcxproj", "{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_corotated_fem", "..\demos\corotated_fem\OpenCloth_Demo_corotated_fem.vcxproj", "{2F51A411-F053-577C-A2CB-2C5FBDAE3026}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_corotated_fem", "..\demos\corotated_fem\cpu_corotated_fem.vcxproj", "{2F51A411-F053-577C-A2CB-2C5FBDAE3026}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_meshless_cloth", "..\demos\meshless_cloth\OpenCloth_Demo_meshless_cloth.vcxproj", "{D00166B9-DEBF-5847-B1C8-887272C60F97}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_meshless_cloth", "..\demos\meshless_cloth\cpu_meshless_cloth.vcxproj", "{D00166B9-DEBF-5847-B1C8-887272C60F97}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_meshless_fem", "..\demos\meshless_fem\OpenCloth_Demo_meshless_fem.vcxproj", "{73903688-B4F7-52B6-AF86-E730290F11A3}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_meshless_fem", "..\demos\meshless_fem\cpu_meshless_fem.vcxproj", "{73903688-B4F7-52B6-AF86-E730290F11A3}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_wind", "..\demos\wind\OpenCloth_Demo_wind.vcxproj", "{EE7ECF73-7C8E-587E-91A6-F2E095F552AF}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_wind", "..\demos\wind\cpu_wind.vcxproj", "{EE7ECF73-7C8E-587E-91A6-F2E095F552AF}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_xpbd", "..\demos\xpbd\OpenCloth_Demo_xpbd.vcxproj", "{70043D7F-088E-558C-8166-916151755AC4}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_xpbd", "..\demos\xpbd\cpu_xpbd.vcxproj", "{70043D7F-088E-558C-8166-916151755AC4}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_sbd", "..\demos\sbd\OpenCloth_Demo_sbd.vcxproj", "{B1FAF589-79B6-5A93-B981-B2BF28F023FB}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_sbd", "..\demos\sbd\cpu_sbd.vcxproj", "{B1FAF589-79B6-5A93-B981-B2BF28F023FB}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_vbd", "..\demos\vbd\OpenCloth_Demo_vbd.vcxproj", "{49D908CA-E659-56AE-9A55-A19B661DC23A}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_vbd", "..\demos\vbd\cpu_vbd.vcxproj", "{49D908CA-E659-56AE-9A55-A19B661DC23A}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_avbd", "..\demos\avbd\OpenCloth_Demo_avbd.vcxproj", "{F79181AF-3EA8-5E80-AAC7-EAB5B05217E6}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_avbd", "..\demos\avbd\cpu_avbd.vcxproj", "{F79181AF-3EA8-5E80-AAC7-EAB5B05217E6}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_pd", "..\demos\pd\OpenCloth_Demo_pd.vcxproj", "{8EEC6A0E-2541-5DEA-B67C-C0D5B38FC0F1}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_pd", "..\demos\pd\cpu_pd.vcxproj", "{8EEC6A0E-2541-5DEA-B67C-C0D5B38FC0F1}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_esic", "..\demos\esic\OpenCloth_Demo_esic.vcxproj", "{A395D0D3-A554-5D3C-B186-D1CB91120C41}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_esic", "..\demos\esic\cpu_esic.vcxproj", "{A395D0D3-A554-5D3C-B186-D1CB91120C41}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_pbd", "..\demos\pbd\OpenCloth_Demo_pbd.vcxproj", "{8772E7D1-D0A1-55B6-A276-8125E4719EF2}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_pbd", "..\demos\pbd\cpu_pbd.vcxproj", "{8772E7D1-D0A1-55B6-A276-8125E4719EF2}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Demo_self_collision", "..\demos\self_collision\OpenCloth_Demo_self_collision.vcxproj", "{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "cpu_self_collision", "..\demos\self_collision\cpu_self_collision.vcxproj", "{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PBD_GLSL(GPGPU)", "..\demos\pbd_glsl\OpenCloth_PBD_GLSL(GPGPU).vcxproj", "{7006B350-2524-55AC-AB00-55996EEF995D}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_pbd", "..\demos\pbd_glsl\glsl_pbd.vcxproj", "{7006B350-2524-55AC-AB00-55996EEF995D}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MassSpring_Verlet_GLSL(GPGPU)", "..\demos\spring_verlet_glsl\OpenCloth_MassSpring_Verlet_GLSL(GPGPU).vcxproj", "{7E6995F5-EE5F-5129-9A00-70926788094A}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_mass_spring_verlet", "..\demos\spring_verlet_glsl\glsl_mass_spring_verlet.vcxproj", "{7E6995F5-EE5F-5129-9A00-70926788094A}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ImplicitEuler_GLSL(GPGPU)", "..\demos\implicit_glsl\OpenCloth_ImplicitEuler_GLSL(GPGPU).vcxproj", "{6976EFBC-9008-573F-BDF7-F04D1E5191AA}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_implicit_euler", "..\demos\implicit_glsl\glsl_implicit_euler.vcxproj", "{6976EFBC-9008-573F-BDF7-F04D1E5191AA}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_CorotatedFEM_GLSL(GPGPU)", "..\demos\implicit_glsl\OpenCloth_CorotatedFEM_GLSL(GPGPU).vcxproj", "{95BF1A97-E401-5790-A6BA-28BFFD423F0C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_corotated_fem", "..\demos\implicit_glsl\glsl_corotated_fem.vcxproj", "{95BF1A97-E401-5790-A6BA-28BFFD423F0C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_IMEX_GLSL(GPGPU)", "..\demos\imex_glsl\OpenCloth_IMEX_GLSL(GPGPU).vcxproj", "{E6083243-88DE-5B1A-9C1F-10C32735A8DE}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_imex", "..\demos\imex_glsl\glsl_imex.vcxproj", "{E6083243-88DE-5B1A-9C1F-10C32735A8DE}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_XPBD_GLSL(GPGPU)", "..\demos\xpbd_glsl\OpenCloth_XPBD_GLSL(GPGPU).vcxproj", "{D525A2C4-13C0-56E3-8233-50A60BCAD8A7}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_xpbd", "..\demos\xpbd_glsl\glsl_xpbd.vcxproj", "{D525A2C4-13C0-56E3-8233-50A60BCAD8A7}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SBD_GLSL(GPGPU)", "..\demos\sbd_glsl\OpenCloth_SBD_GLSL(GPGPU).vcxproj", "{6194B188-82F5-5CF1-AD7F-E785A9A65822}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_sbd", "..\demos\sbd_glsl\glsl_sbd.vcxproj", "{6194B188-82F5-5CF1-AD7F-E785A9A65822}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_PD_GLSL(GPGPU)", "..\demos\pd_glsl\OpenCloth_PD_GLSL(GPGPU).vcxproj", "{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_pd", "..\demos\pd_glsl\glsl_pd.vcxproj", "{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_VBD_GLSL(GPGPU)", "..\demos\vbd_glsl\OpenCloth_VBD_GLSL(GPGPU).vcxproj", "{EA67878D-81D6-583A-9F2A-93D108251E7C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_vbd", "..\demos\vbd_glsl\glsl_vbd.vcxproj", "{EA67878D-81D6-583A-9F2A-93D108251E7C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MeshlessFEM_GLSL(GPGPU)", "..\demos\meshless_glsl\OpenCloth_MeshlessFEM_GLSL(GPGPU).vcxproj", "{23EA2C33-9DC0-5745-BBE7-BA53068E23B5}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_meshless_fem", "..\demos\meshless_glsl\glsl_meshless_fem.vcxproj", "{23EA2C33-9DC0-5745-BBE7-BA53068E23B5}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_CorotatedFEMTets_GLSL(GPGPU)", "..\demos\fem_tets_glsl\OpenCloth_CorotatedFEMTets_GLSL(GPGPU).vcxproj", "{9BDBD882-E6AA-510E-A632-3DA5658CF54B}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_corotated_fem_tets", "..\demos\fem_tets_glsl\glsl_corotated_fem_tets.vcxproj", "{9BDBD882-E6AA-510E-A632-3DA5658CF54B}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_MeshlessCloth_GLSL(GPGPU)", "..\demos\meshless_cloth_glsl\OpenCloth_MeshlessCloth_GLSL(GPGPU).vcxproj", "{4F660DE3-9838-5DA9-8D08-81556D010E4C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_meshless_cloth", "..\demos\meshless_cloth_glsl\glsl_meshless_cloth.vcxproj", "{4F660DE3-9838-5DA9-8D08-81556D010E4C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_AVBD_GLSL(GPGPU)", "..\demos\vbd_glsl\OpenCloth_AVBD_GLSL(GPGPU).vcxproj", "{8021115F-3B26-5E01-9D31-A56B828DB78A}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_avbd", "..\demos\vbd_glsl\glsl_avbd.vcxproj", "{8021115F-3B26-5E01-9D31-A56B828DB78A}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_ExplicitEuler_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_ExplicitEuler_GLSL(GPGPU).vcxproj", "{65CA44E0-C42C-5436-A817-B1952E6D4879}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_explicit_euler", "..\demos\explicit_glsl\glsl_explicit_euler.vcxproj", "{65CA44E0-C42C-5436-A817-B1952E6D4879}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_SemiImplicit_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_SemiImplicit_GLSL(GPGPU).vcxproj", "{C2A327AD-6742-53E7-9B28-81E18A6E1DF5}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_semi_implicit_euler", "..\demos\explicit_glsl\glsl_semi_implicit_euler.vcxproj", "{C2A327AD-6742-53E7-9B28-81E18A6E1DF5}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_Midpoint_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_Midpoint_GLSL(GPGPU).vcxproj", "{AF8E561C-47F2-5E51-AE05-ACE3CDC8D071}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_midpoint", "..\demos\explicit_glsl\glsl_midpoint.vcxproj", "{AF8E561C-47F2-5E51-AE05-ACE3CDC8D071}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_RK4_GLSL(GPGPU)", "..\demos\explicit_glsl\OpenCloth_RK4_GLSL(GPGPU).vcxproj", "{BC97ABBC-FEFC-574C-A051-BAC83BFA1130}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_rk4", "..\demos\explicit_glsl\glsl_rk4.vcxproj", "{BC97ABBC-FEFC-574C-A051-BAC83BFA1130}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_GpuChecks", "..\demos\gpu_checks\OpenCloth_GpuChecks.vcxproj", "{E235305E-E7FE-53D1-82D3-E5B615F73D5F}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "gpu_checks", "..\demos\gpu_checks\gpu_checks.vcxproj", "{E235305E-E7FE-53D1-82D3-E5B615F73D5F}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "opencloth_core", "opencloth_core.vcxproj", "{4463B476-ED43-5956-9838-4491FAB61022}"
 EndProject
@@ -83,7 +83,17 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "imgui", "imgui.vcxproj", "{
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "libraries", "libraries", "{45121398-E784-5EF0-BED0-EC961906BA24}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OpenCloth_BVH_GLSL(GPGPU)", "..\demos\bvh_glsl\OpenCloth_BVH_GLSL(GPGPU).vcxproj", "{6038B4E7-D658-5448-9B36-15E9B1BB7389}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "glsl_bvh", "..\demos\bvh_glsl\glsl_bvh.vcxproj", "{6038B4E7-D658-5448-9B36-15E9B1BB7389}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Demos", "Demos", "{C78EFAA1-06B2-5CF9-8C08-09FA0BC3C62E}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "CPU", "CPU", "{B7953589-C86A-5450-A078-820EB223A776}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "GPU", "GPU", "{B773A3C4-BD63-50C0-890B-90F9A025DABF}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "GLSL", "GLSL", "{2C19F8F3-2D50-53AC-B132-9CECC13A099A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tests", "Tests", "{275FA917-16BF-5FEE-964B-75FAC4B61131}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -256,6 +266,45 @@ Global
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
+		{B7953589-C86A-5450-A078-820EB223A776} = {C78EFAA1-06B2-5CF9-8C08-09FA0BC3C62E}
+		{B773A3C4-BD63-50C0-890B-90F9A025DABF} = {C78EFAA1-06B2-5CF9-8C08-09FA0BC3C62E}
+		{2C19F8F3-2D50-53AC-B132-9CECC13A099A} = {B773A3C4-BD63-50C0-890B-90F9A025DABF}
+		{42965D65-CCCF-5BFC-B429-8E03248FD4C4} = {B7953589-C86A-5450-A078-820EB223A776}
+		{CDB1E787-5A90-549A-B7F9-2A8214D2DBB2} = {B7953589-C86A-5450-A078-820EB223A776}
+		{CD5D7386-1D8B-5843-9945-C83D5564ED9F} = {B7953589-C86A-5450-A078-820EB223A776}
+		{3E59140E-B3FE-5159-8672-AF8632F90D20} = {B7953589-C86A-5450-A078-820EB223A776}
+		{AF6B710E-6A9A-52DB-BBE3-9EC2EA3CE48C} = {B7953589-C86A-5450-A078-820EB223A776}
+		{2F51A411-F053-577C-A2CB-2C5FBDAE3026} = {B7953589-C86A-5450-A078-820EB223A776}
+		{D00166B9-DEBF-5847-B1C8-887272C60F97} = {B7953589-C86A-5450-A078-820EB223A776}
+		{73903688-B4F7-52B6-AF86-E730290F11A3} = {B7953589-C86A-5450-A078-820EB223A776}
+		{EE7ECF73-7C8E-587E-91A6-F2E095F552AF} = {B7953589-C86A-5450-A078-820EB223A776}
+		{70043D7F-088E-558C-8166-916151755AC4} = {B7953589-C86A-5450-A078-820EB223A776}
+		{B1FAF589-79B6-5A93-B981-B2BF28F023FB} = {B7953589-C86A-5450-A078-820EB223A776}
+		{49D908CA-E659-56AE-9A55-A19B661DC23A} = {B7953589-C86A-5450-A078-820EB223A776}
+		{F79181AF-3EA8-5E80-AAC7-EAB5B05217E6} = {B7953589-C86A-5450-A078-820EB223A776}
+		{8EEC6A0E-2541-5DEA-B67C-C0D5B38FC0F1} = {B7953589-C86A-5450-A078-820EB223A776}
+		{A395D0D3-A554-5D3C-B186-D1CB91120C41} = {B7953589-C86A-5450-A078-820EB223A776}
+		{8772E7D1-D0A1-55B6-A276-8125E4719EF2} = {B7953589-C86A-5450-A078-820EB223A776}
+		{00507CB6-3AC2-5B11-8C61-FFCDD4AC3271} = {B7953589-C86A-5450-A078-820EB223A776}
+		{7006B350-2524-55AC-AB00-55996EEF995D} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{7E6995F5-EE5F-5129-9A00-70926788094A} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{6976EFBC-9008-573F-BDF7-F04D1E5191AA} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{95BF1A97-E401-5790-A6BA-28BFFD423F0C} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{E6083243-88DE-5B1A-9C1F-10C32735A8DE} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{D525A2C4-13C0-56E3-8233-50A60BCAD8A7} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{6194B188-82F5-5CF1-AD7F-E785A9A65822} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{B9EC7D25-D578-5C62-BB6A-6AAE97E2BB8E} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{EA67878D-81D6-583A-9F2A-93D108251E7C} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{23EA2C33-9DC0-5745-BBE7-BA53068E23B5} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{9BDBD882-E6AA-510E-A632-3DA5658CF54B} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{4F660DE3-9838-5DA9-8D08-81556D010E4C} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{8021115F-3B26-5E01-9D31-A56B828DB78A} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{65CA44E0-C42C-5436-A817-B1952E6D4879} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{C2A327AD-6742-53E7-9B28-81E18A6E1DF5} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{AF8E561C-47F2-5E51-AE05-ACE3CDC8D071} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{BC97ABBC-FEFC-574C-A051-BAC83BFA1130} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{6038B4E7-D658-5448-9B36-15E9B1BB7389} = {2C19F8F3-2D50-53AC-B132-9CECC13A099A}
+		{E235305E-E7FE-53D1-82D3-E5B615F73D5F} = {275FA917-16BF-5FEE-964B-75FAC4B61131}
 		{4463B476-ED43-5956-9838-4491FAB61022} = {45121398-E784-5EF0-BED0-EC961906BA24}
 		{19CE7C81-C310-5AE5-8195-ECDD36123A77} = {45121398-E784-5EF0-BED0-EC961906BA24}
 		{9311A7BD-1407-58A6-AD84-056AED02A771} = {45121398-E784-5EF0-BED0-EC961906BA24}

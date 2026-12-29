@@ -2,7 +2,7 @@
 // opencloth/grid_vbd.h: vertex block descent (Chen, Liu, Yang and Yuksel,
 // "Vertex Block Descent", SIGGRAPH 2024) on the grid as fragment shaders
 // compute it: the CPU version of the demo demos/vbd_glsl
-// (OpenCloth_VBD_GLSL(GPGPU)) and of the apps' GPU VBD (demos/common/gpu_vbd.h,
+// (glsl_vbd) and of the apps' GPU VBD (demos/common/gpu_vbd.h,
 // web/app/gpu_method.js), operation for operation, to check the GPU against;
 // web/app/core.js has it in JavaScript. The CPU method is
 // app/methods/vbd_method.cpp (opencloth::VbdSolver), whose vertex update

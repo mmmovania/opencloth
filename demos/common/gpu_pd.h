@@ -4,7 +4,7 @@
 // 2014) in GLSL fragment shaders with the global step by Jacobi sweeps and
 // Chebyshev acceleration (Wang, SIGGRAPH Asia 2015), on a GpuCloth
 // (gpu_cloth.h): the passes of the demo demos/pd_glsl
-// (OpenCloth_PD_GLSL(GPGPU)) and of the OpenCloth app's GPU PD.
+// (glsl_pd) and of the OpenCloth app's GPU PD.
 // opencloth::GridPd (core) is the same on the CPU, operation for operation
 // (its header has the equations); the web app has it in
 // web/app/gpu_method.js, from the same shaders.

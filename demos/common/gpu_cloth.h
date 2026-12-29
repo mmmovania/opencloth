@@ -4,11 +4,11 @@
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
 //    Tricks", NVIDIA, Game Developers Conference 2003, which runs Thomas
 //    Jakobsen's Verlet with constraints ("Advanced Character Physics", GDC
-//    2001) on the GPU (Step). Demo demos/pbd_glsl (OpenCloth_PBD_GLSL(GPGPU));
+//    2001) on the GPU (Step). Demo demos/pbd_glsl (glsl_pbd);
 //    CPU version opencloth::JacobiVerlet.
 //  - GPU Mass Spring Verlet: mass-spring forces and position Verlet, after the
 //    0.1 demo OpenCloth_Verlet_GLSL(GPGPU) (StepSprings). Demo
-//    demos/spring_verlet_glsl (OpenCloth_MassSpring_Verlet_GLSL(GPGPU)); CPU version
+//    demos/spring_verlet_glsl (glsl_mass_spring_verlet); CPU version
 //    opencloth::GridSpringVerlet.
 // Both are methods of the OpenCloth app (app/methods/gpu_verlet_method.cpp);
 // the web app has the same in web/app/gpu_method.js.
