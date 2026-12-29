@@ -47,6 +47,7 @@
 #include "../renderer.h"
 #include "../../demos/common/gpu_cloth.h"
 #include "../../demos/common/gpu_debug.h"
+#include "../../demos/common/gpu_stages.h"
 #include "../../demos/common/gpu_explicit.h"
 #include "../../demos/common/gpu_implicit.h"
 #include "../../demos/common/gpu_meshless.h"
@@ -89,8 +90,10 @@ public:
 		const gpu_obstacles::Obstacles o = SceneObstacles(dt);
 		ReadTimer();
 		const bool timing = !query_pending_;
+		gpu_stages::Get().BeginFrame();		// --gpu-bench: the time by stage (#91; reads the last frame's first, outside the timer)
 		if (timing) glBeginQuery(GL_TIME_ELAPSED, query_);
 		GpuStep(dt, o);
+		gpu_stages::Get().EndFrame();
 		if (timing) {
 			glEndQuery(GL_TIME_ELAPSED);
 			query_pending_ = true;

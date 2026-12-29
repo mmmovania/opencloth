@@ -35,6 +35,7 @@
 #pragma once
 
 #include "gpu_blocks.h"
+#include "gpu_stages.h"
 
 #include <algorithm>
 #include <cmath>
@@ -170,6 +171,7 @@ struct GpuSelfCollision {
 	// with nothing within r_q may move max_speed h, as without bounds (OGC:
 	// r_q the contact radius and the motion expected)
 	void Bounds(GpuCloth& gpu, float h) {
+		const gpu_stages::Scope stage(gpu_stages::kBounds);
 		const float query = Thickness() + max_speed * h / gamma;
 		margin = query;
 		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * query;
@@ -191,6 +193,7 @@ struct GpuSelfCollision {
 	// the displacement limit (self_limit.frag): gpu.cur within max_speed h,
 	// and with bounds within each particle's bound, of gpu.prev
 	void Limit(GpuCloth& gpu, float h) {
+		const gpu_stages::Scope stage(gpu_stages::kLimit);
 		auto loc = [&gpu](GLuint q, const char* name) { return gpu.Uniform(q, name); };
 		gpu.Use(limit);
 		glUniform1f(loc(limit, "max_move"), max_speed * h);
@@ -238,6 +241,7 @@ struct GpuSelfCollision {
 	void Substep(GpuCloth& gpu, const gpu_obstacles::Obstacles& o, float h) {
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		Limit(gpu, h);
+		gpu_stages::Get().Enter(gpu_stages::kBroadPhase);
 		gpu.Pass(copy, gather, { { "src", gpu.cur.texture } });
 		// boxes from the substep's start to here, grown by the thickness
 		margin = Thickness();
@@ -258,6 +262,7 @@ struct GpuSelfCollision {
 			glUniform1i(loc(p, "evaluate_now"), 0);
 		}
 		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
+		gpu_stages::Get().Enter(gpu_stages::kSearch);
 		gpu.PassTo(lists_fb, kListLayers, search, { { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
 		Stats(gpu);
 		// the codes on unit 11 for the pushes and the friction
@@ -270,17 +275,20 @@ struct GpuSelfCollision {
 		glUniform1f(loc(push, "max_correction"), max_correction);
 		o.Set(push, loc);
 		gpu.Forget();		// the hash's textures were bound outside the GpuCloth's passes
+		gpu_stages::Get().Enter(gpu_stages::kPushes);
 		for (int k = 0; k < iterations; k++) {
 			gpu.Pass(push, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture },
 			                            { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
 			std::swap(gpu.cur, gpu.spare);
 		}
+		gpu_stages::Get().Enter(gpu_stages::kFriction);
 		if (friction > 0) {
 			gpu.Pass(rub, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture },
 			                           { "gather_tex", gather.texture }, { "start_tex", gpu.prev.texture } });
 			std::swap(gpu.cur, gpu.spare);
 		}
 		passes += 2 + iterations + (friction > 0 ? 1 : 0);
+		gpu_stages::Get().Enter(gpu_stages::kSolver);
 		if (bounds) {		// the pushes kept within the bounds too, then the next substep's
 			Limit(gpu, h);
 			Bounds(gpu, h);
@@ -332,6 +340,7 @@ struct GpuSelfCollision {
 	// verlet on gpu.cur only (the velocities from gpu.prev, kept apart for
 	// the sweeps and dropped after, as the CPU's CollideSelf with x_last)
 	void SubstepEnd(GpuCloth& gpu, Target* vel, Target* vel_spare, float h, bool verlet) {
+		const gpu_stages::Scope stage(gpu_stages::kSweeps);
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		gpu.Use(sweep);
 		SweepUniforms(gpu, h);
@@ -355,6 +364,7 @@ private:
 	// where the pairs start (hash_x) and where they are gathered (gather):
 	// the positions now and 'span' seconds ahead; their box hash; the search
 	void GatherAhead(GpuCloth& gpu, GLuint v, float span, float h) {
+		const gpu_stages::Scope stage(gpu_stages::kBroadPhase);		// the paths ahead and their broad phase, then the search
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		gpu.Forget();
 		gpu.Use(ahead);
@@ -378,6 +388,7 @@ private:
 		glUniform1f(loc(search, "reach"), reach);
 		glUniform1i(loc(search, "evaluate_now"), 0);
 		gpu.Forget();
+		gpu_stages::Get().Enter(gpu_stages::kSearch);
 		gpu.PassTo(lists_fb, kListLayers, search, { { "gather_tex", gather.texture }, { "start_tex", hash_x.texture } });
 		Stats(gpu);
 		passes++;
@@ -387,6 +398,7 @@ private:
 	// (hash_x), for what they move until the next ('span' covers it): the
 	// query radius the thickness + max_speed span / gamma; through bound_bvh
 	void GatherBounds(GpuCloth& gpu, float span) {
+		const gpu_stages::Scope stage(gpu_stages::kBounds);
 		BvhPrograms(gpu);
 		if (!bound_bvh.leaves) bound_bvh.Create(gpu.width * gpu.height);
 		const float query = Thickness() + max_speed * span / gamma;

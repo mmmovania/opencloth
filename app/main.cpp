@@ -37,6 +37,7 @@
 #include "methods/methods.h"
 #include "renderer.h"
 #include "timing.h"
+#include "../demos/common/gpu_stages.h"
 
 #include "opencloth/ccd.h"
 #include "opencloth/stepping.h"
@@ -530,6 +531,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		benched->CountContacts();
+		gpu_stages::Get().on = true;		// the GPU time by stage (#91)
 		max_frames = contact_bench.Start(ClothMethod::scene.setup, ClothMethod::scene.quads, opencloth::Real(ClothMethod::scene.gsm));
 		compare_total = 0;
 	}
@@ -608,6 +610,9 @@ int main(int argc, char** argv) {
 		contact_bench.Print(app.method().Name(), bench_ms / max_frames, benched->Current(), benched->SceneTime());
 		std::printf("  broad phase: %s; displacement bounds (#95) %s\n", ClothMethod::collision.gpu_broad_phase ? "linear BVH (#40)" : "box hash",
 		            ClothMethod::collision.gpu_bounds ? "on" : "off");
+		const std::string stages = gpu_stages::Get().Line();
+		if (!stages.empty())
+			std::printf("  GPU time a frame by stage: %s\n", stages.c_str());
 		int most = 0, over = 0, capacity = 0;
 		if (benched->ContactCounts(most, over, capacity) && (most || over))
 			std::printf("  self-collision lists: at most %d contacts on a particle (they hold %d), at most %d particles over (searched again)\n",

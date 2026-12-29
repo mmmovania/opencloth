@@ -125,6 +125,7 @@
     <ClInclude Include="..\demos\common\gpu_reduce.h" />
     <ClInclude Include="..\demos\common\gpu_sbd.h" />
     <ClInclude Include="..\demos\common\gpu_self_collision.h" />
+    <ClInclude Include="..\demos\common\gpu_stages.h" />
     <ClInclude Include="..\demos\common\gpu_obstacles.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->
