@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -14,6 +14,9 @@
 //                 crosses as rigid impact zones (#36) and puts back what is
 //                 left; gather() / applyGathered() / applyGatheredFriction()
 //                 for keeping pairs apart inside a solver's iterations
+//   OGC           Offset Geometric Contact's contact sets (#96; opencloth/ogc.h):
+//                 ogcTopology(), ogcVertexTriangle(), ogcEdgeEdge(),
+//                 ogcEvaluate(); SelfCollision's 'ogc' gathers through them
 //   untangling    findIntersections(), untangle() (#37): a cloth already
 //                 through itself moved back (opencloth::Untangle)
 //   CollisionPass the obstacles, self-collision and CCD in one pass for any
@@ -349,6 +352,105 @@ export function makeCollisionMesh(cloth) {
 			if (!seen.has(key)) { seen.add(key); edges.push(a, b); }
 		}
 	return { triangles: cloth.triangles, edges: Uint32Array.from(edges), numParticles: cloth.particles.n, numTriangles: nt, numEdges: edges.length / 2 };
+}
+
+// ---------------------------------------------------------------- Offset Geometric Contact
+// opencloth/ogc.h (#96; Chen, Hsu, Liu, Macklin, Yang and Yuksel, SIGGRAPH
+// 2025): a vertex in contact only with the piece of a triangle (a corner, an
+// edge, the inside) whose block holds it (Eqs. 8 to 10), a piece the
+// triangles round it share taken from its owner (its lowest numbered
+// triangle) only; two edges only when both closest points are inside them.
+// ogcTopology(mesh): each particle's neighbours, each edge's far vertices,
+// the owners
+export function ogcTopology(mesh) {
+	const n = mesh.numParticles, around = Array.from({ length: n }, () => new Set()), edgeOf = new Map();
+	for (let e = 0; e < mesh.numEdges; e++) {
+		const a = mesh.edges[2 * e], b = mesh.edges[2 * e + 1];
+		edgeOf.set(Math.min(a, b) * 4194304 + Math.max(a, b), e);
+		around[a].add(b); around[b].add(a);
+	}
+	const first = new Int32Array(n + 1), neighbours = [];
+	for (let i = 0; i < n; i++) { first[i] = neighbours.length; neighbours.push(...[...around[i]].sort((u, v) => u - v)); }
+	first[n] = neighbours.length;
+	const far0 = new Int32Array(mesh.numEdges).fill(-1), far1 = new Int32Array(mesh.numEdges).fill(-1);
+	const vertexOwner = new Int32Array(n).fill(-1), edgeOwner = new Int32Array(mesh.numEdges).fill(-1);
+	const edge = (a, b) => { const e = edgeOf.get(Math.min(a, b) * 4194304 + Math.max(a, b)); return e === undefined ? -1 : e; };
+	const T = mesh.triangles;
+	for (let t = 0; t < mesh.numTriangles; t++) {
+		const v = [T[3 * t], T[3 * t + 1], T[3 * t + 2]];
+		for (let k = 0; k < 3; k++) {
+			if (vertexOwner[v[k]] < 0) vertexOwner[v[k]] = t;
+			const e = edge(v[k], v[(k + 1) % 3]);
+			if (e < 0) continue;
+			if (edgeOwner[e] < 0) edgeOwner[e] = t;
+			const far = v[(k + 2) % 3];
+			if (far0[e] < 0) far0[e] = far; else if (far1[e] < 0 && far !== far0[e]) far1[e] = far;
+		}
+	}
+	return { first, neighbours: Int32Array.from(neighbours), far0, far1, vertexOwner, edgeOwner, edge };
+}
+// in vertex u's block (Eq. 8), in edge e's (Eq. 9; its foot given)
+export function inVertexBlock(topo, u, X, point) {
+	const xu = at(X, u), d = sub(point, xu);
+	for (let k = topo.first[u]; k < topo.first[u + 1]; k++) if (dot(d, sub(xu, at(X, topo.neighbours[k]))) < 0) return false;
+	return true;
+}
+export function inEdgeBlock(topo, e, X, point, foot) {
+	const d = sub(point, foot);
+	for (const far of [topo.far0[e], topo.far1[e]]) if (far >= 0 && dot(d, sub(foot, at(X, far))) < 0) return false;
+	return true;
+}
+// vertex p and triangle t (a, b, c): vertexTriangleProximity's contact if p
+// is in the block of the piece of t closest to it and t owns that piece, else null
+export function ogcVertexTriangle(topo, p, t, a, b, c, X, reach, start = null) {
+	const out = vertexTriangleProximity(p, a, b, c, X, reach, start);
+	if (!out) return null;
+	const piece = [];
+	for (let k = 1; k < 4; k++) if (out.w[k] !== 0) piece.push(out.i[k]);
+	const xp = at(X, p);
+	if (piece.length === 1) return topo.vertexOwner[piece[0]] === t && inVertexBlock(topo, piece[0], X, xp) ? out : null;
+	if (piece.length === 2) {
+		const e = topo.edge(piece[0], piece[1]);
+		if (e < 0 || topo.edgeOwner[e] !== t) return null;
+		let foot = [0, 0, 0];
+		for (let k = 1; k < 4; k++) foot = sub(foot, scale(at(X, out.i[k]), out.w[k]));
+		return inEdgeBlock(topo, e, X, xp, foot) ? out : null;
+	}
+	return out;
+}
+// two edges: edgeEdgeProximity's contact if both closest points are inside them
+export function ogcEdgeEdge(p1, p2, q1, q2, X, reach, start = null) {
+	const out = edgeEdgeProximity(p1, p2, q1, q2, X, reach, start);
+	return out && out.w[0] !== 0 && out.w[1] !== 0 && out.w[2] !== 0 && out.w[3] !== 0 ? out : null;
+}
+// a gathered contact where it is now, on the same piece (opencloth::OgcEvaluate)
+export function ogcEvaluate(g, X, start = null) {
+	if (g.w[0] !== 1) return edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, 1e30, start);
+	const piece = [];
+	for (let k = 1; k < 4; k++) if (g.w[k] !== 0) piece.push(g.i[k]);
+	if (piece.length === 3) return vertexTriangleProximity(g.i[0], piece[0], piece[1], piece[2], X, 1e30, start);
+	const p = g.i[0], xp = at(X, p);
+	let s = 0, q = at(X, piece[0]);
+	if (piece.length === 2) {
+		const a = at(X, piece[0]), ab = sub(at(X, piece[1]), a), len2 = dot(ab, ab);
+		s = len2 > 1e-20 ? Math.min(1, Math.max(0, dot(sub(xp, a), ab) / len2)) : 0;
+		q = add(a, scale(ab, s));
+	}
+	const out = makeContact();
+	out.count = 4;
+	out.i = g.i.slice();
+	out.w = [1, 0, 0, 0];
+	for (let k = 1; k < 4; k++) out.w[k] = g.w[k] === 0 ? 0 : g.i[k] === piece[0] ? -(piece.length === 2 ? 1 - s : 1) : -s;
+	const d = sub(xp, q), len = length(d);
+	let n = len > 1e-12 ? scale(d, 1 / len) : g.n.slice();
+	if (start && len <= 1e-12) {
+		let s0 = 0;
+		for (let k = 0; k < 4; k++) s0 += out.w[k] * dot(n, at(start, out.i[k]));
+		if (s0 < 0) n = scale(n, -1);
+	}
+	out.n = n;
+	out.distance = dot(n, d);
+	return out;
 }
 
 // the particles' boxes: positions in X (and Xend, if given), grown by margin
@@ -901,9 +1003,14 @@ export class SelfCollision {
 		// apart since gather(); the edges of a pair in the order of their
 		// particles (opencloth::SelfCollision::jacobi)
 		this.jacobi = false;
+		// gather() through Offset Geometric Contact's sets (ogcVertexTriangle,
+		// ogcEdgeEdge; opencloth::SelfCollision::ogc, #96); in Jacobi's means
+		// a particle with no weight in a contact is not in it
+		this.ogc = false;
 	}
 	init(cloth, broad = null) {
 		this.mesh = makeCollisionMesh(cloth);
+		this.ogcTopology = ogcTopology(this.mesh);
 		this.broadPhase = broad || new BvhBroadPhase();
 	}
 
@@ -1185,14 +1292,15 @@ export class SelfCollision {
 		this.broadPhase.find(m, this.boxes, this.candidates);
 		const out = [], vt = this.candidates.vt, ee = this.candidates.ee;
 		for (let k = 0; k + 1 < vt.length; k += 2) {
-			const t = vt[k + 1], c = vertexTriangleProximity(vt[k], T[3 * t], T[3 * t + 1], T[3 * t + 2], X1, reach, X0);
+			const t = vt[k + 1], c = this.ogc ? ogcVertexTriangle(this.ogcTopology, vt[k], t, T[3 * t], T[3 * t + 1], T[3 * t + 2], X1, reach, X0)
+				: vertexTriangleProximity(vt[k], T[3 * t], T[3 * t + 1], T[3 * t + 2], X1, reach, X0);
 			if (c) out.push(c);
 		}
 		for (let k = 0; k + 1 < ee.length; k += 2) {
 			let e = ee[k], f = ee[k + 1];
 			// jacobi: the edges in the order of their particles, as the GPU takes them
 			if (this.jacobi && (E[2 * f] < E[2 * e] || (E[2 * f] === E[2 * e] && E[2 * f + 1] < E[2 * e + 1]))) [e, f] = [f, e];
-			const c = edgeEdgeProximity(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
+			const c = (this.ogc ? ogcEdgeEdge : edgeEdgeProximity)(E[2 * e], E[2 * e + 1], E[2 * f], E[2 * f + 1], X1, reach, X0);
 			if (c) out.push(c);
 		}
 		// how far each pair is inside the thickness: the "normal force" of its friction
@@ -1232,7 +1340,7 @@ export class SelfCollision {
 				const s = delta / denom;
 				for (let m = 0; m < c.count; m++) {
 					const i = c.i[m];
-					if (invMass[i] <= 0) continue;
+					if (invMass[i] <= 0 || (this.ogc && c.w[m] === 0)) continue;
 					const f = Math.min(Math.max(s * c.w[m] * invMass[i], -this.maxCorrection), this.maxCorrection);
 					sum.x[i] += f * c.n[0]; sum.y[i] += f * c.n[1]; sum.z[i] += f * c.n[2];
 					sum.hits[i]++;
@@ -1288,7 +1396,7 @@ export class SelfCollision {
 				const f = -take / (len * denom);
 				for (let m = 0; m < c.count; m++) {
 					const i = c.i[m];
-					if (invMass[i] <= 0) continue;
+					if (invMass[i] <= 0 || (this.ogc && c.w[m] === 0)) continue;
 					const s = c.w[m] * invMass[i] * f;
 					sum.x[i] += s * sx; sum.y[i] += s * sy; sum.z[i] += s * sz;
 					sum.hits[i]++;
@@ -1565,8 +1673,9 @@ export class CollisionPass {
 			let any = false;
 			for (const g of pairs) {
 				// the pair where it is now: its closest points and normal
-				const c = g.w[0] === 1 ? vertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0)
-					: edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0);
+				const c = this.self.ogc ? ogcEvaluate(g, X, X0)		// on the piece gathered
+					: g.w[0] === 1 ? vertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0)
+						: edgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], X, far, X0);
 				if (!c) continue;
 				const end = c.distance;
 				if (end >= t) continue;

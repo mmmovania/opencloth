@@ -1,0 +1,256 @@
+// Last modified: 29 December 2026
+// test_ogc: Offset Geometric Contact's contact sets (opencloth/ogc.h, #96)
+// and SelfCollision gathering through them. Run by ctest, or on its own;
+// prints each failed check and returns 1 if any failed.
+#include "opencloth/ccd.h"
+#include "opencloth/cloth.h"
+#include "opencloth/contact_scenes.h"
+#include "opencloth/ogc.h"
+#include "opencloth/proximity.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <set>
+#include <tuple>
+#include <vector>
+
+using namespace opencloth;
+
+static int failures = 0, checks = 0;
+#define CHECK(cond) do { checks++; if (!(cond)) { failures++; \
+	std::printf("%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+static bool near(double a, double b, double tol = 1e-6) { return std::fabs(a - b) <= tol; }
+
+struct Positions {
+	std::vector<Real> x, y, z;
+	int Add(const Vec3& p) { x.push_back(p.x); y.push_back(p.y); z.push_back(p.z); return int(x.size()) - 1; }
+	Points P() const { return Points{ x.data(), y.data(), z.data() }; }
+};
+
+// a mesh of the given triangles over 'n' particles
+static CollisionMesh Mesh(std::size_t n, const std::vector<std::uint32_t>& triangles) {
+	Cloth cloth;
+	cloth.particles.resize(n);
+	cloth.triangles = triangles;
+	return MakeCollisionMesh(cloth);
+}
+
+// the contacts of vertex p with every triangle of 'mesh' (proximity or OGC)
+static int Count(const CollisionMesh& mesh, const OgcTopology& topology, int p, const Points& x, Real r, bool ogc,
+                 std::vector<Contact>* out = nullptr) {
+	int count = 0;
+	for (std::size_t t = 0; t < mesh.num_triangles(); t++) {
+		const int a = int(mesh.triangles[3 * t]), b = int(mesh.triangles[3 * t + 1]), c = int(mesh.triangles[3 * t + 2]);
+		if (p == a || p == b || p == c) continue;
+		Contact k;
+		if (ogc ? OgcVertexTriangle(topology, p, int(t), a, b, c, x, r, k) : VertexTriangleProximity(p, a, b, c, x, r, k)) {
+			count++;
+			if (out) out->push_back(k);
+		}
+	}
+	return count;
+}
+
+// a square of two triangles sharing the diagonal (0, 2), and a vertex 5 mm
+// over its diagonal, over a corner both share, and over one triangle's inside
+static void TestSharedPieces() {
+	const Real r = Real(0.01);
+	Positions s;
+	s.Add(Vec3(0, 0, 0)); s.Add(Vec3(1, 0, 0)); s.Add(Vec3(1, 0, 1)); s.Add(Vec3(0, 0, 1));
+	const int p = s.Add(Vec3(Real(0.5), Real(0.005), Real(0.5)));
+	const CollisionMesh mesh = Mesh(5, { 0, 1, 2, 0, 2, 3 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	CHECK(topology.Edge(0, 2) >= 0 && topology.edge_owner[std::size_t(topology.Edge(0, 2))] == 0);
+	CHECK(topology.vertex_owner[2] == 0 && topology.vertex_owner[3] == 1);
+	// over the diagonal: two contacts by proximity, one by OGC, on the edge
+	std::vector<Contact> found;
+	CHECK(Count(mesh, topology, p, s.P(), r, false) == 2);
+	CHECK(Count(mesh, topology, p, s.P(), r, true, &found) == 1);
+	CHECK(found.size() == 1 && near(found[0].distance, 0.005, 1e-6) && found[0].n.y > Real(0.999));
+	Real on_diagonal = 0;
+	for (int k = 1; k < 4; k++)
+		if (found[0].i[k] == 0 || found[0].i[k] == 2) on_diagonal += -found[0].w[k];
+	CHECK(near(on_diagonal, 1, 1e-6));
+	// over corner 0, both triangles': two and one
+	s.x[std::size_t(p)] = 0; s.z[std::size_t(p)] = 0;
+	found.clear();
+	CHECK(Count(mesh, topology, p, s.P(), r, false) == 2);
+	CHECK(Count(mesh, topology, p, s.P(), r, true, &found) == 1);
+	CHECK(found.size() == 1 && found[0].w[1] == -1 && found[0].i[1] == 0);
+	// beside the corner, outside the square: in the corner's block
+	s.x[std::size_t(p)] = Real(-0.004); s.z[std::size_t(p)] = Real(-0.004);
+	CHECK(Count(mesh, topology, p, s.P(), r, true) == 1);
+	// over the inside of triangle (0, 1, 2): one either way
+	s.x[std::size_t(p)] = Real(0.7); s.z[std::size_t(p)] = Real(0.2);
+	CHECK(Count(mesh, topology, p, s.P(), r, false) == 1);
+	CHECK(Count(mesh, topology, p, s.P(), r, true) == 1);
+	// too far: none
+	s.y[std::size_t(p)] = Real(0.02);
+	CHECK(Count(mesh, topology, p, s.P(), r, true) == 0);
+}
+
+// a saddle vertex (its neighbours up, down, up, down round it) has an empty
+// block: no point near it but itself is in it
+static void TestSaddle() {
+	Positions s;
+	const int u = s.Add(Vec3(0, 0, 0));
+	s.Add(Vec3(1, Real(0.3), 0)); s.Add(Vec3(0, Real(-0.3), 1)); s.Add(Vec3(-1, Real(0.3), 0)); s.Add(Vec3(0, Real(-0.3), -1));
+	const CollisionMesh mesh = Mesh(5, { 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1 });
+	OgcTopology topology;
+	topology.Build(mesh);
+	std::mt19937 rng(3);
+	std::uniform_real_distribution<double> d(-1, 1);
+	int inside = 0;
+	for (int k = 0; k < 1000; k++) {
+		const Vec3 q(Real(0.005 * d(rng)), Real(0.005 * d(rng)), Real(0.005 * d(rng)));
+		if (InVertexBlock(topology, u, s.P(), q)) inside++;
+	}
+	CHECK(inside == 0);
+	// a flat vertex's block holds the points over and under it
+	Positions f = s;
+	for (int k = 1; k < 5; k++) f.y[std::size_t(k)] = 0;
+	CHECK(InVertexBlock(topology, u, f.P(), Vec3(0, Real(0.005), 0)) && InVertexBlock(topology, u, f.P(), Vec3(0, Real(-0.005), 0)));
+	CHECK(!InVertexBlock(topology, u, f.P(), Vec3(Real(0.001), Real(0.005), 0)));		// over the triangles round it instead
+}
+
+// two edges: crossing 5 mm apart in the middle, a contact; one's end near
+// the other's middle, a proximity contact but not an OGC one (the vertex
+// sets hold it)
+static void TestEdges() {
+	Positions s;
+	s.Add(Vec3(-1, 0, 0)); s.Add(Vec3(1, 0, 0)); s.Add(Vec3(0, Real(0.005), -1)); s.Add(Vec3(0, Real(0.005), 1));
+	Contact c;
+	CHECK(OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c) && near(c.distance, 0.005, 1e-6));
+	s.z[3] = 0;		// the second edge ends over the first's middle
+	CHECK(EdgeEdgeProximity(0, 1, 2, 3, s.P(), Real(0.01), c));
+	CHECK(!OgcEdgeEdge(0, 1, 2, 3, s.P(), Real(0.01), c));
+}
+
+// scene 5's layers jittered: SelfCollision's OGC gather against a brute
+// force over every piece of the cloth with the block tests; every OGC
+// contact once, and one of the proximity contacts
+static void TestLayers() {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const Cloth& cloth = scene.cloth;
+	const std::size_t n = cloth.num_particles();
+	std::mt19937 rng(7);
+	std::uniform_real_distribution<double> u(-1, 1);
+	std::vector<Real> x(n), y(n), z(n);
+	for (std::size_t i = 0; i < n; i++) {
+		x[i] = cloth.particles.x[i] + Real(0.01 * u(rng));
+		y[i] = cloth.particles.y[i] + Real(0.04 * u(rng));
+		z[i] = cloth.particles.z[i] + Real(0.01 * u(rng));
+	}
+	const Points X{ x.data(), y.data(), z.data() };
+	const Real r = Real(0.01);
+	SelfCollision self;
+	self.Init(cloth);
+	self.thickness = r;
+	self.jacobi = true;
+	const std::size_t proximity = self.Gather(X, X, 0);
+	const std::vector<Contact> before = self.gathered();
+	self.ogc = true;
+	const std::size_t ogc = self.Gather(X, X, 0);
+	const CollisionMesh& mesh = self.mesh();
+	const OgcTopology& topology = self.ogc_topology();
+	// each contact as (vertex, the piece's particles sorted, 4 when none), or
+	// the two edges' particles
+	using Key = std::tuple<int, int, int, int>;
+	auto key = [](const Contact& c) {
+		if (c.w[0] != 1) {
+			int e[2] = { std::min(c.i[0], c.i[1]), std::max(c.i[0], c.i[1]) }, f[2] = { std::min(c.i[2], c.i[3]), std::max(c.i[2], c.i[3]) };
+			if (std::make_pair(f[0], f[1]) < std::make_pair(e[0], e[1])) { std::swap(e[0], f[0]); std::swap(e[1], f[1]); }
+			return Key(-1 - e[0], e[1], f[0], f[1]);
+		}
+		std::vector<int> piece;
+		for (int k = 1; k < 4; k++)
+			if (c.w[k] != 0) piece.push_back(c.i[k]);
+		std::sort(piece.begin(), piece.end());
+		while (piece.size() < 3) piece.push_back(-1);
+		return Key(c.i[0], piece[0], piece[1], piece[2]);
+	};
+	std::multiset<Key> got;
+	for (const Contact& c : self.gathered()) got.insert(key(c));
+	std::set<Key> unique(got.begin(), got.end()), all;
+	for (const Contact& c : before) all.insert(key(c));
+	// the brute force: every vertex against every piece not its own
+	std::set<Key> want;
+	for (std::size_t v = 0; v < n; v++) {
+		const Vec3 xv = X(int(v));
+		for (std::size_t w = 0; w < n; w++)		// the corners
+			if (w != v && Length(xv - X(int(w))) < r && topology.vertex_owner[w] >= 0 && InVertexBlock(topology, int(w), X, xv))
+				want.insert(Key(int(v), int(w), -1, -1));
+		for (std::size_t e = 0; e < mesh.num_edges(); e++) {		// the edges' insides
+			const int a = int(mesh.edges[2 * e]), b = int(mesh.edges[2 * e + 1]);
+			if (a == int(v) || b == int(v)) continue;
+			const Vec3 xa = X(a), ab = X(b) - xa;
+			const Real s = Dot(xv - xa, ab) / Dot(ab, ab);
+			if (!(s > 0 && s < 1)) continue;
+			const Vec3 foot = xa + s * ab;
+			if (Length(xv - foot) < r && InEdgeBlock(topology, int(e), X, xv, foot))
+				want.insert(Key(int(v), std::min(a, b), std::max(a, b), -1));
+		}
+		for (std::size_t t = 0; t < mesh.num_triangles(); t++) {		// the triangles' insides
+			int c[3] = { int(mesh.triangles[3 * t]), int(mesh.triangles[3 * t + 1]), int(mesh.triangles[3 * t + 2]) };
+			if (c[0] == int(v) || c[1] == int(v) || c[2] == int(v)) continue;
+			const Vec3 w = ClosestOnTriangle(xv, X(c[0]), X(c[1]), X(c[2]));
+			if (!(w.x > 0 && w.y > 0 && w.z > 0)) continue;
+			if (Length(xv - (w.x * X(c[0]) + w.y * X(c[1]) + w.z * X(c[2]))) < r) {
+				std::sort(c, c + 3);
+				want.insert(Key(int(v), c[0], c[1], c[2]));
+			}
+		}
+	}
+	for (const Contact& c : before)		// the edge pairs: those of the proximity tests with both closest points inside
+		if (c.w[0] != 1 && c.w[0] != 0 && c.w[1] != 0 && c.w[2] != 0 && c.w[3] != 0) want.insert(key(c));
+	std::size_t vertex_contacts = 0;
+	for (const Key& k : unique) vertex_contacts += std::get<0>(k) >= 0 ? 1 : 0;
+	std::printf("layers: %zu proximity contacts, %zu OGC (%zu a vertex and a piece), the brute force %zu\n", proximity, ogc, vertex_contacts,
+	            want.size());
+	CHECK(got.size() == unique.size());		// none twice
+	CHECK(unique == want);
+	CHECK(ogc < proximity && vertex_contacts > 0);
+	bool subset = true;		// every OGC contact a proximity contact on the same triangle or edges
+	for (const Contact& c : self.gathered()) {
+		bool same = false;
+		for (const Contact& b : before)
+			if (b.i[0] == c.i[0] && b.i[1] == c.i[1] && b.i[2] == c.i[2] && b.i[3] == c.i[3]) same = true;
+		subset = subset && same;
+	}
+	CHECK(subset);
+	// OgcEvaluate where they were gathered: the same contacts (the force-
+	// based methods' sweeps take them on the same piece where they are now)
+	double worst = 0;
+	for (const Contact& c : self.gathered()) {
+		Contact e;
+		OgcEvaluate(c, X, e, &X);
+		worst = std::max(worst, std::fabs(double(e.distance - c.distance)) + double(Length(e.n - c.n)));
+		for (int k = 0; k < 4; k++) worst = std::max(worst, std::fabs(double(e.w[k] - c.w[k])));
+	}
+	std::printf("OgcEvaluate where gathered: the same to %.2g\n", worst);
+	CHECK(worst < 1e-3);		// float: the closest point on a corner or an edge computed otherwise than in the triangle
+	// a Jacobi push apart moves the pairs towards the thickness
+	std::vector<Real> inv_mass(n, Real(1));
+	std::vector<Real> px = x, py = y, pz = z;
+	self.ApplyGathered(px.data(), py.data(), pz.data(), inv_mass.data());
+	int closer = 0;
+	const Points P{ px.data(), py.data(), pz.data() };
+	for (const Contact& c : self.gathered()) {
+		Real s0 = 0, s1 = 0;
+		for (int k = 0; k < 4; k++) { s0 += c.w[k] * Dot(c.n, X(c.i[k])); s1 += c.w[k] * Dot(c.n, P(c.i[k])); }
+		if (s1 > s0) closer++;
+	}
+	CHECK(closer > int(ogc) / 2);
+}
+
+int main() {
+	TestSharedPieces();
+	TestSaddle();
+	TestEdges();
+	TestLayers();
+	std::printf("%d checks, %d failed\n", checks, failures);
+	return failures ? 1 : 0;
+}

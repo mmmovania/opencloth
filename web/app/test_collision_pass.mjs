@@ -1,11 +1,12 @@
-// Last modified: 22 December 2026
+// Last modified: 29 December 2026
 // test_collision_pass.mjs: the web app's collision pass (collision.js,
 // CollisionPass, with SelfCollision's rigid impact zones and untangle()),
 // checked as core/tests/test_collision_pass.cpp and test_ccd.cpp check the
 // C++ core: an upper sheet falling through a lower one in a step stays above
 // it with CCD; self-collision's friction; a stack pressed onto the ground;
 // the ground's friction; the velocity-level self-collision of the
-// force-based methods; predictive contacts; rigid impact zones; untangling.
+// force-based methods; predictive contacts; rigid impact zones; untangling;
+// Offset Geometric Contact's sets (#96, as core/tests/test_ogc.cpp).
 // Run with Node.js 18 or later:
 //
 //   node web/app/test_collision_pass.mjs
@@ -273,6 +274,98 @@ for (let open = 0; open < 2; open++) {
 	check(below.length === 1 && below[0].target[1] === 0 && below[0].friction === 0.3, 'rotating sphere: the ground, friction 0.3');
 	const funnel = makeContactScene(4), wall = funnel.findContacts({ x: [0.6], y: [1.1], z: [0] }, { x: [0.4], y: [1.1], z: [0] }, 1, 0, []);
 	check(wall.length === 1 && wall[0].friction === 0.1, 'funnel: a path through its wall is caught');
+}
+
+// ---------------------------------------------------------------- Offset Geometric Contact (#96)
+{
+	const mesh = (n, triangles) => col.makeCollisionMesh({ particles: { n }, triangles: Uint32Array.from(triangles) });
+	const pos = (points) => { const X = core.makeVecArray(points.length); points.forEach((q, i) => { X.x[i] = q[0]; X.y[i] = q[1]; X.z[i] = q[2]; }); return X; };
+	const count = (m, topo, p, X, r, ogc) => {
+		const found = [];
+		for (let t = 0; t < m.numTriangles; t++) {
+			const a = m.triangles[3 * t], b = m.triangles[3 * t + 1], c = m.triangles[3 * t + 2];
+			if (p === a || p === b || p === c) continue;
+			const k = ogc ? col.ogcVertexTriangle(topo, p, t, a, b, c, X, r) : col.vertexTriangleProximity(p, a, b, c, X, r);
+			if (k) found.push(k);
+		}
+		return found;
+	};
+	// a square of two triangles sharing (0, 2); a vertex 5 mm over the diagonal, a corner, an inside
+	const m = mesh(5, [0, 1, 2, 0, 2, 3]), topo = col.ogcTopology(m), r = 0.01;
+	const X = pos([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0.5, 0.005, 0.5]]);
+	const diagonal = count(m, topo, 4, X, r, true);
+	check(count(m, topo, 4, X, r, false).length === 2 && diagonal.length === 1 && Math.abs(diagonal[0].distance - 0.005) < 1e-9,
+		'OGC: a vertex over the edge two triangles share, two proximity contacts, one OGC contact');
+	X.x[4] = 0; X.z[4] = 0;
+	check(count(m, topo, 4, X, r, false).length === 2 && count(m, topo, 4, X, r, true).length === 1, 'OGC: over a corner both share, one');
+	X.x[4] = 0.7; X.z[4] = 0.2;
+	check(count(m, topo, 4, X, r, true).length === 1, 'OGC: over a triangle\'s inside, one');
+	// a saddle vertex's block is empty
+	const saddle = pos([[0, 0, 0], [1, 0.3, 0], [0, -0.3, 1], [-1, 0.3, 0], [0, -0.3, -1]]);
+	const st = col.ogcTopology(mesh(5, [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]));
+	let inside = 0;
+	for (let k = 0; k < 1000; k++) if (col.inVertexBlock(st, 0, saddle, [0.01 * Math.random() - 0.005, 0.01 * Math.random() - 0.005, 0.01 * Math.random() - 0.005])) inside++;
+	check(inside === 0, 'OGC: a saddle vertex\'s block is empty');
+	// two edges: crossing in the middle, a contact; an end over the other's middle, none
+	const E = pos([[-1, 0, 0], [1, 0, 0], [0, 0.005, -1], [0, 0.005, 1]]);
+	const crossing = !!col.ogcEdgeEdge(0, 1, 2, 3, E, r);
+	E.z[3] = 0;
+	check(crossing && col.edgeEdgeProximity(0, 1, 2, 3, E, r) && !col.ogcEdgeEdge(0, 1, 2, 3, E, r), 'OGC: two edges only by their insides');
+	// scene 5's layers jittered: the OGC gather against a brute force over every piece
+	const scene = makeContactScene(5), cloth = scene.cloth, n = cloth.particles.n;
+	let seed = 7;
+	const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return 2 * seed / 2147483648 - 1; };
+	const L = core.makeVecArray(n);
+	for (let i = 0; i < n; i++) { L.x[i] = cloth.particles.x[i] + 0.01 * rnd(); L.y[i] = cloth.particles.y[i] + 0.04 * rnd(); L.z[i] = cloth.particles.z[i] + 0.01 * rnd(); }
+	const self = new col.SelfCollision();
+	self.init(cloth);
+	Object.assign(self, { thickness: r, jacobi: true });
+	const proximity = self.gather(L, L, 0), before = self.gathered;
+	self.ogc = true;
+	const ogc = self.gather(L, L, 0), lm = self.mesh, lt = self.ogcTopology;
+	const key = (c) => {
+		if (c.w[0] !== 1) {
+			let e = [Math.min(c.i[0], c.i[1]), Math.max(c.i[0], c.i[1])], f = [Math.min(c.i[2], c.i[3]), Math.max(c.i[2], c.i[3])];
+			if (f[0] < e[0] || (f[0] === e[0] && f[1] < e[1])) [e, f] = [f, e];
+			return `e ${e} ${f}`;
+		}
+		const piece = [];
+		for (let k = 1; k < 4; k++) if (c.w[k] !== 0) piece.push(c.i[k]);
+		return `v ${c.i[0]} ${piece.sort((u, v) => u - v)}`;
+	};
+	const got = self.gathered.map(key), unique = new Set(got), want = new Set();
+	const at = (i) => [L.x[i], L.y[i], L.z[i]], d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+	for (let v = 0; v < n; v++) {
+		const xv = at(v);
+		for (let w = 0; w < n; w++) if (w !== v && d3(xv, at(w)) < r && lt.vertexOwner[w] >= 0 && col.inVertexBlock(lt, w, L, xv)) want.add(`v ${v} ${w}`);
+		for (let e = 0; e < lm.numEdges; e++) {
+			const a = lm.edges[2 * e], b = lm.edges[2 * e + 1];
+			if (a === v || b === v) continue;
+			const xa = at(a), ab = [L.x[b] - xa[0], L.y[b] - xa[1], L.z[b] - xa[2]];
+			const s = ((xv[0] - xa[0]) * ab[0] + (xv[1] - xa[1]) * ab[1] + (xv[2] - xa[2]) * ab[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2);
+			if (!(s > 0 && s < 1)) continue;
+			const foot = [xa[0] + s * ab[0], xa[1] + s * ab[1], xa[2] + s * ab[2]];
+			if (d3(xv, foot) < r && col.inEdgeBlock(lt, e, L, xv, foot)) want.add(`v ${v} ${Math.min(a, b)},${Math.max(a, b)}`);
+		}
+		for (let t = 0; t < lm.numTriangles; t++) {
+			const c = [lm.triangles[3 * t], lm.triangles[3 * t + 1], lm.triangles[3 * t + 2]];
+			if (c.includes(v)) continue;
+			const w = col.closestOnTriangle(xv, at(c[0]), at(c[1]), at(c[2]));
+			if (!(w[0] > 0 && w[1] > 0 && w[2] > 0)) continue;
+			const q = [0, 1, 2].map((k) => w[0] * at(c[0])[k] + w[1] * at(c[1])[k] + w[2] * at(c[2])[k]);
+			if (d3(xv, q) < r) want.add(`v ${v} ${c.sort((u, v2) => u - v2)}`);
+		}
+	}
+	for (const c of before) if (c.w[0] !== 1 && c.w.every((w) => w !== 0)) want.add(key(c));
+	const same = unique.size === want.size && [...want].every((k) => unique.has(k));
+	check(got.length === unique.size && same && ogc < proximity,
+		`OGC on scene 5's layers: ${proximity} proximity contacts, ${ogc} OGC, each once, as a brute force over every piece (${want.size})`);
+	let worst = 0;
+	for (const c of self.gathered) {
+		const e = col.ogcEvaluate(c, L, L);
+		worst = Math.max(worst, Math.abs(e.distance - c.distance), ...e.w.map((w, k) => Math.abs(w - c.w[k])));
+	}
+	check(worst < 1e-6, `OGC: ogcEvaluate where gathered gives the same contacts (to ${worst.toExponential(1)})`);
 }
 
 console.log(`test_collision_pass: ${checks} checks, ${failed} failed`);

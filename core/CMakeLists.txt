@@ -47,6 +47,7 @@ set(opencloth_core_sources
 	include/opencloth/grid_xpbd.h
 	include/opencloth/jacobi_verlet.h
 	include/opencloth/mass_spring.h
+	include/opencloth/ogc.h
 	include/opencloth/pbd.h
 	include/opencloth/pd.h
 	include/opencloth/proximity.h
@@ -86,6 +87,7 @@ set(opencloth_core_sources
 	src/pbd.cpp
 	src/pd.cpp
 	src/sbd.cpp
+	src/ogc.cpp
 	src/proximity.cpp
 	src/tet_mesh.cpp
 	src/vbd.cpp
@@ -110,7 +112,7 @@ endif()
 # with opencloth_core_float (in a float-only build the two are the same)
 if(OPENCLOTH_BUILD_TESTS)
 	enable_testing()
-	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_collision_pass test_contact test_contact_scenes test_corotated_fem test_energy test_fast_projection test_interaction test_ipc test_mesh_collider test_meshless_cloth test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
+	foreach(test test_avbd test_broad_phase test_ccd test_cloth test_collision_pass test_contact test_contact_scenes test_corotated_fem test_energy test_fast_projection test_interaction test_ipc test_mesh_collider test_meshless_cloth test_ogc test_meshless_fem test_pd test_sbd test_solvers test_stability test_tet_mesh test_vbd test_wind test_xpbd)
 		foreach(variant "" _float)
 			add_executable(${test}${variant} tests/${test}.cpp)
 			target_link_libraries(${test}${variant} PRIVATE opencloth_core${variant})

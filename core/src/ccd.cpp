@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
 // OpenCloth_PBD_SelfCollision_CCD, in double.
 #include "opencloth/ccd.h"
@@ -411,6 +411,7 @@ UntangleStats Untangle(const CollisionMesh& mesh, Real* x, Real* y, Real* z, con
 
 void SelfCollision::Init(const Cloth& cloth, std::unique_ptr<BroadPhase> broad) {
 	mesh_ = MakeCollisionMesh(cloth);
+	ogc_topology_.Build(mesh_);
 	broad_ = broad ? std::move(broad) : std::unique_ptr<BroadPhase>(new BvhBroadPhase());
 }
 
@@ -602,8 +603,9 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 	const std::vector<int>& vt = candidates_.vt;
 	for (std::size_t k = 0; k + 1 < vt.size(); k += 2) {
 		const std::size_t t = std::size_t(vt[k + 1]);
-		if (VertexTriangleProximity(vt[k], int(mesh_.triangles[3 * t]), int(mesh_.triangles[3 * t + 1]), int(mesh_.triangles[3 * t + 2]),
-		                            x1, reach, c, &x0))
+		const int a = int(mesh_.triangles[3 * t]), b = int(mesh_.triangles[3 * t + 1]), d = int(mesh_.triangles[3 * t + 2]);
+		if (ogc ? OgcVertexTriangle(ogc_topology_, vt[k], int(t), a, b, d, x1, reach, c, &x0)
+		        : VertexTriangleProximity(vt[k], a, b, d, x1, reach, c, &x0))
 			gathered_.push_back(c);
 	}
 	const std::vector<int>& ee = candidates_.ee;
@@ -612,8 +614,8 @@ std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margi
 		// jacobi: the edges in the order of their particles, as the GPU takes them
 		if (jacobi && std::make_pair(mesh_.edges[2 * f], mesh_.edges[2 * f + 1]) < std::make_pair(mesh_.edges[2 * e], mesh_.edges[2 * e + 1]))
 			std::swap(e, f);
-		if (EdgeEdgeProximity(int(mesh_.edges[2 * e]), int(mesh_.edges[2 * e + 1]), int(mesh_.edges[2 * f]), int(mesh_.edges[2 * f + 1]),
-		                      x1, reach, c, &x0))
+		const int p1 = int(mesh_.edges[2 * e]), p2 = int(mesh_.edges[2 * e + 1]), q1 = int(mesh_.edges[2 * f]), q2 = int(mesh_.edges[2 * f + 1]);
+		if (ogc ? OgcEdgeEdge(p1, p2, q1, q2, x1, reach, c, &x0) : EdgeEdgeProximity(p1, p2, q1, q2, x1, reach, c, &x0))
 			gathered_.push_back(c);
 	}
 	// how far each pair is inside the thickness at x1: what the iterations
@@ -653,7 +655,7 @@ void SelfCollision::ApplyGathered(Real* x, Real* y, Real* z, const Real* inv_mas
 			const Real s = delta / denom;
 			for (int m = 0; m < c.count; m++) {
 				const std::size_t i = std::size_t(c.i[m]);
-				if (inv_mass[i] <= 0) continue;
+				if (inv_mass[i] <= 0 || (ogc && c.w[m] == 0)) continue;
 				Real f = s * c.w[m] * inv_mass[i];
 				if (f > max_correction) f = max_correction;
 				else if (f < -max_correction) f = -max_correction;
@@ -712,7 +714,7 @@ void SelfCollision::ApplyGatheredFriction(const Points& x0, Real friction, Real*
 			const Vec3 d = (-take / (length * denom)) * slide;
 			for (int m = 0; m < c.count; m++) {
 				const std::size_t i = std::size_t(c.i[m]);
-				if (inv_mass[i] <= 0) continue;
+				if (inv_mass[i] <= 0 || (ogc && c.w[m] == 0)) continue;
 				const Real s = c.w[m] * inv_mass[i];
 				sum_.x[i] += s * d.x; sum_.y[i] += s * d.y; sum_.z[i] += s * d.z;
 				hits_[i]++;

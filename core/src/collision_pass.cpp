@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 29 December 2026
 // opencloth/collision_pass.cpp: see collision_pass.h
 #include "opencloth/collision_pass.h"
 
@@ -102,7 +102,9 @@ void CollisionPass::ApplyVelocities(Real* x, Real* y, Real* z, Real* vx, Real* v
 		for (const Contact& g : pairs) {
 			// the pair where it is now: its closest points and normal (the
 			// ones gathered were where it might be at the step's end)
-			if (g.w[0] == 1)		// a vertex and a triangle (proximity.h)
+			if (self_.ogc)		// on the piece gathered (ogc.h)
+				OgcEvaluate(g, x1, c, &x0);
+			else if (g.w[0] == 1)		// a vertex and a triangle (proximity.h)
 				VertexTriangleProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, far, c, &x0);
 			else
 				EdgeEdgeProximity(g.i[0], g.i[1], g.i[2], g.i[3], x1, far, c, &x0);

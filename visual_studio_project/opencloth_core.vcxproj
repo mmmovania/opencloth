@@ -99,6 +99,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\ipc.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\pd.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\sbd.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\ogc.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\proximity.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\tet_mesh.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\vbd.cpp" />
@@ -140,6 +141,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ipc.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\pd.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\sbd.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\ogc.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\proximity.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\real.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\stepping.h" />

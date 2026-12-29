@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 29 December 2026
 // opencloth/ccd.h: continuous collision detection for self-collision (#28),
 // moved from the 0.1 demo OpenCloth_PBD_SelfCollision_CCD.
 //
@@ -31,6 +31,7 @@
 
 #include "opencloth/broad_phase.h"
 #include "opencloth/contact.h"
+#include "opencloth/ogc.h"
 #include "opencloth/vec3.h"
 
 #include <memory>
@@ -121,6 +122,12 @@ public:
 	// pair pressed by how far the pushes moved it apart since Gather(); the
 	// edges of a pair in the order of their particles
 	bool jacobi = false;
+	// Gather() through Offset Geometric Contact's sets (opencloth/ogc.h,
+	// #96): a vertex in contact only with the one piece of a triangle whose
+	// block holds it, a piece shared by triangles once, two edges only by
+	// their insides; the responses unchanged (a particle with no weight in a
+	// contact is not in it: not counted in Jacobi's means)
+	bool ogc = false;
 
 	// the cloth's triangles and edges; the broad phase is a refitted BVH
 	// unless another is given
@@ -152,6 +159,7 @@ public:
 	const std::vector<Contact>& gathered() const { return gathered_; }
 
 	const CollisionMesh& mesh() const { return mesh_; }
+	const OgcTopology& ogc_topology() const { return ogc_topology_; }
 	// the last Resolve()'s impact zones, for drawing them: per particle its
 	// zone (0, 1, ...), or -1 outside every zone of two or more
 	const std::vector<int>& zones() const { return zone_ids_; }
@@ -159,6 +167,7 @@ public:
 
 private:
 	CollisionMesh mesh_;
+	OgcTopology ogc_topology_;
 	std::unique_ptr<BroadPhase> broad_;
 	std::vector<Box> boxes_, tight_, tight_triangles_, tight_edges_;
 	Candidates candidates_;
