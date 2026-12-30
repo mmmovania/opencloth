@@ -9,6 +9,7 @@
 //   ?scene=esic            ESIC figure 1 (the default): 10 %, 1 %, 0.1 % patches
 //   ?scene=provot-sheets   Provot figures 2 and 4: sheets hanging by two corners
 //   ?scene=provot-flags    Provot figure 6: an elastic and a semi-rigid flag
+//   ?scene=xpbd            XPBD figure 6: PBD and XPBD at 20 to 160 iterations
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -161,7 +162,8 @@ function draw() {
 		d.label.style.left = `${((top.x + 1) / 2) * window.innerWidth}px`;
 		d.label.style.top = `${((1 - top.y) / 2) * window.innerHeight}px`;
 		d.label.style.display = top.z < 1 ? '' : 'none';
-		d.label.textContent = `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
+		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
+			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 	}
 }
 

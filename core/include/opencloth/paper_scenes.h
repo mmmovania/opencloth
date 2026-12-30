@@ -25,6 +25,13 @@
 //   kProvotFlags     Provot's figure 6: an elastic flag and a "semi-rigid"
 //                    one (5 % on the structural and shear springs) in gusty
 //                    wind (wind.h), on poles
+//   kXpbdIterations  Macklin, Mueller and Chentanez, "XPBD: Position-Based
+//                    Simulation of Compliant Constrained Dynamics", MIG 2016,
+//                    figure 6: a hanging cloth with 20, 40, 80 and 160
+//                    iterations a step, PBD above (a fixed stiffness per
+//                    iteration), XPBD below, on the same springs: PBD's cloth
+//                    hangs higher the more iterations, XPBD's hangs the same.
+//                    Its Status() gives how far each hangs below its corners.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -43,7 +50,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -90,7 +97,8 @@ public:
 	Real color_scale = Real(0.1);		// the stretch drawn in full red
 	Real time = 0;
 
-	// "10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest stretch
+	// "10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest
+	// stretch (XPBD's figure 6: how far each cloth hangs below its corners)
 	virtual std::string Status() const;
 
 	// The mouse: Grab() makes particle 'index' of piece 'piece'

@@ -1,8 +1,15 @@
-// Last modified: 17 December 2026
+// Last modified: 30 December 2026
 // demos/xpbd: extended position based dynamics (Macklin, Mueller and
 // Chentanez 2016; "small steps", Macklin et al. 2019), on opencloth_core. The
 // cloth hangs from two corners and falls onto an ellipsoid; drag it with the
 // left mouse button.
+//
+// It starts with the XPBD paper's figure 6 (#97; opencloth/paper_scenes.h):
+// a hanging cloth with 20, 40, 80 and 160 iterations a step, PBD above (a
+// fixed stiffness per iteration), XPBD below, on the same springs: PBD's
+// cloth hangs higher the more iterations it gets, XPBD's the same. The title
+// gives how far each hangs below its corners. V the grey mesh or the
+// stretch, R restarts, the mouse drags, P this scene.
 //
 // PBD's constraints have a stiffness per iteration, so the cloth gets stiffer
 // the more iterations it is given. XPBD gives each constraint a compliance,
@@ -16,6 +23,7 @@
 // Keys: Up and Down change the iterations per substep, Left and Right the
 // substeps (the title shows both and the largest stretch). Few iterations of
 // many small steps converge faster than many iterations of one step.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -50,7 +58,11 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[160];
 
+	// XPBD's figure 6 first (P: this scene, then the figure again)
+	PaperSceneRunner papers(viewer, { kXpbdIterations });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "XPBD")) continue;		// the figure had the frame
+		if (papers.Left()) cloth = DemoCloth();
 		if (viewer.KeyPressed(GLFW_KEY_UP)) iterations = std::min(100, iterations * 2);
 		if (viewer.KeyPressed(GLFW_KEY_DOWN)) iterations = std::max(1, iterations / 2);
 		if (viewer.KeyPressed(GLFW_KEY_RIGHT)) substeps = std::min(50, substeps * 2);

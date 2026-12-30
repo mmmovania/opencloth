@@ -2,9 +2,12 @@
 // opencloth/paper_scenes.cpp: see paper_scenes.h
 #include "opencloth/paper_scenes.h"
 
+#include "opencloth/colliders.h"
 #include "opencloth/fast_projection.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/pbd.h"
 #include "opencloth/wind.h"
+#include "opencloth/xpbd.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +20,7 @@ const char* PaperSceneName(int id) {
 	case kEsicPatches: return "ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain";
 	case kProvotSheets: return "Provot figures 2 and 4: sheets hanging by two corners";
 	case kProvotFlags: return "Provot figure 6: an elastic and a semi-rigid flag";
+	case kXpbdIterations: return "XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations";
 	default: return "";
 	}
 }
@@ -28,6 +32,8 @@ const char* PaperSceneReference(int id) {
 	case kProvotSheets:
 	case kProvotFlags:
 		return "Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995";
+	case kXpbdIterations:
+		return "Macklin, Mueller and Chentanez, XPBD: Position-Based Simulation of Compliant Constrained Dynamics, MIG 2016";
 	default: return "";
 	}
 }
@@ -376,6 +382,86 @@ private:
 	Gusts gusts_;
 };
 
+// ---------------------------------------------------------------- XPBD figure 6
+// "A hanging cloth with 20, 40, 80, 160 iterations; PBD (top row), XPBD
+// (bottom row)": one step a frame, 21 x 21 particles, 1 m, held at two
+// corners. PBD takes the same springs as distance constraints, each closing
+// the fraction 0.1 of its error per iteration whatever the count (so its
+// cloth stiffens as the iterations grow); XPBD takes them with their
+// compliance 1 / ks. Soft springs (30 N/m), so that XPBD's cloth sags
+// visibly and 20 of its iterations converge.
+const Real kHold[2] = { Real(4.4), Real(2.2) };		// the heights of the PBD row and the XPBD row
+
+class XpbdIterations : public PaperScene {
+public:
+	XpbdIterations() {
+		// soft springs, so that 20 XPBD iterations a step converge
+		SpringStiffness k;
+		k.ks_struct = k.ks_shear = Real(30.0);
+		k.ks_bend = Real(36.0);
+		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.015);
+		const int iterations[4] = { 20, 40, 80, 160 };
+		for (int row = 0; row < 2; row++)
+			for (int c = 0; c < 4; c++) {
+				Cloth cloth = MakeHangingSheet(Vec3(Real(-2.75) + Real(1.5) * Real(c), kHold[row], 0), 1, 20, 200);
+				const std::vector<Spring> springs = MakeSprings(cloth, k);
+				char name[32];
+				std::snprintf(name, sizeof(name), "%s %d", row ? "XPBD" : "PBD", iterations[c]);
+				if (row) {
+					xpbd_[c].iterations = iterations[c];
+					xpbd_[c].Init(springs);
+				} else {
+					// classic PBD: the same constraints, each closing a fixed
+					// fraction of its error per iteration, whatever the count
+					pbd_[c].iterations = iterations[c];
+					pbd_[c].InitSprings(cloth, springs, kStep);
+					for (DistanceConstraint& d : pbd_[c].distance) d.k_prime = kPbdStiffness;
+				}
+				pieces.push_back(std::move(cloth));
+				labels.push_back(name);
+			}
+		look_at = Vec3(0, Real(2.4), 0);
+		distance = 8.0f;
+		color_scale = Real(0.2);
+	}
+	void Step(Real dt) override {
+		const Ground ground;
+		for (int c = 0; c < 4; c++) {
+			ParticleData& p = pieces[std::size_t(c)].particles;
+			MoveGrabbed(std::size_t(c), dt);
+			pbd_[c].Predict(p, dt);
+			pbd_[c].Project(p, PbdMouse(), ground);
+			pbd_[c].Finish(p, dt);
+			ParticleData& q = pieces[std::size_t(4 + c)].particles;
+			MoveGrabbed(std::size_t(4 + c), dt);
+			xpbd_[c].Predict(q, dt);
+			xpbd_[c].Project(q, MouseDrag(), ground, dt);
+			xpbd_[c].Finish(q, dt);
+		}
+		time += dt;
+	}
+	// how far each cloth hangs below its held corners: PBD's depends on the
+	// iterations, XPBD's does not
+	std::string Status() const override {
+		std::string s;
+		char buf[64];
+		for (std::size_t k = 0; k < pieces.size(); k++) {
+			const ParticleData& p = pieces[k].particles;
+			Real low = p.y[0];
+			for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
+			std::snprintf(buf, sizeof(buf), "%s%s: %.2f m", k ? ", " : "", labels[k].c_str(), double(kHold[k / 4] - low));
+			s += buf;
+		}
+		return s;
+	}
+
+private:
+	static constexpr Real kStep = Real(1.0) / Real(60.0);		// one step a frame, as in the paper
+	static constexpr Real kPbdStiffness = Real(0.1);
+	PbdSolver pbd_[4];
+	XpbdSolver xpbd_[4];
+};
+
 }	// namespace
 
 std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
@@ -383,6 +469,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kEsicPatches: return std::unique_ptr<PaperScene>(new EsicPatches());
 	case kProvotSheets: return std::unique_ptr<PaperScene>(new ProvotSheets(integrator));
 	case kProvotFlags: return std::unique_ptr<PaperScene>(new ProvotFlags(integrator));
+	case kXpbdIterations: return std::unique_ptr<PaperScene>(new XpbdIterations());
 	default: return nullptr;
 	}
 }

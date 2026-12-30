@@ -84,6 +84,7 @@
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\common\paper_scene_view.h" />
     <ClInclude Include="..\common\viewer.h" />
   </ItemGroup>
   <!-- the libraries in visual_studio_project\, built once and linked -->

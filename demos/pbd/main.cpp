@@ -1,7 +1,14 @@
-// Last modified: 16 December 2026
+// Last modified: 30 December 2026
 // demos/pbd: position based dynamics (Mueller et al. 2007), on
 // opencloth_core. The cloth hangs from two corners and falls onto an
 // ellipsoid; drag it with the left mouse button.
+//
+// It starts with the XPBD paper's figure 6 (#97; opencloth/paper_scenes.h):
+// a hanging cloth with 20, 40, 80 and 160 iterations a step, PBD above (a
+// fixed stiffness per iteration), XPBD below, on the same springs: PBD's
+// cloth hangs higher the more iterations it gets, XPBD's the same. The title
+// gives how far each hangs below its corners. V the grey mesh or the
+// stretch, R restarts, the mouse drags, P this scene.
 //
 // PBD has no springs and no forces but gravity. A step predicts the new
 // positions from the velocities, moves them until the constraints hold
@@ -9,6 +16,7 @@
 // and takes the velocities from how far the particles moved:
 //     v = (x_predicted - x) / h
 // It is unconditionally stable; stiffness depends on the iteration count.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -39,7 +47,11 @@ int main(int argc, char** argv) {
 	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
+	// XPBD's figure 6 first (P: this scene, then the figure again)
+	PaperSceneRunner papers(viewer, { kXpbdIterations });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "PBD")) continue;		// the figure had the frame
+		if (papers.Left()) cloth = DemoCloth();
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
 		PbdMouse mouse;
 		if (drag.index != -1 && p.inv_mass[drag.index] > 0) {

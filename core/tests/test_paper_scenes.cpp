@@ -11,6 +11,8 @@
 //     the critical deformation rate keeps the others under 15 %
 //   * Provot figure 6: both flags finite in the wind, the semi-rigid one
 //     under 12 %
+//   * XPBD figure 6: PBD's cloth hangs less low with more iterations, XPBD's
+//     the same to 5 cm
 //   * the mouse: a grabbed particle is moved to a target in reach, held back
 //     from one out of reach with the patch within its strain, and released
 //
@@ -124,11 +126,25 @@ static void TestProvot() {
 	CHECK(MaxStructuralStretch(flags->pieces[0]) > MaxStructuralStretch(flags->pieces[1]));
 }
 
+static void TestXpbd() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kXpbdIterations);
+	Run(*s, 3);
+	Real drop[8];
+	for (int k = 0; k < 8; k++) {
+		CHECK(Finite(s->pieces[std::size_t(k)]));
+		drop[k] = (k < 4 ? Real(4.4) : Real(2.2)) - Lowest(s->pieces[std::size_t(k)]);
+	}
+	CHECK(drop[0] > drop[1] && drop[1] > drop[2] && drop[2] > drop[3]);
+	CHECK(drop[0] - drop[3] > Real(0.15));
+	CHECK(std::fabs(drop[4] - drop[7]) < Real(0.05));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
 	TestGrab();
 	TestProvot();
+	TestXpbd();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

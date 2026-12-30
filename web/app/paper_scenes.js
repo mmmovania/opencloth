@@ -10,6 +10,9 @@
 //          structural springs, 10 % on the structural and shear springs
 //   provot-flags   Provot 1995, figure 6: an elastic and a semi-rigid (5 %)
 //          flag in gusty wind
+//   xpbd   Macklin et al. 2016, figure 6: a hanging cloth with 20, 40, 80 and
+//          160 iterations a step, PBD above, XPBD below, on the same springs;
+//          status() gives how far each hangs below its corners
 // The Provot scenes take an integrator: 'explicit' (as the paper),
 // 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
@@ -21,6 +24,7 @@
 import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
+	PbdSolver, XpbdSolver,
 } from './core.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
@@ -272,6 +276,52 @@ class ProvotFlags extends ProvotScene {
 	}
 }
 
+// ---------------------------------------------------------------- XPBD figure 6
+// as paper_scenes.cpp's XpbdIterations: one step a frame, 21 x 21 particles,
+// PBD's constraints closing 0.1 of their error per iteration whatever the
+// count, XPBD's the springs' compliance; soft springs (30 N/m)
+const XPBD_HOLD = [4.4, 2.2];		// the heights of the PBD row and the XPBD row
+class XpbdIterations extends PaperScene {
+	constructor() {
+		super();
+		const k = { ksStruct: 30, ksShear: 30, ksBend: 36, kdStruct: -0.015, kdShear: -0.015, kdBend: -0.015 }, iterations = [20, 40, 80, 160];
+		this.solvers = [];
+		for (let row = 0; row < 2; row++)
+			iterations.forEach((n, c) => {
+				const cloth = makeHangingSheet([-2.75 + 1.5 * c, XPBD_HOLD[row], 0], 1, 20, 200), springs = makeSprings(cloth, k);
+				let s;
+				if (row) { s = new XpbdSolver(); s.iterations = n; s.init(springs); }
+				else {
+					s = new PbdSolver(); s.iterations = n; s.initSprings(cloth, springs, 1 / 60);
+					for (const d of s.distance) d.kPrime = 0.1;		// classic PBD: a fixed stiffness per iteration
+				}
+				this.solvers.push(s);
+				this.pieces.push(cloth);
+				this.labels.push(`${row ? 'XPBD' : 'PBD'} ${n}`);
+			});
+		this.lookAt = [0, 2.4, 0]; this.distance = 8;
+		this.colorScale = 0.2;
+	}
+	step(dt) {
+		this.solvers.forEach((s, k) => {
+			const p = this.pieces[k].particles;
+			this.moveGrabbed(k, dt);
+			s.predict(p, dt);
+			if (k < 4) s.project(p, { index: -1 }, 0); else s.project(p, { index: -1 }, 0, dt);
+			s.finish(p, dt);
+		});
+		this.time += dt;
+	}
+	// how far each cloth hangs below its held corners
+	sag(k) {
+		const y = this.pieces[k].particles.y;
+		let low = y[0];
+		for (let i = 0; i < y.length; i++) low = Math.min(low, y[i]);
+		return XPBD_HOLD[k < 4 ? 0 : 1] - low;
+	}
+	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 export const PAPER_SCENES = {
 	esic: { name: 'ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain',
@@ -281,4 +331,7 @@ export const PAPER_SCENES = {
 		make: (integrator = 'explicit') => new ProvotSheets(integrator) },
 	'provot-flags': { name: 'Provot figure 6: an elastic and a semi-rigid flag', reference: PROVOT, integrators: true,
 		make: (integrator = 'explicit') => new ProvotFlags(integrator) },
+	xpbd: { name: 'XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations',
+		reference: 'Macklin, Mueller and Chentanez, XPBD: Position-Based Simulation of Compliant Constrained Dynamics, MIG 2016',
+		make: () => new XpbdIterations() },
 };
