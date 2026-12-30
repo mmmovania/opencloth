@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -343,7 +343,7 @@ struct GpuCloth {
 			glDeleteFramebuffers(1, &t->framebuffer);
 			*t = Target();
 		}
-		for (GLuint p : { integrate, constraints, friction, normal, draw, spring_verlet, spring_verlet_self, strain_limit })
+		for (GLuint p : { integrate, constraints, constraints_self, friction, normal, draw, spring_verlet, spring_verlet_self, strain_limit })
 			glDeleteProgram(p);
 		glDeleteFramebuffers(1, &two_targets);
 		glDeleteBuffers(2, elements);
@@ -485,10 +485,18 @@ struct GpuCloth {
 	// (pbd/friction.frag) after the constraint passes of each substep; before
 	// it 'self' if given (the self-collision, gpu_self_collision.h), as the
 	// CPU's position-based methods run their collision pass after the solver
+	// With 'in_solver' (#96, OGC's contact model) the constraint passes are
+	// compiled with SELF_CONTACTS: OGC's contacts as hard constraints in each,
+	// as GPU XPBD's (begin after the prediction, bind before the passes, the
+	// lists and bounds on unit 13, end after them: the bounds), instead of 'self'
+	GLuint constraints_self = 0;
 	void Step(const JacobiVerlet& j, int substeps, Real dt, int drag, const Vec3& target, const gpu_obstacles::Obstacles& o,
-	          const std::function<void()>& self = nullptr) {
+	          const std::function<void()>& self = nullptr, const SelfInSolver* in_solver = nullptr) {
 		glDisable(GL_DEPTH_TEST);
-		Forget();		// the drawing and the panel used OpenGL since the last step
+		if (in_solver && !constraints_self)
+			constraints_self = Program(kPassVertex, WithDefine(gpu_shaders::kPbdConstraints, "SELF_CONTACTS").c_str());
+		const GLuint constraints = in_solver ? constraints_self : this->constraints;		// this step's
+		Forget();		// the drawing and the panel used OpenGL since the last step (and making a program)
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
 		auto loc = [this](GLuint p, const char* name) { return Uniform(p, name); };
@@ -526,12 +534,19 @@ struct GpuCloth {
 			Pass(integrate, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture }, { "held_tex", held.texture } });
 			std::swap(prev, cur);		// prev = the positions before this substep
 			std::swap(cur, spare);		// cur = the integrated ones
+			if (in_solver) {		// the self-contacts' pairs, within reach of the prediction
+				in_solver->begin(cur.texture);
+				Use(constraints);
+				in_solver->bind(constraints, 13);		// the lists and bounds on units the pass leaves
+			}
 			// 2. the constraint passes, ping-pong between the current and the spare texture
 			for (int k = 0; k < j.iterations; k++) {
-				Pass(constraints, spare, { { "x_tex", cur.texture }, { "pin_tex", pins.texture } });
+				Pass(constraints, spare, { { "x_tex", cur.texture }, { "pin_tex", pins.texture }, { "start_tex", prev.texture } });
 				std::swap(cur, spare);
 			}
-			if (self)
+			if (in_solver)
+				in_solver->end();		// the bounds
+			else if (self)
 				self();
 			if (rub) {
 				Pass(friction, spare, { { "x_tex", cur.texture }, { "prev_tex", prev.texture }, { "pin_tex", pins.texture } });

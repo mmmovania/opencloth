@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -527,6 +527,10 @@ protected:
 	gpu_cloth::SelfInSolver energy_;
 };
 
+// GPU PBD (Green, GDC 2003): one integrate pass and one Jacobi pass per
+// constraint iteration (demos/common/gpu_cloth.h); its self-collision on
+// the positions, or with OGC's contact model (#96) the self-contacts as hard
+// constraints in every pass, as GPU XPBD's.
 class GpuPbdMethod : public GpuPositionMethod {
 public:
 	const char* Name() const override { return "GPU PBD (GLSL)"; }
@@ -546,7 +550,9 @@ protected:
 			j.stiffness[2] = SceneBending(j.stiffness[2]);
 			j.damping = 1;
 		}
-		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
+		// with OGC's contact model the self-contacts as hard constraints in the passes (#96), as GPU XPBD's
+		const gpu_cloth::SelfInSolver* in_solver = PositionSelfInSolver(dt / substeps_, kAsConstraints);
+		gpu_.Step(j, substeps_, dt, DragIndex(), MouseTarget(), o, in_solver ? nullptr : PositionSelf(o, dt / substeps_), in_solver);
 	}
 	void InitSolver() override {
 		SceneSubsteps(substeps_, scene_substeps_, 10, 4);
@@ -575,7 +581,7 @@ protected:
 		ImGui::TextDisabled("apply. In the 0.1 scene no friction; in a contact");
 		ImGui::TextDisabled("scene Coulomb's, after the passes; not damped there.");
 		ImGui::TextDisabled("Stiffer cloth: more substeps or iterations.");
-		PositionSelfUI();
+		PositionSelfUI(kAsConstraints);		// OGC's contacts as constraints in the passes with that contact model (#96)
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}
 
@@ -659,7 +665,8 @@ private:
 // 1, area 0, bending 0.5 a step; velocity damping 0.98, none in a contact
 // scene) on the grid's triangles, group by group (or Jacobi)
 // (opencloth::GridSbd on the CPU, demos/common/gpu_sbd.h); GPU PBD's
-// self-collision on the positions.
+// self-collision on the positions, or with OGC's contact model (#96) the
+// self-contacts as hard constraints at each iteration's end.
 class GpuSbdMethod : public GpuPositionMethod {
 public:
 	const char* Name() const override { return "GPU SBD (GLSL)"; }
@@ -675,7 +682,9 @@ protected:
 		const opencloth::SbdStiffness k = solver_.stiffness;
 		solver_.stiffness.shear_uv = SceneShear(k.shear_uv);
 		solver_.stiffness.bend = SceneBending(k.bend);
-		sbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, PositionSelf(o, dt / substeps_));
+		// with OGC's contact model the self-contacts as hard constraints in the iterations (#96), as GPU XPBD's
+		const gpu_cloth::SelfInSolver* in_solver = PositionSelfInSolver(dt / substeps_, kAsConstraints);
+		sbd_.Step(gpu_, solver_, substeps_, dt, DragIndex(), MouseTarget(), o, in_solver ? nullptr : PositionSelf(o, dt / substeps_), in_solver);
 		solver_.stiffness = k;
 	}
 	void InitSolver() override {
@@ -717,7 +726,7 @@ protected:
 		ImGui::TextDisabled("No rigid-motion damping (the CPU SBD's pull");
 		ImGui::TextDisabled("towards the cloth's rigid motion). In the 0.1");
 		ImGui::TextDisabled("scene no friction; in a contact scene Coulomb's.");
-		PositionSelfUI();
+		PositionSelfUI(kAsConstraints);		// OGC's contacts as constraints in the iterations with that contact model (#96)
 		ImGui::Text("%d passes a step", sbd_.passes);
 		ImGui::Text("GPU time per step: %.3f ms", gpu_ms_);
 	}

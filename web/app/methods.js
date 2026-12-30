@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -1601,7 +1601,9 @@ export class Pbd extends ClothMethod {
 				// predictive contacts (#34), the ground the collision pass's (with its
 				// friction), then the obstacles, self-collision and CCD on the end positions
 				const start = { x: p.x, y: p.y, z: p.z };
-				this.solver.afterIteration = this.predictContacts(start, (s + 1) * h, q());
+				// with OGC's contact model the self-contacts as hard constraints after each iteration (#96), as XPBD's
+				this.selfContactEnergy(start, q(), h);
+				this.solver.afterIteration = this.selfContactConstraints(start, q(), this.predictContacts(start, (s + 1) * h, q()));
 				this.solver.project(p, mouse, -1e30);
 				this.solver.afterIteration = null;
 				this.collideStep(start, (s + 1) * h, h, q());
@@ -1766,7 +1768,9 @@ export class Sbd extends ClothMethod {
 			sv.predict(p, h, this.windForces());
 			if (this.usesPass()) {
 				const start = { x: p.x, y: p.y, z: p.z };
-				sv.afterIteration = this.predictContacts(start, (s + 1) * h, sv.predicted);
+				// with OGC's contact model the self-contacts as hard constraints after each iteration (#96), as XPBD's
+				this.selfContactEnergy(start, sv.predicted, h);
+				sv.afterIteration = this.selfContactConstraints(start, sv.predicted, this.predictContacts(start, (s + 1) * h, sv.predicted));
 				sv.project(p, mouse, -1e30);		// the ground is the collision pass's, with its friction
 				sv.afterIteration = null;
 				this.collideStep(start, (s + 1) * h, h, sv.predicted);
@@ -2169,7 +2173,17 @@ export class Esic extends ClothMethod {
 		const contacts = (p0, q, hh) => {
 			strain = Math.max(strain, sv.maxStrain(q));
 			until += hh;
-			if (this.usesPass()) { this.collideStep({ x: p0.x, y: p0.y, z: p0.z }, until, hh, q); return; }
+			if (this.usesPass()) {
+				// with OGC's contact model the self-contacts here (#96): fast projection solves for velocities, so
+				// not in its iterations; OGC's contacts as hard constraints on the projected positions, ten Jacobi
+				// passes each kept within the bounds from the start (ClothMethod's Esic: kSelfIterations)
+				const start = { x: p0.x, y: p0.y, z: p0.z };
+				this.selfContactEnergy(start, q, hh);
+				const project = this.selfContactConstraints(start, q, null);
+				if (project) for (let k = 0; k < 10; k++) project();
+				this.collideStep(start, until, hh, q);
+				return;
+			}
 			const start = { x: p0.x, y: p0.y, z: p0.z }, before = { x: q.x.slice(), y: q.y.slice(), z: q.z.slice() }, hits = [];
 			const hit = (i, nx, ny, nz) => hits.push([i, nx, ny, nz]);
 			core.collideGround(q, p0.n, 0);

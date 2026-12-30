@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -699,6 +699,12 @@ const gpuMethod = (Reference) => class extends Reference {
 // times 'scale', at least floor_move; the others' boxes grown by half the
 // thickness (the broad phase's margin), its own by the rest
 const BOUND_FLOOR_SPEED = 2;		// m/s: a particle at rest may still start this fast
+// the position-based passes with SELF_CONTACTS (#96, ogc_constraint.glsl, as GPU XPBD's): the lists, bounds and start
+function constraintSelfUniforms() {
+	const u = (value) => ({ value });
+	return { start_tex: u(null), lists: u(null), bound_tex: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_friction: u(0),
+		max_move: u(1), bounded: u(0) };
+}
 // the explicit methods' passes with SELF_CONTACTS (#96, OGC_FORCE): the lists and OGC's force's uniforms
 function selfForceUniforms() {
 	const u = (value) => ({ value });
@@ -907,12 +913,15 @@ export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
 	constructor(renderer) {
 		super(renderer);
 		const u = (value) => ({ value });
+		const constraints = () => ({ x_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: u(new THREE.Vector3()),
+			stiffness: u(new THREE.Vector3()), enabled: u(new THREE.Vector3()), relaxation: u(1), mouse_stiffness: u(0),
+			drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) });
 		this.passes = {
 			integrate: this.pass(S.PBD_INTEGRATE, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), gravity: u(new THREE.Vector3()),
 				damping: u(0), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
-			constraints: this.pass(S.PBD_CONSTRAINTS, { x_tex: u(null), pin_tex: u(null), grid: u([1, 1]), rest: u(new THREE.Vector3()),
-				stiffness: u(new THREE.Vector3()), enabled: u(new THREE.Vector3()), relaxation: u(1), mouse_stiffness: u(0),
-				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: u(new THREE.Vector3()) }),
+			constraints: this.pass(S.PBD_CONSTRAINTS, constraints()),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts as hard constraints in every pass, as GPU XPBD's
+			constraintsSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.PBD_CONSTRAINTS, { ...constraints(), ...constraintSelfUniforms() }),
 			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
@@ -940,7 +949,10 @@ export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
 	}
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag);
-		const I = this.passes.integrate.uniforms, C = this.passes.constraints.uniforms, F = this.passes.friction.uniforms;
+		// with OGC's contact model the self-contacts as hard constraints in the passes (#96): the SELF_CONTACTS pass
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const PC = inSolver ? this.passes.constraintsSelf : this.passes.constraints;
+		const I = this.passes.integrate.uniforms, C = PC.uniforms, F = this.passes.friction.uniforms;
 		// in a contact scene the cloth is softer (shear and bending scaled as
 		// the CPU methods' springs) and not damped (#38)
 		const o = this.sceneObstacles(dt);
@@ -972,7 +984,6 @@ export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
 		// the self-collision (#76) as the CPU methods' collision pass keeps the
 		// layers apart, after the solver in each substep, with their settings
 		// (on in the contact scenes), as the C++ app's
-		const self = ClothMethod.collision.self;
 		if (self) this.selfBegin(h);
 		for (let s = 0; s < this.substeps; s++) {
 			// 1. integrate into the spare texture; the current one becomes the
@@ -982,13 +993,19 @@ export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
 			I.prev_tex.value = this.prev.texture;
 			this.run(this.passes.integrate, this.spare);
 			[this.prev, this.cur, this.spare] = [this.cur, this.spare, this.prev];
+			if (inSolver) {		// the self-contacts' pairs, within reach of the prediction
+				this.selfEnergyBegin(this.cur.texture);
+				this.selfConstraintUniforms(C);
+				C.start_tex.value = this.prev.texture;
+			}
 			// 2. the constraint passes, ping-pong between the current and the spare texture
 			for (let k = 0; k < j.iterations; k++) {
 				C.x_tex.value = this.cur.texture;
-				this.run(this.passes.constraints, this.spare);
+				this.run(PC, this.spare);
 				[this.cur, this.spare] = [this.spare, this.cur];
 			}
-			if (self) this.selfSubstep(o);
+			if (inSolver) this.selfEnergyEnd();		// in the solver: the bounds
+			else if (self) this.selfSubstep(o);
 			if (rub) {
 				F.x_tex.value = this.cur.texture;
 				F.prev_tex.value = this.prev.texture;
@@ -2248,6 +2265,11 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 			triangles: this.pass(S.SBD_TRIANGLES, { ...strain(), tri_tex: u(null), parity: u([0, 0]), t: u(0) }),
 			bending: this.pass(S.SBD_BENDING, { ...strain(), rest_tex: u(null), axis: u(0), phase: u(0), last: u(false) }),
 			jacobi: this.pass(S.SBD_JACOBI, { ...strain(), tri0_tex: u(null), tri1_tex: u(null), rest_tex: u(null), relaxation: u(1) }),
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts as hard constraints at each iteration's end, as GPU XPBD's
+			bendingSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.SBD_BENDING,
+				{ ...strain(), rest_tex: u(null), axis: u(0), phase: u(0), last: u(false), ...constraintSelfUniforms() }),
+			jacobiSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.SBD_JACOBI,
+				{ ...strain(), tri0_tex: u(null), tri1_tex: u(null), rest_tex: u(null), relaxation: u(1), ...constraintSelfUniforms() }),
 			friction: this.pass(S.PBD_FRICTION, { x_tex: u(null), prev_tex: u(null), pin_tex: u(null), h: u(0), slack: u(0) }),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			copy: this.pass(S.COMMON_COPY, { src: u(null) }),
@@ -2301,6 +2323,9 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 
 	gpuStep(dt) {
 		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
+		// with OGC's contact model the self-contacts as hard constraints at each iteration's end (#96): the SELF_CONTACTS passes
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const PB = inSolver ? P.bendingSelf : P.bending, PJ = inSolver ? P.jacobiSelf : P.jacobi;
 		const I = P.integrate.uniforms, F = P.friction.uniforms;
 		const o = this.sceneObstacles(dt);
 		I.gravity.value.fromArray(g.gravity);
@@ -2312,7 +2337,7 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 		setObstacles(I, o);
 		I.held_tex.value = this.heldTexture;
 		const [tri0, tri1, rest] = this.restTextures;
-		for (const U of g.jacobi ? [P.jacobi.uniforms] : [P.triangles.uniforms, P.bending.uniforms]) {
+		for (const U of g.jacobi ? [PJ.uniforms] : [P.triangles.uniforms, PB.uniforms]) {
 			U.pin_tex.value = this.pinTexture;
 			U.grid.value = [this.width, this.rows];
 			U.k_stretch.value.set(g.kStretch(0), g.kStretch(1));
@@ -2326,8 +2351,8 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 			U.drag_target.value.fromArray(drag.target);
 			setObstacles(U, o);
 		}
-		Object.assign(P.jacobi.uniforms, { tri0_tex: { value: tri0 }, tri1_tex: { value: tri1 }, rest_tex: { value: rest }, relaxation: { value: g.relaxation } });
-		P.bending.uniforms.rest_tex.value = rest;
+		Object.assign(PJ.uniforms, { tri0_tex: { value: tri0 }, tri1_tex: { value: tri1 }, rest_tex: { value: rest }, relaxation: { value: g.relaxation } });
+		PB.uniforms.rest_tex.value = rest;
 		const rub = o.coulomb && o.friction > 0;
 		if (rub) {
 			setObstacles(F, o);
@@ -2341,7 +2366,7 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 			[this.cur, this.spare] = [this.spare, this.cur];
 			this.passCount++;
 		};
-		if (ClothMethod.collision.self) this.selfBegin(h);
+		if (self) this.selfBegin(h);
 		this.passCount = 0;
 		for (let s = 0; s < this.substeps; s++) {
 			// 1. the prediction; the current positions become the previous
@@ -2351,10 +2376,16 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 			this.run(P.integrate, this.spare);
 			[this.prev, this.cur, this.spare] = [this.cur, this.spare, this.prev];
 			this.passCount++;
+			if (inSolver) {		// the self-contacts' pairs, within reach of the prediction
+				const U = (g.jacobi ? PJ : PB).uniforms;
+				this.selfEnergyBegin(this.cur.texture);
+				this.selfConstraintUniforms(U);
+				U.start_tex.value = this.prev.texture;
+			}
 			// 2. the iterations
 			for (let it = 0; it < g.iterations; it++) {
-				if (g.jacobi) { step(P.jacobi); continue; }
-				const T = P.triangles.uniforms, B = P.bending.uniforms;
+				if (g.jacobi) { step(PJ); continue; }
+				const T = P.triangles.uniforms, B = PB.uniforms;
 				for (let k = 0; k < 8; k++) {
 					T.parity.value = [(k >> 1) % 2, k >> 2];
 					T.t.value = k % 2;
@@ -2365,11 +2396,12 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 					B.axis.value = k < 3 ? 1 : 0;		// along the columns first, as MakeGrid's triples
 					B.phase.value = k % 3;
 					B.last.value = k === 5;
-					step(P.bending);
+					step(PB);
 				}
 			}
-			// 3. the self-collision, then the friction
-			if (ClothMethod.collision.self) this.selfSubstep(o);
+			// 3. the self-collision (in the solver: the bounds), then the friction
+			if (inSolver) this.selfEnergyEnd();
+			else if (self) this.selfSubstep(o);
 			if (rub) {
 				F.prev_tex.value = this.prev.texture;
 				step(P.friction);

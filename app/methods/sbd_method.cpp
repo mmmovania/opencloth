@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 30 December 2026
 // app/methods/sbd_method.cpp: strain based dynamics (opencloth/sbd.h, #61),
 // after Mueller, Chentanez, Kim and Macklin (SCA 2014) and the author's Game
 // Engine Gems 3 chapter: PBD whose constraints are the entries of each
@@ -37,7 +37,12 @@ public:
 			// predictive contacts (#34): the obstacles and the close pairs kept
 			// inside the iterations
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			// with OGC's contact model the self-contacts in the iterations (#96),
+			// as XPBD's: the pairs on the paths to the prediction, the bounds at
+			// the start, hard constraints after each iteration
+			SelfContactEnergy(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, h);
 			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
+			solver_.after_iteration = SelfContactConstraints(start, q, solver_.after_iteration);
 			solver_.Project(p, mouse, NoGround());		// the ground is the collision pass's, with its friction
 			// the obstacles' contacts with Coulomb friction, the held particles,
 			// and self-collision and CCD when they are on, as PBD's
@@ -48,6 +53,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
+	int SelfContactsInSolver() const override { return kAsConstraints; }		// OGC's contacts as constraints (#96)
 	void InitSolver() override {
 		// the contact scenes: ten substeps and no velocity damping (#38), as PBD
 		const bool was = scene_substeps_;

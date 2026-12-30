@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 30 December 2026
 // app/methods/esic_method.cpp: inextensible cloth by fast projection
 // (opencloth/fast_projection.h), after Goldenthal, Harmon, Fattal, Bercovier
 // and Grinspun, "Efficient Simulation of Inextensible Cloth" (SIGGRAPH
@@ -50,7 +50,16 @@ public:
 		auto contacts = [&](const opencloth::ParticleData& q0, opencloth::Vec3Array& q, opencloth::Real hh) {
 			strain_ = std::max(strain_, solver_.MaxStrain(q));
 			until += hh;
-			CollideStep(opencloth::Points{ q0.x.data(), q0.y.data(), q0.z.data() }, until, hh, q);
+			const opencloth::Points start{ q0.x.data(), q0.y.data(), q0.z.data() };
+			// with OGC's contact model the self-contacts here (#96): fast projection
+			// solves for velocities, so they cannot go into its iterations; the
+			// pairs on the paths to the projected positions, then OGC's contacts as
+			// hard constraints, kSelfIterations Jacobi passes on them, each kept
+			// within the bounds from the start; the velocities follow from the positions
+			SelfContactEnergy(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, hh);
+			if (const std::function<void()> project = SelfContactConstraints(start, q, nullptr))
+				for (int k = 0; k < kSelfIterations; k++) project();
+			CollideStep(start, until, hh, q);
 		};
 		halvings_ = 0;
 		for (int s = 0; s < substeps_; s++) {
@@ -63,8 +72,10 @@ public:
 	}
 
 protected:
+	static constexpr int kSelfIterations = 10;		// OGC's contacts' passes after each projection (#96), PBD's iterations
 	bool CanSimulateSoftBody() const override { return false; }
 	bool PositionBased() const override { return true; }
+	int SelfContactsInSolver() const override { return kAsConstraints; }		// OGC's contacts as constraints after the projection (#96)
 
 	void InitSolver() override {
 		Build();

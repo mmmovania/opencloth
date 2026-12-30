@@ -1,4 +1,4 @@
-// Last modified: 23 December 2026
+// Last modified: 30 December 2026
 // app/methods/pbd_method.cpp: position based dynamics (Mueller et al. 2007), as in
 // the OpenCloth_PositionBasedDynamics demo: predict positions, then move them
 // to satisfy distance and bending constraints a number of times, and take the
@@ -43,7 +43,12 @@ public:
 			// predictive contacts (#34): the obstacles and the close pairs kept
 			// inside the iterations
 			const opencloth::Points start{ p.x.data(), p.y.data(), p.z.data() };
+			// with OGC's contact model the self-contacts in the iterations (#96),
+			// as XPBD's: the pairs on the paths to the prediction, the bounds at
+			// the start, hard constraints after each iteration
+			SelfContactEnergy(start, opencloth::Points{ q.x.data(), q.y.data(), q.z.data() }, h);
 			PredictContacts(start, opencloth::Real(s + 1) * h, q, solver_.after_iteration);
+			solver_.after_iteration = SelfContactConstraints(start, q, solver_.after_iteration);
 			// the ground is the collision pass's, with its friction (in the
 			// projection it would put the particles back on it without)
 			solver_.Project(p, mouse, NoGround());
@@ -57,6 +62,7 @@ public:
 
 protected:
 	bool PositionBased() const override { return true; }
+	int SelfContactsInSolver() const override { return kAsConstraints; }		// OGC's contacts as constraints (#96)
 
 	void InitSolver() override {
 		// the contact scenes: ten substeps, XPBD's springs (the cloth as soft

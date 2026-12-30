@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 30 December 2026
 // shaders/sbd/strain.glsl: GPU SBD (Mueller, Chentanez, Kim and Macklin, SCA
 // 2014), what its passes share, included by sbd/triangles.frag,
 // sbd/bending.frag and sbd/jacobi.frag (after common/grid.glsl and
@@ -12,6 +12,10 @@
 //   - bend: PBD's triangle bending of a triple (PbdSolver::ProjectBending)
 //   - finish: the mouse and the obstacles after an iteration's constraints
 //     (w adding up the pushes, for the friction)
+// With SELF_CONTACTS (#96, OGC's contact model) finish also takes the cloth's
+// contacts with itself, OGC's as hard constraints (collision/
+// ogc_constraint.glsl, as GPU XPBD's) from the positions at the substep's
+// start (start_tex), and keeps the particle within its displacement bound.
 uniform sampler2D x_tex, pin_tex;		// the positions, the pins and masses
 uniform vec2 k_stretch;				// per iteration: along the warp (u), the weft (v)
 uniform float k_shear, k_area, k_bend, mouse_stiffness;
@@ -104,9 +108,13 @@ void bend(vec3 q[3], float w[3], float rest, out vec3 d[3]) {
 	d[2] = -k_bend * ((4.0 * w[2]) / W) * force;
 }
 #include "collision/obstacles.glsl"
+#ifdef SELF_CONTACTS
+uniform sampler2D start_tex;		// the positions at the substep's start
+#include "collision/ogc_constraint.glsl"
+#endif
 // after an iteration's constraints: the mouse on the dragged free particle
-// (PBD's, a fraction of the way), then the obstacles push x out, w adding up
-// the pushes
+// (PBD's, a fraction of the way), (SELF_CONTACTS) the self-contacts, then the
+// obstacles push x out, w adding up the pushes; (SELF_CONTACTS) x within its bound
 void finish(ivec2 c, float wc, inout vec3 x, inout float w) {
 	if (c == drag_texel && wc > 0.0) {
 		vec3 d = x - drag_target;
@@ -114,8 +122,15 @@ void finish(ivec2 c, float wc, inout vec3 x, inout float w) {
 		if (len > 1e-7)
 			x -= (len * (d / len)) * mouse_stiffness;
 	}
+#ifdef SELF_CONTACTS
+	int contacts;		// OGC's, as GPU XPBD's
+	x += ogc_correction(c.y * grid.x + c.x, wc, contacts);
+#endif
 	float mu;
 	vec3 surface, pushed = push_out(x, surface, mu);
 	w += length(pushed - x);
 	x = pushed;
+#ifdef SELF_CONTACTS
+	if (wc > 0.0) x = ogc_bounded(c, x);		// within its bound from the start
+#endif
 }

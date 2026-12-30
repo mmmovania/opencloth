@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // demos/common/gpu_sbd.h: strain based dynamics (Mueller, Chentanez, Kim and
 // Macklin, "Strain Based Dynamics", SCA 2014; M. M. Movania, "Simulating
 // Soft Bodies Using Strain Based Dynamics", Game Engine Gems 3, 2016) on the
@@ -20,6 +20,10 @@
 //      and the obstacles
 //   3. 'self' if given (the self-collision on the positions,
 //      gpu_self_collision.h), then in a contact scene pbd/friction.frag
+// With 'in_solver' (#96, OGC's contact model) the passes that end an
+// iteration (the last bending pass, or the Jacobi pass) are compiled with
+// SELF_CONTACTS: OGC's contacts as hard constraints there, as GPU XPBD's
+// (sbd/strain.glsl's finish), within the displacement bounds, instead of 'self'
 // then, once a step, the normals. Nothing is read back.
 #pragma once
 
@@ -65,7 +69,7 @@ struct GpuSbd {
 			glDeleteTextures(1, &t->texture);
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
-		for (GLuint p : { triangles, bending, jacobi }) glDeleteProgram(p);
+		for (GLuint p : { triangles, bending, jacobi, bending_self, jacobi_self }) glDeleteProgram(p);
 		*this = GpuSbd();
 	}
 
@@ -73,9 +77,15 @@ struct GpuSbd {
 	// particle (-1: none) and the mouse, the obstacles 'o' (gpu_obstacles.h;
 	// in a contact scene Coulomb's friction after the iterations), and 'self'
 	// after the iterations if given
+	GLuint bending_self = 0, jacobi_self = 0;		// with SELF_CONTACTS (#96), made the first time
 	void Step(GpuCloth& gpu, const opencloth::GridSbd& g, int substeps, opencloth::Real dt, int drag, const opencloth::Vec3& target,
-	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr) {
+	          const gpu_obstacles::Obstacles& o, const std::function<void()>& self = nullptr, const SelfInSolver* in_solver = nullptr) {
 		glDisable(GL_DEPTH_TEST);
+		if (in_solver && !bending_self) {
+			bending_self = Program(kPassVertex, WithDefine(gpu_shaders::kSbdBending, "SELF_CONTACTS").c_str());
+			jacobi_self = Program(kPassVertex, WithDefine(gpu_shaders::kSbdJacobi, "SELF_CONTACTS").c_str());
+		}
+		const GLuint bending = in_solver ? bending_self : this->bending, jacobi = in_solver ? jacobi_self : this->jacobi;		// this step's
 		gpu.Forget();		// the drawing and the panel used OpenGL since the last step
 		const float h = float(dt / substeps);
 		const int ti = drag < 0 ? -1 : drag % width, tj = drag < 0 ? -1 : drag / width;
@@ -132,11 +142,16 @@ struct GpuSbd {
 			std::swap(gpu.prev, gpu.cur);
 			std::swap(gpu.cur, gpu.spare);
 			passes++;
+			if (in_solver) {		// the self-contacts' pairs, within reach of the prediction
+				in_solver->begin(gpu.cur.texture);
+				gpu.Use(g.jacobi ? jacobi : bending);
+				in_solver->bind(g.jacobi ? jacobi : bending, 13);		// the lists and bounds on units the passes leave
+			}
 			// 2. the iterations
 			for (int it = 0; it < g.iterations; it++) {
 				if (g.jacobi) {
 					gpu.Pass(jacobi, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", pins }, { "tri0_tex", tri[0].texture },
-					                              { "tri1_tex", tri[1].texture }, { "rest_tex", rest.texture } });
+					                              { "tri1_tex", tri[1].texture }, { "rest_tex", rest.texture }, { "start_tex", gpu.prev.texture } });
 					std::swap(gpu.cur, gpu.spare);
 					passes++;
 					continue;
@@ -154,13 +169,15 @@ struct GpuSbd {
 					glUniform1i(axis_loc, k < 3 ? 1 : 0);		// along the columns first, as MakeGrid's triples
 					glUniform1i(phase_loc, k % 3);
 					glUniform1i(last_loc, k == 5 ? 1 : 0);
-					gpu.Pass(bending, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", pins }, { "rest_tex", rest.texture } });
+					gpu.Pass(bending, gpu.spare, { { "x_tex", gpu.cur.texture }, { "pin_tex", pins }, { "rest_tex", rest.texture }, { "start_tex", gpu.prev.texture } });
 					std::swap(gpu.cur, gpu.spare);
 					passes++;
 				}
 			}
-			// 3. the self-collision, then the friction with the obstacles
-			if (self)
+			// 3. the self-collision (in the solver: the bounds), then the friction with the obstacles
+			if (in_solver)
+				in_solver->end();
+			else if (self)
 				self();
 			if (rub) {
 				gpu.Pass(friction, gpu.spare, { { "x_tex", gpu.cur.texture }, { "prev_tex", gpu.prev.texture }, { "pin_tex", pins } });
