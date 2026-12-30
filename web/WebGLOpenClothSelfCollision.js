@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 30 December 2026
 // WebGLOpenClothSelfCollision.js: the C++ demo demos/self_collision on a web
 // page (#50): PBD with self-collision, the cloth never passing through
 // itself, in ten scenes. The simulation is app/self_collision_scenes.js on
@@ -15,7 +15,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep, pickOnRay } from './app/core.js';
 import { appendBoxLines, BvhBroadPhase } from './app/collision.js';
-import { SCENES, SelfCollisionDemo } from './app/self_collision_scenes.js';
+import { SCENES, SelfCollisionDemo, sceneSettings } from './app/self_collision_scenes.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -160,6 +160,7 @@ gui.add(state, 'pause').name('Pause (Space)');
 gui.add(state, 'restart').name('Restart (R)');
 gui.add(state, 'showBvh').name('show BVH (B)').listen();
 gui.add(state, 'bvhLevel', 0, 16, 1).name('BVH level (V)').listen();
+gui.add(sceneSettings, 'tight', 0.01, 0.1, 0.005).name('scene 6: tight at (stretch)');		// the ribbon this much longer: the turning stops
 const note = document.createElement('div');
 note.className = 'note';
 gui.$children.appendChild(note);
@@ -241,7 +242,7 @@ renderer.setAnimationLoop((timestamp) => {
 	if (frames >= 30) {
 		const p = demo.scene.cloth.particles, st = demo.stats;
 		note.textContent = `${p.n} particles, ${demo.time.toFixed(1)} s · step ${(stepMs / frames).toFixed(1)} ms (resolve ${(resolveMs / frames).toFixed(1)}) · ` +
-			`pairs ${demo.self.gathered.length} + ${st.contacts} · put back ${st.frozen}`;
+			`pairs ${demo.self.gathered.length} + ${st.contacts} · put back ${st.frozen}` + (demo.scene.status ? ` · ${demo.scene.status}` : '');
 		frames = 0; stepMs = 0; resolveMs = 0;
 	}
 	draw();

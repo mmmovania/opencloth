@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 30 December 2026
 // demos/self_collision: position based dynamics with self-collision (#49), on
 // opencloth_core: the cloth never passes through itself. Ten scenes (keys 1
 // to 9, and 0 for the tenth; --scene N on the command line):
@@ -11,9 +11,10 @@
 //   4  a sheet held at its corners, and a smaller one falling onto it
 //   5  a twisting ribbon: both ends held in place, the top still and the
 //      bottom turned round and round, until it twists up
-//   6  a ribbon held by two cylinders, at its top and bottom, turning the
-//      opposite ways: it winds into a braid between them, three turns, the
-//      bottom cylinder rising to give the slack the twist takes
+//   6  a tight ribbon held by two cylinders, at its top and bottom, turning
+//      the opposite ways in place: it winds into a braid between them, and
+//      the turning stops once the braid is tight (the ribbon 4 % longer
+//      than at rest: [ and ] change it)
 //   7  a cylinder drops into a ribbon hanging as a U, then turns about the
 //      vertical and winds the two strands round each other (a swing wound up)
 //   8  the 0.1 demos' cloth on the ellipsoid, to fold over by dragging
@@ -21,7 +22,8 @@
 //   10 a cloth falls onto a torus, a signed distance field built from its mesh (#30)
 // B shows the BVH over the triangles and V picks its level (the boxes of one
 // level of the tree, from the root to the leaves); R restarts the scene. The
-// window's title shows the time a step takes and how many pairs are kept apart.
+// window's title shows the time a step takes and how many pairs are kept apart
+// (scene 6: also the turns and how much longer the ribbon is).
 //
 // Each substep:
 // 1. PBD predicts the positions, and SelfCollision::Gather() finds the pairs
@@ -55,6 +57,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 using namespace opencloth;
@@ -94,6 +97,8 @@ struct Scene {
 	// what moves by itself, every substep at 'time': held particles (their
 	// predicted positions, q) and the rollers
 	std::function<void(Scene&, Vec3Array& q, Real time)> animate;
+	Real tight = Real(0.04);			// scene 6: how much longer than at rest the ribbon is when the turning stops
+	std::string status;					// what animate reports, for the title
 	// the sphere, drawn: its points at radius 1 and colours (stripes, to see it spin)
 	Cloth ball;
 	std::vector<Vec3> ball_unit;
@@ -240,18 +245,20 @@ Scene MakeScene(int number) {
 		// ends held just off them (held on their axes, the particles beside the
 		// ends were pushed out of the capsules every iteration and those quads
 		// stretched without bound); the cylinders turn the opposite ways about
-		// the vertical and wind the ribbon into a braid between them. The turning
-		// eases to a stop at 3 turns between the ends, and the bottom cylinder
-		// rises to give the slack the twist takes: a ribbon of width w twisted by
-		// t between ends L apart has edges sqrt(L^2 + (t w / 2)^2) long, so for
-		// the cloth to keep its length the ends come to sqrt(L0^2 - (t w / 2)^2)
-		// apart (here at most 0.35 of the length: past that it coils). Twisted
-		// on and on between fixed ends, it needed more length than it has from
-		// about 2.5 turns on: after 10 s the quads beside the ends were 130 to
-		// 200 % stretched and the rest 30 to 70 %; now at most 17 %.
-		s.name = "a ribbon twisted between two cylinders";
-		const int across = 13, along = 20;
-		const Real top = Real(1.95), bottom = Real(0.36), width = Real(0.2), radius = Real(0.09);
+		// the vertical, in place, and wind the ribbon into a braid between them.
+		// The ribbon is short and starts tight, its ends its length apart. A
+		// ribbon of width w twisted by t between ends L apart needs edges
+		// sqrt(L^2 + (t w / 2)^2) long, so with the ends fixed every turn
+		// stretches it; the scene measures each substep how much longer the
+		// ribbon is than at rest (its edges along its length, on average), and
+		// once that passes 'tight' (4 %; [ and ] change it) the turning eases to
+		// a stop over half a second and stays stopped: the braid is tight. (The
+		// largest edge stretch, near the ends, runs far ahead of it: past 10 %
+		// within half a turn.) (Before, the bottom cylinder rose to give the twist its
+		// slack, for three turns.)
+		s.name = "a ribbon twisted tight between two cylinders";
+		const int across = 13, along = 14;
+		const Real top = Real(1.45), bottom = Real(0.36), width = Real(0.2), radius = Real(0.09);
 		const Real off = Real(1.02) * radius + Real(0.005);		// the capsules' contact radius and a little more
 		const Real length = (top - off) - (bottom + off);
 		s.cloth = Ribbon(across, along, width, length, Vec3(0, top - off, 0));
@@ -267,45 +274,60 @@ Scene MakeScene(int number) {
 				start.push_back(At(s.cloth.particles, k));
 				sense.push_back(j == 0 ? 1 : -1);		// the top one way, the bottom the other
 			}
-		const Real half = width / 2 + Real(0.04), omega = 2;
-		const Real most = Real(1.5) * 2 * Real(kPi);		// each end's turn: 3 turns between them
+		const Real half = width / 2 + Real(0.04), omega = 2, ease = Real(0.5);
 		for (Real y : { top, bottom }) {
 			Scene::Roller r;
 			r.shape = Capsule{ Vec3(-half, y, 0), Vec3(half, y, 0), radius };
 			r.pivot = Vec3(0, y, 0);
 			s.rollers.push_back(r);
 		}
-		// each end's angle, starting at omega and easing to 'most'; the bottom's rise
-		auto angle = [omega, most](Real time) { return most * (1 - std::exp(-omega * time / most)); };
-		auto rise = [length, width](Real a) {
-			const Real edge = a * width;		// (2 a) w / 2: the turn between the ends times half the width
-			// at most 0.35 of the length: past about 1.5 turns a ribbon this wide
-			// cannot stay straight however close its ends; it coils (the braid)
-			return std::min(length - std::sqrt(std::max(length * length - edge * edge, Real(0))), Real(0.35) * length);
-		};
-		s.animate = [held, start, sense, omega, most, half, top, bottom, angle, rise](Scene& sc, Vec3Array& q, Real time) {
-			const Real a = angle(time), up = rise(a);
-			const Real spin = omega * std::exp(-omega * time / most), dt = Real(1e-3);
-			const Real climb = (rise(angle(time + dt)) - up) / dt;
-			for (std::size_t k = 0; k < held.size(); k++)
-				Put(q, held[k], TurnAboutY(start[k], sense[k] * a) + Vec3(0, sense[k] < 0 ? up : Real(0), 0));
+		// the turning's state: each end's angle, the last time, and when it was found tight (-1: not yet)
+		struct Turning { Real angle = 0, last = 0, tight_at = -1, stretch = 0; };
+		auto state = std::make_shared<Turning>();
+		const Real du = width / Real(across), dv = length / Real(along);
+		s.animate = [held, start, sense, omega, ease, half, top, bottom, state, across, along, row, du, dv](Scene& sc, Vec3Array& q, Real time) {
+			Turning& t = *state;
+			if (time < t.last) *state = Turning();		// a restart
+			// how tight the ribbon is: its edges along its length, stretched on
+			// average (the ribbon's own length over its rest length, less 1),
+			// and the most any edge is
+			Real mean = 0, most = 0;
+			for (int j = 0; j < along; j++)
+				for (int i = 0; i <= across; i++) {
+					const std::size_t k = std::size_t(j * row + i), n = k + std::size_t(row);
+					const Real e = Length(Vec3(q.x[n] - q.x[k], q.y[n] - q.y[k], q.z[n] - q.z[k])) / dv - 1;
+					mean += e;
+					most = std::max(most, e);
+				}
+			mean /= Real(along * row);
+			t.stretch = mean;
+			if (t.tight_at < 0 && mean > sc.tight) t.tight_at = time;
+			// the rate: eased in over 'ease', eased out over 'ease' once tight
+			Real rate = omega * std::min(Real(1), time / ease);
+			if (t.tight_at >= 0) rate *= std::max(Real(0), 1 - (time - t.tight_at) / ease);
+			t.angle += rate * std::max(Real(0), time - t.last);
+			t.last = time;
+			for (std::size_t k = 0; k < held.size(); k++) Put(q, held[k], TurnAboutY(start[k], sense[k] * t.angle));
 			for (std::size_t k = 0; k < 2; k++) {
 				Scene::Roller& r = sc.rollers[k];
-				const Real turn = (k == 0 ? 1 : -1) * a;
-				r.pivot.y = k == 0 ? top : bottom + up;
-				r.shape.a = TurnAboutY(Vec3(-half, r.pivot.y, 0), turn);
-				r.shape.b = TurnAboutY(Vec3(half, r.pivot.y, 0), turn);
-				r.spin = (k == 0 ? 1 : -1) * spin;
-				r.velocity = Vec3(0, k == 0 ? Real(0) : climb, 0);
+				const Real turn = (k == 0 ? 1 : -1) * t.angle, y = k == 0 ? top : bottom;
+				r.shape.a = TurnAboutY(Vec3(-half, y, 0), turn);
+				r.shape.b = TurnAboutY(Vec3(half, y, 0), turn);
+				r.spin = (k == 0 ? 1 : -1) * rate;
 			}
+			char text[160];
+			std::snprintf(text, sizeof(text), " | %.2f turns, ribbon %.1f %% longer (tight at %.0f %%%s), an edge at most %.0f %%",
+			              double(2 * t.angle / (2 * kPi)), double(mean) * 100, double(sc.tight) * 100, t.tight_at >= 0 ? ": stopped" : "",
+			              double(most) * 100);
+			sc.status = text;
 		};
 		Paint(s, 0, 0.9f, 0.4f, 0.38f);
 		s.two_tone = true;
 		s.back[0] = 0.75f; s.back[1] = 0.25f; s.back[2] = 0.25f;
 		s.friction = Real(0.6);
 		s.self_friction = Real(0.4);
-		s.substeps = 2;		// with one, the braid's quads stretched up to 47 %; with two, 17 %
-		s.target = Vec3(0, Real(1.15), 0); s.distance = 3; s.pitch = 12;
+		s.substeps = 2;
+		s.target = Vec3(0, Real(0.9), 0); s.distance = Real(2.4); s.pitch = 12;
 	} else if (number == 7) {
 		// a ribbon hangs as a deep U from two anchors; a cylinder drops into the
 		// sling, settles, then turns about the vertical, the band of ribbon under
@@ -560,8 +582,10 @@ int main(int argc, char** argv) {
 	PbdSolver solver;
 	SelfCollision self;
 	Real time = 0;
+	Real tight = Real(0.04);		// scene 6's, kept across restarts ([ and ])
 	auto restart = [&]() {
 		scene = MakeScene(number);
+		scene.tight = tight;
 		if (scene.obstacle == 2)
 			MakeBall(scene);
 		shape = ShapeCloth(scene.shape, !scene.sdf, shape_colors);
@@ -600,6 +624,8 @@ int main(int argc, char** argv) {
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_B)) show_bvh = !show_bvh;
 		if (viewer.KeyPressed(GLFW_KEY_V)) level = (level + 1) % 16;
+		if (viewer.KeyPressed(GLFW_KEY_LEFT_BRACKET)) scene.tight = tight = std::max(Real(0.01), tight - Real(0.01));		// scene 6
+		if (viewer.KeyPressed(GLFW_KEY_RIGHT_BRACKET)) scene.tight = tight = std::min(Real(0.1), tight + Real(0.01));
 
 		ParticleData& p = scene.cloth.particles;
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
@@ -687,10 +713,10 @@ int main(int argc, char** argv) {
 		}
 		step_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
 		if (++frames == 30) {
-			char title[256];
-			std::snprintf(title, sizeof(title), "%d: %s | %zu particles | step %.1f ms (Resolve %.1f) | pairs %zu + %zu | put back %zu",
+			char title[384];
+			std::snprintf(title, sizeof(title), "%d: %s | %zu particles | step %.1f ms (Resolve %.1f) | pairs %zu + %zu | put back %zu%s",
 			              number, scene.name, scene.cloth.num_particles(), step_ms / frames, resolve_ms / frames,
-			              self.gathered().size(), stats.contacts, frozen);
+			              self.gathered().size(), stats.contacts, frozen, scene.status.c_str());
 			viewer.SetTitle(title);
 			step_ms = resolve_ms = 0;
 			frozen = 0;

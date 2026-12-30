@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 30 December 2026
 // self_collision_scenes.js: the scenes of the C++ demo demos/self_collision
 // for the web (#50), and the four contact benchmark scenes (#64, as
 // opencloth/contact_scenes.h, which the C++ app runs with every method),
@@ -20,7 +20,7 @@ import * as collision from './collision.js';
 
 export const SCENES = [
 	'a falling ribbon', 'a cloth on a spinning sphere', 'ten sheets', 'a cloth on another', 'a twisting ribbon',
-	'a ribbon twisted between two cylinders', 'a cylinder winds up a ribbon sling', 'the cloth on the ellipsoid (drag it)',
+	'a ribbon twisted tight between two cylinders', 'a cylinder winds up a ribbon sling', 'the cloth on the ellipsoid (drag it)',
 	'a cloth on a table (triangle mesh)', 'a cloth on a torus (signed distance field)',
 	'benchmark 1: drape on a sphere', 'benchmark 2: cloth on a rotating sphere', 'benchmark 3: twisted cloth',
 	'benchmark 4: cloth through a funnel', 'benchmark 5: layers on a rotating sphere',
@@ -127,6 +127,10 @@ function benchmark(s, kind) {
 
 // scene 1 to 10, as in demos/self_collision/main.cpp; 11 to 14, the
 // benchmark scenes 1 to 5
+// what stays across scenes and restarts: scene 6's tightness, how much
+// longer than at rest the ribbon is when its turning stops
+export const sceneSettings = { tight: 0.04 };
+
 export function makeScene(number) {
 	const s = {
 		number, name: SCENES[number - 1], twoTone: false, back: [0.9, 0.5, 0.2], substeps: 2, kBend: 0.5, friction: 0, selfFriction: 0.3,
@@ -194,16 +198,17 @@ export function makeScene(number) {
 		Object.assign(s, { twoTone: true, back: [0.93, 0.85, 0.7], selfFriction: 0.35, target: [0, 1.35, 0], distance: 3.4, pitch: 10 });
 	} else if (number === 6) {
 		// a ribbon held at its top and bottom by two cylinders (capsules) turning
-		// the opposite ways about the vertical: it winds into a braid between
-		// them. As demos/self_collision scene 6: the ends held just off the
-		// capsules (on their axes, the particles beside them were pushed out
-		// every iteration and those quads stretched without bound); the turning
-		// eases to a stop at 3 turns between the ends; the bottom cylinder rises
-		// to give the slack the twist takes, L0 - sqrt(L0^2 - (t w / 2)^2) for a
-		// twist t between the ends, at most 0.35 of the length (past that the
-		// ribbon coils); two substeps
-		const across = 13, along = 20, row = across + 1, top = 1.95, bottom = 0.36, width = 0.2, radius = 0.09;
-		const off = 1.02 * radius + 0.005, length = (top - off) - (bottom + off);
+		// the opposite ways about the vertical, in place: it winds into a braid
+		// between them. As demos/self_collision scene 6: the ends held just off
+		// the capsules (on their axes, the particles beside them were pushed out
+		// every iteration and those quads stretched without bound); the ribbon
+		// short and tight, its ends its length apart. With the ends fixed every
+		// turn stretches it, so each substep the scene measures how much longer
+		// than at rest the ribbon is (its edges along its length, on average),
+		// and once that passes sceneSettings.tight (4 %) the turning eases to a
+		// stop over half a second and stays stopped: the braid is tight. Two substeps
+		const across = 13, along = 14, row = across + 1, top = 1.45, bottom = 0.36, width = 0.2, radius = 0.09;
+		const off = 1.02 * radius + 0.005, length = (top - off) - (bottom + off), dv = length / along;
 		s.cloth = ribbon(across, along, width, length, [0, top - off, 0]);
 		const held = [], start = [], sense = [];
 		for (let i = 0; i < row; i++)
@@ -214,31 +219,41 @@ export function makeScene(number) {
 				start.push(at(s.cloth.particles, k));
 				sense.push(j === 0 ? 1 : -1);
 			}
-		const half = width / 2 + 0.04, omega = 2, most = 1.5 * 2 * Math.PI;		// each end's turn: 3 turns between them
+		const half = width / 2 + 0.04, omega = 2, ease = 0.5;
 		for (const y of [top, bottom])
 			s.rollers.push({ a: [-half, y, 0], b: [half, y, 0], radius, velocity: [0, 0, 0], pivot: [0, y, 0], spin: 0 });
-		const angle = (time) => most * (1 - Math.exp(-omega * time / most));
-		const rise = (a) => Math.min(length - Math.sqrt(Math.max(length * length - (a * width) ** 2, 0)), 0.35 * length);
+		const t = { angle: 0, last: 0, tightAt: -1 };
 		s.animate = (sc, q, time) => {
-			const a = angle(time), up = rise(a), spin = omega * Math.exp(-omega * time / most), dt = 1e-3;
-			const climb = (rise(angle(time + dt)) - up) / dt;
-			held.forEach((i, k) => {
-				const v = turnAboutY(start[k], sense[k] * a);
-				if (sense[k] < 0) v[1] += up;
-				put(q, i, v);
-			});
+			if (time < t.last) Object.assign(t, { angle: 0, last: 0, tightAt: -1 });		// a restart
+			// how tight: the edges along the ribbon, stretched on average, and the most any is
+			let mean = 0, most = 0;
+			for (let j = 0; j < along; j++)
+				for (let i = 0; i <= across; i++) {
+					const k = j * row + i, n = k + row;
+					const e = Math.hypot(q.x[n] - q.x[k], q.y[n] - q.y[k], q.z[n] - q.z[k]) / dv - 1;
+					mean += e;
+					most = Math.max(most, e);
+				}
+			mean /= along * row;
+			if (t.tightAt < 0 && mean > sceneSettings.tight) t.tightAt = time;
+			let rate = omega * Math.min(1, time / ease);		// eased in, and out once tight
+			if (t.tightAt >= 0) rate *= Math.max(0, 1 - (time - t.tightAt) / ease);
+			t.angle += rate * Math.max(0, time - t.last);
+			t.last = time;
+			held.forEach((i, k) => put(q, i, turnAboutY(start[k], sense[k] * t.angle)));
 			sc.rollers.forEach((r, k) => {
-				const turn = (k === 0 ? 1 : -1) * a;
-				r.pivot[1] = k === 0 ? top : bottom + up;
-				r.a = turnAboutY([-half, r.pivot[1], 0], turn);
-				r.b = turnAboutY([half, r.pivot[1], 0], turn);
-				r.spin = (k === 0 ? 1 : -1) * spin;
-				r.velocity = [0, k === 0 ? 0 : climb, 0];
+				const turn = (k === 0 ? 1 : -1) * t.angle, y = k === 0 ? top : bottom;
+				r.a = turnAboutY([-half, y, 0], turn);
+				r.b = turnAboutY([half, y, 0], turn);
+				r.spin = (k === 0 ? 1 : -1) * rate;
+				r.velocity = [0, 0, 0];
 			});
+			sc.status = `${(2 * t.angle / (2 * Math.PI)).toFixed(2)} turns, the ribbon ${(mean * 100).toFixed(1)} % longer ` +
+				`(tight at ${(sceneSettings.tight * 100).toFixed(0)} %${t.tightAt >= 0 ? ': stopped' : ''}), an edge at most ${(most * 100).toFixed(0)} %`;
 		};
 		paint(s, 0, 0.9, 0.4, 0.38);
 		Object.assign(s, { twoTone: true, back: [0.75, 0.25, 0.25], friction: 0.6, selfFriction: 0.4, substeps: 2,
-			target: [0, 1.15, 0], distance: 3, pitch: 12 });
+			target: [0, 0.9, 0], distance: 2.4, pitch: 12 });
 	} else if (number === 7) {
 		// a ribbon hangs as a deep U from two anchors; a cylinder drops into the
 		// sling, settles, then turns about the vertical, the band of ribbon under
