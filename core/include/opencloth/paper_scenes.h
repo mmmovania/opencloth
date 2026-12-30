@@ -45,6 +45,17 @@
 //                    standing on the floor, which catches it, in the
 //                    figure's speckled fabric
 // Both are drawn as the figure: navy behind, the figure's camera, its fabric.
+//   kImexPostures    Desbrun, Schroeder and Barr, "Interactive Animation of
+//                    Structured Deformable Objects", Graphics Interface 1999,
+//                    figure 7 ("Different hanging postures of a cloth-like
+//                    material"): four square cloths of 11 x 11 particles
+//                    hanging by one corner, from soft to stiff springs (ks
+//                    10, 30, 100 and 1,000 N/m), one IMEX step of 1/60 s a
+//                    frame (Imex), the springs then held to 10 % (their
+//                    inverse dynamics); the soft ones fold, the stiffest
+//                    hangs as a flat diamond. Drawn as the figure
+//                    (panel_wireframe): white panels
+//                    framed in black, the springs as black lines.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -63,7 +74,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -140,6 +151,10 @@ public:
 	// floor under a spotlight, with its shadow; each panel's camera looks at
 	// its piece's panel_target (from the middle of its held particles) from
 	// the scene's distance, yaw and pitch
+	// panel_wireframe (with panel_columns): as Desbrun et al.'s figure 7
+	// instead, white panels framed in black, each piece's springs as black
+	// lines, no floor, light or rods; the label: the piece and its stretch
+	bool panel_wireframe = false;
 	int panel_columns = 0;
 	float panel_aspect = 1.1f;
 	Vec3 panel_target = Vec3(0, Real(-0.5), 0);

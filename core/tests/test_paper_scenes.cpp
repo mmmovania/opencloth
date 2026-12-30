@@ -16,12 +16,16 @@
 //   * Baraff and Witkin figures 1 and 2: the cloth rests on the table's top,
 //     centred, its corners above the floor; the cylinder's top catches the
 //     sheet; both under 15 % and outside the solids
+//   * IMEX figure 7: finite at every stiffness (1,000 N/m in one step of
+//     1/60 s), the stiffer the less stretched; the stiffest hangs as a flat
+//     diamond, the softest folds
 //   * the mouse: a grabbed particle is moved to a target in reach, held back
 //     from one out of reach with the patch within its strain, and released
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/paper_scenes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -178,6 +182,25 @@ static void TestBaraff() {
 	CHECK(inside == 0);
 }
 
+static Real Width(const Cloth& c) {
+	Real lo = c.particles.x[0], hi = lo;
+	for (std::size_t i = 0; i < c.particles.size(); i++) { lo = std::min(lo, c.particles.x[i]); hi = std::max(hi, c.particles.x[i]); }
+	return hi - lo;
+}
+static void TestImex() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kImexPostures);
+	Run(*s, 8);
+	Real stretch[4];
+	for (int k = 0; k < 4; k++) {
+		CHECK(Finite(s->pieces[std::size_t(k)]));
+		stretch[k] = MaxStructuralStretch(s->pieces[std::size_t(k)]);
+	}
+	CHECK(stretch[0] > stretch[1] && stretch[1] > stretch[2] && stretch[2] > stretch[3]);
+	CHECK(stretch[0] < Real(0.2) && stretch[3] < Real(0.02));
+	CHECK(Width(s->pieces[3]) > Real(1.35));		// the diamond's width, 1.41 m
+	CHECK(Width(s->pieces[0]) < Real(1.0));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -185,6 +208,7 @@ int main() {
 	TestProvot();
 	TestXpbd();
 	TestBaraff();
+	TestImex();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

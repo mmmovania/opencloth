@@ -1,9 +1,14 @@
-// Last modified: 17 December 2026
+// Last modified: 30 December 2026
 // demos/imex: a mass-spring cloth stepped with implicit-explicit (IMEX)
 // integration, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects" (Graphics Interface 1999), on opencloth_core,
 // as in the 0.1 demo OpenCloth_IMEX. The cloth hangs from two corners and
 // falls onto an ellipsoid; drag it with the left mouse button.
+//
+// It starts with the paper's figure 7 (#97; opencloth/paper_scenes.h):
+// four cloths hanging by one corner, from soft to stiff springs, one IMEX
+// step a frame, drawn as the figure (white panels, the springs as black
+// lines). V the stretch colours, R restarts, the mouse drags; P this scene.
 //
 // IMEX treats the linear part of the springs implicitly and the rest
 // explicitly. The linear part gives one constant matrix, A = M + h^2 L (L from
@@ -13,6 +18,7 @@
 //                 x += h v
 // where w is the rotation the filter added (it treats every spring as if its
 // rest length were zero), taken out about the centre of mass x_g.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -52,7 +58,11 @@ int main(int argc, char** argv) {
 	Imex imex;
 	imex.Init(p, springs, stepper.step / substeps);
 
+	// the paper's figure first (P: this scene)
+	PaperSceneRunner papers(viewer, { kImexPostures });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "IMEX")) continue;		// the figure had the frame
+		if (papers.Left()) cloth = DemoCloth();
 		// the mouse: a spring from the particle under it to the mouse
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
 		MouseDrag mouse;

@@ -465,6 +465,8 @@ private:
 			{ 'd', { "00001", "00001", "01101", "10011", "10001", "10001", "01111", "00000" } },
 			{ 'e', { "00000", "00000", "01110", "10001", "11111", "10000", "01110", "00000" } },
 			{ 'r', { "00000", "00000", "10110", "11001", "10000", "10000", "10000", "00000" } },
+			{ 'k', { "10000", "10000", "10010", "10100", "11000", "10100", "10010", "00000" } },
+			{ '%', { "11000", "11001", "00010", "00100", "01000", "10011", "00011", "00000" } },
 			{ '.', { "00000", "00000", "00000", "00000", "00000", "01100", "01100", "00000" } },
 			{ ':', { "00000", "01100", "01100", "00000", "01100", "01100", "00000", "00000" } },
 			{ 'P', { "11110", "10001", "10001", "11110", "10000", "10000", "10000", "00000" } },
@@ -508,11 +510,25 @@ private:
 	}
 public:
 	// a label at the top of the panel Panel() last set up, in the middle
-	void PanelLabel(const char* text) {
+	void PanelLabel(const char* text, float r = 0.92f, float g = 0.92f, float b = 0.92f) {
 		GLint vp[4];
 		glGetIntegerv(GL_VIEWPORT, vp);
 		const int scale = vp[3] > 300 ? 2 : 1;
-		DrawTextAt(text, vp[2], vp[3], 0.0f, 1.0f - 2.0f * float(6 * scale) / float(vp[3] > 0 ? vp[3] : 1), scale, 0.92f, 0.92f, 0.92f);
+		DrawTextAt(text, vp[2], vp[3], 0.0f, 1.0f - 2.0f * float(6 * scale) / float(vp[3] > 0 ? vp[3] : 1), scale, r, g, b);
+		glEnable(GL_DEPTH_TEST);
+	}
+	// a frame round the panel Panel() last set up, one pixel wide, in its
+	// edge pixels; leaves the line shader's matrix the identity
+	void PanelFrame(float r, float g, float b) {
+		GLint vp[4];
+		glGetIntegerv(GL_VIEWPORT, vp);
+		const float x = 1.0f - 1.0f / float(vp[2] > 0 ? vp[2] : 1), y = 1.0f - 1.0f / float(vp[3] > 0 ? vp[3] : 1);		// the edge pixels' centres
+		static const float kIdentity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+		glDisable(GL_DEPTH_TEST);
+		glUseProgram(program_);
+		glUniformMatrix4fv(mvp_, 1, GL_FALSE, kIdentity);
+		lines_ = { -x, -y, 0, x, -y, 0, x, -y, 0, x, y, 0, x, y, 0, -x, y, 0, -x, y, 0, -x, -y, 0 };
+		DrawLines(r, g, b);
 		glEnable(GL_DEPTH_TEST);
 	}
 

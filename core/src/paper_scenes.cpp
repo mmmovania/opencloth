@@ -4,6 +4,7 @@
 
 #include "opencloth/colliders.h"
 #include "opencloth/fast_projection.h"
+#include "opencloth/imex.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
 #include "opencloth/wind.h"
@@ -23,6 +24,7 @@ const char* PaperSceneName(int id) {
 	case kXpbdIterations: return "XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations";
 	case kBaraffTable: return "Baraff and Witkin figure 1: cloth falling on a round table";
 	case kBaraffCylinder: return "Baraff and Witkin figure 2: a sheet with two fixed particles falling on a cylinder";
+	case kImexPostures: return "IMEX figure 7: hanging postures from soft to stiff springs";
 	default: return "";
 	}
 }
@@ -39,6 +41,8 @@ const char* PaperSceneReference(int id) {
 	case kBaraffTable:
 	case kBaraffCylinder:
 		return "Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998";
+	case kImexPostures:
+		return "Desbrun, Schroeder and Barr, Interactive Animation of Structured Deformable Objects, Graphics Interface 1999";
 	default: return "";
 	}
 }
@@ -625,6 +629,77 @@ private:
 	ImplicitEuler solver_;
 };
 
+// Desbrun, Schroeder and Barr's figure 7: four 1 m square cloths of 11 x 11
+// particles (200 g/m^2), each upright as a diamond held by its top corner,
+// a few millimetres out of its plane (differently in each, for the folds to
+// start from), from soft to stiff springs; one IMEX step of 1/60 s a frame,
+// then the springs held to 10 %, as the paper's inverse dynamics
+const Real kImexStep = Real(1) / 60, kImexHold = Real(1.8), kImexSpacing = Real(3);
+class ImexPostures : public PaperScene {
+public:
+	ImexPostures() {
+		// the three softer fold as they hang; the stiffest stays a flat diamond
+		const Real kStiffness[4] = { 10, 30, 100, 1000 };
+		const Real s = Real(0.70710678);
+		for (int k = 0; k < 4; k++) {
+			const Real x = (Real(k) - Real(1.5)) * kImexSpacing;
+			GridDesc g;
+			g.nx = g.ny = 10;
+			g.size_u = g.size_v = 1;
+			g.origin[0] = x; g.origin[1] = kImexHold; g.origin[2] = 0;
+			g.axis_u[0] = s; g.axis_u[1] = -s; g.axis_u[2] = 0;		// down to the right
+			g.axis_v[0] = -s; g.axis_v[1] = -s; g.axis_v[2] = 0;	// down to the left
+			g.gsm = 200;
+			Cloth cloth = MakeGrid(g);
+			cloth.Pin(0);
+			SpringStiffness st;
+			st.ks_struct = st.ks_shear = kStiffness[k];
+			st.ks_bend = kStiffness[k] / 10;
+			st.kd_struct = st.kd_shear = st.kd_bend = -Real(0.02);
+			springs_[k] = MakeSprings(cloth, st);
+			ParticleData& p = cloth.particles;
+			for (std::size_t i = 1; i < p.size(); i++)
+				p.z[i] += Real(0.004) * std::sin(Real(12.9898) * Real(i) + Real(k)) * std::cos(Real(4.1414) * Real(i) + Real(2 * k));
+			f_[k].resize(p.size());
+			// no rotation corrector: it takes the cloth for a free one, and the
+			// torque of the held corner is not in f; with it the cloths of
+			// 1,000 N/m and more gained energy every step and blew up
+			imex_[k].correct_rotation = false;
+			imex_[k].Init(p, springs_[k], kImexStep);
+			char name[32];
+			std::snprintf(name, sizeof(name), "ks %d", int(kStiffness[k]));
+			pieces.push_back(std::move(cloth));
+			labels.push_back(name);
+		}
+		warp_and_weft = false;
+		panel_wireframe = true;
+		panel_columns = 2;
+		panel_aspect = 0.8f;
+		panel_target = Vec3(0, -Real(0.72), 0);
+		distance = 2.3f;
+		yaw = 0.0f;
+		pitch = 0.0f;
+		color_scale = Real(0.1);
+	}
+	void Step(Real dt) override {
+		ForceParams params;
+		params.damping = -Real(0.1);		// a little air drag
+		for (int k = 0; k < 4; k++) {
+			ParticleData& p = pieces[std::size_t(k)].particles;
+			MoveGrabbed(std::size_t(k), dt);
+			ComputeForces(p, springs_[k], params, MouseDrag(), f_[k]);
+			imex_[k].Step(p, f_[k], dt);
+			for (int round = 0; round < 4; round++) LimitStrain(p, springs_[k], dt, Real(1.1));		// 4 rounds: one left the softest at 35 %
+		}
+		time += dt;
+	}
+
+private:
+	std::vector<Spring> springs_[4];
+	Vec3Array f_[4];
+	Imex imex_[4];
+};
+
 }	// namespace
 
 std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
@@ -635,6 +710,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kXpbdIterations: return std::unique_ptr<PaperScene>(new XpbdIterations());
 	case kBaraffTable: return std::unique_ptr<PaperScene>(new BaraffScene(false));
 	case kBaraffCylinder: return std::unique_ptr<PaperScene>(new BaraffScene(true));
+	case kImexPostures: return std::unique_ptr<PaperScene>(new ImexPostures());
 	default: return nullptr;
 	}
 }

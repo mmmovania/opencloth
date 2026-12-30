@@ -318,6 +318,10 @@ private:
 	// between the panels, as a page
 	void DrawPanels(Viewer& viewer, const opencloth::PaperScene& s) {
 		using opencloth::Vec3;
+		if (s.panel_wireframe) {
+			DrawWirePanels(viewer, s);
+			return;
+		}
 		if (!floor_texture_) {
 			floor_texture_ = viewer.CreateTexture(FloorTexture(), 512, 512);
 			floor_ = opencloth::MakeGrid(FloorGrid());
@@ -373,6 +377,44 @@ private:
 			char text[64];
 			std::snprintf(text, sizeof(text), "%s: %.2f m", label.c_str(), double(held.y - low));
 			viewer.PanelLabel(text);
+		}
+		viewer.EndPanels();
+	}
+	// Desbrun et al.'s figure 7's look (panel_wireframe): white panels framed
+	// in black, each piece's springs (structural and both shear diagonals) as
+	// black lines, or its surface in the stretch colours (V); its label and
+	// largest stretch at the top
+	void DrawWirePanels(Viewer& viewer, const opencloth::PaperScene& s) {
+		using opencloth::Vec3;
+		const int rows = int((s.pieces.size() + std::size_t(s.panel_columns) - 1) / std::size_t(s.panel_columns));
+		viewer.ClearWindow(1.0f, 1.0f, 1.0f);
+		for (std::size_t k = 0; k < s.pieces.size(); k++) {
+			const opencloth::Cloth& cloth = s.pieces[k];
+			const opencloth::ParticleData& p = cloth.particles;
+			Vec3 held(0, 0, 0);
+			for (std::uint32_t i : cloth.pinned) held = held + Vec3(p.x[i], p.y[i], p.z[i]);
+			if (!cloth.pinned.empty()) held = held * (opencloth::Real(1) / opencloth::Real(cloth.pinned.size()));
+			viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, 1.0f, 1.0f, 1.0f);
+			if (stretch) {
+				colors_.resize(3 * p.size());
+				opencloth::ParticleStretch(cloth, stretch_);
+				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
+				viewer.DrawSurface(cloth, colors_);
+			} else {
+				edges_.clear();
+				for (std::size_t e = 0; e < cloth.num_edges(); e++)
+					for (int end = 0; end < 2; end++) {
+						const std::uint32_t i = cloth.edges[2 * e + std::size_t(end)];
+						edges_.insert(edges_.end(), { float(p.x[i]), float(p.y[i]), float(p.z[i]) });
+					}
+				viewer.DrawLineList(edges_, 0.0f, 0.0f, 0.0f);
+				edges_.clear();
+			}
+			char text[64];
+			std::snprintf(text, sizeof(text), "%s: %.1f %%", k < s.labels.size() ? s.labels[k].c_str() : "",
+			              double(100 * opencloth::MaxStructuralStretch(cloth)));
+			viewer.PanelLabel(text, 0.1f, 0.1f, 0.1f);
+			viewer.PanelFrame(0.0f, 0.0f, 0.0f);
 		}
 		viewer.EndPanels();
 	}

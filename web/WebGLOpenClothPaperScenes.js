@@ -13,6 +13,7 @@
 //   ?scene=xpbd            XPBD figure 6: PBD and XPBD at 20 to 160 iterations
 //   ?scene=baraff-table    Baraff and Witkin figure 1: a cloth onto a round table
 //   ?scene=baraff-cylinder Baraff and Witkin figure 2: a sheet onto a cylinder
+//   ?scene=imex            IMEX figure 7: hanging postures, soft to stiff springs
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -77,6 +78,11 @@ figure.add(key);
 }
 scene.add(figure);
 const panelCamera = new THREE.PerspectiveCamera(45, 1, 0.05, 200);
+// Desbrun et al.'s figure 7's look (panelWireframe): white, a sky light for
+// the stretch colours, the springs drawn as black lines (build)
+const wire = new THREE.Group();
+wire.add(new THREE.HemisphereLight(0xffffff, 0x808080, 2.0));
+scene.add(wire);
 // Baraff and Witkin's figures' look (backdrop): the backdrop's colour, a sky
 // light and a sun, the solids; no floor, no labels
 const backdrop = new THREE.Group();
@@ -232,7 +238,14 @@ function build() {
 		mesh.castShadow = true;
 		world.add(mesh);
 		let weave = null;		// a piece without a fabric: its structural edges, as Provot's figures draw them
-		if (!texture && paper.warpAndWeft) {
+		if (paper.panelWireframe) {		// Desbrun et al.'s figure 7: all its springs, black
+			const g = new THREE.BufferGeometry();
+			g.setAttribute('position', position);
+			g.setIndex(Array.from(cloth.edges));
+			weave = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x000000 }));
+			weave.frustumCulled = false;
+			world.add(weave);
+		} else if (!texture && paper.warpAndWeft) {
 			const pairs = [];
 			for (let e = 0; e < cloth.edgeKind.length; e++) if (cloth.edgeKind[e] === 0) pairs.push(cloth.edges[2 * e], cloth.edges[2 * e + 1]);
 			const g = new THREE.BufferGeometry();
@@ -267,13 +280,21 @@ function build() {
 	for (const c of paper.solids) world.add(solidMesh(c));
 	const panels = paper.panelColumns > 0;
 	usual.visible = !panels && !paper.backdrop;
-	figure.visible = panels;
+	figure.visible = panels && !paper.panelWireframe;
+	wire.visible = paper.panelWireframe;
+	for (const f of frames) f.remove();
+	frames = paper.panelWireframe ? paper.pieces.map(() => {		// the figure's black frames
+		const f = document.createElement('div');
+		f.className = 'frame';
+		document.body.appendChild(f);
+		return f;
+	}) : [];
 	backdrop.visible = paper.backdrop;
 	scene.background = paper.backdrop ? new THREE.Color().setRGB(...paper.backdropColor.map(linear), THREE.LinearSRGBColorSpace) : background;
 	for (const d of drawn) if (paper.backdrop) d.label.style.display = 'none';
 	for (const h of headers) h.remove();
 	headers = [];
-	if (panels) {		// the columns' iterations, the rows' methods
+	if (panels && !paper.panelWireframe) {		// the columns' iterations, the rows' methods
 		const rows = Math.ceil(paper.pieces.length / paper.panelColumns);
 		for (let c = 0; c < paper.panelColumns; c++) headers.push(header(paper.labels[c].replace(/^\S+ /, '') + ' iterations'));
 		for (let r = 0; r < rows; r++) headers.push(header(paper.labels[r * paper.panelColumns].replace(/ .*/, '')));
@@ -281,7 +302,7 @@ function build() {
 	document.getElementById('legend-max').textContent = `${Math.round(paper.colorScale * 100)} % stretch`;
 }
 
-let headers = [];
+let headers = [], frames = [];
 function header(text) {
 	const h = document.createElement('div');
 	h.className = 'header';
@@ -325,7 +346,7 @@ function renderPanels() {
 	renderer.setClearColor(0xf7f7f7, 1);
 	renderer.clear();
 	renderer.setScissorTest(true);
-	scene.background = new THREE.Color(0x060606);
+	scene.background = new THREE.Color(paper.panelWireframe ? 0xffffff : 0x060606);
 	rects.forEach((r, k) => {
 		const t = aimPanel(k, r);
 		spot.position.set(t.x + 0.3, 4.4, t.z + 2.2);
@@ -344,6 +365,17 @@ function renderPanels() {
 		if (i < cols) { const r = rects[i]; h.style.left = `${r.x + r.w / 2}px`; h.style.top = `${r.y - 26}px`; h.style.transform = 'translateX(-50%)'; }
 		else { const r = rects[(i - cols) * cols]; h.style.left = `${r.x - 10}px`; h.style.top = `${r.y + r.h / 2}px`; h.style.transform = 'translate(-100%, -50%)'; }
 	});
+	frames.forEach((f, k) => {
+		const r = rects[k];
+		Object.assign(f.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+	});
+	if (paper.panelWireframe) {		// the label at the top of its panel
+		drawn.forEach((d, k) => {
+			const r = rects[k];
+			Object.assign(d.label.style, { left: `${r.x + r.w / 2}px`, top: `${r.y + 8}px`, transform: 'translateX(-50%)', display: '' });
+		});
+		return;
+	}
 	drawn.forEach((d, k) => {		// above the cloth's rod, in its panel
 		const r = rects[k], p = d.cloth.particles, held = d.cloth.pinned;
 		aimPanel(k, r);
@@ -373,10 +405,12 @@ function draw() {
 			highest = Math.max(highest, p.y[i]);
 		}
 		if (d.weave) d.weave.visible = !state.stretch;
+		if (paper.panelWireframe) d.material.visible = state.stretch;		// the figure: the springs alone
 		d.position.needsUpdate = true;
 		d.color.needsUpdate = true;
 		d.geometry.computeVertexNormals();
 		d.pins.geometry.setAttribute('position', new THREE.Float32BufferAttribute(d.cloth.pinned.flatMap((i) => [p.x[i], p.y[i], p.z[i]]), 3));
+		d.label.classList.toggle('dark', !!paper.panelWireframe);
 		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
 			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 		if (paper.panelColumns) continue;		// under its panel (renderPanels)

@@ -18,6 +18,9 @@
 //   baraff-cylinder  their figure 2: a sheet held by two fixed particles
 //          swings down onto a cylinder with a rounded edge, which catches it
 //          (both drawn as the figures: backdrop, solids, fabric)
+//   imex   Desbrun, Schroeder and Barr 1999, figure 7: four cloths hanging
+//          by one corner, from soft to stiff springs, one IMEX step a frame,
+//          drawn as the figure (panelWireframe)
 // The Provot scenes take an integrator: 'explicit' (as the paper),
 // 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
@@ -29,7 +32,7 @@
 import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
-	PbdSolver, XpbdSolver, ImplicitEuler,
+	PbdSolver, XpbdSolver, ImplicitEuler, Imex,
 } from './core.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
@@ -142,6 +145,7 @@ class PaperScene {
 		// panelColumns > 0: each piece in a panel of its own, as XPBD's figure 6
 		// (PaperScene::panel_columns, panel_aspect, panel_target)
 		this.panelColumns = 0;
+		this.panelWireframe = false;		// as Desbrun et al.'s figure 7: white, framed, the springs as black lines
 		this.panelAspect = 1.1;
 		this.panelTarget = [0, -0.5, 0];
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
@@ -445,6 +449,53 @@ class BaraffScene extends PaperScene {
 	}
 }
 
+// ---------------------------------------------------------------- IMEX figure 7
+// as paper_scenes.cpp's ImexPostures: four 1 m square cloths of 11 x 11
+// particles, upright diamonds held by the top corner, a few millimetres out
+// of their plane, springs of 10, 30, 100 and 1,000 N/m (bending a tenth);
+// one IMEX step of 1/60 s a frame without the rotation corrector (the held
+// corner's torque is not in f: with it the stiff cloths blew up), then four
+// rounds of the strain limit (10 %)
+const IMEX_HOLD = 1.8, IMEX_SPACING = 3;
+class ImexPostures extends PaperScene {
+	constructor() {
+		super();
+		const s = Math.SQRT1_2;
+		this.data = [10, 30, 100, 1000].map((ks, k) => {
+			const x = (k - 1.5) * IMEX_SPACING;
+			const cloth = makeGrid({ nx: 10, ny: 10, sizeU: 1, sizeV: 1, origin: [x, IMEX_HOLD, 0], axisU: [s, -s, 0], axisV: [-s, -s, 0], gsm: 200 });
+			pin(cloth, 0);
+			const springs = makeSprings(cloth, { ksStruct: ks, ksShear: ks, ksBend: ks / 10, kdStruct: -0.02, kdShear: -0.02, kdBend: -0.02 });
+			const p = cloth.particles;
+			for (let i = 1; i < p.n; i++) p.z[i] += 0.004 * Math.sin(12.9898 * i + k) * Math.cos(4.1414 * i + 2 * k);
+			const imex = new Imex();
+			imex.correctRotation = false;
+			imex.init(p, springs, 1 / 60);
+			this.pieces.push(cloth);
+			this.labels.push(`ks ${ks}`);
+			return { springs, imex, f: makeVecArray(p.n) };
+		});
+		this.forces = { gravity: [0, -9.81, 0], damping: -0.1, external: null };
+		this.warpAndWeft = false;
+		this.panelWireframe = true;
+		this.panelColumns = 2;
+		this.panelAspect = 0.8;
+		this.panelTarget = [0, -0.72, 0];
+		this.distance = 2.3; this.yaw = 0; this.pitch = 0;
+		this.colorScale = 0.1;
+	}
+	step(dt) {
+		this.data.forEach((d, k) => {
+			const p = this.pieces[k].particles;
+			this.moveGrabbed(k, dt);
+			computeForces(p, velocitiesOf(p), d.springs, this.forces, { index: -1 }, d.f);
+			d.imex.step(p, d.f, dt);
+			for (let round = 0; round < 4; round++) limitStrain(p, d.springs, dt, 1.1);
+		});
+		this.time += dt;
+	}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
 export const PAPER_SCENES = {
@@ -462,4 +513,7 @@ export const PAPER_SCENES = {
 		make: () => new BaraffScene(false) },
 	'baraff-cylinder': { name: 'Baraff and Witkin figure 2: a sheet falling onto a cylinder', reference: BARAFF,
 		make: () => new BaraffScene(true) },
+	imex: { name: 'IMEX figure 7: hanging postures from soft to stiff springs',
+		reference: 'Desbrun, Schroeder and Barr, Interactive Animation of Structured Deformable Objects, Graphics Interface 1999',
+		make: () => new ImexPostures() },
 };
