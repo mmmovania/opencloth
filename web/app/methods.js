@@ -539,7 +539,51 @@ export class ClothMethod {
 			const at = this.inContactScene() ? this.contactScene.lookAt.map((c, k) => c + (k === 1 ? 1 : 0)) : [0, ClothMethod.scene.size + 1.5, 0];
 			view.drawArrow(at, this.air.map((u) => 0.25 * u));
 		}
-		if (this.collides() && this.passReady && view.drawDebug) view.drawDebug(this.collisionDebug());
+		if (view.drawDebug) {
+			const debug = this.collides() && this.passReady ? this.collisionDebug() : { lines: [], points: [] }, ogc = this.ogcViews();
+			view.drawDebug({ lines: [...debug.lines, ...ogc.lines], points: [...debug.points, ...ogc.points] });
+		}
+	}
+	// OGC's views (ClothMethod::DrawOgcViews), for any method: found where the
+	// particles are now (a GPU method's read back) by the CPU's code: OGC's
+	// contacts (a line from the one piece's closest point to the other's: a
+	// triangle's inside blue, its edge green, its corner orange, two edges
+	// magenta) and the displacement bounds (points from dark, 0, to bright, the largest)
+	ogcViews() {
+		const c = ClothMethod.collision, out = { lines: [], points: [] };
+		if (!c.self || !c.ogc || !(c.showOgcContacts || c.showOgcBounds) || !this.cloth || !this.cloth.triangles) return out;
+		this.readBack?.();
+		const p = this.particles, X = { x: p.x, y: p.y, z: p.z };
+		if (!this.ogcView || this.ogcView.n !== p.n) {
+			const self = new collision.SelfCollision();
+			self.init(this.cloth);
+			this.ogcView = { n: p.n, self, energy: new collision.OgcContactEnergy() };
+		}
+		const { self, energy } = this.ogcView;
+		self.thickness = c.thickness;
+		if (c.showOgcContacts) {
+			self.ogc = true;
+			self.gather(X, X, c.thickness);
+			energy.radius = c.thickness;
+			energy.build(self.mesh, self.ogcTopology, self.gathered);
+			const tint = [[0.2, 0.45, 1], [0.1, 0.85, 0.3], [1, 0.55, 0.1], [0.9, 0.2, 0.9]], by = [[], [], [], []];
+			for (const { c: k, kind } of energy.contacts(X, X)) {
+				const a = [0, 0, 0], b = [0, 0, 0];
+				for (let m = 0; m < 4; m++) {
+					const i = k.i[m], w = k.w[m], x = [p.x[i], p.y[i], p.z[i]];
+					for (let d = 0; d < 3; d++) if (w > 0) a[d] += w * x[d]; else b[d] -= w * x[d];
+				}
+				by[kind].push(...a, ...b);
+			}
+			by.forEach((points, kind) => out.lines.push({ points, color: tint[kind] }));
+		}
+		if (c.showOgcBounds) {		// for a substep of the contact scenes (16 a frame) at 10 m/s
+			const gamma = 0.45, h = 1 / 960, b = self.bounds(X, c.thickness + 10 * h / gamma, gamma);
+			const largest = Math.max(0, ...b), shades = [[], [], [], [], []];
+			for (let i = 0; i < p.n; i++) shades[largest > 0 ? Math.min(4, Math.floor(5 * b[i] / largest)) : 0].push(p.x[i], p.y[i], p.z[i]);
+			shades.forEach((points, k) => { const f = k / 4; out.points.push({ points, color: [0.15 + 0.85 * f, 0.1 + 0.7 * f * f, 0.25 * (1 - f)] }); });
+		}
+		return out;
 	}
 	// the collision pass's debug drawing (main.js View.drawDebug): one level
 	// of the BVH; the close pairs (yellow, between each pair's closest
@@ -615,9 +659,10 @@ ClothMethod.viewPending = false;
 // crumpled). show*: the debug drawing.
 // gpuBroadPhase: the GPU methods' self-collision broad phase (0 the box hash, 1 the linear BVH, #40);
 // gpuBounds: the GPU methods' displacement bounds (Offset Geometric Contact, #95);
-// ogc: the contact model, Offset Geometric Contact's sets (#96) or the proximity tests (CPU and GPU);
+// ogc: the contact model, Offset Geometric Contact's sets (#96; the default, in every cloth method's solver but IPC's)
+// or the proximity tests (CPU and GPU); showOgcContacts, showOgcBounds: OGC's views (ogcViews());
 // ogcStiffness: OGC's contact energy's k (N/m), in the solvers that take it (VBD, AVBD)
-ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, ogc: false, ogcStiffness: 1e4, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
+ClothMethod.collision = { gpuBroadPhase: 1, gpuBounds: true, ogc: true, ogcStiffness: 1e4, showOgcContacts: false, showOgcBounds: false, self: false, ccd: false, thickness: 0.01, selfFriction: 0.3, iterations: 4, passes: 2, impactZones: true,
 	predictive: true, untangle: true, regather: 8, broadPhase: 'BVH (refitted)', showBvh: false, bvhLevel: 3,
 	showPairs: false, showZones: false, showUntangle: false };
 // the soft body's cubes (m); its density is in kg/m^3 (expanded polystyrene is about 15 to 30)

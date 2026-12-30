@@ -1,4 +1,4 @@
-# Last modified: 29 December 2026
+# Last modified: 30 December 2026
 # OpenCloth: CMake build for Windows, Linux and macOS.
 #
 #   cmake -S . -B build
@@ -215,7 +215,7 @@ if(OPENCLOTH_DEMOS)
 		implicit_euler=cpu_implicit_euler imex=cpu_imex corotated_fem=cpu_corotated_fem meshless_fem=cpu_meshless_fem meshless_cloth=cpu_meshless_cloth wind=cpu_wind pbd=cpu_pbd xpbd=cpu_xpbd sbd=cpu_sbd vbd=cpu_vbd avbd=cpu_avbd pd=cpu_pd esic=cpu_esic pbd_glsl=glsl_pbd
 		spring_verlet_glsl=glsl_mass_spring_verlet implicit_glsl=glsl_implicit_euler
 		explicit_glsl=glsl_explicit_euler imex_glsl=glsl_imex xpbd_glsl=glsl_xpbd sbd_glsl=glsl_sbd pd_glsl=glsl_pd vbd_glsl=glsl_vbd meshless_glsl=glsl_meshless_fem fem_tets_glsl=glsl_corotated_fem_tets meshless_cloth_glsl=glsl_meshless_cloth
-		bvh_glsl=glsl_bvh self_collision=cpu_self_collision gpu_checks=gpu_checks)
+		bvh_glsl=glsl_bvh self_collision=cpu_self_collision ogc=cpu_ogc ogc_glsl=glsl_ogc gpu_checks=gpu_checks)
 	function(opencloth_demo target demo)
 		add_executable(${target} ${CMAKE_SOURCE_DIR}/demos/${demo}/main.cpp ${CMAKE_SOURCE_DIR}/demos/common/viewer.h)
 		target_link_libraries(${target} PRIVATE opencloth_core glfw ${GLEW_TARGET} OpenGL::GL)

@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // opencloth/ogc.h: the contact sets of Offset Geometric Contact (#96; Chen,
 // Hsu, Liu, Macklin, Yang and Yuksel, "Offset Geometric Contact", ACM
 // Transactions on Graphics 44(4), SIGGRAPH 2025, doi:10.1145/3731205).
@@ -252,6 +252,12 @@ public:
 	// particle p's contact forces at x for an explicit step of h (above; v
 	// the velocities there, 'mass' p's) added to f; how many contacts
 	int AddExplicit(int p, const Points& x, const Points& v, Real h, Real mass, Vec3& f) const;
+	// the contacts OGC has at x within r (start: where the substep began),
+	// for drawing and counting (the ogc demos, the apps' contacts view):
+	// each with its kind, kOgcVertexFace, kOgcVertexEdge, kOgcVertexVertex
+	// (the piece of the triangle the vertex meets) or kOgcEdgeEdge
+	enum { kOgcVertexFace = 0, kOgcVertexEdge = 1, kOgcVertexVertex = 2, kOgcEdgeEdge = 3 };
+	void Contacts(const Points& x, const Points& start, std::vector<Contact>& out, std::vector<int>& kinds) const;
 	std::size_t size() const { return pairs_.size(); }
 	const int* PairParticles(std::size_t k) const { return pairs_[k].i; }		// pair k's four particles
 private:

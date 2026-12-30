@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -20,8 +20,10 @@
 //                        for it (app/contact_bench.h): the GPU methods' benchmark
 //   --gpu-broad-phase hash the GPU self-collision's broad phase: the box hash
 //                        instead of the linear BVH (#40; the default)
-//   --contact-model ogc  the self-collision's contacts by Offset Geometric
-//                        Contact's sets (#96) instead of the proximity tests
+//   --contact-model proximity  the self-collision's contacts by the
+//                        proximity tests instead of Offset Geometric Contact's
+//                        sets (#96; the default, 'ogc')
+//   --show-ogc contacts|bounds|both  OGC's views: its contacts, the displacement bounds
 //   --gpu-bounds off     the GPU self-collision without the displacement
 //                        bounds (#95; every particle at most 10 m/s)
 #include <GL/glew.h>
@@ -437,6 +439,11 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
 		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "hash") == 0 ? 0 : 1;
 		else if (!std::strcmp(argv[i], "--contact-model") && i + 1 < argc) ClothMethod::collision.ogc = std::strcmp(argv[++i], "ogc") == 0;
+		else if (!std::strcmp(argv[i], "--show-ogc") && i + 1 < argc) {		// OGC's views: contacts, bounds or both
+			const char* v = argv[++i];
+			ClothMethod::collision.show_ogc_contacts = !std::strcmp(v, "contacts") || !std::strcmp(v, "both");
+			ClothMethod::collision.show_ogc_bounds = !std::strcmp(v, "bounds") || !std::strcmp(v, "both");
+		}
 		else if (!std::strcmp(argv[i], "--gpu-bounds") && i + 1 < argc) ClothMethod::collision.gpu_bounds = std::strcmp(argv[++i], "off") != 0;
 		else if (!std::strcmp(argv[i], "--collision")) ClothMethod::collision.self = ClothMethod::collision.ccd = true;
 		else if (!std::strcmp(argv[i], "--shape") && i + 1 < argc) ClothMethod::scene.shape = std::atoi(argv[++i]);
@@ -444,7 +451,7 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash] [--gpu-bounds off] [--contact-model ogc]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash] [--gpu-bounds off] [--contact-model ogc|proximity] [--show-ogc contacts|bounds|both]\n", argv[0]);
 			return 1;
 		}
 	}

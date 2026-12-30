@@ -84,6 +84,8 @@ const variantKey = () => (useBvh() ? 1 : 0) + (ClothMethod.collision.ogc ? 2 : 0
 const contactModelUI = (folder, energy = false) => {		// energy: VBD's and AVBD's in-solver contacts (XPBD's constraints have no setting)
 	folder.add(ClothMethod.collision, 'ogc').name('contact model: OGC (#96)');
 	if (energy) folder.add(ClothMethod.collision, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (N/m)');		// VBD, AVBD: OGC's energy in the solve
+	folder.add(ClothMethod.collision, 'showOgcContacts').name("show OGC's contacts");		// OGC's views (ClothMethod.ogcViews)
+	folder.add(ClothMethod.collision, 'showOgcBounds').name('show the bounds');
 };
 // the setting in a GPU method's panel
 const broadPhaseUI = (folder) => folder.add(ClothMethod.collision, 'gpuBroadPhase', { 'box hash': 0, 'linear BVH (Karras 2012)': 1 }).name('broad phase');
@@ -653,6 +655,8 @@ const gpuMethod = (Reference) => class extends Reference {
 		}
 		const dragging = this.drag !== -1;
 		view.drawGpu(this, dragging ? this.position(this.drag) : null);
+		const ogc = this.ogcViews();		// OGC's views, from the positions read back
+		if (view.drawDebug && (ogc.lines.length || ogc.points.length)) view.drawDebug(ogc);
 	}
 
 	drawUI(folder) {

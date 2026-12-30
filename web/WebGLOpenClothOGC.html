@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Last modified: 30 December 2026 -->
+<!-- The web counterpart of demos/ogc and demos/ogc_glsl (#96): Offset
+     Geometric Contact (Chen et al. 2025) on contact scene 5's layers, inside
+     GPU XPBD, with OGC's contacts drawn. The web app runs it
+     (WebGLOpenClothApp.html with the method, the scene and the view in its
+     address); its panel switches the method (every cloth method takes OGC's
+     contacts in its solver but IPC), the contact model (OGC or proximity)
+     and OGC's views (its contacts, the displacement bounds) under the
+     self-collision settings. -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenCloth WebGL: Offset Geometric Contact</title>
+		<meta http-equiv="refresh" content="0; url=./WebGLOpenClothApp.html?method=24&amp;scene=5&amp;contact=ogc&amp;show=contacts">
+		<style>
+			body { margin: 0; background: #2e333d; color: #ddd; font: 14px system-ui, sans-serif; }
+			p { margin: 40px auto; max-width: 640px; line-height: 1.5; }
+			a { color: #8cf; }
+		</style>
+	</head>
+	<body>
+		<p>Offset Geometric Contact (Chen et al. 2025) on three layers of cloth falling onto a spinning sphere, inside GPU XPBD, with
+			OGC's contacts drawn (a triangle's inside blue, its edge green, its corner orange, two edges magenta):
+			<a href="./WebGLOpenClothApp.html?method=24&amp;scene=5&amp;contact=ogc&amp;show=contacts">opening the web app</a>. Its panel
+			switches the method, the contact model and the displacement bounds' view, and shows the cloth's self-crossings live.</p>
+	</body>
+</html>

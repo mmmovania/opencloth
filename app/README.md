@@ -204,8 +204,21 @@ For testing without a screen: `--method N` starts with method N, `--frames N` qu
 (stepping exactly 1/60 s per frame), `--screenshot file.ppm` saves the last frame, `--scene N` starts
 with contact benchmark scene N (1 to 5), `--collision` with self-collision and CCD on, `--shape N`
 starts with still shape N (1 the table, 2 the torus), `--body 1` with the soft body, `--wind S` with
-the wind on at S m/s, `--gpu-textures` with the GPU textures window open, `--gpu-bench` (with `--method N --scene S`) runs the method through contact scene S for its duration and prints `bench_solvers --part E`'s row for it (`app/contact_bench.h`: the GPU methods' benchmark, timed by the GPU's own timer; with self-collision on, also the most contacts on one particle and the most particles over the GPU's contact lists), and `--compare N` first runs every method for N frames in turn, so that the
-timing plot compares them, before the start method's frames.
+the wind on at S m/s, `--gpu-textures` with the GPU textures window open, `--gpu-bench` (with `--method N --scene S`) runs the method through contact scene S for its duration and prints `bench_solvers --part E`'s row for it (`app/contact_bench.h`: the GPU methods' benchmark, timed by the GPU's own timer; with self-collision on, also the most contacts on one particle and the most particles over the GPU's contact lists), `--compare N` first runs every method for N frames in turn, so that the
+timing plot compares them, before the start method's frames, `--contact-model proximity` uses the
+proximity tests instead of Offset Geometric Contact's sets, and `--show-ogc contacts|bounds|both` turns on
+OGC's views.
+
+**The contact model (#96).** With self-collision on, every cloth method but IPC (its own barrier) takes
+Offset Geometric Contact's contacts (Chen et al., SIGGRAPH 2025) inside its solver by default, in the form
+the solver takes: OGC's energy (VBD, AVBD; the implicit step of Implicit Euler, Corotated FEM and Meshless
+Cloth; each particle's own block in IMEX), hard constraints (XPBD, PBD, SBD; after ESIC's projection),
+projective terms (PD), or capped, damped forces (the explicit methods), on the CPU and the GPU alike, each
+particle kept within its displacement bound. The Collision panel switches to the proximity tests (the
+collision pass's pushes and sweeps, with CCD). "show OGC's contacts" draws each contact as a line coloured
+by the piece it meets (a triangle's inside blue, its edge green, its corner orange, two edges magenta), and
+"bounds" the displacement bounds, for any method (found where the cloth is by the CPU's code). See the wiki's
+Offset Geometric Contact page.
 
 ## The code
 
@@ -246,4 +259,4 @@ CMake builds it with everything else (`cmake -S . -B build`, then `build/bin/Ope
 installed GLFW 3.3 or later (`libglfw3-dev`), which CMake then uses. In Visual Studio, build the
 `OpenCloth_App` project of `visual_studio_project\opencloth.sln` as Release | x64; it is written to `bin\`.
 
-_Last modified: 26 December 2026_
+_Last modified: 30 December 2026_

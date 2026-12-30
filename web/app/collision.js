@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -508,6 +508,24 @@ export class OgcContactEnergy {
 		Object.assign(this, { first, list });
 	}
 	get size() { return this.pairs.length; }
+	// the contacts OGC has at X within r (S: where the substep began), for
+	// drawing (OgcContactEnergy::Contacts): [{ c, kind }], kind 0 a triangle's
+	// inside, 1 its edge, 2 its corner (the piece the vertex meets), 3 two edges
+	contacts(X, S) {
+		const out = [];
+		for (const q of this.pairs) {
+			const e = this.evaluatePair(q, X, S);
+			if (!e) continue;
+			const c = e[0];
+			let kind = 3;
+			if (q.triangle >= 0) {
+				const on = (c.w[1] !== 0) + (c.w[2] !== 0) + (c.w[3] !== 0);
+				kind = on === 3 ? 0 : on === 2 ? 1 : 2;
+			}
+			out.push({ c, kind });
+		}
+		return out;
+	}
 	// pair q at X: [contact, v's weight, normal, distance] if OGC has it within
 	// r (turned to the side it started on), else null
 	evaluate(q, v, X, S) {

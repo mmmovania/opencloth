@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -201,6 +201,19 @@ void ClothMethod::ContactModelUI(int in_solver) {
 		                  : in_solver == kAsProjections ? "\nHere as projective terms in the global step, within OGC's displacement bounds."
 		                  : in_solver == kAsImplicit ? "\nHere as OGC's energy in the implicit step, within OGC's displacement bounds."
 		                  : in_solver == kAsForces ? "\nHere as OGC's forces, capped for the explicit step, within OGC's displacement bounds." : "");
+	if (collision.ogc) {		// OGC's views (DrawOgcViews), for any method
+		ImGui::TextUnformatted("show");
+		ImGui::SameLine();
+		ImGui::Checkbox("OGC's contacts", &collision.show_ogc_contacts);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("A line from each contact's one piece to the other, through the cloth: a triangle's inside blue,\n"
+			                  "its edge green, its corner orange, two edges magenta (found by the CPU's code where the cloth is).");
+		ImGui::SameLine();
+		ImGui::Checkbox("bounds", &collision.show_ogc_bounds);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Each particle's displacement bound (gamma 0.45 of its distance to the nearest piece it does not share):\n"
+			                  "dark for 0, bright for the largest. A particle that moves no further cannot pass through the cloth.");
+	}
 	if ((in_solver == kAsEnergy || in_solver == kAsProjections || in_solver == kAsImplicit || in_solver == kAsForces) && collision.ogc) {
 		ImGui::SliderFloat("contact energy k (N/m)", &collision.ogc_stiffness, 1e2f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		if (ImGui::IsItemHovered())
@@ -321,6 +334,70 @@ void ClothMethod::KeepCollisionDebug() {
 		shown_untangle_ = u;
 		untangle_hold_ = 60;
 	}
+}
+
+// OGC's contacts and bounds where the particles are now (Current(): a GPU
+// method's read back), found by the CPU's code as the ogc demos do: the
+// pairs OGC's sets keep within the thickness, OGC's contacts among them (a
+// line from the one piece's closest point to the other's: a triangle's
+// inside blue, its edge green, its corner orange, two edges magenta), and
+// each particle's displacement bound as a point from dark (0) to bright (the
+// largest), drawn through the cloth
+void ClothMethod::DrawOgcViews(Renderer& renderer) {
+	if (!collision.self || !collision.ogc || (!collision.show_ogc_contacts && !collision.show_ogc_bounds) || SoftBody())
+		return;
+	const opencloth::Cloth& cloth = Current();
+	const opencloth::ParticleData& p = cloth.particles;
+	if (cloth.triangles.empty() || p.size() == 0) return;
+	if (ogc_view_particles_ != p.size()) {
+		ogc_view_ = opencloth::SelfCollision();
+		ogc_view_.Init(cloth);
+		ogc_view_particles_ = p.size();
+	}
+	const opencloth::Points now{ p.x.data(), p.y.data(), p.z.data() };
+	const opencloth::Real t = collision.thickness;
+	glDisable(GL_DEPTH_TEST);
+	if (collision.show_ogc_contacts) {
+		ogc_view_.thickness = t;
+		ogc_view_.ogc = true;
+		ogc_view_.Gather(now, now, t);
+		ogc_view_energy_.radius = t;
+		ogc_view_energy_.Build(ogc_view_.mesh(), ogc_view_.ogc_topology(), ogc_view_.gathered());
+		ogc_view_energy_.Contacts(now, now, ogc_view_contacts_, ogc_view_kinds_);
+		static const glm::vec4 tint[4] = { glm::vec4(0.2f, 0.45f, 1.0f, 1), glm::vec4(0.1f, 0.85f, 0.3f, 1), glm::vec4(1.0f, 0.55f, 0.1f, 1),
+		                                   glm::vec4(0.9f, 0.2f, 0.9f, 1) };
+		for (int kind = 0; kind < 4; kind++) {
+			lines_.clear();
+			for (std::size_t k = 0; k < ogc_view_contacts_.size(); k++) {
+				if (ogc_view_kinds_[k] != kind) continue;
+				const opencloth::Contact& c = ogc_view_contacts_[k];
+				opencloth::Vec3 a(0, 0, 0), b(0, 0, 0);
+				for (int m = 0; m < 4; m++) {
+					const opencloth::Vec3 x = now(c.i[m]);
+					if (c.w[m] > 0) a += c.w[m] * x; else b -= c.w[m] * x;
+				}
+				lines_.insert(lines_.end(), { float(a.x), float(a.y), float(a.z), float(b.x), float(b.y), float(b.z) });
+			}
+			if (!lines_.empty()) renderer.Lines(lines_.data(), lines_.size() / 3, tint[kind]);
+		}
+	}
+	if (collision.show_ogc_bounds) {		// the bounds for a substep of the contact scenes (16 a frame) at 10 m/s, gamma 0.45
+		const opencloth::Real gamma = opencloth::Real(0.45), h = opencloth::Real(1.0 / 960);
+		ogc_view_.thickness = t;
+		ogc_view_.Bounds(now, t + 10 * h / gamma, gamma, ogc_view_bounds_);
+		opencloth::Real largest = 0;
+		for (opencloth::Real b : ogc_view_bounds_) largest = std::max(largest, b);
+		for (int k = 0; k < 5; k++) {		// five shades
+			debug_points_.clear();
+			for (std::size_t i = 0; i < p.size(); i++) {
+				const int shade = largest > 0 ? std::min(4, int(5 * ogc_view_bounds_[i] / largest)) : 0;
+				if (shade == k) { debug_points_.push_back(float(p.x[i])); debug_points_.push_back(float(p.y[i])); debug_points_.push_back(float(p.z[i])); }
+			}
+			const float f = float(k) / 4;
+			if (!debug_points_.empty()) renderer.Points(debug_points_.data(), debug_points_.size() / 3, 5.0f, glm::vec4(0.15f + 0.85f * f, 0.1f + 0.7f * f * f, 0.25f * (1 - f), 1));
+		}
+	}
+	glEnable(GL_DEPTH_TEST);
 }
 
 void ClothMethod::DrawCollisionDebug(Renderer& renderer) {
@@ -681,13 +758,14 @@ void ClothMethod::Render(Renderer& renderer, const Camera& camera) {
 		              glm::vec4(0.55f, 0.55f, 0.6f, 1), ellipsoid_matrix_);
 	}
 
-	if (RenderCloth(renderer, camera))
-		return;
-	DrawCloth(renderer);
-	if (collision.show_bvh && Collides() && pass_ready_)
-		DrawBvh(renderer);
-	if (Collides() && pass_ready_)
-		DrawCollisionDebug(renderer);
+	if (!RenderCloth(renderer, camera)) {
+		DrawCloth(renderer);
+		if (collision.show_bvh && Collides() && pass_ready_)
+			DrawBvh(renderer);
+		if (Collides() && pass_ready_)
+			DrawCollisionDebug(renderer);
+	}
+	DrawOgcViews(renderer);		// any method, CPU or GPU
 }
 
 // one level of the collision pass's BVH over the triangles (or the leaves),

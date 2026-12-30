@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // src/ogc.cpp: see opencloth/ogc.h
 #include "opencloth/ogc.h"
 
@@ -208,6 +208,24 @@ bool OgcContactEnergy::Evaluate(const Pair& q, int v, const Points& x, const Poi
 	for (int m = 0; m < 4; m++)
 		if (c.i[m] == v) w = c.w[m];
 	return w != 0;
+}
+
+void OgcContactEnergy::Contacts(const Points& x, const Points& start, std::vector<Contact>& out, std::vector<int>& kinds) const {
+	out.clear();
+	kinds.clear();
+	if (!topology_) return;
+	for (const Pair& q : pairs_) {
+		Contact c;
+		if (!Evaluate(q, x, start, c)) continue;
+		int kind = kOgcEdgeEdge;
+		if (q.triangle >= 0) {		// the triangle's corners with a weight: 3 its inside, 2 an edge, 1 a corner
+			int on = 0;
+			for (int m = 1; m < 4; m++) on += c.w[m] != 0 ? 1 : 0;
+			kind = on == 3 ? kOgcVertexFace : on == 2 ? kOgcVertexEdge : kOgcVertexVertex;
+		}
+		out.push_back(c);
+		kinds.push_back(kind);
+	}
 }
 
 int OgcContactEnergy::Add(int v, const Points& x, const Points& start, Vec3& f, Mat3& H) const {

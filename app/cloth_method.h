@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // app/cloth_method.h: what the cloth methods share: the scene of the 0.1
 // demos (a cloth held at two corners above an ellipsoid and the ground), or
 // a soft body made of tetrahedra (#56), or one of the contact benchmark
@@ -117,7 +117,12 @@ public:
 		int broad_phase = 0;			// 0 a refitted BVH, 1 a spatial hash
 		int gpu_broad_phase = 1;		// the GPU methods': 0 the box hash, 1 the linear BVH (#40; 11 to 48 % less time than the hash on the contact scenes)
 		bool gpu_bounds = true;			// the GPU methods' displacement bounds (OGC, #95)
-		bool ogc = false;				// the contact model: the proximity tests, or Offset Geometric Contact's sets (#96; CPU and GPU)
+		// the contact model: Offset Geometric Contact's sets (#96; CPU and GPU,
+		// in every cloth method's solver but IPC's), or the proximity tests
+		bool ogc = true;
+		// OGC's views (any method, from the positions as they are): its contacts,
+		// a line each coloured by the piece it meets, and the displacement bounds
+		bool show_ogc_contacts = false, show_ogc_bounds = false;
 		float ogc_stiffness = 1e4f;		// OGC's contact energy's k (N/m), in the solvers that take it (VBD, AVBD)
 		bool show_bvh = false;			// draw one level of the BVH
 		int bvh_level = 3;
@@ -385,6 +390,15 @@ private:
 	void DrawCollisionUI();
 	void DrawBvh(Renderer& renderer);
 	void DrawCollisionDebug(Renderer& renderer);
+	// OGC's views (collision.show_ogc_contacts, show_ogc_bounds), for any
+	// method: found by the CPU's code at Current()'s positions
+	void DrawOgcViews(Renderer& renderer);
+	opencloth::SelfCollision ogc_view_;
+	opencloth::OgcContactEnergy ogc_view_energy_;
+	std::vector<opencloth::Contact> ogc_view_contacts_;
+	std::vector<int> ogc_view_kinds_;
+	std::vector<opencloth::Real> ogc_view_bounds_;
+	std::size_t ogc_view_particles_ = 0;
 	void KeepCollisionDebug();		// after a pass: what the debug drawing shows
 	std::vector<int> shown_zones_;
 	opencloth::UntangleDebug shown_untangle_;

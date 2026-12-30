@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -679,6 +679,8 @@ function buildCollisionUI() {
 	shown.push([f.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers'), () => c.self]);
 	shown.push([f.add(c, 'ogc').name('contact model: OGC (#96)'), () => c.self]);
 	shown.push([f.add(c, 'ogcStiffness', 100, 1e6, 100).name('contact energy k (VBD, AVBD, PD, implicit)'), () => c.self && c.ogc]);
+	shown.push([f.add(c, 'showOgcContacts').name("show OGC's contacts"), () => c.self && c.ogc]);		// OGC's views (ClothMethod.ogcViews)
+	shown.push([f.add(c, 'showOgcBounds').name('show the bounds'), () => c.self && c.ogc]);
 	shown.push([f.add(c, 'iterations', 1, 20, 1).name('push iterations'), () => c.self]);
 	if (!m.positionBased()) shown.push([f.add(c, 'regather', 1, 64, 1).name('gather every (substeps)'), () => c.self]);
 	shown.push([f.add(c, 'passes', 1, 20, 1).name('resolve passes'), () => c.ccd]);
@@ -1217,7 +1219,12 @@ if (new URLSearchParams(window.location.search).get('body') === '1') { sc.body =
 const windSpeed = Number(new URLSearchParams(window.location.search).get('wind'));
 if (windSpeed > 0) { wind.on = true; wind.speed = windSpeed; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
 if (new URLSearchParams(window.location.search).get('broadphase') === 'hash') ClothMethod.collision.gpuBroadPhase = 0;		// the GPU self-collision's box hash instead of the linear BVH (#40)
-if (new URLSearchParams(window.location.search).get('contact') === 'ogc') ClothMethod.collision.ogc = true;		// Offset Geometric Contact's sets (#96)
+if (new URLSearchParams(window.location.search).get('contact') === 'proximity') ClothMethod.collision.ogc = false;		// the proximity tests instead of OGC's sets (#96)
+{		// OGC's views: show=contacts, bounds or both
+	const show = new URLSearchParams(window.location.search).get('show');
+	if (show === 'contacts' || show === 'both') ClothMethod.collision.showOgcContacts = true;
+	if (show === 'bounds' || show === 'both') ClothMethod.collision.showOgcBounds = true;
+}
 if (new URLSearchParams(window.location.search).get('bounds') === 'off') ClothMethod.collision.gpuBounds = false;		// the GPU self-collision without the displacement bounds (#95)
 const setup = Number(new URLSearchParams(window.location.search).get('scene'));
 if (setup >= 1 && setup <= 5) { sc.setup = setup; gui.controllersRecursive().forEach((c) => c.updateDisplay()); }
