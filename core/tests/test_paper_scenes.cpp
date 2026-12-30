@@ -19,6 +19,12 @@
 //   * the irregular sheet (opencloth/delaunay.h): Delaunay (no point inside
 //     a triangle's circumcircle), covering the square, 425 points and 752
 //     triangles as web/app/core.js makes them, every particle with mass
+//     and, for other spacings and seeds (fine sides round a coarse inside
+//     too), a whole triangulation: 2 n - h - 2 triangles covering the square
+//   * PD's rows in reverse Cuthill-McKee order on a Delaunay sheet: a band
+//     under 60 (the particles' own order: about 420)
+//   * PD figure 4: PBD's cloth hangs higher with more iterations, PD's the
+//     same to 2 cm; figure 5: the four meshes sag alike, to 3 cm
 //   * SBD figure 3: the low-shear cloth shears and the low x-stretch cloth
 //     stretches along x, the stiff one does neither
 //   * IMEX figure 7: finite at every stiffness (1,000 N/m in one step of
@@ -30,6 +36,7 @@
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/delaunay.h"
 #include "opencloth/paper_scenes.h"
+#include "opencloth/pd.h"
 
 #include <algorithm>
 #include <cmath>
@@ -236,6 +243,57 @@ static void TestDelaunay() {
 	for (std::size_t i = 0; i < n; i++) CHECK(cloth.particles.mass[i] > 0);
 }
 
+static void TestDelaunayRobust() {
+	const double spacing[5] = { 1.0 / 25, 1.0 / 18, 1.0 / 13, 1.0 / 5, 1.0 / 40 }, sides[5] = { 0, 0, 0, 1.0 / 30, 0 };
+	for (int k = 0; k < 5; k++)
+		for (std::uint32_t seed = 1; seed <= 3; seed++) {
+			DelaunaySheetDesc d;
+			d.spacing = spacing[k];
+			d.boundary_spacing = sides[k];
+			d.seed = seed;
+			const std::vector<double> pts = DelaunaySheetPoints(d);
+			const std::vector<std::uint32_t> tri = DelaunayTriangulate(pts);
+			const std::size_t n = pts.size() / 2;
+			std::size_t hull = 0;		// the points on the sides
+			for (std::size_t i = 0; i < n; i++)
+				if (pts[2 * i] == 0 || pts[2 * i] == 1 || pts[2 * i + 1] == 0 || pts[2 * i + 1] == 1) hull++;
+			double area = 0;
+			for (std::size_t t = 0; t < tri.size() / 3; t++) {
+				const std::uint32_t a = tri[3 * t], b = tri[3 * t + 1], c = tri[3 * t + 2];
+				area += 0.5 * ((pts[2 * b] - pts[2 * a]) * (pts[2 * c + 1] - pts[2 * a + 1]) - (pts[2 * b + 1] - pts[2 * a + 1]) * (pts[2 * c] - pts[2 * a]));
+			}
+			CHECK(tri.size() / 3 == 2 * n - hull - 2);
+			CHECK(std::fabs(area - 1) < 1e-9);
+		}
+	// PD's rows on a Delaunay sheet: reordered to a narrow band
+	Cloth sheet = MakeDelaunaySheet(DelaunaySheetDesc());
+	sheet.Pin(0);
+	PdSolver pd;
+	pd.AddTriangles(sheet, 100);
+	CHECK(pd.Predict(sheet.particles, Real(1) / 60));
+	CHECK(pd.MatrixBandwidth() < 60);
+}
+
+static void TestPd() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kPdIterations);
+	Run(*s, 4);
+	Real sag[8];
+	for (int k = 0; k < 8; k++) {
+		CHECK(Finite(s->pieces[std::size_t(k)]));
+		sag[k] = SagBelowHeld(s->pieces[std::size_t(k)]);
+	}
+	CHECK(sag[0] > sag[1] && sag[1] > sag[2] && sag[2] > sag[3]);
+	CHECK(sag[0] - sag[3] > Real(0.5));
+	for (int k = 5; k < 8; k++) CHECK(std::fabs(sag[k] - sag[4]) < Real(0.02));
+	std::unique_ptr<PaperScene> m = MakePaperScene(kPdMeshes);
+	Run(*m, 3);
+	for (int k = 0; k < 4; k++) {
+		CHECK(Finite(m->pieces[std::size_t(k)]));
+		CHECK(std::fabs(SagBelowHeld(m->pieces[std::size_t(k)]) - SagBelowHeld(m->pieces[0])) < Real(0.03));
+	}
+	CHECK(SagBelowHeld(m->pieces[0]) > Real(0.25));
+}
+
 static void TestSbd() {
 	std::unique_ptr<PaperScene> rest = MakePaperScene(kSbdStrains), s = MakePaperScene(kSbdStrains);
 	Run(*s, 4);
@@ -259,6 +317,8 @@ int main() {
 	TestImex();
 	TestDelaunay();
 	TestSbd();
+	TestDelaunayRobust();
+	TestPd();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

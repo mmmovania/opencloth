@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // opencloth/pd.h: projective dynamics (#33), after T. Liu, A. W. Bargteil,
 // J. F. O'Brien and L. Kavan, "Fast Simulation of Mass-Spring Systems", ACM
 // Transactions on Graphics 32(6) (SIGGRAPH Asia 2013), and S. Bouaziz,
@@ -33,6 +33,10 @@
 //               times the area or volume: E = mu A |F - R|^2, the shear part
 //               of corotated linear elasticity (as-rigid-as-possible; there is
 //               no volume term)
+//
+// The matrix's rows are the free particles in their order, or, when that
+// narrows its band, in reverse Cuthill-McKee order (a mesh whose particles
+// come in no order, as a Delaunay sheet's: #97, the paper's figure 5).
 //
 // Pinned particles (inverse mass 0) are taken out of the system: they stay
 // where the caller has put them (their x - y is 0), and the springs and
@@ -160,6 +164,8 @@ private:
 	// once, kept for the global step with the self-contacts
 	struct Entry { int a, b; Real v; };
 	std::vector<Entry> entries_;
+	// the free particles (rows[i] >= 0) in reverse Cuthill-McKee order
+	static std::vector<int> RowOrder(std::size_t n, const std::vector<Entry>& entries, const std::vector<int>& rows);
 	BlockPattern pattern_;
 	std::vector<Mat3> blocks_;
 	std::vector<Vec3> rhs_, u_;

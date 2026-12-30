@@ -66,6 +66,20 @@
 //                    (high, high, high), (high, high, low), (low, high,
 //                    high), one SBD step a frame (SbdSolver). Drawn as the
 //                    figure: red, the triangles' edges dark, on white.
+//   kPdIterations    Bouaziz, Martin, Liu, Kavan and Pauly, "Projective
+//                    Dynamics: Fusing Constraint Projections for Fast
+//                    Simulation", SIGGRAPH 2014, figure 4: a cloth hanging by
+//                    its top corners (41 x 41 particles, the paper's 81 x 81),
+//                    its triangles' edges as constraints, PBD above and PD
+//                    below with 4, 20, 40 and 80 iterations a step (the
+//                    paper's 12 to 240 ms a frame, 1 : 5 : 10 : 20): PBD's
+//                    hangs higher the more iterations, PD's the same. Drawn
+//                    as the figure (panel_look "sky").
+//   kPdMeshes        their figure 5: a sheet held by two opposite sides,
+//                    sagging into a U, on four irregular Delaunay meshes from
+//                    fine to coarse (the last fine at the sides, coarse
+//                    inside), PD's triangle constraints: they sag alike.
+//                    Drawn as the figure (panel_look "studio").
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -84,7 +98,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -123,6 +137,8 @@ void ParticleStretch(const Cloth& cloth, std::vector<float>& out);
 // between the stretched x and y axes, 0 unsheared); SBD's figure 3
 struct SheetStrain { Real stretch_x, stretch_y, shear; };
 SheetStrain MeanSheetStrain(const Cloth& rest, const Cloth& now);
+// how far a piece hangs below the middle height of its held particles (PD's figures)
+Real SagBelowHeld(const Cloth& cloth);
 
 class PaperScene {
 public:
@@ -174,6 +190,12 @@ public:
 	// instead, white panels framed in black, each piece's springs as black
 	// lines, no floor, light or rods; the label: the piece and its stretch
 	bool panel_wireframe = false;
+	// the panels' look otherwise: "spotlight" (XPBD's figure 6, above),
+	// "sky" (PD's figure 4: a light blue sky over a white floor, grey cloth,
+	// its shadow) or "studio" (PD's figure 5: a pale grey room, the cloth
+	// light grey with its triangles' edges, its shadow); the label: the piece
+	// and how far it hangs below its held particles
+	std::string panel_look = "spotlight";
 	int panel_columns = 0;
 	float panel_aspect = 1.1f;
 	Vec3 panel_target = Vec3(0, Real(-0.5), 0);

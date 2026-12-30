@@ -20,32 +20,36 @@ struct Random {
 };
 
 struct Triangle {
-	std::uint32_t a, b, c;
-	double cx, cy, r2;		// the circumcircle
+	std::uint32_t a, b, c;		// counterclockwise
 };
 
 Triangle MakeTriangle(const std::vector<double>& p, std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-	const double ax = p[2 * a], ay = p[2 * a + 1], bx = p[2 * b], by = p[2 * b + 1], cx = p[2 * c], cy = p[2 * c + 1];
-	if ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0) {		// counterclockwise
-		std::swap(b, c);
-		return MakeTriangle(p, a, b, c);
-	}
-	const double d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+	const double ax = p[2 * a], ay = p[2 * a + 1];
+	if ((p[2 * b] - ax) * (p[2 * c + 1] - ay) - (p[2 * b + 1] - ay) * (p[2 * c] - ax) < 0) std::swap(b, c);		// counterclockwise
+	return Triangle{ a, b, c };
+}
+
+// whether (x, y) is inside the circumcircle of t: the in-circle determinant,
+// from the point (so that the far triangle round all the points loses no
+// precision; a circumcentre and radius did, and the holes came out in pieces)
+bool InCircle(const std::vector<double>& p, const Triangle& t, double x, double y) {
+	const double ax = p[2 * t.a] - x, ay = p[2 * t.a + 1] - y;
+	const double bx = p[2 * t.b] - x, by = p[2 * t.b + 1] - y;
+	const double cx = p[2 * t.c] - x, cy = p[2 * t.c + 1] - y;
 	const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
-	Triangle t;
-	t.a = a; t.b = b; t.c = c;
-	t.cx = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
-	t.cy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-	t.r2 = (ax - t.cx) * (ax - t.cx) + (ay - t.cy) * (ay - t.cy);
-	return t;
+	// a point on the circle is outside, with a margin for the rounding: the
+	// sides' points are cocircular in many fours (the square's symmetry), and
+	// a bare > 0 decided some of those ties one way and some the other
+	const double scale = (a2 + b2 + c2) * (a2 + b2 + c2);
+	return ax * (by * c2 - b2 * cy) - ay * (bx * c2 - b2 * cx) + a2 * (bx * cy - by * cx) > 1e-12 * scale;
 }
 
 }	// namespace
 
 std::vector<double> DelaunaySheetPoints(const DelaunaySheetDesc& d) {
 	std::vector<double> pts;
-	const double size = d.size, r = d.spacing;
-	const int sides = std::max(1, int(std::lround(size / r)));
+	const double size = d.size, r = d.spacing, rb = d.boundary_spacing > 0 ? d.boundary_spacing : d.spacing;
+	const int sides = std::max(1, int(std::lround(size / rb)));
 	// the corners and the sides: (0,0) to (size,0) to (size,size) to (0,size)
 	for (int k = 0; k < sides; k++) {
 		const double t = size * double(k) / double(sides);
@@ -54,8 +58,8 @@ std::vector<double> DelaunaySheetPoints(const DelaunaySheetDesc& d) {
 		pts.insert(pts.end(), { size - t, size });
 		pts.insert(pts.end(), { 0.0, size - t });
 	}
-	// darts at least r from every point so far, found through a grid of
-	// cells r / sqrt(2) wide
+	// darts at least r from every point so far (and from the sides' points),
+	// found through a grid of cells r / sqrt(2) wide
 	const double cell = r / std::sqrt(2.0);
 	const int g = int(std::ceil(size / cell)) + 1;
 	std::vector<std::vector<std::uint32_t>> grid(std::size_t(g) * std::size_t(g));
@@ -101,8 +105,7 @@ std::vector<std::uint32_t> DelaunayTriangulate(const std::vector<double>& xy) {
 		edges.clear();
 		keep.clear();
 		for (const Triangle& t : tris) {
-			const double dx = x - t.cx, dy = y - t.cy;
-			if (dx * dx + dy * dy < t.r2) edges.insert(edges.end(), { t.a, t.b, t.b, t.c, t.c, t.a });
+			if (InCircle(p, t, x, y)) edges.insert(edges.end(), { t.a, t.b, t.b, t.c, t.c, t.a });
 			else keep.push_back(t);
 		}
 		tris.swap(keep);

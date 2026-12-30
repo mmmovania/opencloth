@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 30 December 2026
 // demos/pd: projective dynamics (Liu, Bargteil, O'Brien and Kavan 2013;
 // Bouaziz, Martin, Liu, Kavan and Pauly 2014), on opencloth_core. The cloth
 // hangs from two corners and falls onto an ellipsoid; drag it with the left
@@ -19,6 +19,13 @@
 // Up and Down change the iterations per substep, C turns the Chebyshev
 // acceleration (rho 0.9) on and off, R restarts. The title shows them and the
 // largest stretch.
+//
+// It starts with the paper's figures (#97; opencloth/paper_scenes.h): figure
+// 4, a hanging cloth with 4, 20, 40 and 80 iterations a step, PBD above (it
+// hangs higher with more), PD below (the same); P figure 5, a sheet held by
+// two sides sagging into a U on four irregular meshes, alike; P this scene.
+// V the stretch colours, R restarts, the mouse drags.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -58,7 +65,11 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[200];
 
+	// the paper's figures first (P: the next, then this scene)
+	PaperSceneRunner papers(viewer, { kPdIterations, kPdMeshes });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "PD")) continue;		// a figure had the frame
+		if (papers.Left()) restart();
 		if (viewer.KeyPressed(GLFW_KEY_M)) { strain = !strain; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_UP)) iterations = std::min(100, iterations * 2);

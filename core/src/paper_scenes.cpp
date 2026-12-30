@@ -8,6 +8,7 @@
 #include "opencloth/imex.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
+#include "opencloth/pd.h"
 #include "opencloth/sbd.h"
 #include "opencloth/wind.h"
 #include "opencloth/xpbd.h"
@@ -28,6 +29,8 @@ const char* PaperSceneName(int id) {
 	case kBaraffCylinder: return "Baraff and Witkin figure 2: a sheet with two fixed particles falling on a cylinder";
 	case kImexPostures: return "IMEX figure 7: hanging postures from soft to stiff springs";
 	case kSbdStrains: return "SBD figure 3: x-stretch, y-stretch and shear stiffness varied";
+	case kPdIterations: return "PD figure 4: PBD and PD at 4, 20, 40 and 80 iterations";
+	case kPdMeshes: return "PD figure 5: one surface on four meshes";
 	default: return "";
 	}
 }
@@ -48,6 +51,9 @@ const char* PaperSceneReference(int id) {
 		return "Desbrun, Schroeder and Barr, Interactive Animation of Structured Deformable Objects, Graphics Interface 1999";
 	case kSbdStrains:
 		return "Mueller, Chentanez, Kim and Macklin, Strain Based Dynamics, SCA 2014";
+	case kPdIterations:
+	case kPdMeshes:
+		return "Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014";
 	default: return "";
 	}
 }
@@ -836,7 +842,181 @@ private:
 	std::vector<Vec3> rest_[3];					// and where they started
 };
 
+// how far a piece hangs below the middle height of its held particles
+Real Sag(const Cloth& cloth) {
+	const ParticleData& p = cloth.particles;
+	Real held = 0, low = p.y[0];
+	for (std::uint32_t i : cloth.pinned) held += p.y[i];
+	if (!cloth.pinned.empty()) held /= Real(cloth.pinned.size());
+	for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
+	return held - low;
+}
+
+// PD's figure 4: eight 1 m cloths of 41 x 41 particles (200 g/m^2), upright,
+// held by their two top corners; their triangles' edges (one diagonal a
+// square, as the paper's 19,360 edges on 81 x 81) are PBD's distance
+// constraints (each closing its whole error every iteration, so stiffer
+// with more) above and PD's springs (1,000 N/m) below; 4, 20, 40 and 80
+// iterations a step, one step of 1/60 s a frame; the corners held 0.85 m apart
+const Real kPdHold = Real(2.6), kPdSpacing = Real(3);
+class PdIterations : public PaperScene {
+public:
+	PdIterations() {
+		const int iterations[4] = { 4, 20, 40, 80 };
+		for (int row = 0; row < 2; row++)
+			for (int c = 0; c < 4; c++) {
+				const Real x = (Real(4 * row + c) - Real(3.5)) * kPdSpacing - Real(0.5);
+				Cloth cloth = MakeHangingCurtain(Vec3(x, kPdHold, 0), 1, 40, 200);
+				// the corners held 0.85 m apart, 7.5 cm in each: the top edge
+				// hangs in a U between them, as the figure's
+				for (std::uint32_t i : cloth.pinned) cloth.particles.x[i] += cloth.particles.x[i] < x + Real(0.5) ? Real(0.075) : -Real(0.075);
+				// the triangles' edges in place of the grid's (both diagonals)
+				cloth.edges = UniqueTriangleEdges(cloth.triangles);
+				cloth.edge_kind.assign(cloth.edges.size() / 2, EdgeKind::Structural);
+				cloth.bending.clear();
+				cloth.ComputeRestLengths();
+				ParticleData& p = cloth.particles;
+				for (std::size_t i = 0; i < p.size(); i++)		// 2 mm out of the plane, for the folds to start from
+					if (!cloth.IsPinned(std::uint32_t(i))) p.z[i] += Real(0.002) * std::sin(Real(12.9898) * Real(i)) * std::cos(Real(4.1414) * Real(i));
+				if (row == 0) {
+					pbd_[c].iterations = iterations[c];
+					pbd_[c].Init(cloth, Real(1), Real(0));
+					for (DistanceConstraint& d : pbd_[c].distance) d.k_prime = Real(1);
+				} else {
+					SpringStiffness k;
+					k.ks_struct = k.ks_shear = Real(1000);
+					k.ks_bend = 0;
+					pd_[c].iterations = iterations[c];
+					pd_[c].AddSprings(MakeSprings(cloth, k));
+				}
+				char name[32];
+				std::snprintf(name, sizeof(name), "%s %d", row ? "PD" : "PBD", iterations[c]);
+				pieces.push_back(std::move(cloth));
+				labels.push_back(name);
+			}
+		cloth_color[0] = 0.62f; cloth_color[1] = 0.65f; cloth_color[2] = 0.64f;		// the figure's grey
+		warp_and_weft = false;
+		panel_look = "sky";
+		panel_columns = 4;
+		panel_aspect = 1.0f;
+		panel_target = Vec3(0, -Real(0.95), 0);
+		distance = 3.6f;
+		yaw = 0.0f;
+		pitch = 6.0f;
+		color_scale = Real(0.2);
+	}
+	void Step(Real dt) override {
+		const Ground ground;
+		for (int c = 0; c < 4; c++) {
+			ParticleData& p = pieces[std::size_t(c)].particles;
+			MoveGrabbed(std::size_t(c), dt);
+			pbd_[c].Predict(p, dt);
+			pbd_[c].Project(p, PbdMouse(), ground);
+			pbd_[c].Finish(p, dt);
+			ParticleData& q = pieces[std::size_t(4 + c)].particles;
+			MoveGrabbed(std::size_t(4 + c), dt);
+			pd_[c].Predict(q, dt);
+			pd_[c].Solve(q, dt);
+			pd_[c].Finish(q, dt);
+		}
+		time += dt;
+	}
+	std::string Status() const override {
+		std::string s;
+		char buf[64];
+		for (std::size_t k = 0; k < pieces.size(); k++) {
+			std::snprintf(buf, sizeof(buf), "%s%s: %.2f m", k ? ", " : "", labels[k].c_str(), double(Sag(pieces[k])));
+			s += buf;
+		}
+		return s;
+	}
+
+private:
+	PbdSolver pbd_[4];
+	PdSolver pd_[4];
+};
+
+// PD's figure 5: four 1 m square sheets on irregular Delaunay meshes (4 cm,
+// 5.5 cm and 7.5 cm triangles; and 3.3 cm along the sides round 20 cm
+// inside), level, held along the two sides x = -0.5 and 0.5 m, which move in
+// to -0.3 and 0.3 m over the first second, so each sags into a U; PD's
+// triangle constraints (mu 300 N/m), 10 iterations, one step a frame
+const Real kPdSheetHeight = Real(1.0), kPdSheetSpacing = Real(3);
+class PdMeshes : public PaperScene {
+public:
+	PdMeshes() {
+		const double spacing[4] = { 1.0 / 25, 1.0 / 18, 1.0 / 13, 1.0 / 5 }, sides[4] = { 0, 0, 0, 1.0 / 30 };
+		for (int k = 0; k < 4; k++) {
+			DelaunaySheetDesc d;
+			d.spacing = spacing[k];
+			d.boundary_spacing = sides[k];
+			d.seed = std::uint32_t(k + 1);
+			const Real x0 = (Real(k) - Real(1.5)) * kPdSheetSpacing;
+			d.origin[0] = x0 - Real(0.5); d.origin[1] = kPdSheetHeight; d.origin[2] = -Real(0.5);
+			d.axis_u[0] = 1; d.axis_u[1] = 0; d.axis_u[2] = 0;
+			d.axis_v[0] = 0; d.axis_v[1] = 0; d.axis_v[2] = 1;
+			Cloth cloth = MakeDelaunaySheet(d);
+			const ParticleData& p = cloth.particles;
+			for (std::uint32_t i = 0; i < p.size(); i++) {
+				const Real u = p.x[i] - d.origin[0];
+				if (u < Real(1e-6) || u > Real(1) - Real(1e-6)) {
+					cloth.Pin(i);
+					held_[k].push_back(i);
+					side_[k].push_back(u < Real(0.5) ? -1 : 1);
+					rest_x_[k].push_back(p.x[i]);
+				}
+			}
+			pd_[k].iterations = 10;
+			pd_[k].AddTriangles(cloth, Real(300));
+			char name[48];
+			std::snprintf(name, sizeof(name), "%d points", int(p.size()));
+			pieces.push_back(std::move(cloth));
+			labels.push_back(name);
+		}
+		cloth_color[0] = 0.86f; cloth_color[1] = 0.87f; cloth_color[2] = 0.88f;		// the figure's light grey
+		warp_and_weft = true;		// the triangles' edges, as the figure draws them
+		panel_look = "studio";
+		panel_columns = 2;
+		panel_aspect = 1.3f;
+		panel_target = Vec3(0, -Real(0.3), 0);
+		distance = 2.4f;
+		yaw = -18.0f;
+		pitch = 28.0f;
+		color_scale = Real(0.2);
+	}
+	void Step(Real dt) override {
+		const Real t = std::min(time + dt, Real(1)), ease = t * t * (3 - 2 * t);		// the sides move in for a second
+		for (int k = 0; k < 4; k++) {
+			ParticleData& p = pieces[std::size_t(k)].particles;
+			for (std::size_t j = 0; j < held_[k].size(); j++)
+				p.x[held_[k][j]] = rest_x_[k][j] - Real(side_[k][j]) * Real(0.2) * ease;
+			MoveGrabbed(std::size_t(k), dt);
+			pd_[k].Predict(p, dt);
+			pd_[k].Solve(p, dt);
+			pd_[k].Finish(p, dt);
+		}
+		time += dt;
+	}
+	std::string Status() const override {
+		std::string s;
+		char buf[64];
+		for (std::size_t k = 0; k < pieces.size(); k++) {
+			std::snprintf(buf, sizeof(buf), "%s%s: %.2f m", k ? ", " : "", labels[k].c_str(), double(Sag(pieces[k])));
+			s += buf;
+		}
+		return s;
+	}
+
+private:
+	PdSolver pd_[4];
+	std::vector<std::uint32_t> held_[4];
+	std::vector<int> side_[4];
+	std::vector<Real> rest_x_[4];
+};
+
 }	// namespace
+
+Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
 
 std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	switch (id) {
@@ -848,6 +1028,8 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kBaraffCylinder: return std::unique_ptr<PaperScene>(new BaraffScene(true));
 	case kImexPostures: return std::unique_ptr<PaperScene>(new ImexPostures());
 	case kSbdStrains: return std::unique_ptr<PaperScene>(new SbdStrains());
+	case kPdIterations: return std::unique_ptr<PaperScene>(new PdIterations());
+	case kPdMeshes: return std::unique_ptr<PaperScene>(new PdMeshes());
 	default: return nullptr;
 	}
 }

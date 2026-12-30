@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // opencloth/pd.cpp: see opencloth/pd.h.
 #include "opencloth/pd.h"
 
@@ -73,6 +73,48 @@ void PdSolver::AddTets(const Cloth& cloth, Real mu) {
 	dirty_ = true;
 }
 
+// Reverse Cuthill-McKee over the free particles (rows[i] >= 0) joined by the
+// entries: each component from its particle of fewest neighbours (the lowest
+// index on a tie), breadth first, the neighbours in order of how many they
+// have (then index), the whole order reversed. The particles in their new
+// row order.
+std::vector<int> PdSolver::RowOrder(std::size_t n, const std::vector<Entry>& entries, const std::vector<int>& rows) {
+	std::vector<std::vector<int>> around(n);
+	for (const Entry& en : entries)
+		if (en.a != en.b && rows[std::size_t(en.a)] >= 0 && rows[std::size_t(en.b)] >= 0) {
+			around[std::size_t(en.a)].push_back(en.b);
+			around[std::size_t(en.b)].push_back(en.a);
+		}
+	for (std::vector<int>& a : around) {
+		std::sort(a.begin(), a.end());
+		a.erase(std::unique(a.begin(), a.end()), a.end());
+	}
+	auto fewer = [&](int x, int y) {
+		const std::size_t dx = around[std::size_t(x)].size(), dy = around[std::size_t(y)].size();
+		return dx != dy ? dx < dy : x < y;
+	};
+	for (std::vector<int>& a : around) std::sort(a.begin(), a.end(), fewer);
+	std::vector<int> order;
+	std::vector<char> seen(n, 0);
+	for (;;) {
+		int start = -1;
+		for (std::size_t i = 0; i < n; i++)
+			if (rows[i] >= 0 && !seen[i] && (start < 0 || fewer(int(i), start))) start = int(i);
+		if (start < 0) break;
+		std::size_t head = order.size();
+		order.push_back(start);
+		seen[std::size_t(start)] = 1;
+		for (; head < order.size(); head++)
+			for (int b : around[std::size_t(order[head])])
+				if (!seen[std::size_t(b)]) {
+					seen[std::size_t(b)] = 1;
+					order.push_back(b);
+				}
+	}
+	std::reverse(order.begin(), order.end());
+	return order;
+}
+
 bool PdSolver::Factor(const ParticleData& p, Real h) {
 	const std::size_t n = p.size();
 	index_.assign(n, -1);
@@ -99,11 +141,29 @@ bool PdSolver::Factor(const ParticleData& p, Real h) {
 				entries.push_back(Entry{ e.v[k], e.v[l], e.weight * v });
 			}
 	}
-	// the bandwidth, over the free particles' rows
-	std::size_t bw = 0;
-	for (const Entry& en : entries) {
-		const int ra = index_[std::size_t(en.a)], rb = index_[std::size_t(en.b)];
-		if (ra >= 0 && rb >= 0) bw = std::max(bw, std::size_t(std::abs(ra - rb)));
+	// the bandwidth, over the free particles' rows; a mesh whose particles
+	// are in no order (a Delaunay sheet's) is reordered (RowOrder) when that
+	// narrows the band
+	auto bandwidth = [&]() {
+		std::size_t bw = 0;
+		for (const Entry& en : entries) {
+			const int ra = index_[std::size_t(en.a)], rb = index_[std::size_t(en.b)];
+			if (ra >= 0 && rb >= 0) bw = std::max(bw, std::size_t(std::abs(ra - rb)));
+		}
+		return bw;
+	};
+	std::size_t bw = bandwidth();
+	{
+		const std::vector<int> natural = index_;
+		const std::vector<int> order = RowOrder(n, entries, index_);
+		for (std::size_t r = 0; r < order.size(); r++) index_[std::size_t(order[r])] = int(r);
+		const std::size_t reordered = bandwidth();
+		if (reordered < bw) {
+			bw = reordered;
+			particle_ = order;
+		} else {
+			index_ = natural;
+		}
 	}
 	matrix_.Init(particle_.size(), bw);
 	for (std::size_t r = 0; r < particle_.size(); r++)

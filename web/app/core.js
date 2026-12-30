@@ -2712,8 +2712,8 @@ export function uniqueTriangleEdges(triangles) {
 // far, their Delaunay triangulation (Bowyer and Watson), and the cloth: each
 // vertex a third of its triangles' mass, the triangles' edges structural,
 // bending triples through the neighbours most nearly in line
-export function delaunaySheetPoints({ size = 1, spacing = 1 / 24, seed = 1 } = {}) {
-	const pts = [], r = spacing, sides = Math.max(1, Math.round(size / r));
+export function delaunaySheetPoints({ size = 1, spacing = 1 / 24, boundarySpacing = 0, seed = 1 } = {}) {
+	const pts = [], r = spacing, sides = Math.max(1, Math.round(size / (boundarySpacing > 0 ? boundarySpacing : spacing)));
 	for (let k = 0; k < sides; k++) {
 		const t = size * k / sides;
 		pts.push(t, 0, size, t, size - t, size, 0, size - t);
@@ -2755,21 +2755,23 @@ export function delaunayTriangulate(xy) {
 	const mx = (lox + hix) / 2, my = (loy + hiy) / 2, sz = Math.max(hix - lox, hiy - loy) + 1e-9;
 	const p = Array.from(xy);
 	p.push(mx - 20 * sz, my - 10 * sz, mx + 20 * sz, my - 10 * sz, mx, my + 20 * sz);
-	const make = (a, b, c) => {
+	const make = (a, b, c) => {		// counterclockwise
 		const ax = p[2 * a], ay = p[2 * a + 1];
 		if ((p[2 * b] - ax) * (p[2 * c + 1] - ay) - (p[2 * b + 1] - ay) * (p[2 * c] - ax) < 0) [b, c] = [c, b];
-		const bx = p[2 * b], by = p[2 * b + 1], cx = p[2 * c], cy = p[2 * c + 1];
-		const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+		return { a, b, c };
+	};
+	// the in-circle determinant from the point (opencloth's InCircle)
+	const inCircle = (t, x, y) => {
+		const ax = p[2 * t.a] - x, ay = p[2 * t.a + 1] - y, bx = p[2 * t.b] - x, by = p[2 * t.b + 1] - y, cx = p[2 * t.c] - x, cy = p[2 * t.c + 1] - y;
 		const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
-		const ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d, oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-		return { a, b, c, cx: ox, cy: oy, r2: (ax - ox) * (ax - ox) + (ay - oy) * (ay - oy) };
+		const scale = (a2 + b2 + c2) * (a2 + b2 + c2);		// on the circle counts as outside, with a margin for the rounding
+		return ax * (by * c2 - b2 * cy) - ay * (bx * c2 - b2 * cx) + a2 * (bx * cy - by * cx) > 1e-12 * scale;
 	};
 	let tris = [make(n, n + 1, n + 2)];
 	for (let i = 0; i < n; i++) {
 		const x = p[2 * i], y = p[2 * i + 1], edges = [], keep = [];
 		for (const t of tris) {
-			const dx = x - t.cx, dy = y - t.cy;
-			if (dx * dx + dy * dy < t.r2) edges.push(t.a, t.b, t.b, t.c, t.c, t.a);
+			if (inCircle(t, x, y)) edges.push(t.a, t.b, t.b, t.c, t.c, t.a);
 			else keep.push(t);
 		}
 		tris = keep;
@@ -2785,8 +2787,8 @@ export function delaunayTriangulate(xy) {
 	return out;
 }
 // the sheet as a cloth (opencloth::MakeDelaunaySheet), triangles facing along axisV x axisU
-export function makeDelaunaySheet({ size = 1, spacing = 1 / 24, seed = 1, origin = [0, 0, 0], axisU = [1, 0, 0], axisV = [0, 0, 1], gsm = 200 } = {}) {
-	const uv = delaunaySheetPoints({ size, spacing, seed }), tri = delaunayTriangulate(uv), n = uv.length / 2;
+export function makeDelaunaySheet({ size = 1, spacing = 1 / 24, boundarySpacing = 0, seed = 1, origin = [0, 0, 0], axisU = [1, 0, 0], axisV = [0, 0, 1], gsm = 200 } = {}) {
+	const uv = delaunaySheetPoints({ size, spacing, boundarySpacing, seed }), tri = delaunayTriangulate(uv), n = uv.length / 2;
 	const p = {
 		n,
 		x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n),
@@ -4925,6 +4927,28 @@ export class VbdSolver {
 // assembles its matrix with them (blockPattern) and solves it by
 // blockJacobiPcg from the iterate (PdSolver::SolveWithContacts);
 // afterIteration is called after each iteration.
+// reverse Cuthill-McKee over the free particles (rows[i] >= 0) joined by the
+// entries, as PdSolver::RowOrder: each component from its particle of fewest
+// neighbours (lowest index on a tie), breadth first, neighbours by how many
+// they have (then index), reversed
+function pdRowOrder(n, entries, rows) {
+	const around = Array.from({ length: n }, () => new Set());
+	for (const [a, b] of entries) if (a !== b && rows[a] >= 0 && rows[b] >= 0) { around[a].add(b); around[b].add(a); }
+	const fewer = (x, y) => (around[x].size !== around[y].size ? around[x].size - around[y].size : x - y);
+	const sorted = around.map((a) => Array.from(a).sort(fewer));
+	const order = [], seen = new Uint8Array(n);
+	for (;;) {
+		let start = -1;
+		for (let i = 0; i < n; i++) if (rows[i] >= 0 && !seen[i] && (start < 0 || fewer(i, start) < 0)) start = i;
+		if (start < 0) break;
+		let head = order.length;
+		order.push(start); seen[start] = 1;
+		for (; head < order.length; head++)
+			for (const b of sorted[order[head]]) if (!seen[b]) { seen[b] = 1; order.push(b); }
+	}
+	return order.reverse();
+}
+
 export class PdSolver {
 	constructor() {
 		this.gravity = [0, -9.81, 0];
@@ -4976,8 +5000,18 @@ export class PdSolver {
 					entries.push([e.v[k], e.v[l], e.weight * v]);
 				}
 		this.entries = entries;		// for the global step with the self-contacts
-		let bw = 0;
-		for (const [a, b] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) bw = Math.max(bw, Math.abs(this.index[a] - this.index[b]));
+		const bandwidth = () => {
+			let w = 0;
+			for (const [a, b] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) w = Math.max(w, Math.abs(this.index[a] - this.index[b]));
+			return w;
+		};
+		let bw = bandwidth();
+		{		// reverse Cuthill-McKee when it narrows the band (PdSolver::RowOrder)
+			const natural = Int32Array.from(this.index), order = pdRowOrder(n, entries, this.index);
+			order.forEach((i, r) => { this.index[i] = r; });
+			const reordered = bandwidth();
+			if (reordered < bw) { bw = reordered; this.particle = order; } else this.index = natural;
+		}
 		this.matrix = new BandedCholesky(this.particle.length, bw);
 		this.particle.forEach((i, r) => this.matrix.add(r, r, p.mass[i] / (h * h)));
 		for (const [a, b, v] of entries) if (this.index[a] >= 0 && this.index[b] >= 0) this.matrix.add(this.index[a], this.index[b], v);

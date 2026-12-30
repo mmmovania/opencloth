@@ -25,6 +25,10 @@
 //          Delaunay mesh held by their top corners, the bottom left corner
 //          pulled out by a handle, with x-stretch, y-stretch and shear
 //          stiffness (high, high, high), (high, high, low), (low, high, high)
+//   pd-iterations  Bouaziz et al. 2014, figure 4: a hanging cloth with 4, 20,
+//          40 and 80 iterations a step, PBD above (stiffer with more), PD below
+//   pd-meshes      their figure 5: a sheet held by two sides sagging into a U
+//          on four irregular Delaunay meshes, alike
 // The Provot scenes take an integrator: 'explicit' (as the paper),
 // 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
@@ -36,7 +40,7 @@
 import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
-	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet,
+	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet, PdSolver, uniqueTriangleEdges,
 } from './core.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
@@ -150,6 +154,7 @@ class PaperScene {
 		// (PaperScene::panel_columns, panel_aspect, panel_target)
 		this.panelColumns = 0;
 		this.panelWireframe = false;		// as Desbrun et al.'s figure 7: white, framed, the springs as black lines
+		this.panelLook = 'spotlight';		// or 'sky' (PD's figure 4) or 'studio' (its figure 5): PaperScene::panel_look
 		this.panelAspect = 1.1;
 		this.panelTarget = [0, -0.5, 0];
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
@@ -578,7 +583,122 @@ class SbdStrains extends PaperScene {
 	}
 }
 
+// ---------------------------------------------------------------- PD figures 4 and 5
+// how far a piece hangs below the middle height of its held particles
+function sagBelowHeld(cloth) {
+	const p = cloth.particles;
+	let held = 0, low = p.y[0];
+	for (const i of cloth.pinned) held += p.y[i];
+	if (cloth.pinned.length) held /= cloth.pinned.length;
+	for (let i = 0; i < p.n; i++) low = Math.min(low, p.y[i]);
+	return held - low;
+}
+// as paper_scenes.cpp's PdIterations: eight cloths of 41 x 41 particles held
+// by their top corners 0.85 m apart, the triangles' edges PBD's constraints
+// (k' 1) above and PD's springs (1,000 N/m) below, 4, 20, 40, 80 iterations
+const PD_HOLD = 2.6, PD_SPACING = 3;
+class PdIterations extends PaperScene {
+	constructor() {
+		super();
+		const iterations = [4, 20, 40, 80];
+		this.solvers = [];
+		for (let row = 0; row < 2; row++)
+			iterations.forEach((n, c) => {
+				const x = (4 * row + c - 3.5) * PD_SPACING - 0.5;
+				const cloth = makeHangingCurtain([x, PD_HOLD, 0], 1, 40, 200), p = cloth.particles;
+				for (const i of cloth.pinned) p.x[i] += p.x[i] < x + 0.5 ? 0.075 : -0.075;
+				cloth.edges = uniqueTriangleEdges(cloth.triangles);
+				cloth.edgeKind = new Uint8Array(cloth.edges.length / 2);
+				cloth.edgeRest = new Float32Array(cloth.edges.length / 2);
+				for (let e = 0; e < cloth.edgeRest.length; e++) {
+					const a = cloth.edges[2 * e], b = cloth.edges[2 * e + 1];
+					cloth.edgeRest[e] = Math.hypot(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
+				}
+				cloth.bending = new Uint32Array(0); cloth.bendingRest = new Float32Array(0);
+				for (let i = 0; i < p.n; i++) if (p.invMass[i] > 0) p.z[i] += 0.002 * Math.sin(12.9898 * i) * Math.cos(4.1414 * i);
+				let s;
+				if (row === 0) {
+					s = new PbdSolver(); s.iterations = n; s.init(cloth, 1, 0);
+					for (const d of s.distance) d.kPrime = 1;
+				} else {
+					s = new PdSolver(); s.iterations = n;
+					s.addSprings(makeSprings(cloth, { ksStruct: 1000, ksShear: 1000, ksBend: 0, kdStruct: 0, kdShear: 0, kdBend: 0 }));
+				}
+				this.solvers.push(s);
+				this.pieces.push(cloth);
+				this.labels.push(`${row ? 'PD' : 'PBD'} ${n}`);
+			});
+		this.clothColor = [0.62, 0.65, 0.64];
+		this.warpAndWeft = false;
+		this.panelLook = 'sky';
+		this.panelColumns = 4;
+		this.panelAspect = 1.0;
+		this.panelTarget = [0, -0.95, 0];
+		this.distance = 3.6; this.yaw = 0; this.pitch = 6;
+		this.colorScale = 0.2;
+	}
+	step(dt) {
+		this.solvers.forEach((s, k) => {
+			const p = this.pieces[k].particles;
+			this.moveGrabbed(k, dt);
+			if (k < 4) { s.predict(p, dt); s.project(p, { index: -1 }, 0); s.finish(p, dt); }
+			else { s.predict(p, dt); s.solve(p); s.finish(p, dt); }
+		});
+		this.time += dt;
+	}
+	sag(k) { return sagBelowHeld(this.pieces[k]); }
+	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
+}
+// as paper_scenes.cpp's PdMeshes: four 1 m sheets on Delaunay meshes (4 cm,
+// 5.5 cm, 7.5 cm; 3.3 cm sides round 20 cm inside), held along x = +-0.5,
+// which move in to +-0.3 over the first second; PD's triangles (mu 300 N/m)
+const PD_SHEET_HEIGHT = 1.0, PD_SHEET_SPACING = 3;
+class PdMeshes extends PaperScene {
+	constructor() {
+		super();
+		const spacing = [1 / 25, 1 / 18, 1 / 13, 1 / 5], sides = [0, 0, 0, 1 / 30];
+		this.data = spacing.map((sp, k) => {
+			const x0 = (k - 1.5) * PD_SHEET_SPACING, origin = [x0 - 0.5, PD_SHEET_HEIGHT, -0.5];
+			const cloth = makeDelaunaySheet({ spacing: sp, boundarySpacing: sides[k], seed: k + 1, origin, axisU: [1, 0, 0], axisV: [0, 0, 1] });
+			const p = cloth.particles, held = [], side = [], restX = [];
+			for (let i = 0; i < p.n; i++) {
+				const u = p.x[i] - origin[0];
+				if (u < 1e-6 || u > 1 - 1e-6) { pin(cloth, i); held.push(i); side.push(u < 0.5 ? -1 : 1); restX.push(p.x[i]); }
+			}
+			const solver = new PdSolver();
+			solver.iterations = 10;
+			solver.addTriangles(cloth, 300);
+			this.pieces.push(cloth);
+			this.labels.push(`${p.n} points`);
+			return { solver, held, side, restX };
+		});
+		this.clothColor = [0.86, 0.87, 0.88];
+		this.warpAndWeft = true;
+		this.panelLook = 'studio';
+		this.panelColumns = 2;
+		this.panelAspect = 1.3;
+		this.panelTarget = [0, -0.3, 0];
+		this.distance = 2.4; this.yaw = -18; this.pitch = 28;
+		this.colorScale = 0.2;
+	}
+	step(dt) {
+		const t = Math.min(this.time + dt, 1), ease = t * t * (3 - 2 * t);
+		this.data.forEach((d, k) => {
+			const p = this.pieces[k].particles;
+			d.held.forEach((i, j) => { p.x[i] = d.restX[j] - d.side[j] * 0.2 * ease; });
+			this.moveGrabbed(k, dt);
+			d.solver.predict(p, dt);
+			d.solver.solve(p);
+			d.solver.finish(p, dt);
+		});
+		this.time += dt;
+	}
+	sag(k) { return sagBelowHeld(this.pieces[k]); }
+	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
+const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
 export const PAPER_SCENES = {
 	esic: { name: 'ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain',
@@ -601,4 +721,8 @@ export const PAPER_SCENES = {
 	sbd: { name: 'SBD figure 3: x-stretch, y-stretch and shear stiffness varied',
 		reference: 'Mueller, Chentanez, Kim and Macklin, Strain Based Dynamics, SCA 2014',
 		make: () => new SbdStrains() },
+	'pd-iterations': { name: 'PD figure 4: PBD and PD at 4, 20, 40 and 80 iterations', reference: PD,
+		make: () => new PdIterations() },
+	'pd-meshes': { name: 'PD figure 5: one surface on four meshes', reference: PD,
+		make: () => new PdMeshes() },
 };

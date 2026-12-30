@@ -3,7 +3,7 @@
 // SBD's figure 3: "triangle meshes with highly non-regular tessellations").
 //
 //   points     the square's corners and its sides cut into pieces of about
-//              'spacing', then points thrown at random inside it (a seeded
+//              'spacing' (or 'boundary_spacing'), then points thrown at random inside it (a seeded
 //              xorshift32, darts kept at least 'spacing' from every point so
 //              far: Poisson disk sampling), so the triangles come out about
 //              the same size but in no pattern
@@ -30,6 +30,8 @@ namespace opencloth {
 struct DelaunaySheetDesc {
 	double size = 1.0;				// the square's side (m)
 	double spacing = 1.0 / 24;		// about the triangles' edge (m): 25 points along a side
+	double boundary_spacing = 0;	// the sides' points' spacing, if not 0 (else 'spacing'): fine sides
+									// round a coarse inside give long thin triangles (PD's figure 5)
 	std::uint32_t seed = 1;			// the random points'
 	Real origin[3] = { 0, 0, 0 };	// the corner u = v = 0
 	Real axis_u[3] = { 1, 0, 0 };	// the square's sides, unit vectors

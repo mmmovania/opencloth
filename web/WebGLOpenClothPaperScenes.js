@@ -15,6 +15,8 @@
 //   ?scene=baraff-cylinder Baraff and Witkin figure 2: a sheet onto a cylinder
 //   ?scene=imex            IMEX figure 7: hanging postures, soft to stiff springs
 //   ?scene=sbd             SBD figure 3: x-stretch, y-stretch and shear varied
+//   ?scene=pd-iterations   PD figure 4: PBD and PD at 4, 20, 40, 80 iterations
+//   ?scene=pd-meshes       PD figure 5: one surface on four meshes
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -81,6 +83,22 @@ scene.add(figure);
 const panelCamera = new THREE.PerspectiveCamera(45, 1, 0.05, 200);
 // Desbrun et al.'s figure 7's look (panelWireframe): white, a sky light for
 // the stretch colours, the springs drawn as black lines (build)
+// PD's figures' looks (panelLook 'sky' or 'studio'): a sky light, a sun
+// casting soft shadows (the studio's), a plain floor, a light blue or pale
+// grey background (renderPanels)
+const plain = new THREE.Group();
+plain.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.3));
+const plainSun = new THREE.DirectionalLight(0xffffff, 1.6);
+plainSun.castShadow = true;
+plainSun.shadow.mapSize.set(1024, 1024);
+Object.assign(plainSun.shadow.camera, { left: -1.5, right: 1.5, top: 1.5, bottom: -1.5, near: 0.1, far: 20 });
+plainSun.shadow.bias = -0.0005;
+plain.add(plainSun, plainSun.target);
+const plainFloor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.95 }));
+plainFloor.rotation.x = -Math.PI / 2;
+plainFloor.receiveShadow = true;
+plain.add(plainFloor);
+scene.add(plain);
 const wire = new THREE.Group();
 wire.add(new THREE.HemisphereLight(0xffffff, 0x808080, 2.0));
 scene.add(wire);
@@ -285,8 +303,12 @@ function build() {
 	for (const c of paper.solids) world.add(solidMesh(c));
 	const panels = paper.panelColumns > 0;
 	usual.visible = !panels && !paper.backdrop;
-	figure.visible = panels && !paper.panelWireframe;
+	const plainLook = panels && !paper.panelWireframe && (paper.panelLook === 'sky' || paper.panelLook === 'studio');
+	figure.visible = panels && !paper.panelWireframe && !plainLook;
 	wire.visible = paper.panelWireframe;
+	plain.visible = plainLook;
+	plainSun.castShadow = paper.panelLook === 'studio';		// the sky's figure shows no shadows
+	for (const d of drawn) d.label.classList.toggle('dark', plainLook || !!paper.panelWireframe);
 	for (const f of frames) f.remove();
 	frames = paper.panelWireframe ? paper.pieces.map(() => {		// the figure's black frames
 		const f = document.createElement('div');
@@ -299,7 +321,7 @@ function build() {
 	for (const d of drawn) if (paper.backdrop) d.label.style.display = 'none';
 	for (const h of headers) h.remove();
 	headers = [];
-	if (panels && !paper.panelWireframe) {		// the columns' iterations, the rows' methods
+	if (panels && !paper.panelWireframe && paper.panelLook !== 'studio') {		// the columns' iterations, the rows' methods
 		const rows = Math.ceil(paper.pieces.length / paper.panelColumns);
 		for (let c = 0; c < paper.panelColumns; c++) headers.push(header(paper.labels[c].replace(/^\S+ /, '') + ' iterations'));
 		for (let r = 0; r < rows; r++) headers.push(header(paper.labels[r * paper.panelColumns].replace(/ .*/, '')));
@@ -351,9 +373,12 @@ function renderPanels() {
 	renderer.setClearColor(0xf7f7f7, 1);
 	renderer.clear();
 	renderer.setScissorTest(true);
-	scene.background = new THREE.Color(paper.panelWireframe ? 0xffffff : 0x060606);
+	scene.background = new THREE.Color(paper.panelWireframe ? 0xffffff : paper.panelLook === 'sky' ? 0x8cb5de : paper.panelLook === 'studio' ? 0xe6e8ea : 0x060606);
 	rects.forEach((r, k) => {
 		const t = aimPanel(k, r);
+		plainSun.position.set(t.x - 1.2, t.y + 3, t.z + 1.0);		// from above, left and in front: the shadow falls to the right and back
+		plainSun.target.position.set(t.x, 0, t.z);
+		plainSun.target.updateMatrixWorld();
 		spot.position.set(t.x + 0.3, 4.4, t.z + 2.2);
 		spot.target.position.set(t.x, 0.5, t.z);
 		spot.target.updateMatrixWorld();
@@ -374,7 +399,7 @@ function renderPanels() {
 		const r = rects[k];
 		Object.assign(f.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
 	});
-	if (paper.panelWireframe) {		// the label at the top of its panel
+	if (paper.panelWireframe || paper.panelLook === 'sky' || paper.panelLook === 'studio') {		// the label at the top of its panel
 		drawn.forEach((d, k) => {
 			const r = rects[k];
 			Object.assign(d.label.style, { left: `${r.x + r.w / 2}px`, top: `${r.y + 8}px`, transform: 'translateX(-50%)', display: '' });
@@ -420,7 +445,6 @@ function draw() {
 		d.color.needsUpdate = true;
 		d.geometry.computeVertexNormals();
 		d.pins.geometry.setAttribute('position', new THREE.Float32BufferAttribute(d.cloth.pinned.flatMap((i) => [p.x[i], p.y[i], p.z[i]]), 3));
-		d.label.classList.toggle('dark', !!paper.panelWireframe);
 		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
 			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 		if (paper.panelColumns) continue;		// under its panel (renderPanels)

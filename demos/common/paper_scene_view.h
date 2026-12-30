@@ -342,6 +342,12 @@ private:
 			for (const opencloth::PaperScene::Rod& r : s.rods) rods_.push_back(Tube(r.a, r.b, r.radius));
 		}
 		const int rows = int((s.pieces.size() + std::size_t(s.panel_columns) - 1) / std::size_t(s.panel_columns));
+		// the look: XPBD's spotlight (black, a checkered floor in a circle of
+		// light), PD's figure 4's sky (light blue over a white floor) or its
+		// figure 5's studio (pale grey, the triangles' edges drawn)
+		const bool spotlight = s.panel_look != "sky" && s.panel_look != "studio", studio = s.panel_look == "studio";
+		const float sky[3] = { 0.55f, 0.71f, 0.87f }, room[3] = { 0.90f, 0.91f, 0.92f };
+		const float* back = studio ? room : sky;
 		viewer.ClearWindow(0.97f, 0.97f, 0.97f);
 		for (std::size_t k = 0; k < s.pieces.size(); k++) {
 			const opencloth::Cloth& cloth = s.pieces[k];
@@ -349,13 +355,15 @@ private:
 			Vec3 held(0, 0, 0);
 			for (std::uint32_t i : cloth.pinned) held = held + Vec3(p.x[i], p.y[i], p.z[i]);
 			if (!cloth.pinned.empty()) held = held * (opencloth::Real(1) / opencloth::Real(cloth.pinned.size()));
-			viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, 0.03f, 0.03f, 0.035f);
-			// the floor under the piece, the spotlight's circle about it
+			if (spotlight) viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, 0.03f, 0.03f, 0.035f);
+			else viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, back[0], back[1], back[2]);
+			// the floor under the piece: the spotlight's circle about it, or plain
 			opencloth::ParticleData& f = floor_.particles;
-			const float half = 4.0f;
+			const float half = spotlight ? 4.0f : 40.0f;
 			const float corners[4][2] = { { -half, -half }, { half, -half }, { -half, half }, { half, half } };
 			for (int c = 0; c < 4; c++) f.set_position(std::size_t(c), held.x + corners[c][0], 0, held.z + corners[c][1]);
-			viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, floor_texture_, floor_uv_.data());
+			if (spotlight) viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, floor_texture_, floor_uv_.data());
+			else viewer.DrawSurface(floor_, std::vector<float>(12, studio ? 0.97f : 0.94f));
 			// the shadow: the piece flattened onto the floor from the light
 			const Vec3 light = held + Vec3(0.4f, 3.0f, 1.6f);
 			shadow_ = cloth;
@@ -366,7 +374,7 @@ private:
 				const Vec3 on = light + (x - light) * t;
 				q.set_position(i, on.x, 0.012f, on.z);		// clear of the floor in the depth buffer
 			}
-			viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), 0.5f));
+			if (s.panel_look != "sky") viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
 			// the rod
 			if (k < rods_.size()) viewer.DrawSurface(rods_[k], std::vector<float>(3 * rods_[k].num_particles(), 0.8f));
 			// the cloth
@@ -378,15 +386,21 @@ private:
 				for (std::size_t i = 0; i < p.size(); i++)
 					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
 			}
-			const float back[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
-			viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back);
+			const float back_side[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
+			viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back_side);
+			if (studio && !stretch && s.warp_and_weft) {		// the triangles' edges, as PD's figure 5
+				AddWarpAndWeft(cloth, edges_);
+				viewer.DrawLineList(edges_, 0.25f, 0.27f, 0.3f);
+				edges_.clear();
+			}
 			// its label and how far it hangs, at the top of the panel
 			std::string label = k < s.labels.size() ? s.labels[k] : std::string();
 			opencloth::Real low = p.y[0];
 			for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
 			char text[64];
 			std::snprintf(text, sizeof(text), "%s: %.2f m", label.c_str(), double(held.y - low));
-			viewer.PanelLabel(text);
+			if (spotlight) viewer.PanelLabel(text);
+			else viewer.PanelLabel(text, 0.1f, 0.1f, 0.12f);
 		}
 		viewer.EndPanels();
 	}
