@@ -33,6 +33,18 @@
 //                    hangs higher the more iterations, XPBD's hangs the same.
 //                    Its Status() gives how far each hangs below its rod;
 //                    drawn as the figure (panel_columns, rods, cloth_color).
+//   kBaraffTable     Baraff and Witkin, "Large Steps in Cloth Simulation",
+//                    SIGGRAPH 1998, figure 1 ("Cloth draping on cylinder"):
+//                    a square cloth of 51 x 51 particles (the paper's 2,602
+//                    vertices) falls onto a round table and drapes over it,
+//                    one implicit Euler step of 1/60 s a frame (ImplicitEuler;
+//                    the paper's steps 16.5 to 33 ms), in the figure's tiles
+//   kBaraffCylinder  their figure 2 ("Sheet with two fixed particles"): a
+//                    sheet held by two fixed particles (its far corners)
+//                    swings down onto a cylinder with a rounded edge
+//                    standing on the floor, which catches it, in the
+//                    figure's speckled fabric
+// Both are drawn as the figure: navy behind, the figure's camera, its fabric.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -51,7 +63,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -108,6 +120,21 @@ public:
 	// warp and weft (Provot's meshes) or smooth (XPBD's figure)
 	float cloth_color[3] = { 0.82f, 0.82f, 0.85f };
 	bool warp_and_weft = true;
+	// solids to draw (and that the scene collides with): upright cylinders
+	// with rounded edges, of 'radius' and 'height' standing on 'base'
+	struct Solid {
+		Vec3 base;
+		Real radius, height, rounding;
+		float color[3];
+	};
+	std::vector<Solid> solids;
+	// the figure's backdrop (backdrop): one picture filling the window in
+	// backdrop_color, from the scene's camera, no floor or labels; and the
+	// pieces' fabric by name ("esic": ESIC's, the label printed on it;
+	// "tiles": Baraff and Witkin's figure 1's; "speckle": their figure 2's)
+	bool backdrop = false;
+	float backdrop_color[3] = { 0.11f, 0.12f, 0.27f };
+	std::string fabric = "esic";
 	// panel_columns > 0: as XPBD's figure 6, each piece in a panel of its own
 	// (panel_columns to a row, panel_aspect wide to 1 high), on a checkered
 	// floor under a spotlight, with its shadow; each panel's camera looks at

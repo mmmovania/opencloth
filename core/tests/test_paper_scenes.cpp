@@ -13,6 +13,9 @@
 //     under 12 %
 //   * XPBD figure 6: PBD's cloth hangs less low with more iterations, XPBD's
 //     the same to 5 cm
+//   * Baraff and Witkin figures 1 and 2: the cloth rests on the table's top,
+//     centred, its corners above the floor; the cylinder's top catches the
+//     sheet; both under 15 % and outside the solids
 //   * the mouse: a grabbed particle is moved to a target in reach, held back
 //     from one out of reach with the patch within its strain, and released
 //
@@ -139,12 +142,49 @@ static void TestXpbd() {
 	CHECK(std::fabs(drop[4] - drop[7]) < Real(0.05));
 }
 
+// Baraff and Witkin's figures: the cloth comes to rest on the table, its
+// corners above the floor; the sheet is caught by the cylinder's top; neither
+// overstretches nor ends inside a solid
+static bool InsideSolid(const PaperScene& s, Real x, Real y, Real z) {
+	for (const PaperScene::Solid& c : s.solids) {
+		const Real dx = x - c.base.x, dz = z - c.base.z;
+		if (std::sqrt(dx * dx + dz * dz) < c.radius - c.rounding && y > c.base.y + c.rounding && y < c.base.y + c.height - c.rounding) return true;
+	}
+	return false;
+}
+static void TestBaraff() {
+	std::unique_ptr<PaperScene> table = MakePaperScene(kBaraffTable);
+	Run(*table, 3);
+	const ParticleData& p = table->pieces[0].particles;
+	CHECK(Finite(table->pieces[0]));
+	CHECK(MaxStructuralStretch(table->pieces[0]) < Real(0.15));
+	CHECK(Lowest(table->pieces[0]) > Real(0.1));
+	const std::size_t middle = p.size() / 2;
+	CHECK(p.y[middle] > Real(0.75) && p.y[middle] < Real(0.8));		// on the table's top
+	CHECK(std::fabs(p.x[middle]) < Real(0.05) && std::fabs(p.z[middle]) < Real(0.05));
+	std::unique_ptr<PaperScene> cylinder = MakePaperScene(kBaraffCylinder);
+	Run(*cylinder, 3);
+	const ParticleData& q = cylinder->pieces[0].particles;
+	CHECK(Finite(cylinder->pieces[0]));
+	CHECK(MaxStructuralStretch(cylinder->pieces[0]) < Real(0.15));
+	const PaperScene::Solid& c = cylinder->solids[0];
+	int on_top = 0, inside = 0;
+	for (std::size_t i = 0; i < q.size(); i++) {
+		const Real dx = q.x[i] - c.base.x, dz = q.z[i] - c.base.z;
+		if (std::sqrt(dx * dx + dz * dz) < c.radius - c.rounding && std::fabs(q.y[i] - (c.base.y + c.height)) < Real(0.03)) on_top++;
+		if (InsideSolid(*cylinder, q.x[i], q.y[i], q.z[i])) inside++;
+	}
+	CHECK(on_top > 20);
+	CHECK(inside == 0);
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
 	TestGrab();
 	TestProvot();
 	TestXpbd();
+	TestBaraff();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

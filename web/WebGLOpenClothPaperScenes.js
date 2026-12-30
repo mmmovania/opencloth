@@ -3,13 +3,16 @@
 // figures (#97) on a web page, as the C++ demos show them (the core's
 // opencloth/paper_scenes.h; here app/paper_scenes.js), in two views: as the
 // paper's figure (the default: ESIC's fabric with the piece's label printed
-// on it, Provot's grey mesh with its warp and weft drawn) or each piece
+// on it, Provot's grey mesh with its warp and weft drawn, XPBD's panels,
+// Baraff and Witkin's fabrics and solids on navy) or each piece
 // coloured by its stretch, blue (none) through cream to red (the scene's
 // colour scale); its label and largest stretch above it.
 //   ?scene=esic            ESIC figure 1 (the default): 10 %, 1 %, 0.1 % patches
 //   ?scene=provot-sheets   Provot figures 2 and 4: sheets hanging by two corners
 //   ?scene=provot-flags    Provot figure 6: an elastic and a semi-rigid flag
 //   ?scene=xpbd            XPBD figure 6: PBD and XPBD at 20 to 160 iterations
+//   ?scene=baraff-table    Baraff and Witkin figure 1: a cloth onto a round table
+//   ?scene=baraff-cylinder Baraff and Witkin figure 2: a sheet onto a cylinder
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -74,6 +77,16 @@ figure.add(key);
 }
 scene.add(figure);
 const panelCamera = new THREE.PerspectiveCamera(45, 1, 0.05, 200);
+// Baraff and Witkin's figures' look (backdrop): the backdrop's colour, a sky
+// light and a sun, the solids; no floor, no labels
+const backdrop = new THREE.Group();
+backdrop.add(new THREE.HemisphereLight(0xffffff, 0x303040, 1.0));
+{
+	const light = new THREE.DirectionalLight(0xffffff, 2.2);
+	light.position.set(2, 6, 4);
+	backdrop.add(light);
+}
+scene.add(backdrop);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 1000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -123,6 +136,76 @@ function fabricTexture(label) {
 	return t;
 }
 
+// Baraff and Witkin's figure 1's fabric (paper_scene_view.h's TilesTexture):
+// 5 x 5 light tiles with a grey rim, four blue drops in a ring in each
+function tilesTexture(size = 1024) {
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size), rgb = image.data, tile = size / 5;
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const u = ((x + 0.5) % tile) / tile, v = ((y + 0.5) % tile) / tile, edge = Math.min(u, 1 - u, v, 1 - v);
+			let c = [0.80, 0.80, 0.82];
+			if (edge > 0.06) c = [0.93, 0.93, 0.94];
+			else if (edge > 0.035) c = [0.70, 0.70, 0.72];
+			for (let k = 0; k < 4; k++) {
+				const cx = 0.5 + (k & 1 ? 0.09 : -0.09), cy = 0.5 + (k & 2 ? 0.10 : -0.10), d = Math.hypot(u - cx, v - cy);
+				if (d < 0.085) {
+					const t = d / 0.085, shade = t > 0.8 ? 0.35 : 0.75 - 0.3 * t;
+					c = [0.25 * shade + 0.05, 0.25 * shade + 0.08, 0.55 + 0.4 * shade];
+					if (t < 0.35 && u - cx < 0 && v - cy < 0) c = [0.65, 0.7, 0.95];
+				}
+			}
+			const o = 4 * (y * size + x);
+			for (let k = 0; k < 3; k++) rgb[o + k] = Math.floor(Math.min(c[k], 1) * 255);
+			rgb[o + 3] = 255;
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
+// their figure 2's (SpeckleTexture): 2 x 2 pixel dots of four blue-greys, by
+// the same xorshift32 as the C++
+function speckleTexture(size = 512) {
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size), rgb = image.data;
+	const colors = [[0x3a, 0x40, 0x70], [0x7c, 0x84, 0xa8], [0xb0, 0xb6, 0xcc], [0x5a, 0x60, 0x8c]];
+	let state = 12345;
+	for (let y = 0; y < size; y += 2)
+		for (let x = 0; x < size; x += 2) {
+			state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0;
+			const c = colors[state % 4];
+			for (let dy = 0; dy < 2; dy++)
+				for (let dx = 0; dx < 2; dx++) {
+					const o = 4 * ((y + dy) * size + x + dx);
+					rgb[o] = c[0]; rgb[o + 1] = c[1]; rgb[o + 2] = c[2]; rgb[o + 3] = 255;
+				}
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
+// a piece's texture by the scene's fabric
+function pieceTexture(k) {
+	if (paper.fabric === 'esic') return fabricTexture(paper.labels[k].replace(/ /g, ''));
+	const t = new THREE.CanvasTexture(paper.fabric === 'tiles' ? tilesTexture() : speckleTexture());
+	t.colorSpace = THREE.SRGBColorSpace;
+	t.flipY = false;
+	t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+	return t;
+}
+// an upright cylinder with a rounded edge (PaperScene's solids), revolved
+// from its profile as paper_scene_view.h's SolidMesh
+function solidMesh(c) {
+	const profile = [new THREE.Vector2(0, 0)], r = Math.max(c.rounding, 1e-4);
+	for (let k = 0; k <= 6; k++) { const a = -Math.PI / 2 + (Math.PI / 2) * k / 6; profile.push(new THREE.Vector2(c.radius - r + r * Math.cos(a), r + r * Math.sin(a))); }
+	for (let k = 0; k <= 6; k++) { const a = (Math.PI / 2) * k / 6; profile.push(new THREE.Vector2(c.radius - r + r * Math.cos(a), c.height - r + r * Math.sin(a))); }
+	profile.push(new THREE.Vector2(0, c.height));
+	const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 64),
+		new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...c.color.map(linear), THREE.LinearSRGBColorSpace), roughness: 0.6, side: THREE.DoubleSide }));
+	mesh.position.set(...c.base);
+	return mesh;
+}
+
 // ---------------------------------------------------------------- what a scene draws
 const world = new THREE.Group();
 scene.add(world);
@@ -140,7 +223,7 @@ function build() {
 		geometry.setAttribute('color', color);
 		if (paper.uvs[k]) geometry.setAttribute('uv', new THREE.BufferAttribute(paper.uvs[k], 2));
 		geometry.setIndex(new THREE.BufferAttribute(cloth.triangles, 1));
-		const texture = paper.uvs[k] ? fabricTexture(paper.labels[k].replace(/ /g, '')) : null;
+		const texture = paper.uvs[k] ? pieceTexture(k) : null;
 		// pushed back a little, so that the warp and weft drawn on it show
 		const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide,
 			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
@@ -161,7 +244,7 @@ function build() {
 		}
 		const pins = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xe0331f, size: 0.05 }));
 		pins.frustumCulled = false;
-		pins.visible = !paper.panelColumns;		// the figure shows none
+		pins.visible = !paper.panelColumns && !paper.backdrop;		// the figures show none
 		world.add(pins);
 		const label = document.createElement('div');
 		label.className = 'label';
@@ -181,9 +264,13 @@ function build() {
 		rod.castShadow = true;
 		world.add(rod);
 	}
+	for (const c of paper.solids) world.add(solidMesh(c));
 	const panels = paper.panelColumns > 0;
-	usual.visible = !panels;
+	usual.visible = !panels && !paper.backdrop;
 	figure.visible = panels;
+	backdrop.visible = paper.backdrop;
+	scene.background = paper.backdrop ? new THREE.Color().setRGB(...paper.backdropColor.map(linear), THREE.LinearSRGBColorSpace) : background;
+	for (const d of drawn) if (paper.backdrop) d.label.style.display = 'none';
 	for (const h of headers) h.remove();
 	headers = [];
 	if (panels) {		// the columns' iterations, the rows' methods
@@ -250,7 +337,7 @@ function renderPanels() {
 	});
 	renderer.setScissorTest(false);
 	renderer.setViewport(0, 0, window.innerWidth, H);
-	scene.background = background;
+	scene.background = background;		// (panels have no backdrop)
 	// the headings, and each cloth's sag under its panel
 	const cols = paper.panelColumns;
 	headers.forEach((h, i) => {
@@ -293,6 +380,7 @@ function draw() {
 		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
 			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 		if (paper.panelColumns) continue;		// under its panel (renderPanels)
+		if (paper.backdrop) { d.label.style.display = 'none'; continue; }		// the figure has none
 		// the label above the middle of the piece's held particles
 		d.label.style.transform = '';
 		const held = d.cloth.pinned;

@@ -241,6 +241,12 @@ public:
 	// 'aspect' wide to 1 high, 'columns' to a row, the grid centred in the
 	// window with a margin of a few pixels; the mouse's ray (picking) comes
 	// from the panel it is over.
+	// the window's width over its height
+	float WindowAspect() const {
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		return float(w) / float(h > 0 ? h : 1);
+	}
 	void ClearWindow(float r, float g, float b) {
 		int w, h;
 		glfwGetFramebufferSize(window_, &w, &h);

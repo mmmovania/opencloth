@@ -13,6 +13,11 @@
 //   xpbd   Macklin et al. 2016, figure 6: a hanging cloth with 20, 40, 80 and
 //          160 iterations a step, PBD above, XPBD below, on the same springs;
 //          status() gives how far each hangs below its corners
+//   baraff-table     Baraff and Witkin 1998, figure 1: a cloth of 51 x 51
+//          particles falls onto a round table, one implicit Euler step a frame
+//   baraff-cylinder  their figure 2: a sheet held by two fixed particles
+//          swings down onto a cylinder with a rounded edge, which catches it
+//          (both drawn as the figures: backdrop, solids, fabric)
 // The Provot scenes take an integrator: 'explicit' (as the paper),
 // 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
@@ -24,7 +29,7 @@
 import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
-	PbdSolver, XpbdSolver,
+	PbdSolver, XpbdSolver, ImplicitEuler,
 } from './core.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
@@ -141,6 +146,14 @@ class PaperScene {
 		this.panelTarget = [0, -0.5, 0];
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
 		this.colorScale = 0.1;
+		// solids to draw and collide with: { base, radius, height, rounding,
+		// color }, upright cylinders with rounded edges (PaperScene::solids);
+		// backdrop: one picture in backdropColor from the camera, no floor or
+		// labels; fabric: 'esic', 'tiles' or 'speckle' (PaperScene::fabric)
+		this.solids = [];
+		this.backdrop = false;
+		this.backdropColor = [0.11, 0.12, 0.27];
+		this.fabric = 'esic';
 		this.time = 0;
 		this.maxGrabSpeed = 1.5;		// m/s
 		this.grabbed = null;			// { piece, index, target, invMass }
@@ -351,7 +364,89 @@ class XpbdIterations extends PaperScene {
 	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
 }
 
+// ---------------------------------------------------------------- Baraff and Witkin
+// how far (x, y, z) is outside the rounded cylinder c (negative inside), and
+// the outward normal there (paper_scenes.cpp's SolidDistance)
+export function solidDistance(c, x, y, z) {
+	const half = c.height / 2, dx = x - c.base[0], dy = y - (c.base[1] + half), dz = z - c.base[2];
+	const radial = Math.hypot(dx, dz);
+	const out = radial > 1e-9 ? [dx / radial, 0, dz / radial] : [1, 0, 0], up = dy >= 0 ? 1 : -1;
+	const qx = radial - (c.radius - c.rounding), qy = Math.abs(dy) - (half - c.rounding);
+	if (qx > 0 && qy > 0) {		// at the rounded edge
+		const len = Math.hypot(qx, qy);
+		return { d: len - c.rounding, n: [out[0] * qx / len, up * qy / len, out[2] * qx / len] };
+	}
+	return { d: Math.max(qx, qy) - c.rounding, n: qx > qy ? out : [0, up, 0] };
+}
+// as paper_scenes.cpp's BaraffScene: 51 x 51 particles, 150 g/m^2, springs
+// of 500 N/m (bending 20), one implicit Euler step a frame, then three
+// rounds of the strain limit (10 %) and the push out of the solids and floor
+class BaraffScene extends PaperScene {
+	constructor(cylinder) {
+		super();
+		const quads = 50;
+		let cloth;
+		if (cylinder) {
+			cloth = makeHangingSheet([-0.7, 1.3, -0.55], 1.4, quads, 150);
+			this.solids.push({ base: [0.2, 0, 0.15], radius: 0.42, height: 0.5, rounding: 0.08, color: [0.80, 0.80, 0.82] });
+			this.fabric = 'speckle';
+			this.lookAt = [0.05, 0.6, 0.1]; this.distance = 3.2; this.yaw = -28; this.pitch = 12;
+		} else {
+			cloth = makeGrid({ quads, size: 1.4, origin: [-0.7, 1.0, -0.7], gsm: 150 });
+			this.solids.push({ base: [0, 0, 0], radius: 0.45, height: 0.75, rounding: 0.06, color: [0.45, 0.18, 0.12] });
+			this.fabric = 'tiles';
+			this.lookAt = [0, 0.62, 0]; this.distance = 2.5; this.yaw = 38; this.pitch = 32;
+		}
+		const uv = new Float32Array(2 * (quads + 1) * (quads + 1));
+		for (let j = 0; j <= quads; j++)
+			for (let i = 0; i <= quads; i++) { uv[2 * (j * (quads + 1) + i)] = i / quads; uv[2 * (j * (quads + 1) + i) + 1] = j / quads; }
+		this.uvs.push(uv);
+		this.springs = makeSprings(cloth, { ksStruct: 500, ksShear: 500, ksBend: 20, kdStruct: -0.5, kdShear: -0.5, kdBend: -0.5 });
+		this.f = makeVecArray(cloth.particles.n);
+		this.solver = new ImplicitEuler();
+		this.solver.maxIterations = 60;		// as the C++: with 200 the cloth on the table's edge stretched more
+		this.forces = { gravity: [0, -9.81, 0], damping: -0.2, external: null };		// a little air drag
+		this.pieces.push(cloth);
+		this.labels.push(cylinder ? 'sheet' : 'table cloth');
+		this.backdrop = true;
+		this.warpAndWeft = false;
+		this.colorScale = 0.1;
+	}
+	step(dt) {
+		const p = this.pieces[0].particles, mouse = { index: -1 };
+		this.moveGrabbed(0, dt);
+		computeForces(p, velocitiesOf(p), this.springs, this.forces, mouse, this.f);
+		this.solver.step(p, this.springs, this.f, mouse, dt);
+		for (let round = 0; round < 3; round++) {		// the contacts outside the solve: three rounds, as the C++
+			limitStrain(p, this.springs, dt, 1.1);
+			this.collide(p);
+		}
+		this.time += dt;
+	}
+	// out of the solids and the floor to 15 mm, the velocity into them
+	// removed, the sliding slowed (BaraffScene::Collide)
+	collide(p) {
+		const margin = 0.015, friction = 0.85;		// cloth on wood: it hardly slides
+		for (let i = 0; i < p.n; i++) {
+			if (!(p.invMass[i] > 0)) continue;
+			let x = p.x[i], y = p.y[i], z = p.z[i], vx = p.vx[i], vy = p.vy[i], vz = p.vz[i];
+			for (const c of this.solids) {
+				const { d, n } = solidDistance(c, x, y, z);
+				if (d >= margin) continue;
+				x += n[0] * (margin - d); y += n[1] * (margin - d); z += n[2] * (margin - d);
+				const vn = vx * n[0] + vy * n[1] + vz * n[2], keep = Math.max(vn, 0);		// the sliding slowed, the velocity into it removed
+				vx = (vx - n[0] * vn) * (1 - friction) + n[0] * keep;
+				vy = (vy - n[1] * vn) * (1 - friction) + n[1] * keep;
+				vz = (vz - n[2] * vn) * (1 - friction) + n[2] * keep;
+			}
+			if (y < margin) { y = margin; vx *= 1 - friction; vy = Math.max(vy, 0); vz *= 1 - friction; }
+			p.x[i] = x; p.y[i] = y; p.z[i] = z; p.vx[i] = vx; p.vy[i] = vy; p.vz[i] = vz;
+		}
+	}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
+const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
 export const PAPER_SCENES = {
 	esic: { name: 'ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain',
 		reference: 'Goldenthal, Harmon, Fattal, Bercovier and Grinspun, Efficient Simulation of Inextensible Cloth, SIGGRAPH 2007',
@@ -363,4 +458,8 @@ export const PAPER_SCENES = {
 	xpbd: { name: 'XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations',
 		reference: 'Macklin, Mueller and Chentanez, XPBD: Position-Based Simulation of Compliant Constrained Dynamics, MIG 2016',
 		make: () => new XpbdIterations() },
+	'baraff-table': { name: 'Baraff and Witkin figure 1: a cloth falling onto a round table', reference: BARAFF,
+		make: () => new BaraffScene(false) },
+	'baraff-cylinder': { name: 'Baraff and Witkin figure 2: a sheet falling onto a cylinder', reference: BARAFF,
+		make: () => new BaraffScene(true) },
 };

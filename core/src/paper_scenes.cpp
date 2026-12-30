@@ -21,6 +21,8 @@ const char* PaperSceneName(int id) {
 	case kProvotSheets: return "Provot figures 2 and 4: sheets hanging by two corners";
 	case kProvotFlags: return "Provot figure 6: an elastic and a semi-rigid flag";
 	case kXpbdIterations: return "XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations";
+	case kBaraffTable: return "Baraff and Witkin figure 1: cloth falling on a round table";
+	case kBaraffCylinder: return "Baraff and Witkin figure 2: a sheet with two fixed particles falling on a cylinder";
 	default: return "";
 	}
 }
@@ -34,6 +36,9 @@ const char* PaperSceneReference(int id) {
 		return "Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995";
 	case kXpbdIterations:
 		return "Macklin, Mueller and Chentanez, XPBD: Position-Based Simulation of Compliant Constrained Dynamics, MIG 2016";
+	case kBaraffTable:
+	case kBaraffCylinder:
+		return "Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998";
 	default: return "";
 	}
 }
@@ -492,6 +497,134 @@ private:
 	XpbdSolver xpbd_[4];
 };
 
+// ---------------------------------------------------------------- Baraff and Witkin
+// "Figure 1: Cloth draping on cylinder" (a round table) and "Figure 2: Sheet
+// with two fixed particles": 2,602 cloth vertices, steps of 16.5 to 33 ms.
+// Here 51 x 51 particles and one implicit Euler step (ImplicitEuler, backward
+// Euler by conjugate gradients, as theirs) of 1/60 s a frame, on springs
+// (theirs: continuum stretch, shear and bend forces on the triangles); the
+// solids as contacts after each step, with friction.
+
+// how far x is outside the rounded cylinder (negative inside), and the
+// outward normal there
+Real SolidDistance(const PaperScene::Solid& c, const Vec3& x, Vec3& n) {
+	const Real half = c.height / 2;
+	const Vec3 centre = c.base + Vec3(0, half, 0);
+	const Vec3 d = x - centre;
+	const Real radial = std::sqrt(d.x * d.x + d.z * d.z);
+	const Vec3 out = radial > Real(1e-9) ? Vec3(d.x / radial, 0, d.z / radial) : Vec3(1, 0, 0);
+	const Vec3 up(0, d.y >= 0 ? Real(1) : Real(-1), 0);
+	const Real qx = radial - (c.radius - c.rounding), qy = std::fabs(d.y) - (half - c.rounding);
+	if (qx > 0 && qy > 0) {		// at the rounded edge
+		const Real len = std::sqrt(qx * qx + qy * qy);
+		n = out * (qx / len) + up * (qy / len);
+		return len - c.rounding;
+	}
+	n = qx > qy ? out : up;
+	return std::max(qx, qy) - c.rounding;
+}
+
+class BaraffScene : public PaperScene {
+public:
+	explicit BaraffScene(bool cylinder) {
+		const int quads = 50;		// 51 x 51 particles
+		Cloth cloth;
+		if (cylinder) {
+			// the sheet level, held by its two far corners 1.3 m up; it swings
+			// down onto a cylinder (0.42 m in radius, 0.5 m tall, its edge
+			// rounded) standing on the floor right of the middle, and drapes over it
+			cloth = MakeHangingSheet(Vec3(-Real(0.7), Real(1.3), -Real(0.55)), Real(1.4), quads, 150);
+			solids.push_back({ Vec3(Real(0.2), 0, Real(0.15)), Real(0.42), Real(0.5), Real(0.08), { 0.80f, 0.80f, 0.82f } });
+			fabric = "speckle";
+			look_at = Vec3(Real(0.05), Real(0.6), Real(0.1));
+			distance = 3.2f;
+			yaw = -28.0f;
+			pitch = 12.0f;
+		} else {
+			// a 1.4 m square a little above a round table (0.45 m in radius,
+			// its top at 0.75 m): its corners hang down to about 0.2 m
+			GridDesc g;
+			g.nx = g.ny = quads;
+			g.size_u = g.size_v = Real(1.4);
+			g.origin[0] = -Real(0.7); g.origin[1] = Real(1.0); g.origin[2] = -Real(0.7);
+			g.gsm = 150;
+			cloth = MakeGrid(g);
+			solids.push_back({ Vec3(0, 0, 0), Real(0.45), Real(0.75), Real(0.06), { 0.45f, 0.18f, 0.12f } });
+			fabric = "tiles";
+			look_at = Vec3(0, Real(0.62), 0);
+			distance = 2.5f;
+			yaw = 38.0f;
+			pitch = 32.0f;
+		}
+		std::vector<float> uv;
+		for (int j = 0; j <= quads; j++)
+			for (int i = 0; i <= quads; i++) uv.insert(uv.end(), { float(i) / float(quads), float(j) / float(quads) });
+		uvs.push_back(uv);
+		SpringStiffness k;
+		k.ks_struct = k.ks_shear = Real(500.0);
+		k.ks_bend = Real(20.0);		// soft in bending, so that it folds over the edge
+		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.5);
+		springs_ = MakeSprings(cloth, k);
+		f_.resize(cloth.particles.size());
+		// 60 conjugate gradient iterations at most: the solve then stops short
+		// at the contacts, which are outside it; with 200 the cloth on the
+		// table's edge stretched more (15 % against 11 %) and the corners sagged
+		solver_.max_iterations = 60;
+		pieces.push_back(std::move(cloth));
+		labels.push_back(cylinder ? "sheet" : "table cloth");
+		backdrop = true;
+		warp_and_weft = false;
+		color_scale = Real(0.1);
+	}
+	void Step(Real dt) override {
+		Cloth& cloth = pieces[0];
+		ParticleData& p = cloth.particles;
+		MoveGrabbed(0, dt);
+		ForceParams params;
+		params.damping = -Real(0.2);		// a little air drag
+		ComputeForces(p, springs_, params, MouseDrag(), f_);
+		solver_.Step(p, springs_, f_, MouseDrag(), dt);
+		// the contacts are outside the solve: three rounds of the strain limit
+		// (10 %) and the push out of the solids, which pulled the particles at
+		// the table's edge apart when done once
+		for (int round = 0; round < 3; round++) {
+			LimitStrain(p, springs_, dt, Real(1.1));
+			Collide(p);
+		}
+		time += dt;
+	}
+
+private:
+	// pushes the particles out of the solids and the floor to 15 mm (the
+	// triangles between particles 3 cm apart or less then clear the table's edge),
+	// removes their velocity into them and slows their sliding
+	void Collide(ParticleData& p) const {
+		const Real margin = Real(0.015), friction = Real(0.85);		// cloth on wood: it hardly slides
+		for (std::size_t i = 0; i < p.size(); i++) {
+			if (!(p.inv_mass[i] > 0)) continue;
+			Vec3 x(p.x[i], p.y[i], p.z[i]), v(p.vx[i], p.vy[i], p.vz[i]);
+			for (const Solid& c : solids) {
+				Vec3 n;
+				const Real d = SolidDistance(c, x, n);
+				if (d >= margin) continue;
+				x = x + n * (margin - d);
+				const Real vn = Dot(v, n);
+				v = (v - n * vn) * (1 - friction) + n * std::max(vn, Real(0));
+			}
+			if (x.y < margin) {
+				x.y = margin;
+				v = Vec3(v.x * (1 - friction), std::max(v.y, Real(0)), v.z * (1 - friction));
+			}
+			p.set_position(i, x.x, x.y, x.z);
+			p.set_velocity(i, v.x, v.y, v.z);
+		}
+	}
+
+	std::vector<Spring> springs_;
+	Vec3Array f_;
+	ImplicitEuler solver_;
+};
+
 }	// namespace
 
 std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
@@ -500,6 +633,8 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kProvotSheets: return std::unique_ptr<PaperScene>(new ProvotSheets(integrator));
 	case kProvotFlags: return std::unique_ptr<PaperScene>(new ProvotFlags(integrator));
 	case kXpbdIterations: return std::unique_ptr<PaperScene>(new XpbdIterations());
+	case kBaraffTable: return std::unique_ptr<PaperScene>(new BaraffScene(false));
+	case kBaraffCylinder: return std::unique_ptr<PaperScene>(new BaraffScene(true));
 	default: return nullptr;
 	}
 }

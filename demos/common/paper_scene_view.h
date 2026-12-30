@@ -32,7 +32,9 @@
 #include <cstdio>
 #include <memory>
 #include <cstring>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // looks at the scene from its own camera
@@ -139,17 +141,12 @@ public:
 			DrawPanels(viewer, s);
 			return;
 		}
-		viewer.DrawScene(DemoEllipsoid(), false);
-		if (labels_ != s.labels) {		// a texture for each label
-			if (!textures_.empty()) glDeleteTextures(GLsizei(textures_.size()), textures_.data());
-			textures_.clear();
-			for (const std::string& label : s.labels) {
-				std::string text;		// "10 %" -> "10%", as on the figure's patches
-				for (char c : label) if (c != ' ') text += c;
-				textures_.push_back(viewer.CreateTexture(FabricTexture(text), 512, 512));
-			}
-			labels_ = s.labels;
+		Textures(viewer, s);
+		if (s.backdrop) {
+			DrawBackdrop(viewer, s);
+			return;
 		}
+		viewer.DrawScene(DemoEllipsoid(), false);
 		std::vector<float> pins;
 		for (std::size_t k = 0; k < s.pieces.size(); k++) {
 			const opencloth::Cloth& cloth = s.pieces[k];
@@ -185,6 +182,136 @@ public:
 	}
 
 private:
+	// a texture for each piece: its fabric, by the scene's name for it
+	void Textures(Viewer& viewer, const opencloth::PaperScene& s) {
+		if (labels_ == s.labels && fabric_ == s.fabric) return;
+		if (!textures_.empty()) glDeleteTextures(GLsizei(textures_.size()), textures_.data());
+		textures_.clear();
+		for (const std::string& label : s.labels) {
+			if (s.fabric == "tiles") textures_.push_back(viewer.CreateTexture(TilesTexture(), 1024, 1024));
+			else if (s.fabric == "speckle") textures_.push_back(viewer.CreateTexture(SpeckleTexture(), 512, 512));
+			else {
+				std::string text;		// "10 %" -> "10%", as on the figure's patches
+				for (char c : label) if (c != ' ') text += c;
+				textures_.push_back(viewer.CreateTexture(FabricTexture(text), 512, 512));
+			}
+		}
+		labels_ = s.labels;
+		fabric_ = s.fabric;
+	}
+	// Baraff and Witkin's figures' look (backdrop): one picture filling the
+	// window in the backdrop's colour from the scene's camera, the solids, the
+	// pieces in their fabric (or the stretch colours); no floor, no labels
+	void DrawBackdrop(Viewer& viewer, const opencloth::PaperScene& s) {
+		const float* b = s.backdrop_color;
+		viewer.ClearWindow(b[0], b[1], b[2]);
+		viewer.Panel(0, 1, 1, viewer.WindowAspect(), s.look_at, b[0], b[1], b[2]);
+		std::vector<float> key;		// the solids' meshes, made again when the solids change
+		for (const opencloth::PaperScene::Solid& c : s.solids)
+			key.insert(key.end(), { float(c.base.x), float(c.base.y), float(c.base.z), float(c.radius), float(c.height), float(c.rounding) });
+		if (key != solids_key_) {
+			solids_.clear();
+			for (const opencloth::PaperScene::Solid& c : s.solids) solids_.push_back(SolidMesh(c));
+			solids_key_ = key;
+		}
+		for (std::size_t k = 0; k < solids_.size(); k++) {
+			const float* c = s.solids[k].color;
+			std::vector<float> colors(3 * solids_[k].num_particles());
+			for (std::size_t i = 0; i < colors.size(); i++) colors[i] = c[i % 3];
+			viewer.DrawSurface(solids_[k], colors);
+		}
+		for (std::size_t k = 0; k < s.pieces.size(); k++) {
+			const opencloth::Cloth& cloth = s.pieces[k];
+			const opencloth::ParticleData& p = cloth.particles;
+			colors_.resize(3 * p.size());
+			const bool fabric = !stretch && k < s.uvs.size();
+			if (fabric) std::fill(colors_.begin(), colors_.end(), 1.0f);
+			else {
+				opencloth::ParticleStretch(cloth, stretch_);
+				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
+			}
+			viewer.DrawSurface(cloth, colors_, nullptr, fabric ? textures_[k] : 0, fabric ? s.uvs[k].data() : nullptr);
+		}
+		viewer.EndPanels();
+	}
+	// an upright cylinder with rounded edges, as a grid of particles revolved
+	// about its axis (for DrawSurface): the bottom's centre, out to the edge,
+	// round it, up the side, round the top edge, in to the top's centre
+	static opencloth::Cloth SolidMesh(const opencloth::PaperScene::Solid& c) {
+		std::vector<std::pair<float, float>> profile;		// (distance from the axis, height)
+		const float R = float(c.radius), H = float(c.height), r = std::max(float(c.rounding), 1e-4f);
+		profile.push_back({ 0.0f, 0.0f });
+		for (int k = 0; k <= 6; k++) {		// the bottom edge's quarter circle
+			const float a = -1.5707963f + 1.5707963f * float(k) / 6;
+			profile.push_back({ R - r + r * std::cos(a), r + r * std::sin(a) });
+		}
+		for (int k = 0; k <= 6; k++) {		// the top edge's
+			const float a = 1.5707963f * float(k) / 6;
+			profile.push_back({ R - r + r * std::cos(a), H - r + r * std::sin(a) });
+		}
+		profile.push_back({ 0.0f, H });
+		opencloth::GridDesc g;
+		g.nx = 40;
+		g.ny = int(profile.size()) - 1;
+		opencloth::Cloth mesh = opencloth::MakeGrid(g);
+		for (int j = 0; j <= g.ny; j++)
+			for (int i = 0; i <= g.nx; i++) {
+				const float t = 6.2831853f * float(i) / float(g.nx);
+				const float d = profile[std::size_t(j)].first;
+				mesh.particles.set_position(std::size_t(j * (g.nx + 1) + i), float(c.base.x) + d * std::cos(t),
+				                            float(c.base.y) + profile[std::size_t(j)].second, float(c.base.z) + d * std::sin(t));
+			}
+		return mesh;
+	}
+	// Baraff and Witkin's figure 1's fabric: 5 x 5 tiles on the cloth, each
+	// a light square with a soft grey edge and four blue drops in a ring
+	static std::vector<unsigned char> TilesTexture(int size = 1024) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		const int tiles = 5;
+		const float tile = float(size) / float(tiles);
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				float u = std::fmod(float(x) + 0.5f, tile) / tile, v = std::fmod(float(y) + 0.5f, tile) / tile;		// 0..1 in the tile
+				const float edge = std::min(std::min(u, 1 - u), std::min(v, 1 - v));		// to the tile's edge
+				float c[3] = { 0.80f, 0.80f, 0.82f };
+				if (edge > 0.06f) { c[0] = c[1] = 0.93f; c[2] = 0.94f; }		// the light square
+				else if (edge > 0.035f) { c[0] = c[1] = 0.70f; c[2] = 0.72f; }	// its grey rim
+				// the motif: four drops about the middle, blue, dark rimmed
+				for (int k = 0; k < 4; k++) {
+					const float cx = 0.5f + ((k & 1) ? 0.09f : -0.09f), cy = 0.5f + ((k & 2) ? 0.10f : -0.10f);
+					const float d = std::sqrt((u - cx) * (u - cx) + (v - cy) * (v - cy));
+					if (d < 0.085f) {
+						const float t = d / 0.085f;
+						const float shade = t > 0.8f ? 0.35f : 0.75f - 0.3f * t;		// rim darker, a highlight inside
+						c[0] = 0.25f * shade + 0.05f; c[1] = 0.25f * shade + 0.08f; c[2] = 0.55f + 0.4f * shade;
+						if (t < 0.35f && (u - cx) < 0 && (v - cy) < 0) { c[0] = 0.65f; c[1] = 0.7f; c[2] = 0.95f; }
+					}
+				}
+				for (int k = 0; k < 3; k++) rgb[std::size_t(3 * (y * size + x) + k)] = (unsigned char)(std::min(c[k], 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
+	// Baraff and Witkin's figure 2's fabric: a fine speckle of navy, blue-grey
+	// and white (xorshift32, the same in every run and in the web page)
+	static std::vector<unsigned char> SpeckleTexture(int size = 512) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		std::uint32_t state = 12345u;
+		const unsigned char colors[4][3] = { { 0x3a, 0x40, 0x70 }, { 0x7c, 0x84, 0xa8 }, { 0xb0, 0xb6, 0xcc }, { 0x5a, 0x60, 0x8c } };
+		for (int y = 0; y < size; y += 2)
+			for (int x = 0; x < size; x += 2) {
+				state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+				const unsigned char* c = colors[state % 4];
+				for (int dy = 0; dy < 2; dy++)
+					for (int dx = 0; dx < 2; dx++)
+						for (int k = 0; k < 3; k++) rgb[std::size_t(3 * ((y + dy) * size + x + dx) + k)] = c[k];
+			}
+		return rgb;
+	}
+
+	std::string fabric_;
+	std::vector<opencloth::Cloth> solids_;
+	std::vector<float> solids_key_;
+
 	// XPBD's figure 6's look (panel_columns > 0): each piece in its own panel
 	// on black, on a checkered floor with a spotlight's circle, its flat
 	// shadow from the light above and in front, its rod; the window white
