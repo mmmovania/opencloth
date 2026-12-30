@@ -1,12 +1,20 @@
-// Last modified: 16 December 2026
+// Last modified: 30 December 2026
 // demos/verlet: a mass-spring cloth stepped with position Verlet, on
 // opencloth_core. The cloth hangs from two corners and falls onto an
 // ellipsoid; drag it with the left mouse button.
+//
+// It starts with Provot's figures (#97; opencloth/paper_scenes.h), on this
+// integrator: figures 2 and 4, three sheets hanging by two corners (elastic,
+// 10 % on the structural springs, 10 % on the structural and shear springs:
+// the elastic sheet's corner springs stretch by more than 100 %), and P
+// figure 6, an elastic and a semi-rigid flag (5 %) in the wind; P again this
+// scene. V the figure's grey mesh or the stretch, R restarts, the mouse drags.
 //
 // Verlet keeps the last position instead of the velocity:
 //     x_new = x + (x - x_last) + h^2 f/m,  x_last = x
 // It is more stable than explicit Euler for the same cost, and a collision
 // only has to move positions. 24 substeps per 1/60 s step here.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -43,7 +51,14 @@ int main(int argc, char** argv) {
 	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
+	// Provot's figures first (P: the next, then this scene)
+	PaperSceneRunner papers(viewer, { kProvotSheets, kProvotFlags }, PaperIntegrator::kVerlet);
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "Verlet")) continue;		// a figure had the frame
+		if (papers.Left()) {
+			cloth = DemoCloth();
+			x_last.x = p.x; x_last.y = p.y; x_last.z = p.z;
+		}
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
 		MouseDrag mouse;
 		if (drag.index != -1 && p.inv_mass[drag.index] > 0) {

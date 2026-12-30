@@ -1,12 +1,20 @@
-// Last modified: 16 December 2026
+// Last modified: 30 December 2026
 // demos/explicit_euler: a mass-spring cloth stepped with explicit (forward)
 // Euler, on opencloth_core. The cloth hangs from two corners and falls onto
 // an ellipsoid; drag it with the left mouse button.
+//
+// It starts with Provot's figures (#97; opencloth/paper_scenes.h), on this
+// integrator: figures 2 and 4, three sheets hanging by two corners (elastic,
+// 10 % on the structural springs, 10 % on the structural and shear springs:
+// the elastic sheet's corner springs stretch by more than 100 %), and P
+// figure 6, an elastic and a semi-rigid flag (5 %) in the wind; P again this
+// scene. V the figure's grey mesh or the stretch, R restarts, the mouse drags.
 //
 // Explicit Euler uses the forces at the start of a step for the whole step:
 //     x += h v,  v += h f/m
 // It is the simplest integrator and the least stable: stiff springs need
 // small steps, so each 1/60 s step is split into 48 substeps here.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -39,7 +47,11 @@ int main(int argc, char** argv) {
 	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
+	// Provot's figures first (P: the next, then this scene)
+	PaperSceneRunner papers(viewer, { kProvotSheets, kProvotFlags }, PaperIntegrator::kExplicitEuler);
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "explicit Euler")) continue;		// a figure had the frame
+		if (papers.Left()) cloth = DemoCloth();
 		// the mouse: a spring from the particle under it to the mouse
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
 		MouseDrag mouse;

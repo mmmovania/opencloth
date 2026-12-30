@@ -68,14 +68,8 @@ int main(int argc, char** argv) {
 		}
 	};
 	restart();
-	// figure 1, the default; P switches to the ellipsoid and back
-	bool figure1 = true;
-	std::unique_ptr<PaperScene> paper = MakePaperScene(kEsicPatches);
-	Vec3 view_target;
-	float view_distance, view_yaw, view_pitch;
-	viewer.GetView(view_target, view_distance, view_yaw, view_pitch);		// the ellipsoid scene's camera
-	ShowPaperScene(viewer, *paper);
-	PaperSceneView view;		// the fabric, V the stretch
+	// figure 1, the default (V the fabric or the stretch); P the ellipsoid scene and back
+	PaperSceneRunner papers(viewer, { kEsicPatches });
 
 	std::vector<Contact> contacts;
 	FixedTimeStep stepper(Real(1) / 60, 5);
@@ -85,40 +79,8 @@ int main(int argc, char** argv) {
 	int halvings = 0;
 
 	while (viewer.NextFrame()) {
-		if (viewer.KeyPressed(GLFW_KEY_P)) {
-			figure1 = !figure1;
-			if (figure1) {
-				paper = MakePaperScene(kEsicPatches);
-				ShowPaperScene(viewer, *paper);
-			} else {
-				restart();
-				viewer.SetView(view_target, view_distance, view_yaw, view_pitch);
-			}
-		}
-		if (figure1) {
-			if (viewer.KeyPressed(GLFW_KEY_R)) paper = MakePaperScene(kEsicPatches);
-			if (viewer.KeyPressed(GLFW_KEY_V)) view.stretch = !view.stretch;
-			// the mouse: the nearest particle of any patch under it, moved
-			// towards the mouse while the button is held
-			const ParticleData* parts[3];
-			const std::size_t count = std::min(paper->pieces.size(), std::size_t(3));
-			for (std::size_t k = 0; k < count; k++) parts[k] = &paper->pieces[k].particles;
-			const Drag& grab = viewer.UpdateDrag(parts, count, 0.05f);
-			if (grab.index != -1) paper->Grab(grab.piece, grab.index, grab.target);
-			else paper->Release();
-			stepper.AddTime(viewer.FrameSeconds());
-			while (stepper.TakeStep()) paper->Step(stepper.step);
-			view.Draw(viewer, *paper);
-			if (paper->GrabbedPiece() >= 0) {
-				const ParticleData& q = paper->pieces[std::size_t(paper->GrabbedPiece())].particles;
-				const std::size_t i = std::size_t(paper->GrabbedIndex());
-				viewer.DrawMouseSpring(Vec3(q.x[i], q.y[i], q.z[i]));
-			}
-			std::snprintf(title, sizeof(title), "OpenCloth demo: ESIC figure 1, largest strain at permissible %s (V %s, P the ellipsoid scene, R)",
-			              paper->Status().c_str(), view.stretch ? "the fabric" : "the stretch");
-			viewer.SetTitle(title);
-			continue;
-		}
+		if (papers.Frame(viewer, "ESIC")) continue;		// figure 1 had the frame
+		if (papers.Left()) restart();
 		if (viewer.KeyPressed(GLFW_KEY_T)) { tolerance = (tolerance + 1) % 4; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_E)) { explicit_springs = !explicit_springs; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();

@@ -1,12 +1,16 @@
 // Last modified: 30 December 2026
 // WebGLOpenClothPaperScenes.js: the scenes after the methods' papers'
 // figures (#97) on a web page, as the C++ demos show them (the core's
-// opencloth/paper_scenes.h; here app/paper_scenes.js), in two views: the
-// fabric of the paper's figure (the default; the piece's label printed on it)
-// or each piece coloured by its stretch, blue (none) through cream to red
-// (the scene's colour scale); its label and largest stretch above it.
-//   ?scene=esic   ESIC figure 1 (the default): 10 %, 1 % and 0.1 % patches
-//   ?view=stretch the stretch colours
+// opencloth/paper_scenes.h; here app/paper_scenes.js), in two views: as the
+// paper's figure (the default: ESIC's fabric with the piece's label printed
+// on it, Provot's grey mesh with its warp and weft drawn) or each piece
+// coloured by its stretch, blue (none) through cream to red (the scene's
+// colour scale); its label and largest stretch above it.
+//   ?scene=esic            ESIC figure 1 (the default): 10 %, 1 %, 0.1 % patches
+//   ?scene=provot-sheets   Provot figures 2 and 4: sheets hanging by two corners
+//   ?scene=provot-flags    Provot figure 6: an elastic and a semi-rigid flag
+//   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
+//   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
 //   mouse         drag a piece of cloth with the left button, drag empty
 //                 space to rotate, right button to pan, wheel to zoom
@@ -88,7 +92,7 @@ let paper = null, drawn = [];
 
 function build() {
 	world.clear();
-	for (const d of drawn) { d.label.remove(); d.geometry.dispose(); d.material.dispose(); d.texture?.dispose(); }
+	for (const d of drawn) { d.label.remove(); d.geometry.dispose(); d.material.dispose(); d.texture?.dispose(); d.weave?.geometry.dispose(); }
 	drawn = paper.pieces.map((cloth, k) => {
 		const p = cloth.particles;
 		const position = new THREE.BufferAttribute(new Float32Array(3 * p.n), 3).setUsage(THREE.DynamicDrawUsage);
@@ -99,18 +103,35 @@ function build() {
 		if (paper.uvs[k]) geometry.setAttribute('uv', new THREE.BufferAttribute(paper.uvs[k], 2));
 		geometry.setIndex(new THREE.BufferAttribute(cloth.triangles, 1));
 		const texture = paper.uvs[k] ? fabricTexture(paper.labels[k].replace(/ /g, '')) : null;
-		const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+		// pushed back a little, so that the warp and weft drawn on it show
+		const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide,
+			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 		const mesh = new THREE.Mesh(geometry, material);
 		mesh.frustumCulled = false;
 		world.add(mesh);
+		let weave = null;		// a piece without a fabric: its structural edges, as Provot's figures draw them
+		if (!texture) {
+			const pairs = [];
+			for (let e = 0; e < cloth.edgeKind.length; e++) if (cloth.edgeKind[e] === 0) pairs.push(cloth.edges[2 * e], cloth.edges[2 * e + 1]);
+			const g = new THREE.BufferGeometry();
+			g.setAttribute('position', position);
+			g.setIndex(pairs);
+			weave = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x40454f }));
+			weave.frustumCulled = false;
+			world.add(weave);
+		}
 		const pins = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xe0331f, size: 0.05 }));
 		pins.frustumCulled = false;
 		world.add(pins);
 		const label = document.createElement('div');
 		label.className = 'label';
 		document.body.appendChild(label);
-		return { cloth, position, color, geometry, material, texture, pins, label, stretch: new Float32Array(p.n), name: paper.labels[k] };
+		return { cloth, position, color, geometry, material, texture, weave, pins, label, stretch: new Float32Array(p.n), name: paper.labels[k] };
 	});
+	if (paper.lines.length) {		// the flags' poles
+		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(paper.lines.flat(), 3));
+		world.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x8c8c94 })));
+	}
 	document.getElementById('legend-max').textContent = `${Math.round(paper.colorScale * 100)} % stretch`;
 }
 
@@ -125,9 +146,11 @@ function draw() {
 		for (let i = 0; i < p.n; i++) {
 			a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i];
 			if (fabric) c[3 * i] = c[3 * i + 1] = c[3 * i + 2] = 1;
+			else if (!state.stretch) { c[3 * i] = c[3 * i + 1] = 0.64; c[3 * i + 2] = 0.68; }		// Provot's grey (linear)
 			else stretchColor(d.stretch[i] / paper.colorScale, c, 3 * i);
 			highest = Math.max(highest, p.y[i]);
 		}
+		if (d.weave) d.weave.visible = !state.stretch;
 		d.position.needsUpdate = true;
 		d.color.needsUpdate = true;
 		d.geometry.computeVertexNormals();
@@ -138,7 +161,7 @@ function draw() {
 		d.label.style.left = `${((top.x + 1) / 2) * window.innerWidth}px`;
 		d.label.style.top = `${((1 - top.y) / 2) * window.innerHeight}px`;
 		d.label.style.display = top.z < 1 ? '' : 'none';
-		d.label.textContent = `${d.name} allowed · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
+		d.label.textContent = `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 	}
 }
 
@@ -148,11 +171,14 @@ const stepper = new FixedTimeStep(1 / 60, 1);		// a slow frame: slow motion rath
 const query = new URLSearchParams(window.location.search);
 const state = {
 	scene: PAPER_SCENES.esic.name, paused: false, stretch: query.get('view') === 'stretch',
+	integrator: ['explicit', 'semi-implicit', 'verlet'].includes(query.get('integrator')) ? query.get('integrator') : 'explicit',
 	pause() { this.paused = !this.paused; },
 	restart() { select(ids.find((id) => PAPER_SCENES[id].name === this.scene)); },
 };
 const gui = new GUI({ title: 'OpenCloth: scenes from the papers' });
 gui.add(state, 'scene', ids.map((id) => PAPER_SCENES[id].name)).name('scene').onChange(() => state.restart());
+const integratorControl = gui.add(state, 'integrator', { 'explicit Euler (Provot)': 'explicit', 'semi-implicit Euler': 'semi-implicit', Verlet: 'verlet' })
+	.name('integrator').onChange(() => state.restart());
 gui.add(state, 'stretch').name('stretch colours (V)').listen();
 gui.add(state, 'pause').name('Pause (Space)');
 gui.add(state, 'restart').name('Restart (R)');
@@ -162,7 +188,8 @@ gui.$children.appendChild(note);
 
 function select(id) {
 	const entry = PAPER_SCENES[id];
-	paper = entry.make();
+	paper = entry.make(state.integrator);
+	integratorControl.show(!!entry.integrators);
 	state.scene = entry.name;
 	gui.controllersRecursive()[0].updateDisplay();
 	build();

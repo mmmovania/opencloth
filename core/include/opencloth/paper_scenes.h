@@ -14,6 +14,20 @@
 //                    particles, 0.25 kg, soft explicit shear and bending
 //                    springs, two steps of 1/120 s a frame)
 //
+//   kProvotSheets    Provot, "Deformation Constraints in a Mass-Spring Model to
+//                    Describe Rigid Cloth Behavior", Graphics Interface 1995,
+//                    figures 2 and 4: a sheet of 17 x 17 particles hanging by
+//                    two adjacent corners. The elastic model stretches its
+//                    corner springs by more than 100 % (the "super-elastic"
+//                    effect); the critical deformation rate of 10 % on the
+//                    structural springs (figure 4a), then on the structural
+//                    and shear springs (4b), removes it (LimitStrain)
+//   kProvotFlags     Provot's figure 6: an elastic flag and a "semi-rigid"
+//                    one (5 % on the structural and shear springs) in gusty
+//                    wind (wind.h), on poles
+// The Provot scenes take the integrator of the demo that shows them
+// (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
+//
 // A scene has its pieces of cloth (each drawn on its own, textured as in the
 // paper's figure or coloured by its stretch), a label and texture
 // coordinates for each, a camera, and Step() for one step of the demos'
@@ -29,12 +43,22 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kNumPaperScenes };
+
+// the integrator of the Provot scenes (the others have their own solvers)
+enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
 
 // "ESIC figure 1: ..." and the paper it is from
 const char* PaperSceneName(int id);
 const char* PaperSceneReference(int id);
 
+// a level square sheet of quads x quads, 'size' m across, its held edge
+// along +x from 'corner' and the rest along +z; the two corners of the held
+// edge pinned
+Cloth MakeHangingSheet(const Vec3& corner, Real size, int quads, Real gsm);
+// an upright flag, 'width' along +x and 'height' down from 'top' (the top
+// of its pole), nu x nv quads; the column at the pole pinned
+Cloth MakeFlag(const Vec3& top, Real width, Real height, int nu, int nv, Real gsm);
 // ESIC's figure 1 patch: a 1 m square of quads x quads, upright, hanging
 // from the two corners of its top edge, 'gap' m apart, about 'top' (the
 // middle of the gap). It starts with every structural edge at about
@@ -59,6 +83,8 @@ public:
 	// per piece, texture coordinates (u, v per particle; v = 0 at the top),
 	// for drawing it textured as in the paper's figure (each label on its piece)
 	std::vector<std::vector<float>> uvs;
+	// lines to draw with the scene, two points each (the flags' poles)
+	std::vector<Vec3> lines;
 	Vec3 look_at = Vec3(0, 2, 0);
 	float distance = 7.0f, yaw = 0.0f, pitch = 10.0f;		// degrees, as Viewer::SetView
 	Real color_scale = Real(0.1);		// the stretch drawn in full red
@@ -92,6 +118,6 @@ private:
 	Vec3 grab_target_ = Vec3(0, 0, 0);
 };
 
-std::unique_ptr<PaperScene> MakePaperScene(int id);
+std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator = PaperIntegrator::kExplicitEuler);
 
 }	// namespace opencloth

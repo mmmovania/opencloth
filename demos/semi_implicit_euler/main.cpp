@@ -1,8 +1,15 @@
-// Last modified: 17 December 2026
+// Last modified: 30 December 2026
 // demos/semi_implicit_euler: a mass-spring cloth stepped with semi-implicit
 // (symplectic) Euler, on opencloth_core, as in the 0.1 demo
 // OpenCloth_SemiImplicit. The cloth hangs from two corners and falls onto an
 // ellipsoid; drag it with the left mouse button.
+//
+// It starts with Provot's figures (#97; opencloth/paper_scenes.h), on this
+// integrator: figures 2 and 4, three sheets hanging by two corners (elastic,
+// 10 % on the structural springs, 10 % on the structural and shear springs:
+// the elastic sheet's corner springs stretch by more than 100 %), and P
+// figure 6, an elastic and a semi-rigid flag (5 %) in the wind; P again this
+// scene. V the figure's grey mesh or the stretch, R restarts, the mouse drags.
 //
 // Semi-implicit Euler updates the velocity first and moves the particles with
 // the new one:
@@ -12,6 +19,7 @@
 // h w <= 2, so 24 substeps are enough here where explicit Euler needs 48.
 // It takes the same steps as position Verlet (demos/verlet), written with a
 // velocity instead of the last position.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -46,7 +54,11 @@ int main(int argc, char** argv) {
 	std::vector<Contact> contacts;		// the ground's and the ellipsoid's, each substep
 	FixedTimeStep stepper(Real(1) / 60, 5);
 
+	// Provot's figures first (P: the next, then this scene)
+	PaperSceneRunner papers(viewer, { kProvotSheets, kProvotFlags }, PaperIntegrator::kSemiImplicitEuler);
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "semi-implicit Euler")) continue;		// a figure had the frame
+		if (papers.Left()) cloth = DemoCloth();
 		// the mouse: a spring from the particle under it to the mouse
 		const Drag& drag = viewer.UpdateDrag(p, 0.1f);
 		MouseDrag mouse;

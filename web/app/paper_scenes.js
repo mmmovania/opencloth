@@ -5,13 +5,38 @@
 //   esic   Goldenthal et al. 2007, figure 1: three 1 m square patches, each
 //          pinned at two corners 1 m apart, relax under gravity at 10 %, 1 %
 //          and 0.1 % permissible strain (fast projection with strainLimit)
+//   provot-sheets  Provot 1995, figures 2 and 4: three sheets of 17 x 17
+//          particles hanging by two adjacent corners, elastic, 10 % on the
+//          structural springs, 10 % on the structural and shear springs
+//   provot-flags   Provot 1995, figure 6: an elastic and a semi-rigid (5 %)
+//          flag in gusty wind
+// The Provot scenes take an integrator: 'explicit' (as the paper),
+// 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
 // per particle, v = 0 at the top) for each, a camera, colorScale (the
 // stretch drawn in full red), step(dt) for one step of 1/60 s, status(), and
 // grab(piece, index, target) / release() for the mouse (as PaperScene::Grab:
 // the particle made grabMassScale times heavier and set moving towards the
 // target at up to maxGrabSpeed).
-import { FastProjectionSolver, makeGrid, pin } from './core.js';
+import {
+	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
+	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
+} from './core.js';
+
+// a level square sheet held by two corners (opencloth::MakeHangingSheet)
+export function makeHangingSheet(corner, size, quads, gsm) {
+	const cloth = makeGrid({ nx: quads, ny: quads, sizeU: size, sizeV: size, origin: corner, axisU: [1, 0, 0], axisV: [0, 0, 1], gsm });
+	pin(cloth, 0);
+	pin(cloth, quads);
+	return cloth;
+}
+
+// an upright flag held along its pole (opencloth::MakeFlag)
+export function makeFlag(top, width, height, nu, nv, gsm) {
+	const cloth = makeGrid({ nx: nu, ny: nv, sizeU: width, sizeV: height, origin: top, axisU: [1, 0, 0], axisV: [0, -1, 0], gsm });
+	for (let j = 0; j <= nv; j++) pin(cloth, j * (nu + 1));
+	return cloth;
+}
 
 // ESIC's figure 1 patch (opencloth::MakeEsicPatch): a 1 m square of quads x
 // quads, upright, hanging from the two corners of its top edge, 'gap' m
@@ -92,6 +117,7 @@ export function particleStretch(cloth, out) {
 class PaperScene {
 	constructor() {
 		this.pieces = []; this.labels = []; this.uvs = [];
+		this.lines = [];		// two points each, to draw with the scene (the flags' poles)
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
 		this.colorScale = 0.1;
 		this.time = 0;
@@ -169,8 +195,90 @@ class EsicPatches extends PaperScene {
 	}
 }
 
+// ---------------------------------------------------------------- Provot
+// as paper_scenes.cpp's ProvotScene: soft springs (4 N/m), 20 substeps a
+// frame, air drag 0.5 per kg, the limited springs' ends moved back after
+// each substep (limitStrain; Verlet: without the velocities)
+const PROVOT_STIFFNESS = { ksStruct: 4, ksShear: 4, ksBend: 2, kdStruct: -0.05, kdShear: -0.05, kdBend: -0.05 };
+function subset(cloth, springs, shear) {
+	const keep = [];
+	for (let e = 0; e < cloth.edgeKind.length; e++) if (shear || cloth.edgeKind[e] === 0) keep.push(e);
+	const m = keep.length, s = { count: m, a: new Int32Array(m), b: new Int32Array(m), rest: new Float32Array(m), ks: new Float32Array(m), kd: new Float32Array(m) };
+	keep.forEach((e, k) => { s.a[k] = springs.a[e]; s.b[k] = springs.b[e]; s.rest[k] = springs.rest[e]; s.ks[k] = springs.ks[e]; s.kd[k] = springs.kd[e]; });
+	return s;
+}
+class ProvotScene extends PaperScene {
+	constructor(integrator) {
+		super();
+		this.integrator = integrator;
+		this.data = [];
+		this.substeps = 20;
+		this.forces = { gravity: [0, -9.81, 0], damping: -0.5, external: null };
+	}
+	add(cloth, label, maxStretch, shear) {
+		const n = cloth.particles.n, springs = makeSprings(cloth, PROVOT_STIFFNESS), xLast = makeVecArray(n);
+		xLast.x.set(cloth.particles.x); xLast.y.set(cloth.particles.y); xLast.z.set(cloth.particles.z);
+		this.data.push({ springs, limited: subset(cloth, springs, shear), maxStretch, f: makeVecArray(n), v: makeVecArray(n), xLast, wind: null });
+		this.pieces.push(cloth);
+		this.labels.push(label);
+	}
+	substep(k, h, wind, air) {
+		const d = this.data[k], cloth = this.pieces[k], p = cloth.particles, verlet = this.integrator === 'verlet';
+		this.moveGrabbed(k, h);
+		if (verlet && this.grabbed && this.grabbed.piece === k) {		// Verlet's velocity is in x - x_last
+			const i = this.grabbed.index;
+			d.xLast.x[i] = p.x[i] - h * p.vx[i]; d.xLast.y[i] = p.y[i] - h * p.vy[i]; d.xLast.z[i] = p.z[i] - h * p.vz[i];
+		}
+		if (verlet) verletVelocities(p, d.xLast, h, d.v);
+		const v = verlet ? d.v : velocitiesOf(p);
+		this.forces.external = wind ? (d.wind = computeWindForces(cloth.triangles, p, verlet ? d.v : null, air, wind, d.wind)) : null;
+		computeForces(p, v, d.springs, this.forces, { index: -1 }, d.f);
+		if (this.integrator === 'semi-implicit') integrateSemiImplicitEuler(p, d.f, h);
+		else if (verlet) integrateVerlet(p, d.xLast, d.f, h);
+		else integrateExplicitEuler(p, d.f, h);
+		if (d.maxStretch > 0) limitStrain(p, d.limited, h, 1 + d.maxStretch, !verlet);
+	}
+}
+class ProvotSheets extends ProvotScene {
+	constructor(integrator) {
+		super(integrator);
+		['elastic', '10 % structural', '10 % structural and shear'].forEach((name, k) =>
+			this.add(makeHangingSheet([-2.25 + 1.75 * k, 2.6, 0], 1, 16, 200), name, k ? 0.1 : 0, k === 2));
+		this.lookAt = [0, 1.8, 0]; this.distance = 5.5;
+		this.colorScale = 1.0;
+	}
+	step(dt) {
+		const h = dt / this.substeps;
+		for (let k = 0; k < this.pieces.length; k++) for (let s = 0; s < this.substeps; s++) this.substep(k, h, null, null);
+		this.time += dt;
+	}
+}
+class ProvotFlags extends ProvotScene {
+	constructor(integrator) {
+		super(integrator);
+		['elastic', '5 % structural and shear'].forEach((name, k) =>
+			this.add(makeFlag([-2.0 + 2.5 * k, 3.0, 0], 1.5, 1.0, 24, 16, 200), name, k ? 0.05 : 0, true));
+		for (let k = 0; k < 2; k++) { const x = -2.0 + 2.5 * k; this.lines.push([x, 3.1, 0], [x, 0, 0]); }
+		const a = (20 * Math.PI) / 180;
+		this.wind = Object.assign(defaultWind(), { velocity: [10 * Math.cos(a), 0, 10 * Math.sin(a)], gustStrength: 1.5 });
+		this.gusts = new Gusts();
+		this.lookAt = [0, 2.4, 0]; this.distance = 6; this.yaw = -20;		// facing the flags as the wind holds them
+		this.colorScale = 0.5;
+	}
+	step(dt) {
+		const air = this.gusts.advance(this.wind, dt), h = dt / this.substeps;		// the gusts move on once a step
+		for (let k = 0; k < this.pieces.length; k++) for (let s = 0; s < this.substeps; s++) this.substep(k, h, this.wind, air);
+		this.time += dt;
+	}
+}
+
+const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 export const PAPER_SCENES = {
 	esic: { name: 'ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain',
 		reference: 'Goldenthal, Harmon, Fattal, Bercovier and Grinspun, Efficient Simulation of Inextensible Cloth, SIGGRAPH 2007',
 		make: () => new EsicPatches() },
+	'provot-sheets': { name: 'Provot figures 2 and 4: sheets hanging by two corners', reference: PROVOT, integrators: true,
+		make: (integrator = 'explicit') => new ProvotSheets(integrator) },
+	'provot-flags': { name: 'Provot figure 6: an elastic and a semi-rigid flag', reference: PROVOT, integrators: true,
+		make: (integrator = 'explicit') => new ProvotFlags(integrator) },
 };

@@ -6,6 +6,11 @@
 //   * ESIC figure 1: each patch stays at its permissible strain (fast
 //     projection's strain_limit), the 10 % patch reaches it, and the patches
 //     hang lower the more they may stretch
+//   * Provot figures 2 and 4, with each integrator: the elastic sheet's
+//     corner springs stretch by more than 50 % (the super-elastic effect);
+//     the critical deformation rate keeps the others under 15 %
+//   * Provot figure 6: both flags finite in the wind, the semi-rigid one
+//     under 12 %
 //   * the mouse: a grabbed particle is moved to a target in reach, held back
 //     from one out of reach with the patch within its strain, and released
 //
@@ -39,6 +44,12 @@ static Real Lowest(const Cloth& c) {
 }
 
 static void TestBuilders() {
+	const Cloth sheet = MakeHangingSheet(Vec3(0, 2, 0), 1, 8, 200);
+	CHECK(sheet.num_particles() == 81);
+	CHECK(sheet.IsPinned(0) && sheet.IsPinned(8) && !sheet.IsPinned(80) && sheet.pinned.size() == 2);
+	const Cloth flag = MakeFlag(Vec3(0, 3, 0), Real(1.5), 1, 6, 4, 200);
+	CHECK(flag.pinned.size() == 5 && flag.IsPinned(0) && flag.IsPinned(28) && !flag.IsPinned(6));
+	CHECK(std::fabs(flag.particles.y[28] - 2) < Real(1e-5));
 	for (Real e : { Real(0.1), Real(0.01) }) {
 		const Cloth patch = MakeEsicPatch(Vec3(0, 2, 0), 16, 250, e, 1);
 		CHECK(patch.num_particles() == 289 && patch.pinned.size() == 2 && patch.IsPinned(0) && patch.IsPinned(16));
@@ -97,10 +108,27 @@ static void TestGrab() {
 	CHECK(MaxStructuralStretch(patch) < Real(0.015));
 }
 
+static void TestProvot() {
+	for (PaperIntegrator in : { PaperIntegrator::kExplicitEuler, PaperIntegrator::kSemiImplicitEuler, PaperIntegrator::kVerlet }) {
+		std::unique_ptr<PaperScene> s = MakePaperScene(kProvotSheets, in);
+		Run(*s, 5);
+		for (const Cloth& c : s->pieces) CHECK(Finite(c));
+		CHECK(MaxStructuralStretch(s->pieces[0]) > Real(0.5));
+		CHECK(MaxStructuralStretch(s->pieces[1]) < Real(0.15));
+		CHECK(MaxStructuralStretch(s->pieces[2]) < Real(0.15));
+	}
+	std::unique_ptr<PaperScene> flags = MakePaperScene(kProvotFlags);
+	Run(*flags, 3);
+	for (const Cloth& c : flags->pieces) CHECK(Finite(c));
+	CHECK(MaxStructuralStretch(flags->pieces[1]) < Real(0.12));
+	CHECK(MaxStructuralStretch(flags->pieces[0]) > MaxStructuralStretch(flags->pieces[1]));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
 	TestGrab();
+	TestProvot();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

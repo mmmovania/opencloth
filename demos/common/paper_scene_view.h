@@ -1,23 +1,36 @@
 // Last modified: 30 December 2026
-// demos/common/paper_scene_view.h: drawing a scene after a paper's figure
-// (opencloth/paper_scenes.h, #97) in a demo, in one of two views:
-//   * fabric (the default), as the paper's figure: each piece in a dark blue
-//     fabric printed with rows of "inextensibility of cloth" and its label
-//     large in yellow (ESIC figure 1's patches), lit
+// demos/common/paper_scene_view.h: the scenes after the papers' figures
+// (opencloth/paper_scenes.h, #97) in a demo. PaperSceneView draws one, in
+// one of two views:
+//   * as the paper's figure (the default): a piece with texture coordinates
+//     in a dark blue fabric printed with rows of "inextensibility of cloth"
+//     and its label large in yellow (ESIC figure 1's patches); one without,
+//     a light grey mesh with its warp and weft drawn (Provot's figures)
 //   * stretch: each piece coloured by its stretch, blue (none) through cream
 //     (half of the scene's colour_scale) to red (colour_scale or more)
-// with the ground and each piece's pinned particles as small red crosses.
+// with the ground, the scene's lines (the flags' poles) and each piece's
+// pinned particles as small red crosses.
+// PaperSceneRunner runs a demo's paper scenes before its own: P the next
+// (after the last, the demo's own scene, then the first again), R restarts,
+// V the view, the left mouse button drags a piece (PaperScene::Grab) or
+// turns the camera, the title the scene and each piece's largest stretch.
 //
-//   PaperSceneView view;
-//   view.Draw(viewer, scene);          // after the steps, each frame
-//   view.stretch = !view.stretch;      // switch the view
+//   PaperSceneRunner papers(viewer, { kProvotSheets, kProvotFlags }, PaperIntegrator::kVerlet);
+//   while (viewer.NextFrame()) {
+//       if (papers.Frame(viewer, "explicit Euler")) continue;   // a paper scene had the frame
+//       if (papers.Left()) restart();                            // back to the demo's own
+//       ... the demo's own scene ...
 #pragma once
 
 #include "viewer.h"
 
 #include "opencloth/paper_scenes.h"
+#include "opencloth/stepping.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -138,8 +151,12 @@ public:
 			const opencloth::ParticleData& p = cloth.particles;
 			colors_.resize(3 * p.size());
 			const bool fabric = !stretch && k < s.uvs.size();
+			const bool mesh = !stretch && !fabric;
 			if (fabric) {
 				std::fill(colors_.begin(), colors_.end(), 1.0f);
+			} else if (mesh) {
+				for (std::size_t i = 0; i < p.size(); i++) { colors_[3 * i] = 0.82f; colors_[3 * i + 1] = 0.82f; colors_[3 * i + 2] = 0.85f; }
+				AddWarpAndWeft(cloth, edges_);
 			} else {
 				opencloth::ParticleStretch(cloth, stretch_);
 				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
@@ -152,10 +169,116 @@ public:
 			}
 		}
 		viewer.DrawLineList(pins, 0.88f, 0.2f, 0.12f);
+		if (!edges_.empty()) viewer.DrawLineList(edges_, 0.25f, 0.27f, 0.32f);
+		edges_.clear();
+		if (!s.lines.empty()) {
+			std::vector<float> lines;
+			for (const opencloth::Vec3& v : s.lines) lines.insert(lines.end(), { float(v.x), float(v.y), float(v.z) });
+			viewer.DrawLineList(lines, 0.55f, 0.55f, 0.58f);
+		}
 	}
 
 private:
+	// the structural edges, a copy a little off each side of the cloth (along
+	// the particles' normals), so that the surface does not hide them
+	void AddWarpAndWeft(const opencloth::Cloth& cloth, std::vector<float>& out) {
+		const opencloth::ParticleData& p = cloth.particles;
+		normals_.assign(3 * p.size(), 0.0f);
+		for (std::size_t t = 0; t + 2 < cloth.triangles.size(); t += 3) {
+			const std::uint32_t a = cloth.triangles[t], b = cloth.triangles[t + 1], c = cloth.triangles[t + 2];
+			const float ex = float(p.x[b] - p.x[a]), ey = float(p.y[b] - p.y[a]), ez = float(p.z[b] - p.z[a]);
+			const float gx = float(p.x[c] - p.x[a]), gy = float(p.y[c] - p.y[a]), gz = float(p.z[c] - p.z[a]);
+			const float n[3] = { ey * gz - ez * gy, ez * gx - ex * gz, ex * gy - ey * gx };
+			for (std::uint32_t i : { a, b, c })
+				for (int d = 0; d < 3; d++) normals_[3 * i + std::size_t(d)] += n[d];
+		}
+		for (std::size_t i = 0; i < p.size(); i++) {
+			float* n = &normals_[3 * i];
+			const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+			for (int d = 0; d < 3; d++) n[d] = len > 0 ? 0.004f * n[d] / len : 0.0f;		// 4 mm
+		}
+		for (float side : { 1.0f, -1.0f })
+			for (std::size_t e = 0; e < cloth.num_edges(); e++) {
+				if (cloth.edge_kind[e] != opencloth::EdgeKind::Structural) continue;
+				for (std::uint32_t i : { cloth.edges[2 * e], cloth.edges[2 * e + 1] })
+					out.insert(out.end(), { float(p.x[i]) + side * normals_[3 * i], float(p.y[i]) + side * normals_[3 * i + 1],
+					                        float(p.z[i]) + side * normals_[3 * i + 2] });
+			}
+	}
+
+	std::vector<float> edges_, normals_;
 	std::vector<std::string> labels_;
 	std::vector<GLuint> textures_;
 	std::vector<float> stretch_, colors_;
+};
+
+class PaperSceneRunner {
+public:
+	PaperSceneRunner(Viewer& viewer, std::vector<int> ids, opencloth::PaperIntegrator integrator = opencloth::PaperIntegrator::kExplicitEuler)
+	    : ids_(std::move(ids)), integrator_(integrator) {
+		viewer.GetView(view_target_, view_distance_, view_yaw_, view_pitch_);		// the demo's own camera
+		Start(viewer);
+	}
+	bool Active() const { return current_ < ids_.size(); }
+	// true the frame P went back to the demo's own scene (restart it)
+	bool Left() const { return left_; }
+	const opencloth::PaperScene* Scene() const { return scene_.get(); }
+
+	// call first each frame: true if a paper scene had the frame (stepped,
+	// drawn, titled), false if the demo's own scene should have it
+	bool Frame(Viewer& viewer, const char* demo) {
+		left_ = false;
+		if (viewer.KeyPressed(GLFW_KEY_P)) {
+			current_ = (current_ + 1) % (ids_.size() + 1);
+			if (Active()) {
+				Start(viewer);
+			} else {
+				scene_.reset();
+				viewer.SetView(view_target_, view_distance_, view_yaw_, view_pitch_);
+				left_ = true;
+				return false;
+			}
+		}
+		if (!Active()) return false;
+		if (viewer.KeyPressed(GLFW_KEY_R)) Restart();
+		if (viewer.KeyPressed(GLFW_KEY_V)) view_.stretch = !view_.stretch;
+		// the mouse: the nearest particle of any piece under it, moved towards
+		// the mouse while the button is held; empty space turns the camera
+		std::vector<const opencloth::ParticleData*> parts;
+		for (const opencloth::Cloth& c : scene_->pieces) parts.push_back(&c.particles);
+		const Drag& grab = viewer.UpdateDrag(parts.data(), parts.size(), 0.05f);
+		if (grab.index != -1) scene_->Grab(grab.piece, grab.index, grab.target);
+		else scene_->Release();
+		stepper_.AddTime(viewer.FrameSeconds());
+		while (stepper_.TakeStep()) scene_->Step(stepper_.step);
+		view_.Draw(viewer, *scene_);
+		if (scene_->GrabbedPiece() >= 0) {
+			const opencloth::ParticleData& q = scene_->pieces[std::size_t(scene_->GrabbedPiece())].particles;
+			const std::size_t i = std::size_t(scene_->GrabbedIndex());
+			viewer.DrawMouseSpring(opencloth::Vec3(q.x[i], q.y[i], q.z[i]));
+		}
+		char title[512];
+		std::snprintf(title, sizeof(title), "OpenCloth demo: %s: %s, largest stretch %s (V %s, P %s, R)", demo,
+		              opencloth::PaperSceneName(ids_[current_]), scene_->Status().c_str(), view_.stretch ? "the figure" : "the stretch",
+		              current_ + 1 < ids_.size() ? "the next scene" : "the demo's own scene");
+		viewer.SetTitle(title);
+		return true;
+	}
+
+private:
+	void Restart() { scene_ = opencloth::MakePaperScene(ids_[current_], integrator_); }
+	void Start(Viewer& viewer) {
+		Restart();
+		ShowPaperScene(viewer, *scene_);
+	}
+
+	std::vector<int> ids_;
+	opencloth::PaperIntegrator integrator_;
+	std::size_t current_ = 0;
+	bool left_ = false;
+	std::unique_ptr<opencloth::PaperScene> scene_;
+	PaperSceneView view_;
+	opencloth::FixedTimeStep stepper_ = opencloth::FixedTimeStep(opencloth::Real(1) / 60, 5);
+	opencloth::Vec3 view_target_;
+	float view_distance_ = 10, view_yaw_ = 0, view_pitch_ = 0;
 };

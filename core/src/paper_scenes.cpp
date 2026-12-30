@@ -4,6 +4,7 @@
 
 #include "opencloth/fast_projection.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/wind.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,8 @@ namespace opencloth {
 const char* PaperSceneName(int id) {
 	switch (id) {
 	case kEsicPatches: return "ESIC figure 1: patches at 10 %, 1 % and 0.1 % strain";
+	case kProvotSheets: return "Provot figures 2 and 4: sheets hanging by two corners";
+	case kProvotFlags: return "Provot figure 6: an elastic and a semi-rigid flag";
 	default: return "";
 	}
 }
@@ -22,8 +25,41 @@ const char* PaperSceneReference(int id) {
 	switch (id) {
 	case kEsicPatches:
 		return "Goldenthal, Harmon, Fattal, Bercovier and Grinspun, Efficient Simulation of Inextensible Cloth, SIGGRAPH 2007";
+	case kProvotSheets:
+	case kProvotFlags:
+		return "Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995";
 	default: return "";
 	}
+}
+
+Cloth MakeHangingSheet(const Vec3& corner, Real size, int quads, Real gsm) {
+	GridDesc g;
+	g.nx = g.ny = quads;
+	g.size_u = g.size_v = size;
+	g.origin[0] = corner.x; g.origin[1] = corner.y; g.origin[2] = corner.z;
+	g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;
+	g.axis_v[0] = 0; g.axis_v[1] = 0; g.axis_v[2] = 1;
+	g.gsm = gsm;
+	Cloth cloth = MakeGrid(g);
+	cloth.Pin(0);
+	cloth.Pin(std::uint32_t(quads));
+	return cloth;
+}
+
+Cloth MakeFlag(const Vec3& top, Real width, Real height, int nu, int nv, Real gsm) {
+	GridDesc g;
+	g.nx = nu;
+	g.ny = nv;
+	g.size_u = width;
+	g.size_v = height;
+	g.origin[0] = top.x; g.origin[1] = top.y; g.origin[2] = top.z;
+	g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;
+	g.axis_v[0] = 0; g.axis_v[1] = -1; g.axis_v[2] = 0;
+	g.gsm = gsm;
+	Cloth cloth = MakeGrid(g);
+	for (int j = 0; j <= nv; j++)
+		cloth.Pin(std::uint32_t(j * (nu + 1)));
+	return cloth;
 }
 
 Cloth MakeEsicPatch(const Vec3& top, int quads, Real gsm, Real strain, Real gap) {
@@ -199,11 +235,154 @@ private:
 	FastProjectionSolver solvers_[3];
 };
 
+// ---------------------------------------------------------------- Provot
+// Provot's deformation constraints: after each substep of the integrator, a
+// spring of the limited set longer than (1 + tau_c) of its rest length has
+// its ends moved back together, its velocities changed to match (LimitStrain;
+// Verlet: LimitStrainPositions), one pass over the springs. 20 substeps a
+// frame, air drag 0.5 per kg.
+// Soft springs (4 N/m), so that the elastic model shows the super-elastic
+// effect: Provot's figure 2's corner springs stretched by more than 100 %
+SpringStiffness ProvotStiffness() {
+	SpringStiffness k;
+	k.ks_struct = k.ks_shear = Real(4.0);
+	k.ks_bend = Real(2.0);
+	k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.05);
+	return k;
+}
+
+// the springs of the structural edges, and of the structural and shear edges
+std::vector<Spring> EdgeSprings(const Cloth& cloth, const std::vector<Spring>& springs, bool shear) {
+	std::vector<Spring> out;
+	for (std::size_t e = 0; e < cloth.num_edges(); e++)
+		if (shear || cloth.edge_kind[e] == EdgeKind::Structural)
+			out.push_back(springs[e]);
+	return out;
+}
+
+class ProvotScene : public PaperScene {
+protected:
+	struct Piece {
+		std::vector<Spring> springs, limited;
+		Real max_stretch = 0;		// 0: elastic
+		Vec3Array f, v, x_last, wind;
+	};
+	PaperIntegrator integrator_;
+	std::vector<Piece> data_;
+	ForceParams params_;
+	int substeps_ = 20;
+
+	ProvotScene(PaperIntegrator integrator) : integrator_(integrator) { params_.damping = -Real(0.5); }
+
+	void Add(Cloth cloth, const char* label, Real max_stretch, bool shear) {
+		Piece d;
+		d.springs = MakeSprings(cloth, ProvotStiffness());
+		d.limited = EdgeSprings(cloth, d.springs, shear);
+		d.max_stretch = max_stretch;
+		d.x_last.resize(cloth.particles.size());
+		for (std::size_t i = 0; i < cloth.particles.size(); i++)
+			d.x_last.set(i, cloth.particles.x[i], cloth.particles.y[i], cloth.particles.z[i]);
+		pieces.push_back(std::move(cloth));
+		labels.push_back(label);
+		data_.push_back(std::move(d));
+	}
+
+	// one substep of h of piece k, with 'air' blowing if it is not null
+	void Substep(std::size_t k, Real h, const Wind* wind, const Vec3& air) {
+		Piece& d = data_[k];
+		Cloth& cloth = pieces[k];
+		ParticleData& p = cloth.particles;
+		const bool verlet = integrator_ == PaperIntegrator::kVerlet;
+		MoveGrabbed(k, h);
+		if (verlet && GrabbedPiece() == int(k)) {		// Verlet's velocity is in x - x_last
+			const std::size_t i = std::size_t(GrabbedIndex());
+			d.x_last.set(i, p.x[i] - h * p.vx[i], p.y[i] - h * p.vy[i], p.z[i] - h * p.vz[i]);
+		}
+		if (verlet)
+			VerletVelocities(p, d.x_last, h, d.v);
+		ForceParams params = params_;
+		if (wind) {
+			ComputeWindForces(cloth.triangles, p, verlet ? &d.v : nullptr, air, *wind, d.wind);
+			params.external = &d.wind;
+		}
+		if (verlet)
+			ComputeForces(p, d.v, d.springs, params, MouseDrag(), d.f);
+		else
+			ComputeForces(p, d.springs, params, MouseDrag(), d.f);
+		switch (integrator_) {
+		case PaperIntegrator::kExplicitEuler: IntegrateExplicitEuler(p, d.f, h); break;
+		case PaperIntegrator::kSemiImplicitEuler: IntegrateSemiImplicitEuler(p, d.f, h); break;
+		case PaperIntegrator::kVerlet: IntegrateVerlet(p, d.x_last, d.f, h); break;
+		}
+		if (d.max_stretch > 0) {
+			if (verlet)
+				LimitStrainPositions(p, d.limited, 1 + d.max_stretch);
+			else
+				LimitStrain(p, d.limited, h, 1 + d.max_stretch);
+		}
+	}
+};
+
+class ProvotSheets : public ProvotScene {
+public:
+	explicit ProvotSheets(PaperIntegrator integrator) : ProvotScene(integrator) {
+		// 17 x 17 particles, as the paper's sheet
+		const char* names[3] = { "elastic", "10 % structural", "10 % structural and shear" };
+		for (int k = 0; k < 3; k++)
+			Add(MakeHangingSheet(Vec3(Real(-2.25) + Real(1.75) * Real(k), Real(2.6), 0), 1, 16, 200), names[k], k ? Real(0.1) : 0, k == 2);
+		look_at = Vec3(0, Real(1.8), 0);
+		distance = 5.5f;
+		color_scale = Real(1.0);
+	}
+	void Step(Real dt) override {
+		const Real h = dt / substeps_;
+		for (std::size_t k = 0; k < pieces.size(); k++)
+			for (int s = 0; s < substeps_; s++)
+				Substep(k, h, nullptr, Vec3(0, 0, 0));
+		time += dt;
+	}
+};
+
+class ProvotFlags : public ProvotScene {
+public:
+	explicit ProvotFlags(PaperIntegrator integrator) : ProvotScene(integrator) {
+		const char* names[2] = { "elastic", "5 % structural and shear" };
+		for (int k = 0; k < 2; k++)
+			Add(MakeFlag(Vec3(Real(-2.0) + Real(2.5) * Real(k), Real(3.0), 0), Real(1.5), Real(1.0), 24, 16, 200), names[k],
+			    k ? Real(0.05) : 0, true);
+		for (int k = 0; k < 2; k++) {		// the poles, from a little above the flags to the ground
+			const Real x = Real(-2.0) + Real(2.5) * Real(k);
+			lines.insert(lines.end(), { Vec3(x, Real(3.1), 0), Vec3(x, 0, 0) });
+		}
+		const Real a = Real(20.0) * Real(3.14159265) / 180;
+		wind_.velocity = Vec3(Real(10.0) * std::cos(a), 0, Real(10.0) * std::sin(a));		// 10 m/s, 20 degrees off the flags' plane
+		wind_.gust_strength = Real(1.5);
+		look_at = Vec3(0, Real(2.4), 0);
+		distance = 6.0f;
+		yaw = -20.0f;		// facing the flags as the wind holds them
+		color_scale = Real(0.5);
+	}
+	void Step(Real dt) override {
+		const Vec3 air = gusts_.Advance(wind_, dt);		// the gusts move on once a step
+		const Real h = dt / substeps_;
+		for (std::size_t k = 0; k < pieces.size(); k++)
+			for (int s = 0; s < substeps_; s++)
+				Substep(k, h, &wind_, air);
+		time += dt;
+	}
+
+private:
+	Wind wind_;
+	Gusts gusts_;
+};
+
 }	// namespace
 
-std::unique_ptr<PaperScene> MakePaperScene(int id) {
+std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	switch (id) {
 	case kEsicPatches: return std::unique_ptr<PaperScene>(new EsicPatches());
+	case kProvotSheets: return std::unique_ptr<PaperScene>(new ProvotSheets(integrator));
+	case kProvotFlags: return std::unique_ptr<PaperScene>(new ProvotFlags(integrator));
 	default: return nullptr;
 	}
 }
