@@ -66,6 +66,30 @@ public:
 
 	// "10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest stretch
 	virtual std::string Status() const;
+
+	// The mouse: Grab() makes particle 'index' of piece 'piece'
+	// grab_mass_scale times heavier and sets it moving towards 'target' at up
+	// to max_grab_speed, so that a solver never sees a big jump (explicit
+	// springs would not take a stiff mouse spring) and where the cloth cannot
+	// reach the target the constraints hold the particle back rather than
+	// stretch (a pinned particle is moved there); call it every frame while
+	// the button is down, and Release() when it goes up.
+	void Grab(int piece, int index, const Vec3& target);
+	void Release();
+	int GrabbedPiece() const { return grab_piece_; }
+	int GrabbedIndex() const { return grab_index_; }
+	Real max_grab_speed = Real(1.5);		// m/s
+	Real grab_mass_scale = Real(1000);
+
+protected:
+	// moves the grabbed particle of piece k on by a step of h (subclasses call
+	// it before each step of that piece)
+	void MoveGrabbed(std::size_t k, Real h);
+
+private:
+	int grab_piece_ = -1, grab_index_ = -1;
+	Real grab_inv_mass_ = 0;
+	Vec3 grab_target_ = Vec3(0, 0, 0);
 };
 
 std::unique_ptr<PaperScene> MakePaperScene(int id);

@@ -117,6 +117,39 @@ std::string PaperScene::Status() const {
 	return s;
 }
 
+void PaperScene::Grab(int piece, int index, const Vec3& target) {
+	if (piece != grab_piece_ || index != grab_index_) {
+		Release();
+		if (piece < 0 || std::size_t(piece) >= pieces.size() || index < 0 || std::size_t(index) >= pieces[std::size_t(piece)].num_particles()) return;
+		ParticleData& p = pieces[std::size_t(piece)].particles;
+		grab_piece_ = piece;
+		grab_index_ = index;
+		grab_inv_mass_ = p.inv_mass[std::size_t(index)];
+		// heavy, not pinned: where the cloth cannot reach the target, the
+		// constraints hold it back rather than stretch
+		p.inv_mass[std::size_t(index)] /= grab_mass_scale;
+	}
+	grab_target_ = target;
+}
+
+void PaperScene::Release() {
+	if (grab_piece_ >= 0) pieces[std::size_t(grab_piece_)].particles.inv_mass[std::size_t(grab_index_)] = grab_inv_mass_;
+	grab_piece_ = grab_index_ = -1;
+}
+
+void PaperScene::MoveGrabbed(std::size_t k, Real h) {
+	if (grab_piece_ != int(k)) return;
+	ParticleData& p = pieces[k].particles;
+	const std::size_t i = std::size_t(grab_index_);
+	const Vec3 x(p.x[i], p.y[i], p.z[i]), d = grab_target_ - x;
+	const Real len = Length(d), most = max_grab_speed * h;
+	const Vec3 step = len > most ? d * (most / len) : d;
+	if (p.inv_mass[i] > 0)
+		p.set_velocity(i, step.x / h, step.y / h, step.z / h);
+	else		// a pinned particle: moved there
+		p.set_position(i, x.x + step.x, x.y + step.y, x.z + step.z);
+}
+
 namespace {
 
 // ---------------------------------------------------------------- ESIC figure 1
@@ -146,7 +179,7 @@ public:
 			s.implicit = false;
 			s.damping = -Real(0.15);
 			s.strain_limit = strain[c];
-			s.max_iterations = 8;
+			s.max_iterations = 30;		// the near-taut top rows (case Q3) converge slowly: 8 left the 1 % patch jittering
 		}
 		look_at = Vec3(0, Real(1.5), 0);
 		distance = 4.5f;
@@ -155,8 +188,10 @@ public:
 	void Step(Real dt) override {
 		const Real h = dt / 2;
 		for (int c = 0; c < 3; c++)
-			for (int s = 0; s < 2; s++)
+			for (int s = 0; s < 2; s++) {
+				MoveGrabbed(std::size_t(c), h);
 				solvers_[c].Step(pieces[std::size_t(c)].particles, h);
+			}
 		time += dt;
 	}
 

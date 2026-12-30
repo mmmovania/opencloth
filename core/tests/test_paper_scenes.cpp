@@ -6,6 +6,8 @@
 //   * ESIC figure 1: each patch stays at its permissible strain (fast
 //     projection's strain_limit), the 10 % patch reaches it, and the patches
 //     hang lower the more they may stretch
+//   * the mouse: a grabbed particle is moved to a target in reach, held back
+//     from one out of reach with the patch within its strain, and released
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/paper_scenes.h"
@@ -64,9 +66,41 @@ static void TestEsic() {
 	CHECK(Lowest(s->pieces[1]) < Lowest(s->pieces[2]));
 }
 
+// the mouse: a grabbed particle is made heavy and moved towards the target
+// at max_grab_speed; one the cloth cannot reach is held back, the patch
+// within its strain; released, it is as light as before
+static void TestGrab() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kEsicPatches);
+	Run(*s, 1);
+	Cloth& patch = s->pieces[1];
+	ParticleData& p = patch.particles;
+	const std::size_t corner = patch.num_particles() - 1;		// a bottom corner
+	const Real light = p.inv_mass[corner];
+	const Vec3 start(p.x[corner], p.y[corner], p.z[corner]);
+	const Vec3 reach = start + Vec3(-Real(0.3), Real(0.3), Real(0.2)), far = start + Vec3(Real(0.5), 0, Real(1.0));
+	for (int f = 0; f < 60; f++) {
+		s->Grab(1, int(corner), reach);
+		s->Step(Real(1) / 60);
+	}
+	CHECK(p.inv_mass[corner] < light / 100);
+	CHECK(Length(Vec3(p.x[corner], p.y[corner], p.z[corner]) - reach) < Real(0.02));
+	for (int f = 0; f < 60; f++) {		// beyond the cloth's reach from the other corner
+		s->Grab(1, int(corner), far);
+		s->Step(Real(1) / 60);
+	}
+	CHECK(Length(Vec3(p.x[corner], p.y[corner], p.z[corner]) - far) > Real(0.1));
+	CHECK(MaxStructuralStretch(patch) < Real(0.015));
+	s->Release();
+	CHECK(p.inv_mass[corner] == light && patch.pinned.size() == 2);
+	Run(*s, 1);
+	CHECK(Finite(patch));
+	CHECK(MaxStructuralStretch(patch) < Real(0.015));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
+	TestGrab();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

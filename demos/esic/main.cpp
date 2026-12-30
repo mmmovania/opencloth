@@ -2,7 +2,8 @@
 // demos/esic: inextensible cloth by fast projection (Goldenthal, Harmon,
 // Fattal, Bercovier and Grinspun, "Efficient Simulation of Inextensible
 // Cloth", SIGGRAPH 2007), on opencloth_core, in two scenes:
-//   * the paper's figure 1 (the default, #97; opencloth/paper_scenes.h):
+//   * the paper's figure 1 (the default, #97; opencloth/paper_scenes.h;
+//     drag a patch with the left mouse button):
 //     three 1 m square patches, each pinned at two corners 1 m apart, relax
 //     under gravity at 10 %, 1 % and 0.1 % permissible strain, in the
 //     figure's fabric with its label, or coloured by their stretch (blue
@@ -97,9 +98,22 @@ int main(int argc, char** argv) {
 		if (figure1) {
 			if (viewer.KeyPressed(GLFW_KEY_R)) paper = MakePaperScene(kEsicPatches);
 			if (viewer.KeyPressed(GLFW_KEY_V)) view.stretch = !view.stretch;
+			// the mouse: the nearest particle of any patch under it, moved
+			// towards the mouse while the button is held
+			const ParticleData* parts[3];
+			const std::size_t count = std::min(paper->pieces.size(), std::size_t(3));
+			for (std::size_t k = 0; k < count; k++) parts[k] = &paper->pieces[k].particles;
+			const Drag& grab = viewer.UpdateDrag(parts, count, 0.05f);
+			if (grab.index != -1) paper->Grab(grab.piece, grab.index, grab.target);
+			else paper->Release();
 			stepper.AddTime(viewer.FrameSeconds());
 			while (stepper.TakeStep()) paper->Step(stepper.step);
 			view.Draw(viewer, *paper);
+			if (paper->GrabbedPiece() >= 0) {
+				const ParticleData& q = paper->pieces[std::size_t(paper->GrabbedPiece())].particles;
+				const std::size_t i = std::size_t(paper->GrabbedIndex());
+				viewer.DrawMouseSpring(Vec3(q.x[i], q.y[i], q.z[i]));
+			}
 			std::snprintf(title, sizeof(title), "OpenCloth demo: ESIC figure 1, largest strain at permissible %s (V %s, P the ellipsoid scene, R)",
 			              paper->Status().c_str(), view.stretch ? "the fabric" : "the stretch");
 			viewer.SetTitle(title);

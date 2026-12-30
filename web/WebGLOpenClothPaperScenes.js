@@ -8,11 +8,12 @@
 //   ?scene=esic   ESIC figure 1 (the default): 10 %, 1 % and 0.1 % patches
 //   ?view=stretch the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
-//   mouse         drag to rotate, right button to pan, wheel to zoom
+//   mouse         drag a piece of cloth with the left button, drag empty
+//                 space to rotate, right button to pan, wheel to zoom
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
-import { FixedTimeStep } from './app/core.js';
+import { FixedTimeStep, pickOnRay } from './app/core.js';
 import { PAPER_SCENES, maxStructuralStretch, particleStretch } from './app/paper_scenes.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
@@ -143,7 +144,7 @@ function draw() {
 
 // ---------------------------------------------------------------- the panel
 const ids = Object.keys(PAPER_SCENES);
-const stepper = new FixedTimeStep(1 / 60, 2);
+const stepper = new FixedTimeStep(1 / 60, 1);		// a slow frame: slow motion rather than ever more steps (the 0.1 % patch costs most)
 const query = new URLSearchParams(window.location.search);
 const state = {
 	scene: PAPER_SCENES.esic.name, paused: false, stretch: query.get('view') === 'stretch',
@@ -166,10 +167,48 @@ function select(id) {
 	gui.controllersRecursive()[0].updateDisplay();
 	build();
 	setView(paper.lookAt, paper.distance, paper.yaw, paper.pitch);
+	drag = null;
+	controls.enabled = true;
 	stepper.reset();
 	note.textContent = `After ${entry.reference}.`;
 }
 
+// ---------------------------------------------------------------- mouse and keys
+const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+let drag = null;		// { piece, index, depth }
+function ray(event) {
+	const r = renderer.domElement.getBoundingClientRect();
+	pointer.set(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+	raycaster.setFromCamera(pointer, camera);
+	const o = raycaster.ray.origin, d = raycaster.ray.direction;
+	return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
+}
+const along = (o, d, t) => o.map((v, k) => v + t * d[k]);
+renderer.domElement.addEventListener('pointerdown', (event) => {
+	if (event.button !== 0) return;
+	const [o, d] = ray(event), radius = 0.04 * camera.position.distanceTo(controls.target) / 3;
+	let best = null;
+	paper.pieces.forEach((cloth, piece) => {
+		const hit = pickOnRay(cloth.particles, o, d, radius);
+		if (hit && (!best || hit.depth < best.depth)) best = { piece, index: hit.index, depth: hit.depth };
+	});
+	if (!best) return;		// empty space: the camera turns
+	drag = best;
+	paper.grab(drag.piece, drag.index, along(o, d, drag.depth));
+	controls.enabled = false;
+	renderer.domElement.setPointerCapture(event.pointerId);
+}, { capture: true });	// before OrbitControls' own handler
+renderer.domElement.addEventListener('pointermove', (event) => {
+	if (!drag) return;
+	const [o, d] = ray(event);
+	paper.grab(drag.piece, drag.index, along(o, d, drag.depth));
+});
+renderer.domElement.addEventListener('pointerup', () => {
+	if (!drag) return;
+	drag = null;
+	paper.release();
+	controls.enabled = true;
+});
 window.addEventListener('keydown', (event) => {
 	if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
 	if (event.code === 'Space') { state.pause(); event.preventDefault(); }

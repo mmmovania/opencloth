@@ -7,7 +7,10 @@
 //          and 0.1 % permissible strain (fast projection with strainLimit)
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
 // per particle, v = 0 at the top) for each, a camera, colorScale (the
-// stretch drawn in full red), step(dt) for one step of 1/60 s and status().
+// stretch drawn in full red), step(dt) for one step of 1/60 s, status(), and
+// grab(piece, index, target) / release() for the mouse (as PaperScene::Grab:
+// the particle made grabMassScale times heavier and set moving towards the
+// target at up to maxGrabSpeed).
 import { FastProjectionSolver, makeGrid, pin } from './core.js';
 
 // ESIC's figure 1 patch (opencloth::MakeEsicPatch): a 1 m square of quads x
@@ -92,6 +95,36 @@ class PaperScene {
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
 		this.colorScale = 0.1;
 		this.time = 0;
+		this.maxGrabSpeed = 1.5;		// m/s
+		this.grabbed = null;			// { piece, index, target, invMass }
+		this.grabMassScale = 1000;		// the grabbed particle this much heavier
+	}
+	grab(piece, index, target) {
+		const g = this.grabbed;
+		if (!g || g.piece !== piece || g.index !== index) {
+			this.release();
+			const cloth = this.pieces[piece], p = cloth?.particles;
+			if (!p || index < 0 || index >= p.n) return;
+			this.grabbed = { piece, index, target, invMass: p.invMass[index] };
+			if (p.invMass[index] > 0) p.invMass[index] /= this.grabMassScale;		// heavy, not pinned: it gives way where the cloth cannot reach
+		}
+		this.grabbed.target = target;
+	}
+	release() {
+		const g = this.grabbed;
+		if (g) this.pieces[g.piece].particles.invMass[g.index] = g.invMass;
+		this.grabbed = null;
+	}
+	// sets the grabbed particle of piece k moving towards the target for a
+	// step of h (a pinned particle is moved there)
+	moveGrabbed(k, h) {
+		const g = this.grabbed;
+		if (!g || g.piece !== k) return;
+		const p = this.pieces[k].particles, i = g.index;
+		const dx = g.target[0] - p.x[i], dy = g.target[1] - p.y[i], dz = g.target[2] - p.z[i];
+		const len = Math.hypot(dx, dy, dz), most = this.maxGrabSpeed * h, s = len > most ? most / len : 1;
+		if (p.invMass[i] > 0) { p.vx[i] = s * dx / h; p.vy[i] = s * dy / h; p.vz[i] = s * dz / h; }
+		else { p.x[i] += s * dx; p.y[i] += s * dy; p.z[i] += s * dz; }
 	}
 	status() {
 		return this.pieces.map((c, k) => `${this.labels[k]}: ${(maxStructuralStretch(c) * 100).toFixed(1)} %`).join(', ');
@@ -119,14 +152,19 @@ class EsicPatches extends PaperScene {
 			s.implicit = false;
 			s.damping = -0.15;
 			s.strainLimit = e;
-			s.maxIterations = 8;
+			s.maxIterations = 30;		// the near-taut top rows (case Q3) converge slowly: 8 left the 1 % patch jittering
 			return s;
 		});
 		this.lookAt = [0, 1.5, 0]; this.distance = 4.5;
 		this.colorScale = 0.1;
 	}
 	step(dt) {
-		this.solvers.forEach((s, c) => { for (let i = 0; i < 2; i++) s.step(this.pieces[c].particles, dt / 2); });
+		this.solvers.forEach((s, c) => {
+			for (let i = 0; i < 2; i++) {
+				this.moveGrabbed(c, dt / 2);
+				s.step(this.pieces[c].particles, dt / 2);
+			}
+		});
 		this.time += dt;
 	}
 }

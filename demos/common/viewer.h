@@ -59,6 +59,7 @@ inline opencloth::Ellipsoid DemoEllipsoid(float radius = 1.05f) {
 // the particle the mouse drags (index -1: none), and where the mouse is
 struct Drag {
 	int index = -1;
+	int piece = -1;		// which of several pieces (UpdateDrag with a list), else 0
 	opencloth::Vec3 target;
 };
 
@@ -148,18 +149,33 @@ public:
 	// mouse at the same distance from the camera. A press elsewhere turns the
 	// camera instead.
 	const Drag& UpdateDrag(const opencloth::ParticleData& p, float pick_radius) {
+		const opencloth::ParticleData* one[1] = { &p };
+		return UpdateDrag(one, 1, pick_radius);
+	}
+	// the same over several pieces of cloth: the nearest particle under the
+	// mouse of any of them, and in Drag::piece which piece it is in
+	const Drag& UpdateDrag(const opencloth::ParticleData* const* pieces, std::size_t count, float pick_radius) {
 		const bool down = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
 		opencloth::Vec3 origin, dir;
 		Ray(origin, dir);
 		if (down && !was_down_) {
 			opencloth::Real depth = 0;
-			drag_.index = opencloth::PickParticleOnRay(p, origin, dir, pick_radius, &depth);
+			drag_.index = drag_.piece = -1;
+			for (std::size_t k = 0; k < count; k++) {
+				opencloth::Real d = 0;
+				const int i = opencloth::PickParticleOnRay(*pieces[k], origin, dir, pick_radius, &d);
+				if (i != -1 && (drag_.index == -1 || d < depth)) {
+					drag_.index = i;
+					drag_.piece = int(k);
+					depth = d;
+				}
+			}
 			dragging_ = drag_.index != -1;
 			turning_ = !dragging_;
 			drag_depth_ = depth;
 		}
 		if (!down) {
-			drag_.index = -1;
+			drag_.index = drag_.piece = -1;
 			dragging_ = turning_ = false;
 		}
 		if (dragging_)
