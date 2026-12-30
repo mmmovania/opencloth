@@ -534,7 +534,7 @@ public:
 			// down onto a cylinder (0.42 m in radius, 0.5 m tall, its edge
 			// rounded) standing on the floor right of the middle, and drapes over it
 			cloth = MakeHangingSheet(Vec3(-Real(0.7), Real(1.3), -Real(0.55)), Real(1.4), quads, 150);
-			solids.push_back({ Vec3(Real(0.2), 0, Real(0.15)), Real(0.42), Real(0.5), Real(0.08), { 0.80f, 0.80f, 0.82f } });
+			solids.push_back({ Vec3(Real(0.5), 0, Real(-0.15)), Real(0.42), Real(0.3), Real(0.04), { 0.80f, 0.80f, 0.82f } });
 			fabric = "speckle";
 			look_at = Vec3(Real(0.05), Real(0.6), Real(0.1));
 			distance = 3.2f;
@@ -549,7 +549,7 @@ public:
 			g.origin[0] = -Real(0.7); g.origin[1] = Real(1.0); g.origin[2] = -Real(0.7);
 			g.gsm = 150;
 			cloth = MakeGrid(g);
-			solids.push_back({ Vec3(0, 0, 0), Real(0.45), Real(0.75), Real(0.06), { 0.45f, 0.18f, 0.12f } });
+			solids.push_back({ Vec3(0, 0, 0), Real(0.4), Real(0.5), Real(0.06), { 0.45f, 0.18f, 0.12f } });
 			fabric = "tiles";
 			look_at = Vec3(0, Real(0.62), 0);
 			distance = 2.5f;
