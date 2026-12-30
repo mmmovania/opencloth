@@ -1,0 +1,73 @@
+// Last modified: 30 December 2026
+// test_paper_scenes: the scenes after the papers' figures (#97).
+//   * ESIC's figure 1 patch: 17 x 17 particles pinned at the two top
+//     corners, 1 m apart; every structural edge starts at about l (1 + e)
+//     (the top row's edges are chords of its bow, within 1 %)
+//   * ESIC figure 1: each patch stays at its permissible strain (fast
+//     projection's strain_limit), the 10 % patch reaches it, and the patches
+//     hang lower the more they may stretch
+//
+// Prints each failed check; returns 1 if any failed.
+#include "opencloth/paper_scenes.h"
+
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+using namespace opencloth;
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+static void Run(PaperScene& s, Real seconds) {
+	for (int f = 0; f < int(seconds * 60); f++) s.Step(Real(1) / 60);
+}
+
+static bool Finite(const Cloth& c) {
+	const ParticleData& p = c.particles;
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i])) return false;
+	return true;
+}
+
+static Real Lowest(const Cloth& c) {
+	Real low = c.particles.y[0];
+	for (std::size_t i = 0; i < c.particles.size(); i++) low = std::fmin(low, c.particles.y[i]);
+	return low;
+}
+
+static void TestBuilders() {
+	for (Real e : { Real(0.1), Real(0.01) }) {
+		const Cloth patch = MakeEsicPatch(Vec3(0, 2, 0), 16, 250, e, 1);
+		CHECK(patch.num_particles() == 289 && patch.pinned.size() == 2 && patch.IsPinned(0) && patch.IsPinned(16));
+		CHECK(std::fabs(patch.particles.distance(0, 16) - 1) < Real(1e-4));
+		for (std::size_t k = 0; k < patch.num_edges(); k++)
+			if (patch.edge_kind[k] == EdgeKind::Structural) {
+				const ParticleData& p = patch.particles;
+				const Real s = p.distance(patch.edges[2 * k], patch.edges[2 * k + 1]) / patch.edge_rest[k] - 1;
+				if (std::fabs(s - e) > Real(0.01)) { std::printf("edge %zu: strain %g\n", k, double(s)); CHECK(std::fabs(s - e) <= Real(0.01)); break; }
+			}
+	}
+}
+
+static void TestEsic() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kEsicPatches);
+	Run(*s, 3);
+	const Real e[3] = { Real(0.1), Real(0.01), Real(0.001) };
+	for (int k = 0; k < 3; k++) {
+		const Real m = MaxStructuralStretch(s->pieces[std::size_t(k)]);
+		CHECK(Finite(s->pieces[std::size_t(k)]));
+		CHECK(m < Real(1.2) * e[k] + Real(0.002));
+	}
+	CHECK(MaxStructuralStretch(s->pieces[0]) > Real(0.08));
+	CHECK(Lowest(s->pieces[0]) < Lowest(s->pieces[1]) - Real(0.1));
+	CHECK(Lowest(s->pieces[1]) < Lowest(s->pieces[2]));
+}
+
+int main() {
+	TestBuilders();
+	TestEsic();
+	if (failures) std::printf("%d check(s) failed\n", failures);
+	else std::printf("all paper scene checks passed\n");
+	return failures ? 1 : 0;
+}

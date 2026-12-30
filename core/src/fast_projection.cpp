@@ -1,4 +1,4 @@
-// Last modified: 21 December 2026
+// Last modified: 30 December 2026
 // opencloth/fast_projection.cpp: see opencloth/fast_projection.h.
 #include "opencloth/fast_projection.h"
 
@@ -104,8 +104,9 @@ void FastProjectionSolver::Predict(const ParticleData& p, Real h, const Vec3Arra
 	}
 }
 
-// C(x_j) = |d|^2 / l - l and dC/dx_b = 2 d / l for each row, at the
-// positions; the largest strain |len - l| / l of the rows with a free end,
+// C(x_j) = |d|^2 / L - L and dC/dx_b = 2 d / L for each row, at the
+// positions (L = l (1 + strain_limit)); the largest |len - L| / l of the rows
+// with a free end,
 // and |C|^2 in merit_
 Real FastProjectionSolver::Evaluate(const ParticleData& p) {
 	Real most = 0;
@@ -119,11 +120,11 @@ Real FastProjectionSolver::Evaluate(const ParticleData& p) {
 			continue;
 		}
 		const Vec3 d = Get(positions, b) - Get(positions, a);
-		const Real len2 = Dot(d, d);
-		c_[r] = len2 / k.rest - k.rest;
+		const Real len2 = Dot(d, d), held = k.rest * (1 + strain_limit);		// L
+		c_[r] = len2 / held - held;
 		merit_ += c_[r] * c_[r];
-		grad_[r] = (Real(2.0) / k.rest) * d;
-		most = std::max(most, std::fabs(std::sqrt(len2) - k.rest) / k.rest);
+		grad_[r] = (Real(2.0) / held) * d;
+		most = std::max(most, std::fabs(std::sqrt(len2) - held) / k.rest);
 	}
 	return most;
 }
@@ -133,8 +134,9 @@ bool FastProjectionSolver::Project(const ParticleData& p, Real h) {
 	const std::size_t m = row_.size();
 	std::fill(lambda_.begin(), lambda_.end(), Real(0.0));
 	Real strain = Evaluate(p);
+	const Real limit = strain_limit > 0 ? std::max(std::min(tolerance, strain_limit / 10), Real(1e-4)) : tolerance;
 	int j = 0;
-	while (strain > tolerance && j < max_iterations) {
+	while (strain > limit && j < max_iterations) {
 		// (dC W dC^T) y = C (eq. 7 with y = h^2 dlambda): a row's diagonal is
 		// (w_a + w_b) |g|^2; two rows sharing particle k add w_k s_r s_s g_r.g_s
 		matrix_.Init(m, bandwidth_);
@@ -180,7 +182,7 @@ bool FastProjectionSolver::Project(const ParticleData& p, Real h) {
 	// the force at an end: |dC^T lambda| = |g| lambda, lambda = (sum y) / h^2
 	for (std::size_t r = 0; r < m; r++)
 		force_[std::size_t(row_[r])] = Length(grad_[r]) * lambda_[r] / (h * h);
-	converged_ = strain <= tolerance;
+	converged_ = strain <= limit;
 	return converged_;
 }
 

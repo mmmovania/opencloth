@@ -1,8 +1,14 @@
-// Last modified: 20 December 2026
+// Last modified: 30 December 2026
 // demos/esic: inextensible cloth by fast projection (Goldenthal, Harmon,
 // Fattal, Bercovier and Grinspun, "Efficient Simulation of Inextensible
-// Cloth", SIGGRAPH 2007), on opencloth_core. The cloth hangs from two
-// corners and falls onto an ellipsoid; drag it with the left mouse button.
+// Cloth", SIGGRAPH 2007), on opencloth_core, in two scenes:
+//   * the paper's figure 1 (the default, #97; opencloth/paper_scenes.h):
+//     three 1 m square patches, each pinned at two corners 1 m apart, relax
+//     under gravity at 10 %, 1 % and 0.1 % permissible strain, in the
+//     figure's fabric with its label, or coloured by their stretch (blue
+//     none, red 10 %)
+//   * the other demos' scene: the cloth hangs from two corners and falls
+//     onto an ellipsoid; drag it with the left mouse button
 //
 // The warp and weft edges are not springs but constraints,
 //     C = |x_b - x_a|^2 / l - l = 0
@@ -14,12 +20,15 @@
 // (banded Cholesky) solve with a row per edge. The velocity is what the
 // projection left, (x - x_start) / h; the contacts come last.
 //
-// Keys: T cycles the permissible strain (10 %, 1 %, 0.1 %, 0.01 %), E
+// Keys: P switches between the two scenes, R restarts. In figure 1, V
+// switches between the fabric and the stretch colours. In the ellipsoid
+// scene, T cycles the permissible strain (10 %, 1 %, 0.1 %, 0.01 %) and E
 // switches the shear and bending springs between implicit and explicit
-// Euler (explicit takes the substeps it needs to be stable), R restarts.
-// The title shows the largest strain, the projection steps per step and the
-// halvings (steps taken again as two halves when the projection did not
-// converge).
+// Euler (explicit takes the substeps it needs to be stable). The title shows
+// each patch's largest strain in figure 1; in the other scene the largest
+// strain, the projection steps per step and the halvings (steps taken again
+// as two halves when the projection did not converge).
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -29,6 +38,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 using namespace opencloth;
 
@@ -57,6 +67,14 @@ int main(int argc, char** argv) {
 		}
 	};
 	restart();
+	// figure 1, the default; P switches to the ellipsoid and back
+	bool figure1 = true;
+	std::unique_ptr<PaperScene> paper = MakePaperScene(kEsicPatches);
+	Vec3 view_target;
+	float view_distance, view_yaw, view_pitch;
+	viewer.GetView(view_target, view_distance, view_yaw, view_pitch);		// the ellipsoid scene's camera
+	ShowPaperScene(viewer, *paper);
+	PaperSceneView view;		// the fabric, V the stretch
 
 	std::vector<Contact> contacts;
 	FixedTimeStep stepper(Real(1) / 60, 5);
@@ -66,6 +84,27 @@ int main(int argc, char** argv) {
 	int halvings = 0;
 
 	while (viewer.NextFrame()) {
+		if (viewer.KeyPressed(GLFW_KEY_P)) {
+			figure1 = !figure1;
+			if (figure1) {
+				paper = MakePaperScene(kEsicPatches);
+				ShowPaperScene(viewer, *paper);
+			} else {
+				restart();
+				viewer.SetView(view_target, view_distance, view_yaw, view_pitch);
+			}
+		}
+		if (figure1) {
+			if (viewer.KeyPressed(GLFW_KEY_R)) paper = MakePaperScene(kEsicPatches);
+			if (viewer.KeyPressed(GLFW_KEY_V)) view.stretch = !view.stretch;
+			stepper.AddTime(viewer.FrameSeconds());
+			while (stepper.TakeStep()) paper->Step(stepper.step);
+			view.Draw(viewer, *paper);
+			std::snprintf(title, sizeof(title), "OpenCloth demo: ESIC figure 1, largest strain at permissible %s (V %s, P the ellipsoid scene, R)",
+			              paper->Status().c_str(), view.stretch ? "the fabric" : "the stretch");
+			viewer.SetTitle(title);
+			continue;
+		}
 		if (viewer.KeyPressed(GLFW_KEY_T)) { tolerance = (tolerance + 1) % 4; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_E)) { explicit_springs = !explicit_springs; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
@@ -108,7 +147,7 @@ int main(int argc, char** argv) {
 		viewer.Draw(cloth, ellipsoid);
 		std::snprintf(title, sizeof(title),
 		              "OpenCloth demo: ESIC, permissible strain %g %%, %s springs, %d substeps: largest strain %.3f %%, %.1f projection "
-		              "steps a step, %d halvings (T, E, R)",
+		              "steps a step, %d halvings (P figure 1, T, E, R)",
 		              double(tolerances[tolerance]) * 100.0, explicit_springs ? "explicit" : "implicit", substeps, double(strain) * 100.0,
 		              steps_per_step, halvings);
 		viewer.SetTitle(title);

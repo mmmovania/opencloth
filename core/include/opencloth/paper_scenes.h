@@ -1,0 +1,73 @@
+// Last modified: 30 December 2026
+// opencloth/paper_scenes.h: scenes after figures of the methods' papers (#97),
+// each the comparison the paper makes, side by side, on the core's solvers.
+// One paper at a time; so far:
+//
+//   kEsicPatches     Goldenthal, Harmon, Fattal, Bercovier and Grinspun,
+//                    "Efficient Simulation of Inextensible Cloth", SIGGRAPH
+//                    2007, figure 1: "a 1m^2 patch, pinned at two corners 1m
+//                    apart, is allowed to relax under gravity", at
+//                    progressively smaller permissible strain, 10 %, 1 % and
+//                    0.1 %. Fast projection (FastProjectionSolver) with
+//                    strain_limit, so that each patch sits at its strain; set
+//                    up as the OpenCloth fast projection page (17 x 17
+//                    particles, 0.25 kg, soft explicit shear and bending
+//                    springs, two steps of 1/120 s a frame)
+//
+// A scene has its pieces of cloth (each drawn on its own, textured as in the
+// paper's figure or coloured by its stretch), a label and texture
+// coordinates for each, a camera, and Step() for one step of the demos'
+// 1/60 s.
+#pragma once
+
+#include "opencloth/cloth.h"
+#include "opencloth/vec3.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace opencloth {
+
+enum PaperSceneId { kEsicPatches = 0, kNumPaperScenes };
+
+// "ESIC figure 1: ..." and the paper it is from
+const char* PaperSceneName(int id);
+const char* PaperSceneReference(int id);
+
+// ESIC's figure 1 patch: a 1 m square of quads x quads, upright, hanging
+// from the two corners of its top edge, 'gap' m apart, about 'top' (the
+// middle of the gap). It starts with every structural edge at about
+// l (1 + strain): its top row bowed out of the plane to span the gap with a
+// length of 1 + strain, the columns 1 + strain long.
+Cloth MakeEsicPatch(const Vec3& top, int quads, Real gsm, Real strain, Real gap);
+// the stretch (len - rest) / rest of edge e, 0 when shorter
+Real EdgeStretch(const Cloth& cloth, std::size_t e);
+// the largest stretch of the structural edges, leaving out edges between two
+// pinned particles
+Real MaxStructuralStretch(const Cloth& cloth);
+// per particle, the largest stretch of its structural edges (for colours)
+void ParticleStretch(const Cloth& cloth, std::vector<float>& out);
+
+class PaperScene {
+public:
+	virtual ~PaperScene() = default;
+	virtual void Step(Real dt) = 0;
+
+	std::vector<Cloth> pieces;
+	std::vector<std::string> labels;
+	// per piece, texture coordinates (u, v per particle; v = 0 at the top),
+	// for drawing it textured as in the paper's figure (each label on its piece)
+	std::vector<std::vector<float>> uvs;
+	Vec3 look_at = Vec3(0, 2, 0);
+	float distance = 7.0f, yaw = 0.0f, pitch = 10.0f;		// degrees, as Viewer::SetView
+	Real color_scale = Real(0.1);		// the stretch drawn in full red
+	Real time = 0;
+
+	// "10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest stretch
+	virtual std::string Status() const;
+};
+
+std::unique_ptr<PaperScene> MakePaperScene(int id);
+
+}	// namespace opencloth

@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 30 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -5040,6 +5040,10 @@ export class FastProjectionSolver {
 		this.damping = 0;
 		this.implicit = true;
 		this.tolerance = 0.001;
+		// 0: each edge held at its rest length l, to 'tolerance'; above 0, each
+		// edge held at L = l (1 + strainLimit), to max(min(tolerance,
+		// strainLimit / 10), 1e-4) of l (opencloth::FastProjectionSolver::strain_limit)
+		this.strainLimit = 0;
 		this.maxIterations = 10;
 		this.maxHalvings = 3;
 		this.iterations = 0; this.halvings = 0; this.converged = true;
@@ -5100,7 +5104,8 @@ export class FastProjectionSolver {
 			q.z[i] = p.z[i] + (w > 0 ? h * (p.vz[i] + h * w * f.z[i]) : 0);
 		}
 	}
-	// C, the gradients and the largest strain of the rows with a free end; |C|^2 in merit
+	// C = |d|^2 / L - L (L = l (1 + strainLimit)), the gradients and the
+	// largest |len - L| / l of the rows with a free end; |C|^2 in merit
 	evaluate(p) {
 		const q = this.positions, c = this.constraints, g = this.grad;
 		let most = 0;
@@ -5109,10 +5114,11 @@ export class FastProjectionSolver {
 			const k = c[ci];
 			if (!(p.invMass[k.a] > 0) && !(p.invMass[k.b] > 0)) { this.c[r] = 0; g[3 * r] = g[3 * r + 1] = g[3 * r + 2] = 0; return; }
 			const dx = q.x[k.b] - q.x[k.a], dy = q.y[k.b] - q.y[k.a], dz = q.z[k.b] - q.z[k.a], len2 = dx * dx + dy * dy + dz * dz;
-			this.c[r] = len2 / k.rest - k.rest;
+			const held = k.rest * (1 + this.strainLimit);		// L
+			this.c[r] = len2 / held - held;
 			this.merit += this.c[r] * this.c[r];
-			g[3 * r] = 2 * dx / k.rest; g[3 * r + 1] = 2 * dy / k.rest; g[3 * r + 2] = 2 * dz / k.rest;
-			most = Math.max(most, Math.abs(Math.sqrt(len2) - k.rest) / k.rest);
+			g[3 * r] = 2 * dx / held; g[3 * r + 1] = 2 * dy / held; g[3 * r + 2] = 2 * dz / held;
+			most = Math.max(most, Math.abs(Math.sqrt(len2) - held) / k.rest);
 		});
 		return most;
 	}
@@ -5122,7 +5128,8 @@ export class FastProjectionSolver {
 		const m = this.row.length, c = this.constraints, g = this.grad, q = this.positions, y = this.y, w = p.invMass;
 		this.lambda.fill(0);
 		let strain = this.evaluate(p), j = 0;
-		while (strain > this.tolerance && j < this.maxIterations) {
+		const limit = this.strainLimit > 0 ? Math.max(Math.min(this.tolerance, this.strainLimit / 10), 1e-4) : this.tolerance;
+		while (strain > limit && j < this.maxIterations) {
 			if (!this.matrix || this.matrix.n !== m || this.matrix.bw !== Math.min(this.bandwidth, Math.max(0, m - 1))) this.matrix = new BandedCholesky(m, this.bandwidth);
 			const A = this.matrix;
 			A.clear();
@@ -5158,7 +5165,7 @@ export class FastProjectionSolver {
 		this.iterations = (this.inStep ? this.iterations : 0) + j;
 		for (let r = 0; r < m; r++)
 			this.force[this.row[r]] = Math.hypot(g[3 * r], g[3 * r + 1], g[3 * r + 2]) * this.lambda[r] / (h * h);
-		this.converged = strain <= this.tolerance;
+		this.converged = strain <= limit;
 		return this.converged;
 	}
 	finish(p, h) {

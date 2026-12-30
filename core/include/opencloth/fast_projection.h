@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 30 December 2026
 // opencloth/fast_projection.h: inextensible cloth by fast projection, after
 // R. Goldenthal, D. Harmon, R. Fattal, M. Bercovier and E. Grinspun,
 // "Efficient Simulation of Inextensible Cloth", ACM Transactions on Graphics
@@ -83,6 +83,12 @@ public:
 	Real damping = 0;			// air drag per kg (1/s, negative = drag), as ForceParams
 	bool implicit = true;		// the soft springs: implicit Euler (true) or explicit
 	Real tolerance = Real(0.001);	// permissible strain |len - l| / l
+	// 0: the constraints hold each edge at its rest length l, to 'tolerance'.
+	// Above 0, the permissible strain e as a length: each edge is held at
+	// L = l (1 + e), C = |d|^2 / L - L, to max(min(tolerance, e / 10), 1e-4)
+	// of l, so that a cloth allowed 10 % sits at 10 % (the paper's figure 1)
+	// rather than springing back from 0 each step
+	Real strain_limit = 0;
 	int max_iterations = 10;	// projection steps per step
 	int max_halvings = 3;		// a step that does not converge is taken again as two halves, this deep
 

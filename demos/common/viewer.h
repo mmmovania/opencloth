@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 30 December 2026
 // demos/common/viewer.h: the little that every program in demos/ needs to
 // show a cloth, so that each main.cpp is only about its method: a GLFW
 // window with OpenGL 3.3, an orbit camera, line drawing, the demos' scene
@@ -225,8 +225,10 @@ public:
 
 	// the cloth's triangles, lit from above and in front, both sides: one
 	// colour (r, g, b) per particle; the back faces darker, or in 'back' if
-	// given (three floats)
-	void DrawSurface(const opencloth::Cloth& cloth, const std::vector<float>& colors, const float* back = nullptr) {
+	// given (three floats). With a texture (CreateTexture()) and uv (u, v per
+	// particle), the colours multiply the texture's.
+	void DrawSurface(const opencloth::Cloth& cloth, const std::vector<float>& colors, const float* back = nullptr,
+	                 GLuint texture = 0, const float* uv = nullptr) {
 		const opencloth::ParticleData& p = cloth.particles;
 		const std::size_t n = p.size();
 		std::vector<opencloth::Vec3> normals(n, opencloth::Vec3(0, 0, 0));
@@ -241,11 +243,15 @@ public:
 			const opencloth::Real len = opencloth::Length(normals[i]);
 			const opencloth::Vec3 nrm = len > 0 ? normals[i] / len : opencloth::Vec3(0, 1, 0);
 			surface_.insert(surface_.end(), { float(p.x[i]), float(p.y[i]), float(p.z[i]), float(nrm.x), float(nrm.y), float(nrm.z),
-			                                  colors[3 * i], colors[3 * i + 1], colors[3 * i + 2] });
+			                                  colors[3 * i], colors[3 * i + 1], colors[3 * i + 2], uv ? uv[2 * i] : 0.0f, uv ? uv[2 * i + 1] : 0.0f });
 		}
 		glUseProgram(surface_program_);
 		glUniformMatrix4fv(surface_mvp_, 1, GL_FALSE, view_projection_);
 		glUniform3f(surface_back_, back ? back[0] : -1.0f, back ? back[1] : 0.0f, back ? back[2] : 0.0f);
+		const bool textured = texture != 0 && uv != nullptr;
+		glUniform1i(surface_textured_, textured ? 1 : 0);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textured ? texture : 0);
 		glBindVertexArray(surface_vao_);
 		glBindBuffer(GL_ARRAY_BUFFER, surface_vbo_);
 		glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(surface_.size() * sizeof(float)), surface_.data(), GL_STREAM_DRAW);
@@ -275,11 +281,33 @@ public:
 	}
 	void EndNotice() { glfwSetWindowTitle(window_, title_.c_str()); }
 
+	void GetView(opencloth::Vec3& target, float& distance, float& yaw, float& pitch) const {
+		target = target_;
+		distance = distance_;
+		yaw = yaw_;
+		pitch = pitch_;
+	}
 	void SetView(const opencloth::Vec3& target, float distance, float yaw, float pitch) {
 		target_ = target;
 		distance_ = distance;
 		yaw_ = yaw;
 		pitch_ = pitch;
+	}
+
+	// an RGB texture of w x h texels (rgb: 3 bytes a texel, the top row first,
+	// so that v = 0 is the image's top), mipmapped, repeating; the caller
+	// deletes it with glDeleteTextures
+	GLuint CreateTexture(const std::vector<unsigned char>& rgb, int w, int h) {
+		GLuint t = 0;
+		glGenTextures(1, &t);
+		glBindTexture(GL_TEXTURE_2D, t);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+		glGenerateMipmap(GL_TEXTURE_2D);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		return t;
 	}
 
 	// lines: pairs of points (x, y, z each), in one colour
@@ -314,7 +342,7 @@ private:
 	bool was_down_ = false, dragging_ = false, turning_ = false;
 	std::map<int, bool> keys_;		// KeyPressed(): which keys were down
 	GLuint surface_program_ = 0, surface_vao_ = 0, surface_vbo_ = 0, surface_ebo_ = 0;	// DrawSurface()
-	GLint surface_mvp_ = -1, surface_back_ = -1;
+	GLint surface_mvp_ = -1, surface_back_ = -1, surface_textured_ = -1;
 	std::vector<float> surface_;
 	Drag drag_;
 	opencloth::Real drag_depth_ = 0;
@@ -456,13 +484,15 @@ private:
 	// DrawSurface(): position, normal and colour per vertex; two-sided light
 	bool CreateSurfaceShader() {
 		const char* vs = "#version 330 core\nlayout(location = 0) in vec3 p;\nlayout(location = 1) in vec3 n;\n"
-		                 "layout(location = 2) in vec3 c;\nuniform mat4 mvp;\nout vec3 normal, color;\n"
-		                 "void main() { normal = n; color = c; gl_Position = mvp * vec4(p, 1.0); }\n";
-		const char* fs = "#version 330 core\nin vec3 normal, color;\nuniform vec3 back;\nout vec4 frag;\n"
+		                 "layout(location = 2) in vec3 c;\nlayout(location = 3) in vec2 t;\nuniform mat4 mvp;\nout vec3 normal, color;\nout vec2 uv;\n"
+		                 "void main() { normal = n; color = c; uv = t; gl_Position = mvp * vec4(p, 1.0); }\n";
+		const char* fs = "#version 330 core\nin vec3 normal, color;\nin vec2 uv;\nuniform vec3 back;\nuniform bool textured;\n"
+		                 "uniform sampler2D tex;\nout vec4 frag;\n"
 		                 "void main() {\n"
 		                 "  vec3 n = normalize(normal);\n"
 		                 "  if (!gl_FrontFacing) n = -n;\n"
-		                 "  vec3 base = gl_FrontFacing ? color : (back.r >= 0.0 ? back : 0.7 * color);\n"
+		                 "  vec3 c = textured ? color * texture(tex, uv).rgb : color;\n"
+		                 "  vec3 base = gl_FrontFacing ? c : (back.r >= 0.0 ? back : 0.7 * c);\n"
 		                 "  float d = max(dot(n, normalize(vec3(0.3, 1.0, 0.6))), 0.0) + 0.3 * max(dot(n, normalize(vec3(-0.5, 0.2, -0.8))), 0.0);\n"
 		                 "  frag = vec4(base * (0.3 + 0.7 * d), 1.0);\n}\n";
 		GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
@@ -477,14 +507,15 @@ private:
 		if (!ok) { std::fprintf(stderr, "The surface shaders did not compile.\n"); return false; }
 		surface_mvp_ = glGetUniformLocation(surface_program_, "mvp");
 		surface_back_ = glGetUniformLocation(surface_program_, "back");
+		surface_textured_ = glGetUniformLocation(surface_program_, "textured");
 		glGenVertexArrays(1, &surface_vao_);
 		glGenBuffers(1, &surface_vbo_);
 		glGenBuffers(1, &surface_ebo_);
 		glBindVertexArray(surface_vao_);
 		glBindBuffer(GL_ARRAY_BUFFER, surface_vbo_);
-		for (GLuint k = 0; k < 3; k++) {
+		for (GLuint k = 0; k < 4; k++) {		// position, normal, colour, texture coordinates
 			glEnableVertexAttribArray(k);
-			glVertexAttribPointer(k, 3, GL_FLOAT, GL_FALSE, 9 * sizeof(float), reinterpret_cast<const void*>(std::size_t(3 * k) * sizeof(float)));
+			glVertexAttribPointer(k, k < 3 ? 3 : 2, GL_FLOAT, GL_FALSE, 11 * sizeof(float), reinterpret_cast<const void*>(std::size_t(3 * k) * sizeof(float)));
 		}
 		glBindVertexArray(vao_);
 		return true;
