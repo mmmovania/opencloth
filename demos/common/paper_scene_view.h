@@ -131,9 +131,14 @@ public:
 
 	~PaperSceneView() {
 		if (!textures_.empty()) glDeleteTextures(GLsizei(textures_.size()), textures_.data());
+		if (floor_texture_) glDeleteTextures(1, &floor_texture_);
 	}
 
 	void Draw(Viewer& viewer, const opencloth::PaperScene& s) {
+		if (s.panel_columns > 0) {
+			DrawPanels(viewer, s);
+			return;
+		}
 		viewer.DrawScene(DemoEllipsoid(), false);
 		if (labels_ != s.labels) {		// a texture for each label
 			if (!textures_.empty()) glDeleteTextures(GLsizei(textures_.size()), textures_.data());
@@ -155,8 +160,9 @@ public:
 			if (fabric) {
 				std::fill(colors_.begin(), colors_.end(), 1.0f);
 			} else if (mesh) {
-				for (std::size_t i = 0; i < p.size(); i++) { colors_[3 * i] = 0.82f; colors_[3 * i + 1] = 0.82f; colors_[3 * i + 2] = 0.85f; }
-				AddWarpAndWeft(cloth, edges_);
+				for (std::size_t i = 0; i < p.size(); i++)
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+				if (s.warp_and_weft) AddWarpAndWeft(cloth, edges_);
 			} else {
 				opencloth::ParticleStretch(cloth, stretch_);
 				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
@@ -179,6 +185,115 @@ public:
 	}
 
 private:
+	// XPBD's figure 6's look (panel_columns > 0): each piece in its own panel
+	// on black, on a checkered floor with a spotlight's circle, its flat
+	// shadow from the light above and in front, its rod; the window white
+	// between the panels, as a page
+	void DrawPanels(Viewer& viewer, const opencloth::PaperScene& s) {
+		using opencloth::Vec3;
+		if (!floor_texture_) {
+			floor_texture_ = viewer.CreateTexture(FloorTexture(), 512, 512);
+			floor_ = opencloth::MakeGrid(FloorGrid());
+			floor_uv_ = { 0, 0, 1, 0, 0, 1, 1, 1 };
+		}
+		if (rods_.size() != s.rods.size()) {
+			rods_.clear();
+			for (const opencloth::PaperScene::Rod& r : s.rods) rods_.push_back(Tube(r.a, r.b, r.radius));
+		}
+		const int rows = int((s.pieces.size() + std::size_t(s.panel_columns) - 1) / std::size_t(s.panel_columns));
+		viewer.ClearWindow(0.97f, 0.97f, 0.97f);
+		for (std::size_t k = 0; k < s.pieces.size(); k++) {
+			const opencloth::Cloth& cloth = s.pieces[k];
+			const opencloth::ParticleData& p = cloth.particles;
+			Vec3 held(0, 0, 0);
+			for (std::uint32_t i : cloth.pinned) held = held + Vec3(p.x[i], p.y[i], p.z[i]);
+			if (!cloth.pinned.empty()) held = held * (opencloth::Real(1) / opencloth::Real(cloth.pinned.size()));
+			viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, 0.03f, 0.03f, 0.035f);
+			// the floor under the piece, the spotlight's circle about it
+			opencloth::ParticleData& f = floor_.particles;
+			const float half = 4.0f;
+			const float corners[4][2] = { { -half, -half }, { half, -half }, { -half, half }, { half, half } };
+			for (int c = 0; c < 4; c++) f.set_position(std::size_t(c), held.x + corners[c][0], 0, held.z + corners[c][1]);
+			viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, floor_texture_, floor_uv_.data());
+			// the shadow: the piece flattened onto the floor from the light
+			const Vec3 light = held + Vec3(0.4f, 3.0f, 1.6f);
+			shadow_ = cloth;
+			opencloth::ParticleData& q = shadow_.particles;
+			for (std::size_t i = 0; i < q.size(); i++) {
+				const Vec3 x(p.x[i], p.y[i], p.z[i]);
+				const opencloth::Real t = light.y / std::max(light.y - x.y, opencloth::Real(1e-3));
+				const Vec3 on = light + (x - light) * t;
+				q.set_position(i, on.x, 0.012f, on.z);		// clear of the floor in the depth buffer
+			}
+			viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), 0.5f));
+			// the rod
+			if (k < rods_.size()) viewer.DrawSurface(rods_[k], std::vector<float>(3 * rods_[k].num_particles(), 0.8f));
+			// the cloth
+			colors_.resize(3 * p.size());
+			if (stretch) {
+				opencloth::ParticleStretch(cloth, stretch_);
+				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
+			} else {
+				for (std::size_t i = 0; i < p.size(); i++)
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+			}
+			const float back[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
+			viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back);
+			// its label and how far it hangs, at the top of the panel
+			std::string label = k < s.labels.size() ? s.labels[k] : std::string();
+			opencloth::Real low = p.y[0];
+			for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
+			char text[64];
+			std::snprintf(text, sizeof(text), "%s: %.2f m", label.c_str(), double(held.y - low));
+			viewer.PanelLabel(text);
+		}
+		viewer.EndPanels();
+	}
+	static opencloth::GridDesc FloorGrid() {
+		opencloth::GridDesc g;
+		g.nx = g.ny = 1;
+		g.size_u = g.size_v = 8;
+		return g;
+	}
+	// 8 m of floor: 0.5 m squares, light grey and white within the
+	// spotlight's circle (1.1 m, fading out to 1.7 m), dark outside
+	static std::vector<unsigned char> FloorTexture(int size = 512) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const float u = (float(x) + 0.5f) / float(size) * 8 - 4, v = (float(y) + 0.5f) / float(size) * 8 - 4;
+				const bool light = ((int(std::floor(u / 0.5f)) + int(std::floor(v / 0.5f))) & 1) != 0;
+				const float r = std::sqrt(u * u + v * v), t = std::min(std::max((r - 1.1f) / 0.6f, 0.0f), 1.0f);
+				const float spot = 1.0f - t * t * (3 - 2 * t);		// smoothstep down
+				const float base = light ? 0.97f : 0.80f, value = base * (0.16f + 0.84f * spot);
+				for (int c = 0; c < 3; c++) rgb[std::size_t(3 * (y * size + x) + c)] = (unsigned char)(std::min(value, 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
+	// a closed tube from a to b of radius r, as a grid of particles (for DrawSurface)
+	static opencloth::Cloth Tube(const opencloth::Vec3& a, const opencloth::Vec3& b, opencloth::Real r) {
+		using opencloth::Vec3;
+		opencloth::GridDesc g;
+		g.nx = 16;
+		g.ny = 1;
+		opencloth::Cloth tube = opencloth::MakeGrid(g);
+		const Vec3 axis = opencloth::Normalize(b - a);
+		const Vec3 side = opencloth::Normalize(opencloth::Cross(axis, std::fabs(axis.y) < 0.9f ? Vec3(0, 1, 0) : Vec3(1, 0, 0)));
+		const Vec3 other = opencloth::Cross(axis, side);
+		for (int j = 0; j <= 1; j++)
+			for (int i = 0; i <= 16; i++) {
+				const float t = 2 * 3.14159265f * float(i) / 16;
+				const Vec3 x = (j ? b : a) + side * (r * std::cos(t)) + other * (r * std::sin(t));
+				tube.particles.set_position(std::size_t(j * 17 + i), x.x, x.y, x.z);
+			}
+		return tube;
+	}
+
+	GLuint floor_texture_ = 0;
+	opencloth::Cloth floor_, shadow_;
+	std::vector<float> floor_uv_;
+	std::vector<opencloth::Cloth> rods_;
+
 	// the structural edges, a copy a little off each side of the cloth (along
 	// the particles' normals), so that the surface does not hide them
 	void AddWarpAndWeft(const opencloth::Cloth& cloth, std::vector<float>& out) {
@@ -252,7 +367,7 @@ public:
 		stepper_.AddTime(viewer.FrameSeconds());
 		while (stepper_.TakeStep()) scene_->Step(stepper_.step);
 		view_.Draw(viewer, *scene_);
-		if (scene_->GrabbedPiece() >= 0) {
+		if (scene_->GrabbedPiece() >= 0 && scene_->panel_columns == 0) {		// (in panels, the grabbed particle follows the mouse alone)
 			const opencloth::ParticleData& q = scene_->pieces[std::size_t(scene_->GrabbedPiece())].particles;
 			const std::size_t i = std::size_t(scene_->GrabbedIndex());
 			viewer.DrawMouseSpring(opencloth::Vec3(q.x[i], q.y[i], q.z[i]));

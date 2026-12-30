@@ -202,6 +202,7 @@ public:
 	// the ground and the ellipsoid only, for a demo that draws its cloth itself
 	// (with ViewProjection())
 	void DrawScene(const opencloth::Ellipsoid& ellipsoid, bool show_ellipsoid = true) {
+		last_panels_.clear();
 		int w, h;
 		glfwGetFramebufferSize(window_, &w, &h);
 		glViewport(0, 0, w, h);
@@ -231,6 +232,58 @@ public:
 					opencloth::Vec3(std::sin(t0) * std::cos(p1), std::cos(t0), std::sin(t0) * std::sin(p1)), 1));
 			}
 		DrawLines(0.55f, 0.55f, 0.62f);
+	}
+
+	// Panels (a figure's grid of pictures, PaperSceneView): ClearWindow, then
+	// for each panel Panel(), which draws into its own part of the window,
+	// cleared to (r, g, b), with a camera of the view's distance, yaw and
+	// pitch looking at 'target'; EndPanels after the last. The panels are
+	// 'aspect' wide to 1 high, 'columns' to a row, the grid centred in the
+	// window with a margin of a few pixels; the mouse's ray (picking) comes
+	// from the panel it is over.
+	void ClearWindow(float r, float g, float b) {
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		glDisable(GL_SCISSOR_TEST);
+		glViewport(0, 0, w, h);
+		glClearColor(r, g, b, 1);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		panels_.clear();
+	}
+	void Panel(int index, int columns, int rows, float aspect, const opencloth::Vec3& target, float r, float g, float b) {
+		int w, h, ww, wh;
+		glfwGetFramebufferSize(window_, &w, &h);
+		glfwGetWindowSize(window_, &ww, &wh);
+		const float gap = 6.0f * float(w) / float(ww > 0 ? ww : 1);		// between the panels, in pixels
+		const float cell_w = std::min((float(w) - gap) / float(columns), ((float(h) - gap) / float(rows)) * aspect);
+		const float cell_h = cell_w / aspect;
+		const float x0 = (float(w) - cell_w * float(columns)) / 2, y0 = (float(h) - cell_h * float(rows)) / 2;		// the grid's corner, bottom left
+		const int c = index % columns, row = index / columns;
+		const int x = int(x0 + float(c) * cell_w + gap / 2), y = int(y0 + float(rows - 1 - row) * cell_h + gap / 2);
+		const int pw = int(cell_w - gap), ph = int(cell_h - gap);
+		glEnable(GL_SCISSOR_TEST);
+		glViewport(x, y, pw, ph);
+		glScissor(x, y, pw, ph);
+		glClearColor(r, g, b, 1);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		glEnable(GL_DEPTH_TEST);
+		const opencloth::Vec3 saved = target_;
+		target_ = target;
+		SetCamera(float(pw) / float(ph > 0 ? ph : 1));
+		target_ = saved;
+		// for the mouse: the panel in the window's coordinates (from the top left)
+		PanelCamera cam;
+		cam.x0 = float(x) / float(w); cam.x1 = float(x + pw) / float(w);
+		cam.y0 = 1 - float(y + ph) / float(h); cam.y1 = 1 - float(y) / float(h);
+		cam.eye = eye_; cam.forward = forward_; cam.right = right_; cam.up = up_; cam.aspect = aspect_;
+		panels_.push_back(cam);
+	}
+	void EndPanels() {
+		int w, h;
+		glfwGetFramebufferSize(window_, &w, &h);
+		glDisable(GL_SCISSOR_TEST);
+		glViewport(0, 0, w, h);
+		last_panels_ = panels_;
 	}
 
 	// the mouse spring, from the dragged particle at 'from' to the mouse
@@ -368,6 +421,13 @@ private:
 	float yaw_ = 55, pitch_ = 18, distance_ = 10, fov_ = 45;
 	opencloth::Vec3 eye_, forward_, right_, up_;
 	float aspect_ = 1;
+	struct PanelCamera {
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;		// in the window, 0..1 from the top left
+		opencloth::Vec3 eye, forward, right, up;
+		float aspect = 1;
+	};
+	std::vector<PanelCamera> panels_, last_panels_;		// this frame's, the last drawn
+
 
 	void Line(const opencloth::Vec3& a, const opencloth::Vec3& b) {
 		// the core computes in double; OpenGL draws floats
@@ -377,7 +437,12 @@ private:
 	// 'text' in a 5 x 8 pixel font, 3 screen pixels a font pixel, centred in a
 	// w x h window (the font 5 x 8 with a descender): the letters of "Compiling shaders..." only (others are
 	// left blank)
-	void DrawText(const char* text, int w, int h) {
+	void DrawText(const char* text, int w, int h) { DrawTextAt(text, w, h, 0.0f, 4.0f * 2.0f * 3.0f / float(h > 0 ? h : 1), 3, 0.85f, 0.85f, 0.85f); }
+	// a line of text in the viewport (w x h pixels), centred on x (-1..1)
+	// with its top at y (-1..1), 'scale' pixels a font pixel; the letters
+	// the notices and the panels' labels use (PaperSceneView). Leaves the
+	// depth test off and the line shader's matrix the identity.
+	void DrawTextAt(const char* text, int w, int h, float x_centre, float y_top, int scale, float r, float g, float b) {
 		struct Glyph { char c; const char* rows[8]; };		// 7 rows above the baseline, 1 below
 		static const Glyph kGlyphs[] = {
 			{ 'C', { "01110", "10001", "10000", "10000", "10000", "10001", "01110", "00000" } },
@@ -395,10 +460,25 @@ private:
 			{ 'e', { "00000", "00000", "01110", "10001", "11111", "10000", "01110", "00000" } },
 			{ 'r', { "00000", "00000", "10110", "11001", "10000", "10000", "10000", "00000" } },
 			{ '.', { "00000", "00000", "00000", "00000", "00000", "01100", "01100", "00000" } },
+			{ ':', { "00000", "01100", "01100", "00000", "01100", "01100", "00000", "00000" } },
+			{ 'P', { "11110", "10001", "10001", "11110", "10000", "10000", "10000", "00000" } },
+			{ 'B', { "11110", "10001", "10001", "11110", "10001", "10001", "11110", "00000" } },
+			{ 'D', { "11100", "10010", "10001", "10001", "10001", "10010", "11100", "00000" } },
+			{ 'X', { "10001", "10001", "01010", "00100", "01010", "10001", "10001", "00000" } },
+			{ '0', { "01110", "10001", "10011", "10101", "11001", "10001", "01110", "00000" } },
+			{ '1', { "00100", "01100", "00100", "00100", "00100", "00100", "01110", "00000" } },
+			{ '2', { "01110", "10001", "00001", "00010", "00100", "01000", "11111", "00000" } },
+			{ '3', { "11111", "00010", "00100", "00010", "00001", "10001", "01110", "00000" } },
+			{ '4', { "00010", "00110", "01010", "10010", "11111", "00010", "00010", "00000" } },
+			{ '5', { "11111", "10000", "11110", "00001", "00001", "10001", "01110", "00000" } },
+			{ '6', { "00110", "01000", "10000", "11110", "10001", "10001", "01110", "00000" } },
+			{ '7', { "11111", "00001", "00010", "00100", "01000", "01000", "01000", "00000" } },
+			{ '8', { "01110", "10001", "10001", "01110", "10001", "10001", "01110", "00000" } },
+			{ '9', { "01110", "10001", "10001", "01111", "00001", "00010", "01100", "00000" } },
 		};
-		const int scale = 3, n = int(std::strlen(text));
-		const float px = 2.0f * scale / float(w > 0 ? w : 1), py = 2.0f * scale / float(h > 0 ? h : 1);
-		const float x0 = -0.5f * float(6 * n - 1) * px, y0 = 4.0f * py;		// the top left corner
+		const int n = int(std::strlen(text));
+		const float px = 2.0f * float(scale) / float(w > 0 ? w : 1), py = 2.0f * float(scale) / float(h > 0 ? h : 1);
+		const float x0 = x_centre - 0.5f * float(6 * n - 1) * px, y0 = y_top;		// the top left corner
 		std::vector<float> quads;
 		for (int k = 0; k < n; k++)
 			for (const Glyph& g : kGlyphs) {
@@ -414,12 +494,23 @@ private:
 		glDisable(GL_DEPTH_TEST);
 		glUseProgram(program_);
 		glUniformMatrix4fv(mvp_, 1, GL_FALSE, kIdentity);		// SetCamera() sets the camera's again
-		glUniform3f(color_, 0.85f, 0.85f, 0.85f);
+		glUniform3f(color_, r, g, b);
 		glBindVertexArray(vao_);
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_);
 		glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(quads.size() * sizeof(float)), quads.data(), GL_STREAM_DRAW);
 		glDrawArrays(GL_TRIANGLES, 0, GLsizei(quads.size() / 3));
 	}
+public:
+	// a label at the top of the panel Panel() last set up, in the middle
+	void PanelLabel(const char* text) {
+		GLint vp[4];
+		glGetIntegerv(GL_VIEWPORT, vp);
+		const int scale = vp[3] > 300 ? 2 : 1;
+		DrawTextAt(text, vp[2], vp[3], 0.0f, 1.0f - 2.0f * float(6 * scale) / float(vp[3] > 0 ? vp[3] : 1), scale, 0.92f, 0.92f, 0.92f);
+		glEnable(GL_DEPTH_TEST);
+	}
+
+private:
 
 	void DrawLines(float r, float g, float b) {
 		glUseProgram(program_);
@@ -461,12 +552,21 @@ private:
 		glUniformMatrix4fv(mvp_, 1, GL_FALSE, m);
 	}
 
-	// the ray from the eye through the mouse
+	// the ray from the eye through the mouse (with panels, from the camera of
+	// the panel the mouse is over, as the last frame drew them)
 	void Ray(opencloth::Vec3& origin, opencloth::Vec3& dir) const {
 		int w, h;
 		glfwGetWindowSize(window_, &w, &h);
-		const float x = float(2 * mouse_x_ / w - 1), y = float(1 - 2 * mouse_y_ / h);
 		const float t = std::tan(fov_ * 3.14159265f / 360);
+		const float fx = float(mouse_x_ / w), fy = float(mouse_y_ / h);
+		for (const PanelCamera& c : last_panels_) {
+			if (fx < c.x0 || fx > c.x1 || fy < c.y0 || fy > c.y1) continue;
+			const float x = 2 * (fx - c.x0) / (c.x1 - c.x0) - 1, y = 1 - 2 * (fy - c.y0) / (c.y1 - c.y0);
+			origin = c.eye;
+			dir = opencloth::Normalize(c.forward + (x * t * c.aspect) * c.right + (y * t) * c.up);
+			return;
+		}
+		const float x = float(2 * mouse_x_ / w - 1), y = float(1 - 2 * mouse_y_ / h);
 		origin = eye_;
 		dir = opencloth::Normalize(forward_ + (x * t * aspect_) * right_ + (y * t) * up_);
 	}

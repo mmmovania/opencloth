@@ -28,15 +28,52 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x2e333d);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.2));
+const background = new THREE.Color(0x2e333d);
+scene.background = background;
+// the usual look: a sky light, a sun, a fill light from behind, the grid
+const usual = new THREE.Group();
+usual.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 2.0);
 sun.position.set(3, 10, 6);
-scene.add(sun);
+usual.add(sun);
 const fill = new THREE.DirectionalLight(0xffffff, 0.6);		// lights the backs too
 fill.position.set(-4, -2, -5);
-scene.add(fill);
-scene.add(new THREE.GridHelper(20, 20, 0x737373, 0x737373));		// 1 m squares
+usual.add(fill);
+usual.add(new THREE.GridHelper(20, 20, 0x737373, 0x737373));		// 1 m squares
+scene.add(usual);
+// XPBD's figure 6's look (panelColumns > 0): black, a dim sky light, a
+// spotlight above and in front of the panel's cloth with soft shadows, a
+// checkered floor; moved to each panel's cloth before it is drawn
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const figure = new THREE.Group();
+figure.add(new THREE.HemisphereLight(0xffffff, 0x202020, 0.12));		// dim: the floor dark beyond the spot
+const spot = new THREE.SpotLight(0xffffff, 5, 0, 0.36, 0.5, 0);		// the cloth and about a metre of floor about it
+spot.castShadow = true;
+spot.shadow.mapSize.set(1024, 1024);
+spot.shadow.bias = -0.0005;
+figure.add(spot, spot.target);
+const key = new THREE.DirectionalLight(0xffffff, 0.5);		// a little more on the cloth's front
+key.position.set(0.5, 1, 2);
+figure.add(key);
+{
+	const size = 128, canvas = document.createElement('canvas');		// two by two 0.5 m squares
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d');
+	g.fillStyle = '#f7f7f7'; g.fillRect(0, 0, size, size);
+	g.fillStyle = '#cccccc'; g.fillRect(0, 0, size / 2, size / 2); g.fillRect(size / 2, size / 2, size / 2, size / 2);
+	const checker = new THREE.CanvasTexture(canvas);
+	checker.colorSpace = THREE.SRGBColorSpace;
+	checker.wrapS = checker.wrapT = THREE.RepeatWrapping;
+	checker.repeat.set(80, 12);
+	checker.anisotropy = renderer.capabilities.getMaxAnisotropy();
+	const floor = new THREE.Mesh(new THREE.PlaneGeometry(80, 12), new THREE.MeshStandardMaterial({ map: checker, roughness: 0.95 }));
+	floor.rotation.x = -Math.PI / 2;
+	floor.receiveShadow = true;
+	figure.add(floor);
+}
+scene.add(figure);
+const panelCamera = new THREE.PerspectiveCamera(45, 1, 0.05, 200);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 1000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -109,9 +146,10 @@ function build() {
 			polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 		const mesh = new THREE.Mesh(geometry, material);
 		mesh.frustumCulled = false;
+		mesh.castShadow = true;
 		world.add(mesh);
 		let weave = null;		// a piece without a fabric: its structural edges, as Provot's figures draw them
-		if (!texture) {
+		if (!texture && paper.warpAndWeft) {
 			const pairs = [];
 			for (let e = 0; e < cloth.edgeKind.length; e++) if (cloth.edgeKind[e] === 0) pairs.push(cloth.edges[2 * e], cloth.edges[2 * e + 1]);
 			const g = new THREE.BufferGeometry();
@@ -123,6 +161,7 @@ function build() {
 		}
 		const pins = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xe0331f, size: 0.05 }));
 		pins.frustumCulled = false;
+		pins.visible = !paper.panelColumns;		// the figure shows none
 		world.add(pins);
 		const label = document.createElement('div');
 		label.className = 'label';
@@ -133,11 +172,106 @@ function build() {
 		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(paper.lines.flat(), 3));
 		world.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x8c8c94 })));
 	}
+	for (const r of paper.rods) {		// the bars
+		const a = new THREE.Vector3(...r.a), b = new THREE.Vector3(...r.b), rod = new THREE.Mesh(
+			new THREE.CylinderGeometry(r.radius, r.radius, a.distanceTo(b), 24),
+			new THREE.MeshStandardMaterial({ color: 0xd8d8dc, metalness: 0.5, roughness: 0.25 }));
+		rod.position.copy(a).add(b).multiplyScalar(0.5);
+		rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+		rod.castShadow = true;
+		world.add(rod);
+	}
+	const panels = paper.panelColumns > 0;
+	usual.visible = !panels;
+	figure.visible = panels;
+	for (const h of headers) h.remove();
+	headers = [];
+	if (panels) {		// the columns' iterations, the rows' methods
+		const rows = Math.ceil(paper.pieces.length / paper.panelColumns);
+		for (let c = 0; c < paper.panelColumns; c++) headers.push(header(paper.labels[c].replace(/^\S+ /, '') + ' iterations'));
+		for (let r = 0; r < rows; r++) headers.push(header(paper.labels[r * paper.panelColumns].replace(/ .*/, '')));
+	}
 	document.getElementById('legend-max').textContent = `${Math.round(paper.colorScale * 100)} % stretch`;
+}
+
+let headers = [];
+function header(text) {
+	const h = document.createElement('div');
+	h.className = 'header';
+	h.textContent = text;
+	document.body.appendChild(h);
+	return h;
+}
+// the panels' rectangles in CSS pixels ({ x, y, w, h } from the top left),
+// the grid centred with room for the headings and the sags
+function panelRects() {
+	const cols = paper.panelColumns, rows = Math.ceil(paper.pieces.length / cols), gap = 6;
+	const left = 64, top = 44, right = 360, bottom = 64;		// the panel of controls on the right
+	const W = window.innerWidth - left - right, H = window.innerHeight - top - bottom;
+	const cw = Math.min(W / cols, (H / rows) * paper.panelAspect), ch = cw / paper.panelAspect;
+	const x0 = left + (W - cw * cols) / 2, y0 = top + (H - ch * rows) / 2, out = [];
+	for (let k = 0; k < paper.pieces.length; k++) {
+		const c = k % cols, r = Math.floor(k / cols);
+		out.push({ x: x0 + c * cw + gap / 2, y: y0 + r * ch + gap / 2, w: cw - gap, h: ch - gap });
+	}
+	return out;
+}
+// the middle of piece k's held particles plus the scene's panelTarget: what its panel looks at
+function panelTarget(k) {
+	const cloth = paper.pieces[k], p = cloth.particles, held = cloth.pinned, t = paper.panelTarget;
+	return new THREE.Vector3(held.reduce((s, i) => s + p.x[i], 0) / held.length + t[0], held.reduce((s, i) => s + p.y[i], 0) / held.length + t[1],
+		held.reduce((s, i) => s + p.z[i], 0) / held.length + t[2]);
+}
+// panel k's camera: the orbit's offset from its target, about the panel's own
+function aimPanel(k, rect) {
+	const t = panelTarget(k);
+	panelCamera.position.copy(t).add(camera.position.clone().sub(controls.target));
+	panelCamera.up.set(0, 1, 0);
+	panelCamera.lookAt(t);
+	panelCamera.aspect = rect.w / rect.h;
+	panelCamera.updateProjectionMatrix();
+	return t;
+}
+function renderPanels() {
+	const rects = panelRects(), H = window.innerHeight;
+	renderer.setScissorTest(false);
+	renderer.setClearColor(0xf7f7f7, 1);
+	renderer.clear();
+	renderer.setScissorTest(true);
+	scene.background = new THREE.Color(0x060606);
+	rects.forEach((r, k) => {
+		const t = aimPanel(k, r);
+		spot.position.set(t.x + 0.3, 4.4, t.z + 2.2);
+		spot.target.position.set(t.x, 0.5, t.z);
+		spot.target.updateMatrixWorld();
+		renderer.setViewport(r.x, H - r.y - r.h, r.w, r.h);
+		renderer.setScissor(r.x, H - r.y - r.h, r.w, r.h);
+		renderer.render(scene, panelCamera);
+	});
+	renderer.setScissorTest(false);
+	renderer.setViewport(0, 0, window.innerWidth, H);
+	scene.background = background;
+	// the headings, and each cloth's sag under its panel
+	const cols = paper.panelColumns;
+	headers.forEach((h, i) => {
+		if (i < cols) { const r = rects[i]; h.style.left = `${r.x + r.w / 2}px`; h.style.top = `${r.y - 26}px`; h.style.transform = 'translateX(-50%)'; }
+		else { const r = rects[(i - cols) * cols]; h.style.left = `${r.x - 10}px`; h.style.top = `${r.y + r.h / 2}px`; h.style.transform = 'translate(-100%, -50%)'; }
+	});
+	drawn.forEach((d, k) => {		// above the cloth's rod, in its panel
+		const r = rects[k], p = d.cloth.particles, held = d.cloth.pinned;
+		aimPanel(k, r);
+		top.set(held.reduce((a, i) => a + p.x[i], 0) / held.length, held.reduce((a, i) => a + p.y[i], 0) / held.length + 0.12,
+			held.reduce((a, i) => a + p.z[i], 0) / held.length).project(panelCamera);
+		d.label.style.left = `${r.x + ((top.x + 1) / 2) * r.w}px`;
+		d.label.style.top = `${Math.max(r.y + 24, r.y + ((1 - top.y) / 2) * r.h)}px`;
+		d.label.style.transform = '';
+		d.label.style.display = top.z < 1 ? '' : 'none';
+	});
 }
 
 const top = new THREE.Vector3(), legend = document.querySelector('.legend');
 function draw() {
+	const clothLinear = paper.clothColor.map(linear);
 	for (const d of drawn) {
 		const p = d.cloth.particles, a = d.position.array, c = d.color.array;
 		const fabric = !state.stretch && d.texture;
@@ -147,7 +281,7 @@ function draw() {
 		for (let i = 0; i < p.n; i++) {
 			a[3 * i] = p.x[i]; a[3 * i + 1] = p.y[i]; a[3 * i + 2] = p.z[i];
 			if (fabric) c[3 * i] = c[3 * i + 1] = c[3 * i + 2] = 1;
-			else if (!state.stretch) { c[3 * i] = c[3 * i + 1] = 0.64; c[3 * i + 2] = 0.68; }		// Provot's grey (linear)
+			else if (!state.stretch) { c[3 * i] = clothLinear[0]; c[3 * i + 1] = clothLinear[1]; c[3 * i + 2] = clothLinear[2]; }		// the figure's colour
 			else stretchColor(d.stretch[i] / paper.colorScale, c, 3 * i);
 			highest = Math.max(highest, p.y[i]);
 		}
@@ -156,14 +290,16 @@ function draw() {
 		d.color.needsUpdate = true;
 		d.geometry.computeVertexNormals();
 		d.pins.geometry.setAttribute('position', new THREE.Float32BufferAttribute(d.cloth.pinned.flatMap((i) => [p.x[i], p.y[i], p.z[i]]), 3));
+		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
+			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
+		if (paper.panelColumns) continue;		// under its panel (renderPanels)
 		// the label above the middle of the piece's held particles
+		d.label.style.transform = '';
 		const held = d.cloth.pinned;
 		top.set(held.reduce((s, i) => s + p.x[i], 0) / held.length, highest + 0.12, held.reduce((s, i) => s + p.z[i], 0) / held.length).project(camera);
 		d.label.style.left = `${((top.x + 1) / 2) * window.innerWidth}px`;
 		d.label.style.top = `${((1 - top.y) / 2) * window.innerHeight}px`;
 		d.label.style.display = top.z < 1 ? '' : 'none';
-		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
-			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 	}
 }
 
@@ -209,6 +345,15 @@ function ray(event) {
 	const r = renderer.domElement.getBoundingClientRect();
 	pointer.set(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
 	raycaster.setFromCamera(pointer, camera);
+	if (paper.panelColumns) {		// from the camera of the panel under the mouse
+		const x = event.clientX - r.left, y = event.clientY - r.top;
+		panelRects().forEach((p, k) => {
+			if (x < p.x || x > p.x + p.w || y < p.y || y > p.y + p.h) return;
+			aimPanel(k, p);
+			pointer.set(((x - p.x) / p.w) * 2 - 1, -((y - p.y) / p.h) * 2 + 1);
+			raycaster.setFromCamera(pointer, panelCamera);
+		});
+	}
 	const o = raycaster.ray.origin, d = raycaster.ray.direction;
 	return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
 }
@@ -262,7 +407,8 @@ renderer.setAnimationLoop((timestamp) => {
 	draw();
 	legend.style.display = state.stretch ? '' : 'none';
 	controls.update();
-	renderer.render(scene, camera);
+	if (paper.panelColumns) renderPanels();
+	else renderer.render(scene, camera);
 });
 
 // for testing: the scene, and select(id)

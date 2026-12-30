@@ -52,6 +52,20 @@ Cloth MakeHangingSheet(const Vec3& corner, Real size, int quads, Real gsm) {
 	return cloth;
 }
 
+Cloth MakeHangingCurtain(const Vec3& corner, Real size, int quads, Real gsm) {
+	GridDesc g;
+	g.nx = g.ny = quads;
+	g.size_u = g.size_v = size;
+	g.origin[0] = corner.x; g.origin[1] = corner.y; g.origin[2] = corner.z;
+	g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;
+	g.axis_v[0] = 0; g.axis_v[1] = -1; g.axis_v[2] = 0;
+	g.gsm = gsm;
+	Cloth cloth = MakeGrid(g);
+	cloth.Pin(0);
+	cloth.Pin(std::uint32_t(quads));
+	return cloth;
+}
+
 Cloth MakeFlag(const Vec3& top, Real width, Real height, int nu, int nv, Real gsm) {
 	GridDesc g;
 	g.nx = nu;
@@ -383,14 +397,18 @@ private:
 };
 
 // ---------------------------------------------------------------- XPBD figure 6
-// "A hanging cloth with 20, 40, 80, 160 iterations; PBD (top row), XPBD
-// (bottom row)": one step a frame, 21 x 21 particles, 1 m, held at two
-// corners. PBD takes the same springs as distance constraints, each closing
-// the fraction 0.1 of its error per iteration whatever the count (so its
-// cloth stiffens as the iterations grow); XPBD takes them with their
-// compliance 1 / ks. Soft springs (30 N/m), so that XPBD's cloth sags
-// visibly and 20 of its iterations converge.
-const Real kHold[2] = { Real(4.4), Real(2.2) };		// the heights of the PBD row and the XPBD row
+// One step a frame, 21 x 21 particles, 1 m, hanging by its top corners. PBD
+// takes the same springs as distance constraints, each closing the fraction
+// 0.05 of its error per iteration whatever the count (so its cloth stiffens
+// as the iterations grow); XPBD takes them with their compliance 1 / ks.
+// Soft springs (30 N/m), so that XPBD's cloth sags visibly and 20 of its
+// iterations converge.
+// "Hanging cloth with 20, 40, 80, and 160 iterations respectively (left to
+// right). Top row: PBD, Bottom row: XPBD." Drawn as the figure: each cloth in
+// its own panel, hanging by its top corners from the ends of a rod, teal and
+// smooth, on a checkered floor under a spotlight.
+const Real kHold = Real(1.9);		// the rods' height
+const Real kSpacing = Real(4.0);	// between the cloths, out of each other's panels
 
 class XpbdIterations : public PaperScene {
 public:
@@ -398,13 +416,17 @@ public:
 		// soft springs, so that 20 XPBD iterations a step converge
 		SpringStiffness k;
 		k.ks_struct = k.ks_shear = Real(30.0);
-		k.ks_bend = Real(36.0);
+		k.ks_bend = Real(3.0);		// soft in bending, so that it folds as the figure's
 		k.kd_struct = k.kd_shear = k.kd_bend = -Real(0.015);
 		const int iterations[4] = { 20, 40, 80, 160 };
 		for (int row = 0; row < 2; row++)
 			for (int c = 0; c < 4; c++) {
-				Cloth cloth = MakeHangingSheet(Vec3(Real(-2.75) + Real(1.5) * Real(c), kHold[row], 0), 1, 20, 200);
-				const std::vector<Spring> springs = MakeSprings(cloth, k);
+				const Real x = (Real(4 * row + c) - Real(3.5)) * kSpacing - Real(0.5);
+				Cloth cloth = MakeHangingCurtain(Vec3(x, kHold, 0), 1, 20, 200);
+				const std::vector<Spring> springs = MakeSprings(cloth, k);		// from the flat rest shape
+				ParticleData& p = cloth.particles;
+				for (std::size_t i = 0; i < p.size(); i++)		// 2 mm out of the plane, the same in every panel, for the folds to start from
+					if (!cloth.IsPinned(std::uint32_t(i))) p.z[i] += Real(0.002) * std::sin(Real(12.9898) * Real(i)) * std::cos(Real(4.1414) * Real(i));
 				char name[32];
 				std::snprintf(name, sizeof(name), "%s %d", row ? "XPBD" : "PBD", iterations[c]);
 				if (row) {
@@ -419,9 +441,17 @@ public:
 				}
 				pieces.push_back(std::move(cloth));
 				labels.push_back(name);
+				const Real r = Real(0.02);		// the rod, a little wider than the cloth, the corners on its underside
+				rods.push_back({ Vec3(x - Real(0.1), kHold + r, 0), Vec3(x + Real(1.1), kHold + r, 0), r });
 			}
-		look_at = Vec3(0, Real(2.4), 0);
-		distance = 8.0f;
+		cloth_color[0] = 0.24f; cloth_color[1] = 0.70f; cloth_color[2] = 0.55f;		// the figure's teal
+		warp_and_weft = false;
+		panel_columns = 4;
+		panel_aspect = 1.1f;
+		panel_target = Vec3(0, -Real(0.62), 0);
+		distance = 2.4f;
+		yaw = 0.0f;
+		pitch = 12.0f;
 		color_scale = Real(0.2);
 	}
 	void Step(Real dt) override {
@@ -449,7 +479,7 @@ public:
 			const ParticleData& p = pieces[k].particles;
 			Real low = p.y[0];
 			for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
-			std::snprintf(buf, sizeof(buf), "%s%s: %.2f m", k ? ", " : "", labels[k].c_str(), double(kHold[k / 4] - low));
+			std::snprintf(buf, sizeof(buf), "%s%s: %.2f m", k ? ", " : "", labels[k].c_str(), double(kHold - low));
 			s += buf;
 		}
 		return s;
@@ -457,7 +487,7 @@ public:
 
 private:
 	static constexpr Real kStep = Real(1.0) / Real(60.0);		// one step a frame, as in the paper
-	static constexpr Real kPbdStiffness = Real(0.1);
+	static constexpr Real kPbdStiffness = Real(0.05);		// the figure's deep sag at 20 iterations
 	PbdSolver pbd_[4];
 	XpbdSolver xpbd_[4];
 };

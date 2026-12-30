@@ -35,6 +35,14 @@ export function makeHangingSheet(corner, size, quads, gsm) {
 	return cloth;
 }
 
+// an upright curtain hanging by its two top corners (opencloth::MakeHangingCurtain)
+export function makeHangingCurtain(corner, size, quads, gsm) {
+	const cloth = makeGrid({ nx: quads, ny: quads, sizeU: size, sizeV: size, origin: corner, axisU: [1, 0, 0], axisV: [0, -1, 0], gsm });
+	pin(cloth, 0);
+	pin(cloth, quads);
+	return cloth;
+}
+
 // an upright flag held along its pole (opencloth::MakeFlag)
 export function makeFlag(top, width, height, nu, nv, gsm) {
 	const cloth = makeGrid({ nx: nu, ny: nv, sizeU: width, sizeV: height, origin: top, axisU: [1, 0, 0], axisV: [0, -1, 0], gsm });
@@ -122,6 +130,15 @@ class PaperScene {
 	constructor() {
 		this.pieces = []; this.labels = []; this.uvs = [];
 		this.lines = [];		// two points each, to draw with the scene (the flags' poles)
+		this.rods = [];			// { a, b, radius }: cylinders to draw (XPBD's figure's bars)
+		// how the figure draws its pieces (PaperScene::cloth_color, warp_and_weft)
+		this.clothColor = [0.82, 0.82, 0.85];
+		this.warpAndWeft = true;
+		// panelColumns > 0: each piece in a panel of its own, as XPBD's figure 6
+		// (PaperScene::panel_columns, panel_aspect, panel_target)
+		this.panelColumns = 0;
+		this.panelAspect = 1.1;
+		this.panelTarget = [0, -0.5, 0];
 		this.lookAt = [0, 2, 0]; this.distance = 7; this.yaw = 0; this.pitch = 10;
 		this.colorScale = 0.1;
 		this.time = 0;
@@ -277,29 +294,41 @@ class ProvotFlags extends ProvotScene {
 }
 
 // ---------------------------------------------------------------- XPBD figure 6
-// as paper_scenes.cpp's XpbdIterations: one step a frame, 21 x 21 particles,
-// PBD's constraints closing 0.1 of their error per iteration whatever the
-// count, XPBD's the springs' compliance; soft springs (30 N/m)
-const XPBD_HOLD = [4.4, 2.2];		// the heights of the PBD row and the XPBD row
+// as paper_scenes.cpp's XpbdIterations: one step a frame, 21 x 21 particles
+// hanging by their top corners from rods, PBD's constraints closing 0.05 of
+// their error per iteration whatever the count, XPBD's the springs'
+// compliance; soft springs (30 N/m, bending 3 N/m); each cloth in a panel of
+// its own, teal, on a checkered floor under a spotlight
+const XPBD_HOLD = 1.9, XPBD_SPACING = 4;
 class XpbdIterations extends PaperScene {
 	constructor() {
 		super();
-		const k = { ksStruct: 30, ksShear: 30, ksBend: 36, kdStruct: -0.015, kdShear: -0.015, kdBend: -0.015 }, iterations = [20, 40, 80, 160];
+		const k = { ksStruct: 30, ksShear: 30, ksBend: 3, kdStruct: -0.015, kdShear: -0.015, kdBend: -0.015 }, iterations = [20, 40, 80, 160];
 		this.solvers = [];
 		for (let row = 0; row < 2; row++)
 			iterations.forEach((n, c) => {
-				const cloth = makeHangingSheet([-2.75 + 1.5 * c, XPBD_HOLD[row], 0], 1, 20, 200), springs = makeSprings(cloth, k);
+				const x = (4 * row + c - 3.5) * XPBD_SPACING - 0.5;
+				const cloth = makeHangingCurtain([x, XPBD_HOLD, 0], 1, 20, 200), springs = makeSprings(cloth, k), p = cloth.particles;
+				for (let i = 0; i < p.n; i++)		// 2 mm out of the plane, for the folds to start from
+					if (p.invMass[i] > 0) p.z[i] += 0.002 * Math.sin(12.9898 * i) * Math.cos(4.1414 * i);
 				let s;
 				if (row) { s = new XpbdSolver(); s.iterations = n; s.init(springs); }
 				else {
 					s = new PbdSolver(); s.iterations = n; s.initSprings(cloth, springs, 1 / 60);
-					for (const d of s.distance) d.kPrime = 0.1;		// classic PBD: a fixed stiffness per iteration
+					for (const d of s.distance) d.kPrime = 0.05;		// classic PBD: a fixed stiffness per iteration
 				}
 				this.solvers.push(s);
 				this.pieces.push(cloth);
 				this.labels.push(`${row ? 'XPBD' : 'PBD'} ${n}`);
+				const r = 0.02;
+				this.rods.push({ a: [x - 0.1, XPBD_HOLD + r, 0], b: [x + 1.1, XPBD_HOLD + r, 0], radius: r });
 			});
-		this.lookAt = [0, 2.4, 0]; this.distance = 8;
+		this.clothColor = [0.24, 0.70, 0.55];		// the figure's teal
+		this.warpAndWeft = false;
+		this.panelColumns = 4;
+		this.panelAspect = 1.1;
+		this.panelTarget = [0, -0.62, 0];
+		this.distance = 2.4; this.pitch = 12;
 		this.colorScale = 0.2;
 	}
 	step(dt) {
@@ -317,7 +346,7 @@ class XpbdIterations extends PaperScene {
 		const y = this.pieces[k].particles.y;
 		let low = y[0];
 		for (let i = 0; i < y.length; i++) low = Math.min(low, y[i]);
-		return XPBD_HOLD[k < 4 ? 0 : 1] - low;
+		return XPBD_HOLD - low;
 	}
 	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
 }

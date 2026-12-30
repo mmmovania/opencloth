@@ -132,7 +132,7 @@ static void TestXpbd() {
 	Real drop[8];
 	for (int k = 0; k < 8; k++) {
 		CHECK(Finite(s->pieces[std::size_t(k)]));
-		drop[k] = (k < 4 ? Real(4.4) : Real(2.2)) - Lowest(s->pieces[std::size_t(k)]);
+		drop[k] = Real(1.9) - Lowest(s->pieces[std::size_t(k)]);		// below the rods
 	}
 	CHECK(drop[0] > drop[1] && drop[1] > drop[2] && drop[2] > drop[3]);
 	CHECK(drop[0] - drop[3] > Real(0.15));

@@ -31,7 +31,8 @@
 //                    iterations a step, PBD above (a fixed stiffness per
 //                    iteration), XPBD below, on the same springs: PBD's cloth
 //                    hangs higher the more iterations, XPBD's hangs the same.
-//                    Its Status() gives how far each hangs below its corners.
+//                    Its Status() gives how far each hangs below its rod;
+//                    drawn as the figure (panel_columns, rods, cloth_color).
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -63,6 +64,10 @@ const char* PaperSceneReference(int id);
 // along +x from 'corner' and the rest along +z; the two corners of the held
 // edge pinned
 Cloth MakeHangingSheet(const Vec3& corner, Real size, int quads, Real gsm);
+// an upright square curtain of quads x quads, 'size' m across, hanging from
+// the two corners of its top edge: from 'corner' along +x and down; the two
+// top corners pinned (XPBD's figure 6)
+Cloth MakeHangingCurtain(const Vec3& corner, Real size, int quads, Real gsm);
 // an upright flag, 'width' along +x and 'height' down from 'top' (the top
 // of its pole), nu x nv quads; the column at the pole pinned
 Cloth MakeFlag(const Vec3& top, Real width, Real height, int nu, int nv, Real gsm);
@@ -92,6 +97,25 @@ public:
 	std::vector<std::vector<float>> uvs;
 	// lines to draw with the scene, two points each (the flags' poles)
 	std::vector<Vec3> lines;
+	// rods to draw, a cylinder each (the bars XPBD's figure 6 hangs its
+	// cloths from)
+	struct Rod {
+		Vec3 a, b;
+		Real radius;
+	};
+	std::vector<Rod> rods;
+	// how the figure draws its pieces: their colour, and whether with their
+	// warp and weft (Provot's meshes) or smooth (XPBD's figure)
+	float cloth_color[3] = { 0.82f, 0.82f, 0.85f };
+	bool warp_and_weft = true;
+	// panel_columns > 0: as XPBD's figure 6, each piece in a panel of its own
+	// (panel_columns to a row, panel_aspect wide to 1 high), on a checkered
+	// floor under a spotlight, with its shadow; each panel's camera looks at
+	// its piece's panel_target (from the middle of its held particles) from
+	// the scene's distance, yaw and pitch
+	int panel_columns = 0;
+	float panel_aspect = 1.1f;
+	Vec3 panel_target = Vec3(0, Real(-0.5), 0);
 	Vec3 look_at = Vec3(0, 2, 0);
 	float distance = 7.0f, yaw = 0.0f, pitch = 10.0f;		// degrees, as Viewer::SetView
 	Real color_scale = Real(0.1);		// the stretch drawn in full red
