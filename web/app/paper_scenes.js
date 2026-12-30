@@ -392,12 +392,12 @@ class BaraffScene extends PaperScene {
 		let cloth;
 		if (cylinder) {
 			cloth = makeHangingSheet([-0.7, 1.3, -0.55], 1.4, quads, 150);
-			this.solids.push({ base: [0.2, 0, 0.15], radius: 0.42, height: 0.5, rounding: 0.08, color: [0.80, 0.80, 0.82] });
+			this.solids.push({ base: [0.5, 0, -0.15], radius: 0.42, height: 0.3, rounding: 0.04, color: [0.80, 0.80, 0.82] });
 			this.fabric = 'speckle';
 			this.lookAt = [0.05, 0.6, 0.1]; this.distance = 3.2; this.yaw = -28; this.pitch = 12;
 		} else {
 			cloth = makeGrid({ quads, size: 1.4, origin: [-0.7, 1.0, -0.7], gsm: 150 });
-			this.solids.push({ base: [0, 0, 0], radius: 0.45, height: 0.75, rounding: 0.06, color: [0.45, 0.18, 0.12] });
+			this.solids.push({ base: [0, 0, 0], radius: 0.4, height: 0.5, rounding: 0.06, color: [0.45, 0.18, 0.12] });
 			this.fabric = 'tiles';
 			this.lookAt = [0, 0.62, 0]; this.distance = 2.5; this.yaw = 38; this.pitch = 32;
 		}

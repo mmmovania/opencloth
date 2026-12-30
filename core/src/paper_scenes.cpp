@@ -535,7 +535,7 @@ public:
 		Cloth cloth;
 		if (cylinder) {
 			// the sheet level, held by its two far corners 1.3 m up; it swings
-			// down onto a cylinder (0.42 m in radius, 0.5 m tall, its edge
+			// down onto a cylinder (0.42 m in radius, 0.3 m tall, its edge
 			// rounded) standing on the floor right of the middle, and drapes over it
 			cloth = MakeHangingSheet(Vec3(-Real(0.7), Real(1.3), -Real(0.55)), Real(1.4), quads, 150);
 			solids.push_back({ Vec3(Real(0.5), 0, Real(-0.15)), Real(0.42), Real(0.3), Real(0.04), { 0.80f, 0.80f, 0.82f } });
@@ -545,8 +545,8 @@ public:
 			yaw = -28.0f;
 			pitch = 12.0f;
 		} else {
-			// a 1.4 m square a little above a round table (0.45 m in radius,
-			// its top at 0.75 m): its corners hang down to about 0.2 m
+			// a 1.4 m square a little above a round table (0.4 m in radius,
+			// its top at 0.5 m): its corners reach the floor
 			GridDesc g;
 			g.nx = g.ny = quads;
 			g.size_u = g.size_v = Real(1.4);

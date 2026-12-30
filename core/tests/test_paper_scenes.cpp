@@ -14,7 +14,7 @@
 //   * XPBD figure 6: PBD's cloth hangs less low with more iterations, XPBD's
 //     the same to 5 cm
 //   * Baraff and Witkin figures 1 and 2: the cloth rests on the table's top,
-//     centred, its corners above the floor; the cylinder's top catches the
+//     centred, not through the floor; the cylinder's top catches the
 //     sheet; both under 15 % and outside the solids
 //   * IMEX figure 7: finite at every stiffness (1,000 N/m in one step of
 //     1/60 s), the stiffer the less stretched; the stiffest hangs as a flat
@@ -147,7 +147,7 @@ static void TestXpbd() {
 }
 
 // Baraff and Witkin's figures: the cloth comes to rest on the table, its
-// corners above the floor; the sheet is caught by the cylinder's top; neither
+// not through the floor; the sheet is caught by the cylinder's top; neither
 // overstretches nor ends inside a solid
 static bool InsideSolid(const PaperScene& s, Real x, Real y, Real z) {
 	for (const PaperScene::Solid& c : s.solids) {
@@ -162,9 +162,10 @@ static void TestBaraff() {
 	const ParticleData& p = table->pieces[0].particles;
 	CHECK(Finite(table->pieces[0]));
 	CHECK(MaxStructuralStretch(table->pieces[0]) < Real(0.15));
-	CHECK(Lowest(table->pieces[0]) > Real(0.1));
+	CHECK(Lowest(table->pieces[0]) > 0);		// on the floor at most
 	const std::size_t middle = p.size() / 2;
-	CHECK(p.y[middle] > Real(0.75) && p.y[middle] < Real(0.8));		// on the table's top
+	const Real top = table->solids[0].base.y + table->solids[0].height;
+	CHECK(p.y[middle] > top && p.y[middle] < top + Real(0.05));		// on the table's top
 	CHECK(std::fabs(p.x[middle]) < Real(0.05) && std::fabs(p.z[middle]) < Real(0.05));
 	std::unique_ptr<PaperScene> cylinder = MakePaperScene(kBaraffCylinder);
 	Run(*cylinder, 3);
