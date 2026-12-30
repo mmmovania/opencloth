@@ -56,6 +56,16 @@
 //                    hangs as a flat diamond. Drawn as the figure
 //                    (panel_wireframe): white panels
 //                    framed in black, the springs as black lines.
+//   kSbdStrains      Mueller, Chentanez, Kim and Macklin, "Strain Based
+//                    Dynamics", SCA 2014, figure 3 ("Varying the cloth
+//                    stiffness parameters of different strain components"):
+//                    three 1 m cloths on an irregular Delaunay mesh
+//                    (opencloth/delaunay.h), each held by its top corners,
+//                    its bottom left corner pulled out to the left by a
+//                    handle (the red line); x-stretch, y-stretch and shear
+//                    (high, high, high), (high, high, low), (low, high,
+//                    high), one SBD step a frame (SbdSolver). Drawn as the
+//                    figure: red, the triangles' edges dark, on white.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -74,7 +84,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -107,6 +117,12 @@ Real EdgeStretch(const Cloth& cloth, std::size_t e);
 Real MaxStructuralStretch(const Cloth& cloth);
 // per particle, the largest stretch of its structural edges (for colours)
 void ParticleStretch(const Cloth& cloth, std::vector<float>& out);
+// a flat cloth's mean strain over its triangles, from its rest shape 'rest'
+// (the same particles, flat in x and y) to 'now': the stretch along x and
+// along y (|f_x|, |f_y|, 1 unstretched) and the shear (|cos| of the angle
+// between the stretched x and y axes, 0 unsheared); SBD's figure 3
+struct SheetStrain { Real stretch_x, stretch_y, shear; };
+SheetStrain MeanSheetStrain(const Cloth& rest, const Cloth& now);
 
 class PaperScene {
 public:
@@ -118,8 +134,10 @@ public:
 	// per piece, texture coordinates (u, v per particle; v = 0 at the top),
 	// for drawing it textured as in the paper's figure (each label on its piece)
 	std::vector<std::vector<float>> uvs;
-	// lines to draw with the scene, two points each (the flags' poles)
+	// lines to draw with the scene, two points each (the flags' poles, SBD's
+	// handles), in line_color
 	std::vector<Vec3> lines;
+	float line_color[3] = { 0.55f, 0.55f, 0.58f };
 	// rods to draw, a cylinder each (the bars XPBD's figure 6 hangs its
 	// cloths from)
 	struct Rod {
@@ -140,7 +158,8 @@ public:
 	};
 	std::vector<Solid> solids;
 	// the figure's backdrop (backdrop): one picture filling the window in
-	// backdrop_color, from the scene's camera, no floor or labels; and the
+	// backdrop_color, from the scene's camera, no floor or labels (pieces
+	// without uvs in cloth_color, with their edges if warp_and_weft); and the
 	// pieces' fabric by name ("esic": ESIC's, the label printed on it;
 	// "tiles": Baraff and Witkin's figure 1's; "speckle": their figure 2's)
 	bool backdrop = false;

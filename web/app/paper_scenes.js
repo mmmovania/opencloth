@@ -21,6 +21,10 @@
 //   imex   Desbrun, Schroeder and Barr 1999, figure 7: four cloths hanging
 //          by one corner, from soft to stiff springs, one IMEX step a frame,
 //          drawn as the figure (panelWireframe)
+//   sbd    Mueller et al. 2014, figure 3: three cloths on an irregular
+//          Delaunay mesh held by their top corners, the bottom left corner
+//          pulled out by a handle, with x-stretch, y-stretch and shear
+//          stiffness (high, high, high), (high, high, low), (low, high, high)
 // The Provot scenes take an integrator: 'explicit' (as the paper),
 // 'semi-implicit' or 'verlet'.
 // A scene has its pieces of cloth, a label and texture coordinates (uvs: u, v
@@ -32,7 +36,7 @@
 import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
-	PbdSolver, XpbdSolver, ImplicitEuler, Imex,
+	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet,
 } from './core.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
@@ -157,6 +161,7 @@ class PaperScene {
 		this.solids = [];
 		this.backdrop = false;
 		this.backdropColor = [0.11, 0.12, 0.27];
+		this.lineColor = [0.55, 0.55, 0.58];		// the lines' (PaperScene::line_color)
 		this.fabric = 'esic';
 		this.time = 0;
 		this.maxGrabSpeed = 1.5;		// m/s
@@ -496,6 +501,83 @@ class ImexPostures extends PaperScene {
 	}
 }
 
+// ---------------------------------------------------------------- SBD figure 3
+// a flat cloth's mean strain from its rest shape (opencloth::MeanSheetStrain):
+// the stretch along x and y (1 unstretched) and the shear (|cos| between them)
+export function meanSheetStrain(rest, now) {
+	const q = rest.particles, p = now.particles, T = rest.triangles, n = T.length / 3, m = { stretchX: 0, stretchY: 0, shear: 0 };
+	for (let t = 0; t < n; t++) {
+		const a = T[3 * t], b = T[3 * t + 1], c = T[3 * t + 2];
+		const q1x = q.x[b] - q.x[a], q1y = q.y[b] - q.y[a], q2x = q.x[c] - q.x[a], q2y = q.y[c] - q.y[a], det = q1x * q2y - q2x * q1y;
+		if (!(Math.abs(det) > 1e-12)) continue;
+		const e1 = [p.x[b] - p.x[a], p.y[b] - p.y[a], p.z[b] - p.z[a]], e2 = [p.x[c] - p.x[a], p.y[c] - p.y[a], p.z[c] - p.z[a]];
+		const fx = e1.map((v, k) => v * (q2y / det) + e2[k] * (-q1y / det)), fy = e1.map((v, k) => v * (-q2x / det) + e2[k] * (q1x / det));
+		const lx = Math.hypot(...fx), ly = Math.hypot(...fy);
+		m.stretchX += lx; m.stretchY += ly;
+		if (lx > 0 && ly > 0) m.shear += Math.abs(fx[0] * fy[0] + fx[1] * fy[1] + fx[2] * fy[2]) / (lx * ly);
+	}
+	if (n) { m.stretchX /= n; m.stretchY /= n; m.shear /= n; }
+	return m;
+}
+// as paper_scenes.cpp's SbdStrains: three 1 m cloths on the same Delaunay
+// mesh, upright one above the other, held by the top corners; the bottom
+// left corner's particles within 7 cm moved over the first second to a
+// handle out to the left and up; stiffness per substep high 1, low 0.05;
+// 8 substeps of SBD a frame, 5 iterations each
+const SBD_TOP = 4.2, SBD_ROW = 1.25, SBD_LOW = 0.05, SBD_PULL = [-0.3, 0.4, 0.1], SBD_SUBSTEPS = 8;
+class SbdStrains extends PaperScene {
+	constructor() {
+		super();
+		const k = [[1, 1, 1], [1, 1, SBD_LOW], [SBD_LOW, 1, 1]];
+		this.data = ['high, high, high', 'high, high, low', 'low, high, high'].map((name, row) => {
+			const cloth = makeDelaunaySheet({ origin: [-0.5, SBD_TOP - SBD_ROW * row, 0], axisU: [1, 0, 0], axisV: [0, -1, 0] });
+			pin(cloth, 0); pin(cloth, 1);
+			const q = cloth.particles, handle = [], rest = [];
+			for (let i = 0; i < q.n; i++)
+				if (Math.hypot(q.x[i] - q.x[3], q.y[i] - q.y[3], q.z[i] - q.z[3]) < 0.07) { pin(cloth, i); handle.push(i); rest.push([q.x[i], q.y[i], q.z[i]]); }
+			const restCloth = { particles: { x: Float32Array.from(q.x), y: Float32Array.from(q.y), z: Float32Array.from(q.z) }, triangles: cloth.triangles };
+			const solver = new SbdSolver();
+			solver.iterations = 5;
+			solver.init(cloth, { stretchU: k[row][0], stretchV: k[row][1], stretchW: 1, shearUV: k[row][2], shearUW: 1, shearVW: 1, area: 0, bend: 0.1 }, [1, 0, 0]);
+			this.pieces.push(cloth);
+			this.labels.push(name);
+			this.lines.push([q.x[3], q.y[3], q.z[3]], [q.x[3], q.y[3], q.z[3]]);
+			return { solver, handle, rest, restCloth };
+		});
+		this.clothColor = [0.92, 0.04, 0.02];		// the figure's red
+		this.lineColor = [0.9, 0.25, 0.25];
+		this.warpAndWeft = true;		// every edge of the mesh
+		this.backdrop = true;
+		this.backdropColor = [1, 1, 1];
+		this.lookAt = [-0.2, SBD_TOP - SBD_ROW - 0.4, 0]; this.distance = 4.6; this.yaw = -8; this.pitch = 4;
+		this.colorScale = 0.3;
+	}
+	step(dt) {
+		const h = dt / SBD_SUBSTEPS;
+		for (let s = 0; s < SBD_SUBSTEPS; s++) {
+			const t = Math.min(this.time + h * (s + 1), 1), ease = t * t * (3 - 2 * t);
+			this.data.forEach((d, row) => {
+				const p = this.pieces[row].particles;
+				d.handle.forEach((i, j) => { p.x[i] = d.rest[j][0] + SBD_PULL[0] * ease; p.y[i] = d.rest[j][1] + SBD_PULL[1] * ease; p.z[i] = d.rest[j][2] + SBD_PULL[2] * ease; });
+				const c = [p.x[3], p.y[3], p.z[3]];
+				this.lines[2 * row] = c;
+				this.lines[2 * row + 1] = [c[0] - 0.17, c[1] - 0.06, c[2]];
+				this.moveGrabbed(row, h);
+				d.solver.predict(p, h);
+				d.solver.project(p, { index: -1 }, -10);
+				d.solver.finish(p, h);
+			});
+		}
+		this.time += dt;
+	}
+	status() {
+		return this.data.map((d, k) => {
+			const m = meanSheetStrain(d.restCloth, this.pieces[k]);
+			return `${this.labels[k]}: x ${(100 * (m.stretchX - 1)).toFixed(1)} %, shear ${m.shear.toFixed(2)}`;
+		}).join('; ');
+	}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
 export const PAPER_SCENES = {
@@ -516,4 +598,7 @@ export const PAPER_SCENES = {
 	imex: { name: 'IMEX figure 7: hanging postures from soft to stiff springs',
 		reference: 'Desbrun, Schroeder and Barr, Interactive Animation of Structured Deformable Objects, Graphics Interface 1999',
 		make: () => new ImexPostures() },
+	sbd: { name: 'SBD figure 3: x-stretch, y-stretch and shear stiffness varied',
+		reference: 'Mueller, Chentanez, Kim and Macklin, Strain Based Dynamics, SCA 2014',
+		make: () => new SbdStrains() },
 };

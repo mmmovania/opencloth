@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 30 December 2026
 // demos/sbd: strain based dynamics (Mueller, Chentanez, Kim and Macklin, SCA
 // 2014; the author's Game Engine Gems 3 chapter), on opencloth_core. The cloth
 // hangs from two corners and falls onto an ellipsoid; drag it with the left
@@ -14,6 +14,14 @@
 //
 // Keys: U and V make the warp or the weft soft (stiffness 0.1) or stiff (1),
 // S the shear, A the area constraint; R restarts. The title shows them.
+//
+// It starts with the paper's figure 3 (#97; opencloth/paper_scenes.h): three
+// cloths on an irregular Delaunay mesh, each held by its top corners, its
+// bottom left corner pulled out to the left by a handle, with x-stretch, y-stretch and
+// shear stiffness (high, high, high), (high, high, low), (low, high, high);
+// drawn as the figure (red, its triangles' edges, on white). V the stretch
+// colours, R restarts, the mouse drags; P this scene.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -44,7 +52,11 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[200];
 
+	// the paper's figure first (P: this scene)
+	PaperSceneRunner papers(viewer, { kSbdStrains });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "SBD")) continue;		// the figure had the frame
+		if (papers.Left()) restart();
 		bool changed = false;
 		if (viewer.KeyPressed(GLFW_KEY_U)) { k.stretch_u = k.stretch_u < 1 ? Real(1.0) : Real(0.1); changed = true; }
 		if (viewer.KeyPressed(GLFW_KEY_V)) { k.stretch_v = k.stretch_v < 1 ? Real(1.0) : Real(0.1); changed = true; }

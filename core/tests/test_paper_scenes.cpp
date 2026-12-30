@@ -16,6 +16,11 @@
 //   * Baraff and Witkin figures 1 and 2: the cloth rests on the table's top,
 //     centred, not through the floor; the cylinder's top catches the
 //     sheet; both under 15 % and outside the solids
+//   * the irregular sheet (opencloth/delaunay.h): Delaunay (no point inside
+//     a triangle's circumcircle), covering the square, 425 points and 752
+//     triangles as web/app/core.js makes them, every particle with mass
+//   * SBD figure 3: the low-shear cloth shears and the low x-stretch cloth
+//     stretches along x, the stiff one does neither
 //   * IMEX figure 7: finite at every stiffness (1,000 N/m in one step of
 //     1/60 s), the stiffer the less stretched; the stiffest hangs as a flat
 //     diamond, the softest folds
@@ -23,6 +28,7 @@
 //     from one out of reach with the patch within its strain, and released
 //
 // Prints each failed check; returns 1 if any failed.
+#include "opencloth/delaunay.h"
 #include "opencloth/paper_scenes.h"
 
 #include <algorithm>
@@ -202,6 +208,47 @@ static void TestImex() {
 	CHECK(Width(s->pieces[0]) < Real(1.0));
 }
 
+static void TestDelaunay() {
+	const DelaunaySheetDesc d;
+	const std::vector<double> pts = DelaunaySheetPoints(d);
+	const std::vector<std::uint32_t> tri = DelaunayTriangulate(pts);
+	const std::size_t n = pts.size() / 2;
+	CHECK(n == 425 && tri.size() / 3 == 752);		// as web/app/core.js's
+	double area = 0;
+	int inside = 0;
+	for (std::size_t t = 0; t < tri.size() / 3; t++) {
+		const std::uint32_t a = tri[3 * t], b = tri[3 * t + 1], c = tri[3 * t + 2];
+		const double ax = pts[2 * a], ay = pts[2 * a + 1], bx = pts[2 * b], by = pts[2 * b + 1], cx = pts[2 * c], cy = pts[2 * c + 1];
+		const double twice = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+		CHECK(twice > 0);		// counterclockwise, not degenerate
+		area += twice / 2;
+		const double dd = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+		const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+		const double ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / dd, oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / dd;
+		const double r2 = (ax - ox) * (ax - ox) + (ay - oy) * (ay - oy);
+		for (std::size_t i = 0; i < n; i++)
+			if (i != a && i != b && i != c && (pts[2 * i] - ox) * (pts[2 * i] - ox) + (pts[2 * i + 1] - oy) * (pts[2 * i + 1] - oy) < r2 * (1 - 1e-9)) inside++;
+	}
+	CHECK(inside == 0);
+	CHECK(std::fabs(area - 1) < 1e-9);
+	const Cloth cloth = MakeDelaunaySheet(d);
+	CHECK(cloth.num_particles() == n && cloth.num_triangles() == tri.size() / 3 && cloth.num_bending() > n);
+	for (std::size_t i = 0; i < n; i++) CHECK(cloth.particles.mass[i] > 0);
+}
+
+static void TestSbd() {
+	std::unique_ptr<PaperScene> rest = MakePaperScene(kSbdStrains), s = MakePaperScene(kSbdStrains);
+	Run(*s, 4);
+	SheetStrain m[3];
+	for (int k = 0; k < 3; k++) {
+		CHECK(Finite(s->pieces[std::size_t(k)]));
+		m[k] = MeanSheetStrain(rest->pieces[std::size_t(k)], s->pieces[std::size_t(k)]);
+	}
+	CHECK(m[0].shear < Real(0.05) && m[0].stretch_x < Real(1.02));		// stiff in every mode
+	CHECK(m[1].shear > Real(0.1));										// low shear: it shears
+	CHECK(m[2].stretch_x > Real(1.05) && m[2].shear < Real(0.05));		// low x-stretch: it stretches along x
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -210,6 +257,8 @@ int main() {
 	TestXpbd();
 	TestBaraff();
 	TestImex();
+	TestDelaunay();
+	TestSbd();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

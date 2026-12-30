@@ -3,10 +3,12 @@
 #include "opencloth/paper_scenes.h"
 
 #include "opencloth/colliders.h"
+#include "opencloth/delaunay.h"
 #include "opencloth/fast_projection.h"
 #include "opencloth/imex.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
+#include "opencloth/sbd.h"
 #include "opencloth/wind.h"
 #include "opencloth/xpbd.h"
 
@@ -25,6 +27,7 @@ const char* PaperSceneName(int id) {
 	case kBaraffTable: return "Baraff and Witkin figure 1: cloth falling on a round table";
 	case kBaraffCylinder: return "Baraff and Witkin figure 2: a sheet with two fixed particles falling on a cylinder";
 	case kImexPostures: return "IMEX figure 7: hanging postures from soft to stiff springs";
+	case kSbdStrains: return "SBD figure 3: x-stretch, y-stretch and shear stiffness varied";
 	default: return "";
 	}
 }
@@ -43,6 +46,8 @@ const char* PaperSceneReference(int id) {
 		return "Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998";
 	case kImexPostures:
 		return "Desbrun, Schroeder and Barr, Interactive Animation of Structured Deformable Objects, Graphics Interface 1999";
+	case kSbdStrains:
+		return "Mueller, Chentanez, Kim and Macklin, Strain Based Dynamics, SCA 2014";
 	default: return "";
 	}
 }
@@ -157,6 +162,28 @@ Real MaxStructuralStretch(const Cloth& cloth) {
 		if (cloth.IsPinned(cloth.edges[2 * e]) && cloth.IsPinned(cloth.edges[2 * e + 1])) continue;
 		m = std::max(m, EdgeStretch(cloth, e));
 	}
+	return m;
+}
+
+SheetStrain MeanSheetStrain(const Cloth& rest, const Cloth& now) {
+	SheetStrain m = { 0, 0, 0 };
+	const ParticleData& q = rest.particles;
+	const ParticleData& p = now.particles;
+	const std::size_t n = rest.num_triangles();
+	for (std::size_t t = 0; t < n; t++) {
+		const std::uint32_t a = rest.triangles[3 * t], b = rest.triangles[3 * t + 1], c = rest.triangles[3 * t + 2];
+		// Q, the rest edges in x and y, and its inverse; F = P Q^-1 = [f_x f_y]
+		const Real q1x = q.x[b] - q.x[a], q1y = q.y[b] - q.y[a], q2x = q.x[c] - q.x[a], q2y = q.y[c] - q.y[a];
+		const Real det = q1x * q2y - q2x * q1y;
+		if (!(std::fabs(det) > Real(1e-12))) continue;
+		const Vec3 e1(p.x[b] - p.x[a], p.y[b] - p.y[a], p.z[b] - p.z[a]), e2(p.x[c] - p.x[a], p.y[c] - p.y[a], p.z[c] - p.z[a]);
+		const Vec3 fx = e1 * (q2y / det) + e2 * (-q1y / det), fy = e1 * (-q2x / det) + e2 * (q1x / det);
+		const Real lx = Length(fx), ly = Length(fy);
+		m.stretch_x += lx;
+		m.stretch_y += ly;
+		if (lx > 0 && ly > 0) m.shear += std::fabs(Dot(fx, fy)) / (lx * ly);
+	}
+	if (n) { m.stretch_x /= Real(n); m.stretch_y /= Real(n); m.shear /= Real(n); }
 	return m;
 }
 
@@ -700,6 +727,115 @@ private:
 	Imex imex_[4];
 };
 
+// SBD's figure 3: three 1 m cloths on the same irregular Delaunay mesh
+// (about 25 points a side, 200 g/m^2), upright, one above the other; each
+// held by its two top corners while its bottom left corner is moved over the
+// first second out to the left to a handle (the figure's red line), then
+// held there; x-stretch (along the warp, x), y-stretch and shear stiffness
+const Real kSbdTop = Real(4.2), kSbdRow = Real(1.25), kSbdLow = Real(0.05);
+const int kSbdSubsteps = 8;
+// the handle, from the corner's rest place: out to the left and up, 0.68 m
+// from the top left corner and 1.44 m from the top right (1.41 at rest), so
+// that the stiff cloth can reach it with little stretch
+const Vec3 kSbdPull(-Real(0.3), Real(0.4), Real(0.1));
+class SbdStrains : public PaperScene {
+public:
+	SbdStrains() {
+		const Real k[3][3] = { { 1, 1, 1 }, { 1, 1, kSbdLow }, { kSbdLow, 1, 1 } };
+		const char* names[3] = { "high, high, high", "high, high, low", "low, high, high" };
+		for (int row = 0; row < 3; row++) {
+			DelaunaySheetDesc d;
+			d.origin[0] = -Real(0.5); d.origin[1] = kSbdTop - kSbdRow * Real(row); d.origin[2] = 0;
+			d.axis_u[0] = 1; d.axis_u[1] = 0; d.axis_u[2] = 0;
+			d.axis_v[0] = 0; d.axis_v[1] = -1; d.axis_v[2] = 0;
+			Cloth cloth = MakeDelaunaySheet(d);
+			cloth.Pin(0);		// the top left corner
+			cloth.Pin(1);		// the top right corner
+			// the handle holds the bottom left corner's particles within 7 cm:
+			// on one particle the cloth's pull went through a single triangle,
+			// whose edges stretched 150 %
+			const ParticleData& q = cloth.particles;
+			for (std::uint32_t i = 0; i < q.size(); i++) {
+				const Vec3 d(q.x[i] - q.x[3], q.y[i] - q.y[3], q.z[i] - q.z[3]);
+				if (Length(d) < Real(0.07)) {
+					cloth.Pin(i);
+					handle_[row].push_back(i);
+					rest_[row].push_back(Vec3(q.x[i], q.y[i], q.z[i]));
+				}
+			}
+			SbdStiffness st;
+			st.stretch_u = k[row][0];
+			st.stretch_v = k[row][1];
+			st.shear_uv = k[row][2];
+			st.bend = Real(0.1);
+			solvers_[row].iterations = 5;
+			solvers_[row].Init(cloth, st, Vec3(1, 0, 0));
+			const Vec3 corner(cloth.particles.x[3], cloth.particles.y[3], cloth.particles.z[3]);
+			rest_cloth_[row] = cloth;
+			start_[row] = corner;
+			pieces.push_back(std::move(cloth));
+			labels.push_back(names[row]);
+			lines.push_back(corner);
+			lines.push_back(corner);
+		}
+		cloth_color[0] = 0.92f; cloth_color[1] = 0.04f; cloth_color[2] = 0.02f;		// the figure's red
+		line_color[0] = 0.9f; line_color[1] = 0.25f; line_color[2] = 0.25f;
+		warp_and_weft = true;		// every edge of the mesh, as the figure draws them
+		backdrop = true;
+		backdrop_color[0] = backdrop_color[1] = backdrop_color[2] = 1.0f;
+		look_at = Vec3(-Real(0.2), kSbdTop - kSbdRow - Real(0.4), 0);
+		distance = 4.6f;
+		yaw = -8.0f;
+		pitch = 4.0f;
+		color_scale = Real(0.3);
+	}
+	void Step(Real dt) override {
+		const Ground ground(-Real(10));
+		const Real h = dt / kSbdSubsteps;
+		for (int s = 0; s < kSbdSubsteps; s++) {
+			const Real t = std::min(time + h * Real(s + 1), Real(1));		// the handle moves for a second
+			const Real ease = t * t * (3 - 2 * t);
+			for (int row = 0; row < 3; row++) {
+				ParticleData& p = pieces[std::size_t(row)].particles;
+				const Vec3 at = start_[row] + kSbdPull * ease;
+				for (std::size_t j = 0; j < handle_[row].size(); j++) {
+					const Vec3 x = rest_[row][j] + kSbdPull * ease;
+					p.set_position(handle_[row][j], x.x, x.y, x.z);
+				}
+				// the handle's line: from the corner on outwards, down to the
+				// left, as the figure's
+				lines[std::size_t(2 * row)] = at;
+				lines[std::size_t(2 * row + 1)] = at + Vec3(-Real(0.17), -Real(0.06), 0);
+				MoveGrabbed(std::size_t(row), h);
+				solvers_[row].Predict(p, h);
+				solvers_[row].Project(p, PbdMouse(), ground);
+				solvers_[row].Finish(p, h);
+			}
+		}
+		time += dt;
+	}
+
+	// each cloth's mean x-stretch and shear (MeanSheetStrain), the figure's modes
+	std::string Status() const override {
+		std::string out;
+		char buf[96];
+		for (std::size_t k = 0; k < pieces.size(); k++) {
+			const SheetStrain m = MeanSheetStrain(rest_cloth_[k], pieces[k]);
+			std::snprintf(buf, sizeof(buf), "%s%s: x %.1f %%, shear %.2f", k ? "; " : "", labels[k].c_str(),
+			              double(100 * (m.stretch_x - 1)), double(m.shear));
+			out += buf;
+		}
+		return out;
+	}
+
+private:
+	Cloth rest_cloth_[3];
+	SbdSolver solvers_[3];
+	Vec3 start_[3];
+	std::vector<std::uint32_t> handle_[3];		// the handle's particles
+	std::vector<Vec3> rest_[3];					// and where they started
+};
+
 }	// namespace
 
 std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
@@ -711,6 +847,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kBaraffTable: return std::unique_ptr<PaperScene>(new BaraffScene(false));
 	case kBaraffCylinder: return std::unique_ptr<PaperScene>(new BaraffScene(true));
 	case kImexPostures: return std::unique_ptr<PaperScene>(new ImexPostures());
+	case kSbdStrains: return std::unique_ptr<PaperScene>(new SbdStrains());
 	default: return nullptr;
 	}
 }

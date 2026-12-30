@@ -174,14 +174,17 @@ public:
 		viewer.DrawLineList(pins, 0.88f, 0.2f, 0.12f);
 		if (!edges_.empty()) viewer.DrawLineList(edges_, 0.25f, 0.27f, 0.32f);
 		edges_.clear();
-		if (!s.lines.empty()) {
-			std::vector<float> lines;
-			for (const opencloth::Vec3& v : s.lines) lines.insert(lines.end(), { float(v.x), float(v.y), float(v.z) });
-			viewer.DrawLineList(lines, 0.55f, 0.55f, 0.58f);
-		}
+		DrawSceneLines(viewer, s);
 	}
 
 private:
+	// the scene's lines (the flags' poles, SBD's handles) in their colour
+	static void DrawSceneLines(Viewer& viewer, const opencloth::PaperScene& s) {
+		if (s.lines.empty()) return;
+		std::vector<float> lines;
+		for (const opencloth::Vec3& v : s.lines) lines.insert(lines.end(), { float(v.x), float(v.y), float(v.z) });
+		viewer.DrawLineList(lines, s.line_color[0], s.line_color[1], s.line_color[2]);
+	}
 	// a texture for each piece: its fabric, by the scene's name for it
 	void Textures(Viewer& viewer, const opencloth::PaperScene& s) {
 		if (labels_ == s.labels && fabric_ == s.fabric) return;
@@ -226,12 +229,19 @@ private:
 			colors_.resize(3 * p.size());
 			const bool fabric = !stretch && k < s.uvs.size();
 			if (fabric) std::fill(colors_.begin(), colors_.end(), 1.0f);
-			else {
+			else if (!stretch) {		// the figure's colour (SBD's red), its edges drawn over it
+				for (std::size_t i = 0; i < p.size(); i++)
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+				if (s.warp_and_weft) AddWarpAndWeft(cloth, edges_);
+			} else {
 				opencloth::ParticleStretch(cloth, stretch_);
 				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
 			}
 			viewer.DrawSurface(cloth, colors_, nullptr, fabric ? textures_[k] : 0, fabric ? s.uvs[k].data() : nullptr);
 		}
+		if (!edges_.empty()) viewer.DrawLineList(edges_, 0.12f, 0.0f, 0.0f);
+		edges_.clear();
+		DrawSceneLines(viewer, s);
 		viewer.EndPanels();
 	}
 	// an upright cylinder with rounded edges, as a grid of particles revolved

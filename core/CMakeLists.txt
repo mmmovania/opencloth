@@ -64,6 +64,7 @@ set(opencloth_core_sources
 	src/collision_pass.cpp
 	src/contact.cpp
 	src/contact_scenes.cpp
+	src/delaunay.cpp
 	src/corotated_fem.cpp
 	src/energy.cpp
 	src/fast_projection.cpp

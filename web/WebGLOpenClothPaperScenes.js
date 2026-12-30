@@ -14,6 +14,7 @@
 //   ?scene=baraff-table    Baraff and Witkin figure 1: a cloth onto a round table
 //   ?scene=baraff-cylinder Baraff and Witkin figure 2: a sheet onto a cylinder
 //   ?scene=imex            IMEX figure 7: hanging postures, soft to stiff springs
+//   ?scene=sbd             SBD figure 3: x-stretch, y-stretch and shear varied
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -83,8 +84,8 @@ const panelCamera = new THREE.PerspectiveCamera(45, 1, 0.05, 200);
 const wire = new THREE.Group();
 wire.add(new THREE.HemisphereLight(0xffffff, 0x808080, 2.0));
 scene.add(wire);
-// Baraff and Witkin's figures' look (backdrop): the backdrop's colour, a sky
-// light and a sun, the solids; no floor, no labels
+// Baraff and Witkin's and SBD's figures' look (backdrop): the backdrop's
+// colour, a sky light and a sun, the solids; no floor, no labels
 const backdrop = new THREE.Group();
 backdrop.add(new THREE.HemisphereLight(0xffffff, 0x303040, 1.0));
 {
@@ -251,7 +252,7 @@ function build() {
 			const g = new THREE.BufferGeometry();
 			g.setAttribute('position', position);
 			g.setIndex(pairs);
-			weave = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x40454f }));
+			weave = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: paper.backdrop ? 0x1e0000 : 0x40454f }));		// SBD's figure: dark edges on red
 			weave.frustumCulled = false;
 			world.add(weave);
 		}
@@ -264,9 +265,13 @@ function build() {
 		document.body.appendChild(label);
 		return { cloth, position, color, geometry, material, texture, weave, pins, label, stretch: new Float32Array(p.n), name: paper.labels[k] };
 	});
-	if (paper.lines.length) {		// the flags' poles
-		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(paper.lines.flat(), 3));
-		world.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x8c8c94 })));
+	sceneLines = null;
+	if (paper.lines.length) {		// the flags' poles, SBD's handles (moved in draw)
+		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(paper.lines.flat(), 3).setUsage(THREE.DynamicDrawUsage));
+		const color = new THREE.Color().setRGB(...paper.lineColor.map(linear), THREE.LinearSRGBColorSpace);
+		sceneLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color }));
+		sceneLines.frustumCulled = false;
+		world.add(sceneLines);
 	}
 	for (const r of paper.rods) {		// the bars
 		const a = new THREE.Vector3(...r.a), b = new THREE.Vector3(...r.b), rod = new THREE.Mesh(
@@ -302,7 +307,7 @@ function build() {
 	document.getElementById('legend-max').textContent = `${Math.round(paper.colorScale * 100)} % stretch`;
 }
 
-let headers = [], frames = [];
+let headers = [], frames = [], sceneLines = null;
 function header(text) {
 	const h = document.createElement('div');
 	h.className = 'header';
@@ -390,6 +395,11 @@ function renderPanels() {
 
 const top = new THREE.Vector3(), legend = document.querySelector('.legend');
 function draw() {
+	if (sceneLines) {
+		const a = sceneLines.geometry.attributes.position;
+		paper.lines.forEach((v, i) => a.setXYZ(i, v[0], v[1], v[2]));
+		a.needsUpdate = true;
+	}
 	const clothLinear = paper.clothColor.map(linear);
 	for (const d of drawn) {
 		const p = d.cloth.particles, a = d.position.array, c = d.color.array;

@@ -2705,6 +2705,139 @@ export function uniqueTriangleEdges(triangles) {
 	return Uint32Array.from(out);
 }
 
+// ---------------------------------------------------------------- an irregular sheet
+// opencloth/delaunay.h, step for step in doubles, so both make the same mesh:
+// the square's corners and sides cut into pieces of about 'spacing', darts
+// thrown inside (xorshift32) and kept at least 'spacing' from every point so
+// far, their Delaunay triangulation (Bowyer and Watson), and the cloth: each
+// vertex a third of its triangles' mass, the triangles' edges structural,
+// bending triples through the neighbours most nearly in line
+export function delaunaySheetPoints({ size = 1, spacing = 1 / 24, seed = 1 } = {}) {
+	const pts = [], r = spacing, sides = Math.max(1, Math.round(size / r));
+	for (let k = 0; k < sides; k++) {
+		const t = size * k / sides;
+		pts.push(t, 0, size, t, size - t, size, 0, size - t);
+	}
+	const cell = r / Math.sqrt(2), g = Math.ceil(size / cell) + 1;
+	const grid = Array.from({ length: g * g }, () => []);
+	const cellOf = (v) => Math.min(g - 1, Math.max(0, Math.trunc(v / cell)));
+	for (let i = 0; i < pts.length / 2; i++) grid[cellOf(pts[2 * i + 1]) * g + cellOf(pts[2 * i])].push(i);
+	let s = (seed || 1) >>> 0;
+	const next = () => {
+		s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0;
+		return (s >>> 8) / 16777216;
+	};
+	const darts = Math.trunc(30 * size * size / (r * r));
+	for (let k = 0; k < darts; k++) {
+		const u = next() * size, v = next() * size, ci = cellOf(u), cj = cellOf(v);
+		let free = true;
+		for (let j = Math.max(0, cj - 2); free && j <= Math.min(g - 1, cj + 2); j++)
+			for (let i = Math.max(0, ci - 2); free && i <= Math.min(g - 1, ci + 2); i++)
+				for (const q of grid[j * g + i]) {
+					const du = pts[2 * q] - u, dv = pts[2 * q + 1] - v;
+					if (du * du + dv * dv < r * r) { free = false; break; }
+				}
+		if (!free) continue;
+		grid[cj * g + ci].push(pts.length / 2);
+		pts.push(u, v);
+	}
+	return pts;
+}
+// the Delaunay triangulation of 2D points (x, y pairs), counterclockwise triples
+export function delaunayTriangulate(xy) {
+	const n = xy.length / 2;
+	if (n < 3) return [];
+	let lox = xy[0], hix = xy[0], loy = xy[1], hiy = xy[1];
+	for (let i = 0; i < n; i++) {
+		lox = Math.min(lox, xy[2 * i]); hix = Math.max(hix, xy[2 * i]);
+		loy = Math.min(loy, xy[2 * i + 1]); hiy = Math.max(hiy, xy[2 * i + 1]);
+	}
+	const mx = (lox + hix) / 2, my = (loy + hiy) / 2, sz = Math.max(hix - lox, hiy - loy) + 1e-9;
+	const p = Array.from(xy);
+	p.push(mx - 20 * sz, my - 10 * sz, mx + 20 * sz, my - 10 * sz, mx, my + 20 * sz);
+	const make = (a, b, c) => {
+		const ax = p[2 * a], ay = p[2 * a + 1];
+		if ((p[2 * b] - ax) * (p[2 * c + 1] - ay) - (p[2 * b + 1] - ay) * (p[2 * c] - ax) < 0) [b, c] = [c, b];
+		const bx = p[2 * b], by = p[2 * b + 1], cx = p[2 * c], cy = p[2 * c + 1];
+		const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+		const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+		const ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d, oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+		return { a, b, c, cx: ox, cy: oy, r2: (ax - ox) * (ax - ox) + (ay - oy) * (ay - oy) };
+	};
+	let tris = [make(n, n + 1, n + 2)];
+	for (let i = 0; i < n; i++) {
+		const x = p[2 * i], y = p[2 * i + 1], edges = [], keep = [];
+		for (const t of tris) {
+			const dx = x - t.cx, dy = y - t.cy;
+			if (dx * dx + dy * dy < t.r2) edges.push(t.a, t.b, t.b, t.c, t.c, t.a);
+			else keep.push(t);
+		}
+		tris = keep;
+		const m = edges.length / 2;
+		for (let e = 0; e < m; e++) {
+			let shared = false;
+			for (let f = 0; f < m && !shared; f++) shared = f !== e && edges[2 * f] === edges[2 * e + 1] && edges[2 * f + 1] === edges[2 * e];
+			if (!shared) tris.push(make(edges[2 * e], edges[2 * e + 1], i));
+		}
+	}
+	const out = [];
+	for (const t of tris) if (t.a < n && t.b < n && t.c < n) out.push(t.a, t.b, t.c);
+	return out;
+}
+// the sheet as a cloth (opencloth::MakeDelaunaySheet), triangles facing along axisV x axisU
+export function makeDelaunaySheet({ size = 1, spacing = 1 / 24, seed = 1, origin = [0, 0, 0], axisU = [1, 0, 0], axisV = [0, 0, 1], gsm = 200 } = {}) {
+	const uv = delaunaySheetPoints({ size, spacing, seed }), tri = delaunayTriangulate(uv), n = uv.length / 2;
+	const p = {
+		n,
+		x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n),
+		vx: new Float32Array(n), vy: new Float32Array(n), vz: new Float32Array(n),
+		mass: new Float32Array(n), invMass: new Float32Array(n),
+	};
+	for (let i = 0; i < n; i++) {
+		const u = uv[2 * i], v = uv[2 * i + 1];
+		p.x[i] = origin[0] + u * axisU[0] + v * axisV[0];
+		p.y[i] = origin[1] + u * axisU[1] + v * axisV[1];
+		p.z[i] = origin[2] + u * axisU[2] + v * axisV[2];
+	}
+	const triangles = [], mass = new Float64Array(n);
+	for (let t = 0; t < tri.length; t += 3) {
+		const a = tri[t], b = tri[t + 1], c = tri[t + 2];
+		triangles.push(a, c, b);		// clockwise in (u, v), as makeGrid's
+		const area = 0.5 * ((uv[2 * b] - uv[2 * a]) * (uv[2 * c + 1] - uv[2 * a + 1]) - (uv[2 * b + 1] - uv[2 * a + 1]) * (uv[2 * c] - uv[2 * a]));
+		for (const k of [a, b, c]) mass[k] += gsm / 1000 * area / 3;
+	}
+	for (let i = 0; i < n; i++) { p.mass[i] = mass[i]; p.invMass[i] = mass[i] > 0 ? 1 / p.mass[i] : 0; }
+	const edges = uniqueTriangleEdges(triangles), around = Array.from({ length: n }, () => []);
+	for (let e = 0; e < edges.length; e += 2) { around[edges[e]].push(edges[e + 1]); around[edges[e + 1]].push(edges[e]); }
+	const bending = [];
+	for (let v = 0; v < n; v++) {
+		const done = new Set();
+		for (const a of around[v]) {
+			const ax = uv[2 * a] - uv[2 * v], ay = uv[2 * a + 1] - uv[2 * v + 1];
+			let best = -0.9, pick = v;
+			for (const b of around[v]) {
+				if (b === a) continue;
+				const bx = uv[2 * b] - uv[2 * v], by = uv[2 * b + 1] - uv[2 * v + 1];
+				const c = (ax * bx + ay * by) / Math.sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
+				if (c < best) { best = c; pick = b; }
+			}
+			if (pick === v) continue;
+			const lo = Math.min(a, pick), hi = Math.max(a, pick), key = lo * 4294967296 + hi;
+			if (done.has(key)) continue;
+			done.add(key);
+			bending.push(lo, hi, v);
+		}
+	}
+	const dist = (a, b) => len3(p.x[a] - p.x[b], p.y[a] - p.y[b], p.z[a] - p.z[b]);
+	const edgeRest = new Float32Array(edges.length / 2), bendingRest = new Float32Array(bending.length / 3);
+	for (let e = 0; e < edgeRest.length; e++) edgeRest[e] = dist(edges[2 * e], edges[2 * e + 1]);
+	for (let b = 0; b < bendingRest.length; b++) bendingRest[b] = dist(bending[3 * b], bending[3 * b + 1]);
+	return {
+		particles: p, edges, edgeKind: new Uint8Array(edges.length / 2), edgeRest,
+		triangles: Uint32Array.from(triangles), bending: Uint32Array.from(bending), bendingRest, pinned: [],
+	};
+}
+
 export function tetVolume(p, tets, t) {
 	const i0 = tets[4 * t], i1 = tets[4 * t + 1], i2 = tets[4 * t + 2], i3 = tets[4 * t + 3];
 	const ax = p.x[i1] - p.x[i0], ay = p.y[i1] - p.y[i0], az = p.z[i1] - p.z[i0];
