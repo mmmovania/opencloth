@@ -113,7 +113,7 @@ struct App {
 	bool paused = false;
 	bool step_once = false;
 	long steps = 0;					// since the last reset, for the simulated time
-	// the Statistics window's: frames drawn and steps taken since the start,
+	// the Statistics tab's: frames drawn and steps taken since the start,
 	// the last frame's steps and their time on the CPU
 	long render_frames = 0, physics_frames = 0;
 	int frame_steps = 0;
@@ -249,9 +249,11 @@ struct App {
 			std::fflush(stdout);
 			time_first_step = false;
 		}
-		frame_steps = n;
 		physics_frames += n;
-		frame_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		if (n > 0) {		// a frame without steps (drawn faster than 60 Hz) keeps the last one's
+			frame_steps = n;
+			frame_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		}
 		GpuProfileFrameEnd();		// the GPU passes' times, into the profile (gpu_verlet_method.cpp)
 		opencloth::profile::FrameEnd();
 		if (n > 0) {
@@ -339,6 +341,7 @@ struct App {
 		ImGui::SetNextWindowSize(ImVec2(580, 570), ImGuiCond_FirstUseEver);
 		ImGui::Begin("Timing");
 		const Timing& t = timing[current];
+		bool timing_stages = false;
 		if (ImGui::BeginTabBar("measures")) {
 			if (ImGui::BeginTabItem("Time")) {
 				ImGui::Text("%s: %.2f ms per 1/60 s step (mean%s)", method().Name(), t.MeanPerStep(),
@@ -363,8 +366,15 @@ struct App {
 				DrawMeasure("Largest stretch per frame", "%", t.stretch, t, "Mean largest stretch (%)", means, "%.2f %%");
 				ImGui::EndTabItem();
 			}
+			if (ImGui::BeginTabItem("Statistics")) {
+				timing_stages = DrawStatistics();
+				ImGui::EndTabItem();
+			}
 			ImGui::EndTabBar();
 		}
+		// the stages timed only while the Statistics tab's table shows them
+		if (opencloth::profile::Enabled() != timing_stages) opencloth::profile::Enable(timing_stages);
+		GpuProfileEnable(timing_stages);
 		if (ImGui::Button("Clear timings"))
 			for (Timing& tm : timing)
 				tm.Clear();
@@ -379,13 +389,11 @@ struct App {
 	// frame; and the solver's stages (opencloth/profile.h: a CPU method's
 	// marked stages, a GPU method's passes by shader, gpu_cloth::GpuProfiler)
 	// with their time this frame, their mean and their share, the two
-	// longest in orange. The stages are timed only while that table is open.
-	void DrawStatistics(float window_width) {
-		ImGui::SetNextWindowPos(ImVec2(window_width - 470, 10), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(460, 600), ImGuiCond_FirstUseEver);
-		const bool open = ImGui::Begin("Statistics");
+	// longest in orange (the Timing window's Statistics tab). True while that
+	// table shows: the stages are timed only then.
+	bool DrawStatistics() {
 		bool timing_stages = false;
-		if (open) {
+		{
 			const Timing& t = timing[current];
 			const double gpu = method().GpuStepMs();
 			const char* device = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
@@ -469,10 +477,7 @@ struct App {
 				}
 			}
 		}
-		ImGui::End();
-		// the stages timed only while the table shows them
-		if (opencloth::profile::Enabled() != timing_stages) opencloth::profile::Enable(timing_stages);
-		GpuProfileEnable(timing_stages);
+		return timing_stages;
 	}
 
 	// one measure: the current method frame by frame, and every method side
@@ -718,7 +723,6 @@ int main(int argc, char** argv) {
 		}
 		app.DrawPanel();
 		app.DrawTiming(float(win_w), float(win_h));
-		app.DrawStatistics(float(win_w));
 		app.method().DrawWindows();
 		app.render_frames++;
 

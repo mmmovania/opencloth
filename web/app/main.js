@@ -516,7 +516,6 @@ function simulate(seconds) {
 	if (app.waiting) return;
 	if (!app.paused) app.stepper.addTime(seconds);
 	const start = performance.now();
-	app.frameSteps = 0;
 	let n = 0;
 	while (app.stepper.takeStep()) { app.method.step(app.stepper.step); n++; }
 	if (app.stepOnce) { app.method.step(app.stepper.step); n++; app.stepOnce = false; }
@@ -535,8 +534,10 @@ function simulate(seconds) {
 		app.steps += n;
 		app.physicsFrames += n;
 	}
-	app.frameSteps = n;
-	app.frameCpuMs = performance.now() - start;		// the CPU's time for the frame's steps (a GPU method's: sending its commands)
+	if (n > 0) {		// a frame without steps (drawn faster than 60 Hz) keeps the last one's
+		app.frameSteps = n;
+		app.frameCpuMs = performance.now() - start;		// the CPU's time for the frame's steps (a GPU method's: sending its commands)
+	}
 	profile.frameEnd(n);
 	if (n > 0) {		// the Statistics table's Total, its mean over about 60 frames
 		const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1, total = gpu > 0 ? gpu * n : app.frameCpuMs;
@@ -751,8 +752,8 @@ help.innerHTML =
 	'The simulation advances in fixed steps of 1/60 s; a slow frame catches up by at most 5 steps.';
 helpFolder.$children.appendChild(help);
 
-// ---------------------------------------------------------------- the Statistics panel
-// the C++ app's Statistics window: the device, the frames, the CPU and GPU
+// ---------------------------------------------------------------- the Statistics tab
+// the Timing panel's Statistics tab, as the C++ app's: the device, the frames, the CPU and GPU
 // times, the particles, the solver's time per frame and, while its table is
 // open, the time of each of the method's stages (profile.js)
 app.renderFrames = 0; app.physicsFrames = 0; app.frameSteps = 0; app.frameCpuMs = 0; app.frameRate = 0; app.totalMean = 0;
@@ -783,15 +784,15 @@ function foldable(block, title, key, onOpen) {
 		if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fold(!block.classList.contains('collapsed')); }
 	});
 }
-foldable(statsPanel, statsPanel.querySelector('h3'), 'opencloth.stats.collapsed', () => drawStatistics());
 foldable(kernelsBlock, kernelsBlock.querySelector('h4'), 'opencloth.kernels.collapsed', () => drawStatistics());
 // the stages are timed only while their table shows
-function kernelsShown() { return !statsPanel.classList.contains('collapsed') && !kernelsBlock.classList.contains('collapsed') && !statsPanel.hidden; }
+function statsShown() { return !statsPanel.hidden && !document.getElementById('timing').classList.contains('collapsed'); }
+function kernelsShown() { return statsShown() && !kernelsBlock.classList.contains('collapsed'); }
 
 function drawStatistics() {
 	const shown = kernelsShown();
 	if (profile.enabled !== shown) profile.enable(shown);
-	if (statsPanel.classList.contains('collapsed') || statsPanel.hidden) return;
+	if (!statsShown()) return;
 	const t = app.timing[app.current], gl = renderer.getContext();
 	const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1;
 	const gpuFrame = gpu > 0 ? gpu * app.frameSteps : -1;
@@ -869,7 +870,7 @@ document.getElementById('timing-clear').addEventListener('click', () => app.timi
 		timingPanel.classList.toggle('collapsed', collapsed);
 		title.setAttribute('aria-expanded', String(!collapsed));
 		try { localStorage.setItem('opencloth.timing.collapsed', collapsed ? '1' : '0'); } catch (e) { /* not kept */ }
-		if (!collapsed) drawTiming();
+		if (!collapsed) { if (measure === 'stats') drawStatistics(); else drawTiming(); }
 	};
 	let start = false;
 	try { start = localStorage.getItem('opencloth.timing.collapsed') === '1'; } catch (e) { /* open */ }
@@ -887,7 +888,10 @@ for (const b of timingPanel.querySelectorAll('.tabs button[data-measure]'))
 	b.addEventListener('click', () => {
 		measure = b.dataset.measure;
 		timingPanel.querySelectorAll('.tabs button[data-measure]').forEach((o) => o.classList.toggle('active', o === b));
-		drawTiming();
+		// the Statistics tab in place of the plots
+		statsPanel.hidden = measure !== 'stats';
+		document.getElementById('timing-view').hidden = measure === 'stats';
+		if (measure === 'stats') drawStatistics(); else drawTiming();
 	});
 const colours = ['#4cc2ff', '#ffb347', '#7bd88f', '#ff6b9a', '#c792ea', '#f78c6c', '#f0dc5a', '#78dce6'];
 
@@ -1377,7 +1381,7 @@ renderer.setAnimationLoop((timestamp) => {
 	controls.update();
 	renderer.render(scene, camera);
 	if (frame % 4 === 0 && plot.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty; none while folded
-	if (frame % 4 === 1) {		// the Statistics and Timing panels below the implicit Euler plots while they show
+	if (frame % 4 === 1) {		// the Timing panel below the implicit Euler plots while they show; its Statistics tab
 		const plots = document.getElementById('plots'), side = document.getElementById('side');
 		const top = plots.hidden ? 10 : plots.offsetHeight + 20;
 		side.style.top = `${top}px`;
