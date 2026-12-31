@@ -4733,7 +4733,7 @@ export class VbdSolver {
 			const ks = springs.ks[s];
 			// every field from the start (AVBD's hard, k, lambda and c0 too), so that
 			// all the springs have one shape for the engine's inline caches
-			this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks, beta: ks > 0 ? -springs.kd[s] / ks : 0, hard: false, k: 0, lambda: 0, c0: 0 });
+			this.springs.push({ a: springs.a[s], b: springs.b[s], rest: springs.rest[s], ks, beta: ks > 0 ? -springs.kd[s] / ks : 0, hard: false, equality: false, k: 0, lambda: 0, c0: 0 });
 		}
 	}
 	// lame: { mu, lambda }; the rest shape from the particles' positions
@@ -4871,8 +4871,8 @@ export class VbdSolver {
 			const l = len3(q.x[sp.a] - q.x[sp.b], q.y[sp.a] - q.y[sp.b], q.z[sp.a] - q.z[sp.b]);
 			if (sp.hard) {
 				const c = l - sp.rest - av.alpha * sp.c0, lam = sp.k * c + sp.lambda;
-				sp.lambda = Math.max(0, lam);
-				if (lam > 0) sp.k = Math.min(av.kMax, sp.k + av.beta * Math.abs(c));
+				sp.lambda = sp.equality ? lam : Math.max(0, lam);		// an equality (a joint): either way
+				if (lam > 0 || sp.equality) sp.k = Math.min(av.kMax, sp.k + av.beta * Math.abs(c));
 			} else if (sp.k < sp.ks) sp.k = Math.min(sp.ks, sp.k + av.beta * Math.abs(l - sp.rest));
 		}
 		for (const [i, list] of byParticle)
@@ -4918,9 +4918,9 @@ export class VbdSolver {
 					// AVBD's hard spring, l <= rest: (k C + lambda) n while it pulls;
 					// k n n^T, and lambda / l times the column norms of I - n n^T
 					const lam = s.k * (l - s.rest - this.avbd.alpha * s.c0) + s.lambda;
-					if (!(lam > 0)) continue;
+					if (!(lam > 0) && !s.equality) continue;
 					f[0] -= lam * nx; f[1] -= lam * ny; f[2] -= lam * nz;
-					const k = s.k, geo = lam / l;
+					const k = s.k, geo = Math.abs(lam) / l;
 					H[0] += k * nx * nx + geo * Math.sqrt(Math.max(0, 1 - nx * nx)); H[1] += k * nx * ny; H[2] += k * nx * nz;
 					H[3] += k * ny * nx; H[4] += k * ny * ny + geo * Math.sqrt(Math.max(0, 1 - ny * ny)); H[5] += k * ny * nz;
 					H[6] += k * nz * nx; H[7] += k * nz * ny; H[8] += k * nz * nz + geo * Math.sqrt(Math.max(0, 1 - nz * nz));

@@ -217,7 +217,7 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 				const std::size_t k = std::size_t(ref.index);
 				const Real c = l - s.rest - avbd.alpha * spring_c0_[k];
 				const Real lam = spring_k_[k] * c + spring_lambda_[k];
-				if (!(lam > 0)) continue;		// it pulls only: slack, it lets the cloth buckle
+				if (!(lam > 0) && !s.equality) continue;		// it pulls only: slack, it lets the cloth buckle (an equality pushes too)
 				f -= lam * n;
 				Mat3 he = spring_k_[k] * OuterProduct(n, n);
 				const Real geo = std::fabs(lam) / l;
@@ -433,11 +433,12 @@ void VbdSolver::DualUpdate(const ParticleData& p, Real h) {
 		const VbdSpring& sp = springs[k];
 		const Real l = Length(Get(positions, std::size_t(sp.a)) - Get(positions, std::size_t(sp.b)));
 		if (sp.hard) {
-			// an inequality, l <= rest: lambda >= 0, tension only
+			// an inequality, l <= rest: lambda >= 0, tension only; an equality
+			// (a joint): lambda either way
 			const Real c = l - sp.rest - avbd.alpha * spring_c0_[k];
 			const Real lam = spring_k_[k] * c + spring_lambda_[k];
-			spring_lambda_[k] = Fmax(Real(0.0), lam);
-			if (lam > 0) spring_k_[k] = Fmin(avbd.k_max, spring_k_[k] + avbd.beta * std::fabs(c));
+			spring_lambda_[k] = sp.equality ? lam : Fmax(Real(0.0), lam);
+			if (lam > 0 || sp.equality) spring_k_[k] = Fmin(avbd.k_max, spring_k_[k] + avbd.beta * std::fabs(c));
 		} else if (spring_k_[k] < sp.ks) {
 			spring_k_[k] = Fmin(sp.ks, spring_k_[k] + avbd.beta * std::fabs(l - sp.rest));
 		}

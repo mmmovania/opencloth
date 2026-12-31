@@ -152,6 +152,10 @@ class PaperScene {
 		// how the figure draws its pieces (PaperScene::cloth_color, warp_and_weft)
 		this.clothColor = [0.82, 0.82, 0.85];
 		this.pieceColors = [];		// a colour per piece in place of clothColor (PaperScene::piece_colors)
+		// per panel, where its camera looks (from panelTarget) and its label, when
+		// the scene gives them (PaperScene::panel_centres, panel_labels)
+		this.panelCentres = [];
+		this.panelLabels = [];
 		// the particles along a side the scene offers, and the one it has (PaperScene::resolutions)
 		this.resolutions = [];
 		this.resolution = 0;
@@ -803,6 +807,97 @@ class VbdRibbons extends PaperScene {
 	grab() {}		// the clamps move the ribbons, not the mouse
 }
 
+// AVBD's figure 5 (opencloth's AvbdFlag): three flags, each held at its top
+// and bottom left corners to two points on a pole (drawn, not simulated):
+// VBD with 20 iterations (the attachments very stiff springs), AVBD with 5
+// and 20 (hard equality constraints), each in 10 substeps a frame
+const FLAG = { u: 50, v: 30, top: 3, width: 1.5, height: 0.9, gap: 0.04, pole: 3.1, spacing: 17, attachment: 1e8 };		// spacing: the panels' floors (16 m) apart
+class AvbdFlag extends PaperScene {
+	constructor() {
+		super();
+		const names = ['VBD, 20 iterations', 'AVBD, 5 iterations', 'AVBD, 20 iterations'], iterations = [20, 5, 20], F = FLAG;
+		this.sims = [];
+		for (let k = 0; k < 3; k++) {
+			const x0 = (k - 1) * F.spacing;
+			const flag = makeFlag([x0 + F.gap, F.top, 0], F.width, F.height, F.u - 1, F.v - 1, 200);
+			for (const i of flag.pinned) flag.particles.invMass[i] = 1 / flag.particles.mass[i];
+			flag.pinned = [];
+			const fp = flag.particles, n0 = fp.n, n = n0 + 2, p = { n };
+			for (const key of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'mass', 'invMass']) { p[key] = new Float32Array(n); p[key].set(fp[key]); }
+			p.x[n0] = x0; p.y[n0] = F.top; p.x[n0 + 1] = x0; p.y[n0 + 1] = F.top - F.height;		// the attachment points, fixed
+			const solver = new VbdSolver(), augmented = k > 0;
+			solver.addSprings(makeSprings(flag, { ksStruct: 5000, kdStruct: -0.05, ksShear: 5000, kdShear: -0.05, ksBend: 20, kdBend: -0.05 }));
+			const corners = [0, (F.v - 1) * F.u], attachments = [];
+			corners.forEach((c, j) => {
+				const rest = Math.hypot(p.x[c] - p.x[n0 + j], p.y[c] - p.y[n0 + j], p.z[c] - p.z[n0 + j]);
+				attachments.push(solver.springs.length);
+				solver.springs.push({ a: c, b: n0 + j, rest, ks: F.attachment, beta: 0, hard: augmented, equality: augmented, k: 0, lambda: 0, c0: 0 });
+			});
+			solver.augmented = augmented;
+			solver.avbd.kStart = 100;		// as opencloth's: the penalties start at 100 m / h^2
+			solver.iterations = iterations[k];
+			solver.build(n);
+			this.sims.push({ p, solver, attachments, substeps: 10, windF: null, most: 0 });
+			const uv = new Float32Array(2 * F.u * F.v);
+			for (let j = 0; j < F.v; j++) for (let i = 0; i < F.u; i++) { uv[2 * (j * F.u + i)] = i / (F.u - 1); uv[2 * (j * F.u + i) + 1] = j / (F.v - 1); }
+			this.uvs.push(uv);
+			this.pieces.push(flag);
+			this.labels.push(names[k]);
+			this.panelCentres.push([x0, 0, 0]);
+			this.rods.push({ a: [x0, 0, 0], b: [x0, F.pole, 0], radius: 0.025, panel: k });
+		}
+		this.wind = Object.assign(defaultWind(), { velocity: [4, 0, -1], gustStrength: 1.5 });
+		this.gusts = new Gusts();
+		this.fabric = 'emblem';
+		this.warpAndWeft = false;
+		this.panelLook = 'flag';
+		this.panelColumns = 3;
+		this.panelAspect = 0.9;
+		this.panelTarget = [0.75, 2.2, 0];
+		this.distance = 3.6; this.yaw = -25; this.pitch = 8;
+		this.colorScale = 0.2;
+		this.updateLabels();
+	}
+	step(dt) {
+		const air = this.gusts.advance(this.wind, dt);
+		this.sims.forEach((sim, k) => {
+			sim.windF = computeWindForces(this.pieces[k].triangles, sim.p, null, air, this.wind, sim.windF);
+			const h = dt / sim.substeps;
+			for (let s = 0; s < sim.substeps; s++) {
+				sim.solver.predict(sim.p, h, sim.windF);
+				sim.solver.solve(sim.p, { index: -1 }, h);
+				sim.solver.finish(sim.p, h);
+			}
+			const r = this.pieces[k].particles;
+			for (let i = 0; i < r.n; i++) { r.x[i] = sim.p.x[i]; r.y[i] = sim.p.y[i]; r.z[i] = sim.p.z[i]; }
+		});
+		this.time += dt;
+		this.updateLabels();
+	}
+	// the attachments' largest gap from their rest length (m)
+	attachmentGap(k) {
+		const sim = this.sims[k], p = sim.p;
+		let most = 0;
+		for (const a of sim.attachments) {
+			const s = sim.solver.springs[a];
+			most = Math.max(most, Math.abs(Math.hypot(p.x[s.a] - p.x[s.b], p.y[s.a] - p.y[s.b], p.z[s.a] - p.z[s.b]) - s.rest));
+		}
+		return most;
+	}
+	updateLabels() {
+		const names = ['VBD, 20 iter.', 'AVBD, 5 iter.', 'AVBD, 20 iter.'];
+		this.panelLabels = this.sims.map((sim, k) => {
+			sim.most = Math.max(sim.most, this.attachmentGap(k));
+			return `${names[k]}: ${(1000 * this.attachmentGap(k)).toFixed(2)} mm`;
+		});
+	}
+	status() {
+		return this.sims.map((sim, k) => `${this.labels[k]}: attachments ${(1000 * this.attachmentGap(k)).toFixed(2)} mm (most ${(1000 * sim.most).toFixed(2)}), ` +
+			`stretch ${(100 * maxStructuralStretch(this.pieces[k])).toFixed(1)} %`).join(', ');
+	}
+	grab() {}		// the wind moves the flags, not the mouse
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -831,6 +926,9 @@ export const PAPER_SCENES = {
 		make: () => new PdIterations() },
 	'pd-meshes': { name: 'PD figure 5: one surface on four meshes', reference: PD,
 		make: () => new PdMeshes() },
+	'avbd-flag': { name: 'AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20',
+		reference: 'Giles, Diaz and Yuksel, Augmented Vertex Block Descent, SIGGRAPH 2025',
+		make: () => new AvbdFlag() },
 	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
 		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
 		make: () => new VbdRibbons() },

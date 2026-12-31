@@ -18,6 +18,8 @@
 //   ?scene=pd-iterations   PD figure 4: PBD and PD at 4, 20, 40, 80 iterations
 //   ?scene=pd-meshes       PD figure 5: one surface on four meshes
 //   ?scene=vbd-ribbons     VBD figure 2: two ribbons twisted together, three turns
+//   ?scene=avbd-flag       AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20
+//   ?flagtexture=URL       a picture of your own on AVBD's flags (the emblem otherwise)
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
 //   ?view=stretch          the stretch colours
@@ -101,6 +103,14 @@ plainFloor.rotation.x = -Math.PI / 2;
 plainFloor.receiveShadow = true;
 plain.add(plainFloor);
 scene.add(plain);
+// AVBD's figure 5's look (panelLook 'flag'): the sky's lights over a blue checkered floor
+const flagFloor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshStandardMaterial({ roughness: 0.95 }));
+{
+	const t = new THREE.CanvasTexture(skyFloorTexture());
+	t.colorSpace = THREE.SRGBColorSpace;
+	flagFloor.material.map = t;
+}
+flagFloor.rotation.x = -Math.PI / 2;		// one under each panel's pole (build)
 const wire = new THREE.Group();
 wire.add(new THREE.HemisphereLight(0xffffff, 0x808080, 2.0));
 scene.add(wire);
@@ -211,9 +221,59 @@ function speckleTexture(size = 512) {
 	g.putImageData(image, 0, 0);
 	return canvas;
 }
+// AVBD's flag's emblem (paper_scene_view.h's EmblemTexture, an original
+// design): on white, a red ring at the right and a blue wave across
+function emblemTexture(size = 512) {
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size), aspect = 1.5 / 0.9;
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const u = (x + 0.5) / size, v = (y + 0.5) / size;
+			let c = [0.97, 0.97, 0.96];
+			const rx = (u - 0.62) * aspect, ry = v - 0.5, dr = Math.abs(Math.hypot(rx, ry) - 0.27);
+			if (dr < 0.07) { const t = dr / 0.07, sh = 1 - 0.35 * t * t; c = [0.80 * sh, 0.10 * sh, 0.18 * sh]; }
+			if (u > 0.12 && u < 0.9) {
+				const wave = 0.5 + 0.16 * Math.sin(2 * Math.PI * 1.3 * (u - 0.12)), dw = Math.abs(v - wave);
+				const taper = Math.min((u - 0.12) / 0.08, (0.9 - u) / 0.08, 1);
+				if (dw < 0.06 * taper) { const t = dw / (0.06 * taper), sh = 1 - 0.35 * t * t; c = [0.18 * sh, 0.40 * sh, 0.82 * sh]; }
+			}
+			const o = 4 * (y * size + x);
+			for (let k = 0; k < 3; k++) image.data[o + k] = Math.min(c[k], 1) * 255;
+			image.data[o + 3] = 255;
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
+// AVBD's figure's floor (paper_scene_view.h's SkyFloorTexture): 16 m of 1 m
+// squares, blue grey and pale blue, fading into the sky towards the edges
+function skyFloorTexture(size = 512) {
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size), sky = [0.70, 0.78, 0.95];
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const u = ((x + 0.5) / size) * 16 - 8, v = ((y + 0.5) / size) * 16 - 8, light = ((Math.floor(u) + Math.floor(v)) & 1) !== 0;
+			const t = Math.min(Math.max((Math.hypot(u, v) - 3) / 5, 0), 1), fade = t * t * (3 - 2 * t);
+			const check = light ? [0.86, 0.88, 0.97] : [0.52, 0.56, 0.78], o = 4 * (y * size + x);
+			for (let k = 0; k < 3; k++) image.data[o + k] = Math.min(check[k] + (sky[k] - check[k]) * fade, 1) * 255;
+			image.data[o + 3] = 255;
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
+// ?flagtexture=URL: a picture of your own on AVBD's flags in place of the emblem
+const flagTextureUrl = new URLSearchParams(window.location.search).get('flagtexture');
 // a piece's texture by the scene's fabric
 function pieceTexture(k) {
 	if (paper.fabric === 'esic') return fabricTexture(paper.labels[k].replace(/ /g, ''));
+	if (paper.fabric === 'emblem') {
+		const t = flagTextureUrl ? new THREE.TextureLoader().load(flagTextureUrl) : new THREE.CanvasTexture(emblemTexture());
+		t.colorSpace = THREE.SRGBColorSpace;
+		t.flipY = false;
+		t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+		return t;
+	}
 	const t = new THREE.CanvasTexture(paper.fabric === 'tiles' ? tilesTexture() : speckleTexture());
 	t.colorSpace = THREE.SRGBColorSpace;
 	t.flipY = false;
@@ -296,7 +356,8 @@ function build() {
 	for (const r of paper.rods) {		// the bars
 		const a = new THREE.Vector3(...r.a), b = new THREE.Vector3(...r.b), rod = new THREE.Mesh(
 			new THREE.CylinderGeometry(r.radius, r.radius, a.distanceTo(b), 24),
-			new THREE.MeshStandardMaterial({ color: 0xd8d8dc, metalness: 0.5, roughness: 0.25 }));
+			paper.panelLook === 'flag' ? new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.5 })		// AVBD's pole, dark
+				: new THREE.MeshStandardMaterial({ color: 0xd8d8dc, metalness: 0.5, roughness: 0.25 }));
 		rod.position.copy(a).add(b).multiplyScalar(0.5);
 		rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
 		rod.castShadow = true;
@@ -305,7 +366,10 @@ function build() {
 	for (const c of paper.solids) world.add(solidMesh(c));
 	const panels = paper.panelColumns > 0;
 	usual.visible = !panels && !paper.backdrop;
-	const plainLook = panels && !paper.panelWireframe && (paper.panelLook === 'sky' || paper.panelLook === 'studio');
+	const plainLook = panels && !paper.panelWireframe && ['sky', 'studio', 'flag'].includes(paper.panelLook);
+	plainFloor.visible = paper.panelLook !== 'flag';
+	if (paper.panelLook === 'flag')
+		for (const c of paper.panelCentres) { const f = flagFloor.clone(); f.position.set(c[0], 0, c[2]); world.add(f); }
 	figure.visible = panels && !paper.panelWireframe && !plainLook;
 	wire.visible = paper.panelWireframe;
 	plain.visible = plainLook;
@@ -323,7 +387,7 @@ function build() {
 	for (const d of drawn) if (paper.backdrop) d.label.style.display = 'none';
 	for (const h of headers) h.remove();
 	headers = [];
-	if (panels && !paper.panelWireframe && paper.panelLook !== 'studio') {		// the columns' iterations, the rows' methods
+	if (panels && !paper.panelWireframe && paper.panelLook !== 'studio' && paper.panelLook !== 'flag') {		// the columns' iterations, the rows' methods
 		const rows = Math.ceil(paper.pieces.length / paper.panelColumns);
 		for (let c = 0; c < paper.panelColumns; c++) headers.push(header(paper.labels[c].replace(/^\S+ /, '') + ' iterations'));
 		for (let r = 0; r < rows; r++) headers.push(header(paper.labels[r * paper.panelColumns].replace(/ .*/, '')));
@@ -356,6 +420,7 @@ function panelRects() {
 // the middle of piece k's held particles plus the scene's panelTarget: what its panel looks at
 function panelTarget(k) {
 	const cloth = paper.pieces[k], p = cloth.particles, held = cloth.pinned, t = paper.panelTarget;
+	if (paper.panelCentres[k]) return new THREE.Vector3(...paper.panelCentres[k]).add(new THREE.Vector3(...t));		// the scene's (AVBD's pole foot)
 	return new THREE.Vector3(held.reduce((s, i) => s + p.x[i], 0) / held.length + t[0], held.reduce((s, i) => s + p.y[i], 0) / held.length + t[1],
 		held.reduce((s, i) => s + p.z[i], 0) / held.length + t[2]);
 }
@@ -375,7 +440,8 @@ function renderPanels() {
 	renderer.setClearColor(0xf7f7f7, 1);
 	renderer.clear();
 	renderer.setScissorTest(true);
-	scene.background = new THREE.Color(paper.panelWireframe ? 0xffffff : paper.panelLook === 'sky' ? 0x8cb5de : paper.panelLook === 'studio' ? 0xe6e8ea : 0x060606);
+	scene.background = new THREE.Color(paper.panelWireframe ? 0xffffff : paper.panelLook === 'sky' ? 0x8cb5de : paper.panelLook === 'studio' ? 0xe6e8ea
+		: paper.panelLook === 'flag' ? 0xb3c7f2 : 0x060606);
 	rects.forEach((r, k) => {
 		const t = aimPanel(k, r);
 		plainSun.position.set(t.x - 1.2, t.y + 3, t.z + 1.0);		// from above, left and in front: the shadow falls to the right and back
@@ -401,7 +467,7 @@ function renderPanels() {
 		const r = rects[k];
 		Object.assign(f.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
 	});
-	if (paper.panelWireframe || paper.panelLook === 'sky' || paper.panelLook === 'studio') {		// the label at the top of its panel
+	if (paper.panelWireframe || ['sky', 'studio', 'flag'].includes(paper.panelLook)) {		// the label at the top of its panel
 		drawn.forEach((d, k) => {
 			const r = rects[k];
 			Object.assign(d.label.style, { left: `${r.x + r.w / 2}px`, top: `${r.y + 8}px`, transform: 'translateX(-50%)', display: '' });
@@ -448,7 +514,8 @@ function draw() {
 		d.color.needsUpdate = true;
 		d.geometry.computeVertexNormals();
 		d.pins.geometry.setAttribute('position', new THREE.Float32BufferAttribute(d.cloth.pinned.flatMap((i) => [p.x[i], p.y[i], p.z[i]]), 3));
-		d.label.textContent = paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
+		d.label.textContent = paper.panelLabels[drawn.indexOf(d)] ? paper.panelLabels[drawn.indexOf(d)]		// the scene's (AVBD's figure)
+			: paper.sag ? `${d.name}: ${paper.sag(drawn.indexOf(d)).toFixed(2)} m`		// XPBD's figure: the sag
 			: `${d.name}${/^[\d.]+ %$/.test(d.name) ? ' allowed' : ''} · ${(maxStructuralStretch(d.cloth) * 100).toFixed(paper.colorScale < 0.05 ? 2 : 1)} %`;
 		if (paper.panelColumns) continue;		// under its panel (renderPanels)
 		if (paper.backdrop) { d.label.style.display = 'none'; continue; }		// the figure has none

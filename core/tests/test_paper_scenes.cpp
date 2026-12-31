@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -358,6 +359,26 @@ static void TestVbdRibbons() {
 	std::printf("VBD ribbons: the middle %.2f cm across, %d crossings at most\n", double(100 * across), int(most));
 }
 
+// AVBD's figure 5 (the flags, no pole): AVBD at 20 iterations holds its
+// corners on their points to under a millimetre and stretches least; at 5
+// it holds them less well
+static void TestAvbdFlag() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kAvbdFlag);
+	CHECK(s->pieces.size() == 3 && s->uvs.size() == 3 && s->fabric == "emblem" && s->panel_labels.size() == 3);
+	Run(*s, Real(1.5));
+	for (const Cloth& c : s->pieces) CHECK(Finite(c));
+	const std::string status = s->Status();
+	std::printf("AVBD flag: %s\n", status.c_str());
+	// "AVBD, 20 iterations: attachments X mm"
+	auto gap = [&](const char* name) {
+		const std::size_t at = status.find(name);
+		return at == std::string::npos ? Real(1e9) : Real(std::atof(status.c_str() + status.find("attachments ", at) + 12));
+	};
+	CHECK(gap("AVBD, 20 iterations") < Real(1.0));
+	CHECK(gap("AVBD, 5 iterations") > gap("AVBD, 20 iterations"));
+	CHECK(MaxStructuralStretch(s->pieces[2]) < MaxStructuralStretch(s->pieces[1]));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -371,6 +392,7 @@ int main() {
 	TestDelaunayRobust();
 	TestPd();
 	TestVbdRibbons();
+	TestAvbdFlag();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

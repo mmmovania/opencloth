@@ -35,6 +35,7 @@ const char* PaperSceneName(int id) {
 	case kPdIterations: return "PD figure 4: PBD and PD at 4, 20, 40 and 80 iterations";
 	case kPdMeshes: return "PD figure 5: one surface on four meshes";
 	case kVbdRibbons: return "VBD figure 2: two ribbons twisted together";
+	case kAvbdFlag: return "AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20";
 	default: return "";
 	}
 }
@@ -60,6 +61,8 @@ const char* PaperSceneReference(int id) {
 		return "Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014";
 	case kVbdRibbons:
 		return "Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024";
+	case kAvbdFlag:
+		return "Giles, Diaz and Yuksel, Augmented Vertex Block Descent, SIGGRAPH 2025";
 	default: return "";
 	}
 }
@@ -1179,6 +1182,160 @@ private:
 	int frames_ = 0;
 };
 
+// AVBD's figure 5: see paper_scenes.h. Each panel its own flag and its two
+// attachment points (fixed particles on the pole, after the flag's), copied
+// into the panel's piece after each step.
+const int kFlagU = 50, kFlagV = 30;
+const Real kPoleHeight = Real(3.1), kFlagTop = 3, kFlagWidth = Real(1.5), kFlagHeight = Real(0.9), kFlagGap = Real(0.04);
+class AvbdFlag : public PaperScene {
+public:
+	AvbdFlag() {
+		const char* names[3] = { "VBD, 20 iterations", "AVBD, 5 iterations", "AVBD, 20 iterations" };
+		// the paper's iterations in each of 10 substeps a frame (one step of
+		// 1/60 s, or 20 iterations a frame, left the flag hanging from its two
+		// corners stretched 20 to 200 %: VBD's and AVBD's sweeps carry its
+		// weight from the corners a few particles an iteration)
+		const int substeps[3] = { 10, 10, 10 }, iterations[3] = { 20, 5, 20 };
+		for (int k = 0; k < 3; k++) {
+			const Real x0 = (Real(k) - 1) * kAvbdPanelSpacing;
+			// the flag upright in the x-y plane, its left edge kFlagGap right of the pole
+			Cloth flag = MakeFlag(Vec3(x0 + kFlagGap, kFlagTop, 0), kFlagWidth, kFlagHeight, kFlagU - 1, kFlagV - 1, 200);
+			for (std::uint32_t i : flag.pinned) flag.particles.inv_mass[i] = 1 / flag.particles.mass[i];
+			flag.pinned.clear();
+			Sim& sim = sims_[k];
+			const std::size_t n0 = flag.particles.size();
+			sim.p.resize(n0 + 2);
+			for (std::size_t i = 0; i < n0; i++) {
+				sim.p.set_position(i, flag.particles.x[i], flag.particles.y[i], flag.particles.z[i]);
+				sim.p.set_mass(i, flag.particles.mass[i]);
+			}
+			sim.p.set_position(n0, x0, kFlagTop, 0);					// the attachment points, on the pole
+			sim.p.set_position(n0 + 1, x0, kFlagTop - kFlagHeight, 0);
+			// the flag's springs (the mass-spring demos'); its top and bottom left
+			// corners attached to the points: AVBD's hard (equality) constraints,
+			// VBD's very stiff springs
+			SpringStiffness ks;		// stiff in the plane (held at two corners, the wind's 10 N on it), soft in bending
+			ks.ks_struct = ks.ks_shear = Real(5000);
+			ks.ks_bend = Real(20);
+			ks.kd_struct = ks.kd_shear = ks.kd_bend = -Real(0.05);
+			VbdSolver& v = sim.solver;
+			v.AddSprings(MakeSprings(flag, ks));
+			const bool augmented = k > 0;
+			const std::size_t corners[2] = { 0, std::size_t((kFlagV - 1) * kFlagU) };
+			for (int c = 0; c < 2; c++) {
+				VbdSpring sp;
+				sp.a = int(corners[c]); sp.b = int(n0 + std::size_t(c));
+				sp.rest = sim.p.distance(corners[c], n0 + std::size_t(c));
+				sp.ks = kAttachmentStiffness;
+				sp.beta = 0;
+				sp.hard = sp.equality = augmented;
+				sim.attachments.push_back(v.springs.size());
+				v.springs.push_back(sp);
+			}
+			v.augmented = augmented;
+			// AVBD: each hard constraint's penalty starts at 100 times its ends'
+			// m / h^2 (with the default 1 the corners hung a few cm off their
+			// points for the first iterations of each step)
+			v.avbd.k_start = 100;
+			v.iterations = iterations[k];
+			sim.substeps = substeps[k];
+			v.Build(sim.p.size());
+			sim.wind_f.resize(sim.p.size());
+			std::vector<float> uv;
+			for (int j = 0; j < kFlagV; j++)
+				for (int i = 0; i < kFlagU; i++) uv.insert(uv.end(), { float(i) / float(kFlagU - 1), float(j) / float(kFlagV - 1) });
+			uvs.push_back(uv);
+			pieces.push_back(std::move(flag));
+			labels.push_back(names[k]);
+			panel_centres.push_back(Vec3(x0, 0, 0));
+			Rod pole;		// drawn, not simulated
+			pole.a = Vec3(x0, 0, 0);
+			pole.b = Vec3(x0, kPoleHeight, 0);
+			pole.radius = Real(0.025);
+			pole.panel = k;
+			rods.push_back(pole);
+		}
+		wind_.velocity = Vec3(Real(4.0), 0, -Real(1.0));		// along the flag, a little across it
+		wind_.gust_strength = Real(1.5);
+		fabric = "emblem";
+		warp_and_weft = false;
+		panel_look = "flag";
+		panel_columns = 3;
+		panel_aspect = 0.9f;
+		panel_target = Vec3(Real(0.75), Real(2.2), 0);		// from the pole's foot
+		distance = 3.6f;
+		yaw = -25.0f;
+		pitch = 8.0f;
+		color_scale = Real(0.2);
+		Labels();
+	}
+	void Step(Real dt) override {
+		const Vec3 air = gusts_.Advance(wind_, dt);
+		for (std::size_t k = 0; k < 3; k++) {
+			Sim& sim = sims_[k];
+			// the wind on the flag's triangles
+			ComputeWindForces(pieces[k].triangles, sim.p, nullptr, air, wind_, sim.wind_f);
+			const Real h = dt / Real(sim.substeps);
+			for (int s = 0; s < sim.substeps; s++) {
+				sim.solver.Predict(sim.p, h, &sim.wind_f);
+				sim.solver.Solve(sim.p, MouseDrag(), h);
+				sim.solver.Finish(sim.p, h);
+			}
+			ParticleData& r = pieces[k].particles;
+			for (std::size_t i = 0; i < r.size(); i++) r.set_position(i, sim.p.x[i], sim.p.y[i], sim.p.z[i]);
+		}
+		time += dt;
+		Labels();
+	}
+	// the attachments' largest gap from their rest length (m)
+	Real AttachmentGap(std::size_t k) const {
+		const Sim& sim = sims_[k];
+		Real most = 0;
+		for (std::size_t a : sim.attachments) {
+			const VbdSpring& sp = sim.solver.springs[a];
+			most = std::max(most, std::fabs(sim.p.distance(std::size_t(sp.a), std::size_t(sp.b)) - sp.rest));
+		}
+		return most;
+	}
+	std::string Status() const override {
+		std::string s;
+		char buf[128];
+		for (std::size_t k = 0; k < 3; k++) {
+			std::snprintf(buf, sizeof(buf), "%s%s: attachments %.2f mm (most %.2f), stretch %.1f %%", k ? ", " : "", labels[k].c_str(),
+			              double(1000 * AttachmentGap(k)), double(1000 * most_[k]), double(100 * MaxStructuralStretch(pieces[k])));
+			s += buf;
+		}
+		return s;
+	}
+
+private:
+	static constexpr Real kAvbdPanelSpacing = 17;		// between the panels' poles: their floors (16 m) apart
+	static constexpr Real kAttachmentStiffness = Real(1e8);	// VBD's attachments (N/m)
+	struct Sim {
+		ParticleData p;
+		VbdSolver solver;
+		Vec3Array wind_f;
+		int substeps = 1;
+		std::vector<std::size_t> attachments;
+	};
+	// each panel's label, as the figure's caption: the method, its
+	// iterations, and how far its corners are off their points now
+	void Labels() {
+		panel_labels.clear();
+		const char* names[3] = { "VBD, 20 iter.", "AVBD, 5 iter.", "AVBD, 20 iter." };
+		char buf[96];
+		for (std::size_t k = 0; k < 3; k++) {
+			most_[k] = std::max(most_[k], AttachmentGap(k));
+			std::snprintf(buf, sizeof(buf), "%s: %.2f mm", names[k], double(1000 * AttachmentGap(k)));
+			panel_labels.push_back(buf);
+		}
+	}
+	Sim sims_[3];
+	Real most_[3] = { 0, 0, 0 };		// each flag's largest attachment gap so far
+	Wind wind_;
+	Gusts gusts_;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1196,6 +1353,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, i
 	case kPdIterations: return std::unique_ptr<PaperScene>(new PdIterations());
 	case kPdMeshes: return std::unique_ptr<PaperScene>(new PdMeshes());
 	case kVbdRibbons: return std::unique_ptr<PaperScene>(new VbdRibbons());
+	case kAvbdFlag: return std::unique_ptr<PaperScene>(new AvbdFlag());
 	default: return nullptr;
 	}
 }

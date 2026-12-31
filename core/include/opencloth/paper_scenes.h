@@ -96,6 +96,17 @@
 //                    crossings; no gravity. The ribbons wrap round each other
 //                    and buckle into a coiled rope. Drawn as the figure:
 //                    pink and blue on white.
+//   kAvbdFlag        Giles, Diaz and Yuksel, "Augmented Vertex Block
+//                    Descent", SIGGRAPH 2025, figure 5: a flag (50 x 30
+//                    particles, the mass-spring springs) blown by gusts,
+//                    held at its top and bottom left corners to two points
+//                    on a pole (drawn, not simulated: the paper's pole of
+//                    rigid segments is left out); VBD with 20 iterations
+//                    (the attachments very stiff springs), AVBD with 5 and
+//                    with 20 (hard equality constraints, VbdSpring::
+//                    equality). Drawn as the figure (panel_look "flag": a
+//                    light blue sky over a checkered floor, the flag white
+//                    with an emblem, fabric "emblem", the pole a dark rod).
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -115,7 +126,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -176,6 +187,7 @@ public:
 	struct Rod {
 		Vec3 a, b;
 		Real radius;
+		int panel = -1;		// the panel it is drawn in (panel_columns > 0); -1: its own index's
 	};
 	std::vector<Rod> rods;
 	// how the figure draws its pieces: their colour, and whether with their
@@ -212,11 +224,18 @@ public:
 	bool panel_wireframe = false;
 	// the panels' look otherwise: "spotlight" (XPBD's figure 6, above),
 	// "sky" (PD's figure 4: a light blue sky over a white floor, grey cloth,
-	// its shadow) or "studio" (PD's figure 5: a pale grey room, the cloth
-	// light grey with its triangles' edges, its shadow); the label: the piece
-	// and how far it hangs below its held particles
+	// its shadow), "studio" (PD's figure 5: a pale grey room, the cloth
+	// light grey with its triangles' edges, its shadow) or "flag" (AVBD's
+	// figure 5: a light blue sky over a blue checkered floor, the pieces in
+	// their fabric); the label: the piece and its status
 	std::string panel_look = "spotlight";
 	int panel_columns = 0;
+	// per panel, where its camera looks (from panel_target) and its label,
+	// when the scene gives them (AVBD's figure 5: each panel's pole foot, and
+	// its pole's stretch); empty: the middle of the piece's held particles,
+	// and the piece's label with how far it hangs below them
+	std::vector<Vec3> panel_centres;
+	std::vector<std::string> panel_labels;
 	// the particles along a side the scene offers (XPBD's figure: 21, 32 and
 	// 64, by default 21), and the one it has; empty and 0: no choice
 	std::vector<int> resolutions;

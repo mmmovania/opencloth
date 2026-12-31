@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <memory>
 #include <cstring>
@@ -133,6 +134,77 @@ inline std::vector<unsigned char> FabricTexture(const std::string& label, int si
 class PaperSceneView {
 public:
 	bool stretch = false;		// false: the fabric
+	// the flag's picture in place of the emblem (AVBD's figure 5): a binary
+	// PPM file (P6, 8 bits), from the demos' --flag-texture
+	static inline std::string flag_texture;
+	static bool ReadPpm(const std::string& path, std::vector<unsigned char>& rgb, int& w, int& h) {
+		std::FILE* f = std::fopen(path.c_str(), "rb");
+		if (!f) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
+		char magic[3] = { 0 };
+		int maxval = 0;
+		const bool ok = std::fscanf(f, "%2s", magic) == 1 && std::string(magic) == "P6";
+		auto number = [&](int& out) {		// skips white space and # comments
+			int c = std::fgetc(f);
+			while (c == '#' || std::isspace(c)) {
+				if (c == '#') while (c != '\n' && c != EOF) c = std::fgetc(f);
+				c = std::fgetc(f);
+			}
+			std::ungetc(c, f);
+			return std::fscanf(f, "%d", &out) == 1;
+		};
+		bool good = ok && number(w) && number(h) && number(maxval) && maxval == 255 && w > 0 && h > 0;
+		if (good) {
+			std::fgetc(f);		// the one white space before the pixels
+			rgb.resize(std::size_t(3 * w * h));
+			good = std::fread(rgb.data(), 1, rgb.size(), f) == rgb.size();
+		}
+		std::fclose(f);
+		if (!good) std::fprintf(stderr, "%s: not an 8-bit binary PPM (P6)\n", path.c_str());
+		return good;
+	}
+	// The flag's emblem (an original design, OpenCloth's own): on white, a
+	// red ring at the right and a blue wave across, both softly shaded
+	static std::vector<unsigned char> EmblemTexture(int size = 512) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		const float aspect = 1.5f / 0.9f;		// the flag's width over its height: round on the flag
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const float u = (float(x) + 0.5f) / float(size), v = (float(y) + 0.5f) / float(size);
+				float c[3] = { 0.97f, 0.97f, 0.96f };
+				// the ring: about (0.62, 0.5), radius 0.27 of the height, 0.07 thick
+				const float rx = (u - 0.62f) * aspect, ry = v - 0.5f, r = std::sqrt(rx * rx + ry * ry), dr = std::fabs(r - 0.27f);
+				if (dr < 0.07f) {
+					const float t = dr / 0.07f, shade = 1.0f - 0.35f * t * t;
+					c[0] = 0.80f * shade; c[1] = 0.10f * shade; c[2] = 0.18f * shade;
+				}
+				// the wave: from u 0.12 to 0.9, a sine of 1.3 periods, 0.06 thick, over the ring
+				if (u > 0.12f && u < 0.9f) {
+					const float wave = 0.5f + 0.16f * std::sin(6.2831853f * 1.3f * (u - 0.12f)), dw = std::fabs(v - wave);
+					const float taper = std::min(std::min((u - 0.12f) / 0.08f, (0.9f - u) / 0.08f), 1.0f);
+					if (dw < 0.06f * taper) {
+						const float t = dw / (0.06f * taper), shade = 1.0f - 0.35f * t * t;
+						c[0] = 0.18f * shade; c[1] = 0.40f * shade; c[2] = 0.82f * shade;
+					}
+				}
+				for (int k = 0; k < 3; k++) rgb[std::size_t(3 * (y * size + x) + k)] = (unsigned char)(std::min(c[k], 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
+	// AVBD's figure 5's floor: 16 m of 1 m squares, blue grey and pale blue,
+	// fading into the sky's colour towards the edges
+	static std::vector<unsigned char> SkyFloorTexture(int size = 512) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		const float sky[3] = { 0.70f, 0.78f, 0.95f };
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const float u = (float(x) + 0.5f) / float(size) * 16 - 8, v = (float(y) + 0.5f) / float(size) * 16 - 8;
+				const bool light = ((int(std::floor(u)) + int(std::floor(v))) & 1) != 0;
+				const float r = std::sqrt(u * u + v * v), t = std::min(std::max((r - 3.0f) / 5.0f, 0.0f), 1.0f), fade = t * t * (3 - 2 * t);
+				const float check[3] = { light ? 0.86f : 0.52f, light ? 0.88f : 0.56f, light ? 0.97f : 0.78f };
+				for (int c = 0; c < 3; c++) rgb[std::size_t(3 * (y * size + x) + c)] = (unsigned char)(std::min(check[c] + (sky[c] - check[c]) * fade, 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
 
 	~PaperSceneView() {
 		if (!textures_.empty()) glDeleteTextures(GLsizei(textures_.size()), textures_.data());
@@ -196,6 +268,12 @@ private:
 		for (const std::string& label : s.labels) {
 			if (s.fabric == "tiles") textures_.push_back(viewer.CreateTexture(TilesTexture(), 1024, 1024));
 			else if (s.fabric == "speckle") textures_.push_back(viewer.CreateTexture(SpeckleTexture(), 512, 512));
+			else if (s.fabric == "emblem") {		// AVBD's flag: an image of the user's (--flag-texture), else the emblem
+				int w = 0, h = 0;
+				std::vector<unsigned char> image;
+				if (!flag_texture.empty() && ReadPpm(flag_texture, image, w, h)) textures_.push_back(viewer.CreateTexture(image, w, h));
+				else textures_.push_back(viewer.CreateTexture(EmblemTexture(), 512, 512));
+			}
 			else {
 				std::string text;		// "10 %" -> "10%", as on the figure's patches
 				for (char c : label) if (c != ' ') text += c;
@@ -340,17 +418,25 @@ private:
 			floor_ = opencloth::MakeGrid(FloorGrid());
 			floor_uv_ = { 0, 0, 1, 0, 0, 1, 1, 1 };
 		}
-		if (rods_.size() != s.rods.size()) {
+		// the rods: made again every frame when they move with the scene (a
+		// rod given its panel: AVBD's poles), else once
+		const bool moving = !s.rods.empty() && s.rods[0].panel >= 0;
+		if (rods_.size() != s.rods.size() || moving) {
 			rods_.clear();
 			for (const opencloth::PaperScene::Rod& r : s.rods) rods_.push_back(Tube(r.a, r.b, r.radius));
+		}
+		const bool flag_look = s.panel_look == "flag";
+		if (flag_look) {
+			Textures(viewer, s);
+			if (!sky_floor_texture_) sky_floor_texture_ = viewer.CreateTexture(SkyFloorTexture(), 512, 512);
 		}
 		const int rows = int((s.pieces.size() + std::size_t(s.panel_columns) - 1) / std::size_t(s.panel_columns));
 		// the look: XPBD's spotlight (black, a checkered floor in a circle of
 		// light), PD's figure 4's sky (light blue over a white floor) or its
 		// figure 5's studio (pale grey, the triangles' edges drawn)
-		const bool spotlight = s.panel_look != "sky" && s.panel_look != "studio", studio = s.panel_look == "studio";
-		const float sky[3] = { 0.55f, 0.71f, 0.87f }, room[3] = { 0.90f, 0.91f, 0.92f };
-		const float* back = studio ? room : sky;
+		const bool spotlight = s.panel_look != "sky" && s.panel_look != "studio" && !flag_look, studio = s.panel_look == "studio";
+		const float sky[3] = { 0.55f, 0.71f, 0.87f }, room[3] = { 0.90f, 0.91f, 0.92f }, flag_sky[3] = { 0.70f, 0.78f, 0.95f };
+		const float* back = studio ? room : flag_look ? flag_sky : sky;
 		viewer.ClearWindow(0.97f, 0.97f, 0.97f);
 		for (std::size_t k = 0; k < s.pieces.size(); k++) {
 			const opencloth::Cloth& cloth = s.pieces[k];
@@ -358,14 +444,16 @@ private:
 			Vec3 held(0, 0, 0);
 			for (std::uint32_t i : cloth.pinned) held = held + Vec3(p.x[i], p.y[i], p.z[i]);
 			if (!cloth.pinned.empty()) held = held * (opencloth::Real(1) / opencloth::Real(cloth.pinned.size()));
+			if (k < s.panel_centres.size()) held = s.panel_centres[k];
 			if (spotlight) viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, 0.03f, 0.03f, 0.035f);
 			else viewer.Panel(int(k), s.panel_columns, rows, s.panel_aspect, held + s.panel_target, back[0], back[1], back[2]);
 			// the floor under the piece: the spotlight's circle about it, or plain
 			opencloth::ParticleData& f = floor_.particles;
-			const float half = spotlight ? 4.0f : 40.0f;
+			const float half = spotlight ? 4.0f : flag_look ? 8.0f : 40.0f;
 			const float corners[4][2] = { { -half, -half }, { half, -half }, { -half, half }, { half, half } };
 			for (int c = 0; c < 4; c++) f.set_position(std::size_t(c), held.x + corners[c][0], 0, held.z + corners[c][1]);
 			if (spotlight) viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, floor_texture_, floor_uv_.data());
+			else if (flag_look) viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, sky_floor_texture_, floor_uv_.data());
 			else viewer.DrawSurface(floor_, std::vector<float>(12, studio ? 0.97f : 0.94f));
 			// the shadow: the piece flattened onto the floor from the light
 			const Vec3 light = held + Vec3(0.4f, 3.0f, 1.6f);
@@ -377,9 +465,14 @@ private:
 				const Vec3 on = light + (x - light) * t;
 				q.set_position(i, on.x, 0.012f, on.z);		// clear of the floor in the depth buffer
 			}
-			if (s.panel_look != "sky") viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
-			// the rod
-			if (k < rods_.size()) viewer.DrawSurface(rods_[k], std::vector<float>(3 * rods_[k].num_particles(), 0.8f));
+			if (s.panel_look != "sky" && !flag_look) viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
+			// the rod (XPBD's), or the panel's rods (AVBD's pole, dark)
+			if (moving) {
+				for (std::size_t r = 0; r < rods_.size(); r++)
+					if (s.rods[r].panel == int(k)) viewer.DrawSurface(rods_[r], std::vector<float>(3 * rods_[r].num_particles(), 0.18f));
+			} else if (k < rods_.size()) {
+				viewer.DrawSurface(rods_[k], std::vector<float>(3 * rods_[k].num_particles(), 0.8f));
+			}
 			// the cloth
 			colors_.resize(3 * p.size());
 			if (stretch) {
@@ -390,7 +483,10 @@ private:
 					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.PieceColor(k)[c];
 			}
 			const float back_side[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
-			viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back_side);
+			const bool fabric = flag_look && !stretch && k < s.uvs.size() && k < textures_.size();
+			if (fabric) std::fill(colors_.begin(), colors_.end(), 1.0f);
+			if (fabric) viewer.DrawSurface(cloth, colors_, nullptr, textures_[k], s.uvs[k].data());
+			else viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back_side);
 			if (studio && !stretch && s.warp_and_weft) {		// the triangles' edges, as PD's figure 5
 				AddWarpAndWeft(cloth, edges_);
 				viewer.DrawLineList(edges_, 0.25f, 0.27f, 0.3f);
@@ -400,8 +496,9 @@ private:
 			std::string label = k < s.labels.size() ? s.labels[k] : std::string();
 			opencloth::Real low = p.y[0];
 			for (std::size_t i = 0; i < p.size(); i++) low = std::min(low, p.y[i]);
-			char text[64];
+			char text[128];
 			std::snprintf(text, sizeof(text), "%s: %.2f m", label.c_str(), double(held.y - low));
+			if (k < s.panel_labels.size()) std::snprintf(text, sizeof(text), "%s", s.panel_labels[k].c_str());
 			if (spotlight) viewer.PanelLabel(text);
 			else viewer.PanelLabel(text, 0.1f, 0.1f, 0.12f);
 		}
@@ -485,7 +582,7 @@ private:
 		return tube;
 	}
 
-	GLuint floor_texture_ = 0;
+	GLuint floor_texture_ = 0, sky_floor_texture_ = 0;
 	opencloth::Cloth floor_, shadow_;
 	std::vector<float> floor_uv_;
 	std::vector<opencloth::Cloth> rods_;

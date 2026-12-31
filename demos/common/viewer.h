@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // demos/common/viewer.h: the little that every program in demos/ needs to
 // show a cloth, so that each main.cpp is only about its method: a GLFW
 // window with OpenGL 3.3, an orbit camera, line drawing, the demos' scene
@@ -452,6 +452,9 @@ private:
 		struct Glyph { char c; const char* rows[8]; };		// 7 rows above the baseline, 1 below
 		static const Glyph kGlyphs[] = {
 			{ 'C', { "01110", "10001", "10000", "10000", "10000", "10001", "01110", "00000" } },
+			{ 'A', { "01110", "10001", "10001", "11111", "10001", "10001", "10001", "00000" } },		// AVBD's figure's labels
+			{ 'V', { "10001", "10001", "10001", "10001", "10001", "01010", "00100", "00000" } },
+			{ ',', { "00000", "00000", "00000", "00000", "00000", "01100", "00100", "01000" } },
 			{ 'o', { "00000", "00000", "01110", "10001", "10001", "10001", "01110", "00000" } },
 			{ 'm', { "00000", "00000", "11010", "10101", "10101", "10101", "10101", "00000" } },
 			{ 'p', { "00000", "00000", "11110", "10001", "10001", "11110", "10000", "10000" } },

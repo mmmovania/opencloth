@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 31 December 2026
 // demos/avbd: augmented vertex block descent (Giles, Diaz and Yuksel,
 // SIGGRAPH 2025), on opencloth_core. The cloth hangs from two corners and
 // falls onto an ellipsoid; drag it with the left mouse button.
@@ -16,6 +16,14 @@
 // Keys: I switches the inextensible springs off and on (off: the springs of
 // the mass-spring demos, 500 N/m), Up and Down change the iterations per
 // substep, R restarts. The title shows the largest stretch.
+//
+// It starts with the paper's figure 5 (#97; opencloth/paper_scenes.h): a
+// flag held at two corners to a pole, blown by gusts, VBD at 20 iterations
+// (the attachments very stiff springs), AVBD at 5 and 20 (hard equality
+// constraints), each panel's label how far the corners are off their
+// points; the paper's pole of rigid segments is left out; P this scene. --flag-texture file.ppm puts a picture of your own on the flags
+// (a binary PPM, P6) in place of the emblem.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -24,6 +32,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 using namespace opencloth;
 
@@ -55,7 +64,13 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[200];
 
+	// the paper's figure first (P: then this scene)
+	for (int i = 1; i + 1 < argc; i++)
+		if (!std::strcmp(argv[i], "--flag-texture")) PaperSceneView::flag_texture = argv[i + 1];
+	PaperSceneRunner papers(viewer, { kAvbdFlag });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "AVBD")) continue;		// the figure had the frame
+		if (papers.Left()) restart();
 		if (viewer.KeyPressed(GLFW_KEY_I)) { inextensible = !inextensible; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_UP)) iterations = std::min(100, iterations * 2);

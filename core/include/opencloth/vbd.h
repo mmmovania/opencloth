@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/vbd.h: vertex block descent (#32), after A. H. Chen, Z. Liu,
 // Y. Yang and C. Yuksel, "Vertex Block Descent", ACM Transactions on Graphics
 // 43(4) (SIGGRAPH 2024), article 116.
@@ -132,6 +132,7 @@ struct VbdSpring {
 	Real ks;		// N/m
 	Real beta;		// Rayleigh damping (s)
 	bool hard = false;	// AVBD: a hard constraint |x_a - x_b| <= rest (ks and beta unused)
+	bool equality = false;	// with hard: |x_a - x_b| = rest, pushing too (an attachment or a joint: AVBD's figure 5's flag)
 };
 
 // the augmented Lagrangian of AVBD (Giles, Diaz and Yuksel 2025), see below
