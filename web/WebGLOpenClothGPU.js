@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // WebGLOpenClothGPU.js: the GPU demos on their own pages, cloth in GLSL
 // fragment shaders. Loaded as WebGLOpenClothGPU.js it is GPU PBD
 // (WebGLOpenClothGPU.html): the cloth of Simon Green, "Stupid OpenGL Shader
@@ -41,7 +41,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep } from './app/core.js';
 import { ClothMethod } from './app/methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './app/gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuEsic, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './app/gpu_method.js';
 
 // ---------------------------------------------------------------- renderer, camera, scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -102,7 +102,7 @@ const params = new URL(import.meta.url).searchParams;
 const springs = ['springs', 'implicit', 'explicit', 'semi', 'midpoint', 'rk4', 'imex'].some((k) => params.has(k));		// a method with masses
 const cloth = params.has('implicit') ? new GpuImplicit(renderer) : params.has('explicit') ? new GpuExplicitEuler(renderer)
 	: params.has('semi') ? new GpuSemiImplicitEuler(renderer) : params.has('midpoint') ? new GpuMidpoint(renderer)
-	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('xpbd') ? new GpuXpbd(renderer) : params.has('sbd') ? new GpuSbd(renderer) : params.has('pd') ? new GpuPd(renderer) : params.has('vbd') ? new GpuVbd(renderer) : params.has('avbd') ? new GpuAvbd(renderer) : params.has('fem') ? new GpuCorotatedFem(renderer) : params.has('meshless') ? new GpuMeshlessFem(renderer) : params.has('mcloth') ? new GpuMeshlessCloth(renderer)
+	: params.has('rk4') ? new GpuRK4(renderer) : params.has('imex') ? new GpuImex(renderer) : params.has('xpbd') ? new GpuXpbd(renderer) : params.has('sbd') ? new GpuSbd(renderer) : params.has('pd') ? new GpuPd(renderer) : params.has('vbd') ? new GpuVbd(renderer) : params.has('avbd') ? new GpuAvbd(renderer) : params.has('fem') ? new GpuCorotatedFem(renderer) : params.has('esic') ? new GpuEsic(renderer) : params.has('meshless') ? new GpuMeshlessFem(renderer) : params.has('mcloth') ? new GpuMeshlessCloth(renderer)
 	: params.has('springs') ? new GpuMassSpring(renderer) : new GpuPbd(renderer);
 const body = params.has('meshless') || params.has('tets');		// the soft body
 if (params.has('tets')) ClothMethod.scene.body = 'soft body (tetrahedra)';

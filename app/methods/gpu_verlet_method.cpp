@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -985,11 +985,25 @@ private:
 // corotated linear membranes (the CPU Corotated FEM's cloth: 1000 N/m,
 // Poisson's ratio 0.3, mass damping 0.5 /s, the bending springs; 4 substeps),
 // each triangle's rotation found once a step (gpu_implicit.h).
+// GPU ESIC (#99, 'esic'): the structural edges as fast projection's
+// constraints (Goldenthal et al. 2007), the soft springs in the implicit
+// step, then 4 projections of 20 conjugate gradient iterations (gpu_implicit.h).
 class GpuImplicitMethod : public GpuMethod {
 public:
-	explicit GpuImplicitMethod(bool fem = false) : substeps_(fem ? 4 : 2) { solver_.fem = fem; }
-	const char* Name() const override { return solver_.fem ? "GPU Corotated FEM (GLSL)" : "GPU Implicit Euler (GLSL)"; }
+	explicit GpuImplicitMethod(bool fem = false, bool esic = false) : substeps_(fem ? 4 : 2) {
+		solver_.fem = fem;
+		solver_.esic = esic;
+		if (esic) {
+			solver_.iterations = 20;
+			solver_.projection_iterations = 20;
+		}
+	}
+	const char* Name() const override { return solver_.fem ? "GPU Corotated FEM (GLSL)" : solver_.esic ? "GPU ESIC (GLSL)" : "GPU Implicit Euler (GLSL)"; }
 	const char* Description() const override {
+		if (solver_.esic)
+			return "Inextensible cloth by fast projection (Goldenthal et al., SIGGRAPH 2007) in GLSL fragment shaders: the structural edges "
+			       "constraints, the soft springs in GPU Implicit Euler's step, then Newton projections, each (dC W dC^T) y = C by matrix-free "
+			       "conjugate gradients (two passes a product: W dC^T p at the particles, dC of it at the edges).";
 		if (solver_.fem)
 			return "Corotated linear finite elements in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro and "
 			       "Susin (VRIPHYS 2006): the cloth's triangles as membranes (Etzmuss et al. 2003) or the soft body's tetrahedra "
@@ -1033,7 +1047,7 @@ protected:
 	void InitSolver() override {
 		const bool was = scene_substeps_;
 		SceneSubsteps(substeps_, scene_substeps_, 16, solver_.fem ? 4 : 2);
-		if (was != scene_substeps_) solver_.iterations = scene_substeps_ ? 25 : 50;
+		if (was != scene_substeps_ && !solver_.esic) solver_.iterations = scene_substeps_ ? 25 : 50;
 		if (SoftBody())
 			body_.Init(cloth_);		// the rest shape: the body as it is made
 		else
@@ -1075,6 +1089,7 @@ protected:
 		GpuMethod::CreateGpu();
 		implicit_.Create(gpu_);
 		if (solver_.fem) implicit_.CreateFem(cloth_.particles);		// the rest shape: the cloth as it is made
+		if (solver_.esic) implicit_.CreateEsic();
 	}
 
 	void DrawSolverUI() override {
@@ -1107,8 +1122,14 @@ protected:
 			SpringSliders(solver_.stiffness);
 			ForceSliders(solver_.forces);
 		}
-		if (!solver_.fem) ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
-		if (solver_.strain_limit && !solver_.fem) {
+		if (solver_.esic) {		// GPU ESIC: the projections
+			ImGui::SliderInt("projections", &solver_.newton_iterations, 1, 20);
+			ImGui::SliderInt("projection CG iterations", &solver_.projection_iterations, 1, 200);
+			SliderReal("permissible strain", &solver_.esic_strain, 0.0, 0.2, "%.3f");
+			SliderReal("regularisation", &solver_.esic_regularization, 0.0, 0.1, "%.4f", ImGuiSliderFlags_Logarithmic);
+		}
+		if (!solver_.fem && !solver_.esic) ImGui::Checkbox("strain limiting (Provot)", &solver_.strain_limit);
+		if (solver_.strain_limit && !solver_.fem && !solver_.esic) {
 			SliderReal("max stretch", &solver_.max_stretch, 1.0, 1.5, "%.2f");
 			ImGui::SliderInt("strain passes", &solver_.strain_passes, 1, 10);
 		}
@@ -1550,6 +1571,7 @@ std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
 std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
+std::unique_ptr<Method> MakeGpuEsic() { return std::unique_ptr<Method>(new GpuImplicitMethod(false, true)); }
 std::unique_ptr<Method> MakeGpuMeshlessFem() { return std::unique_ptr<Method>(new GpuMeshlessFemMethod()); }
 std::unique_ptr<Method> MakeGpuMeshlessCloth() { return std::unique_ptr<Method>(new GpuMeshlessClothMethod()); }
 

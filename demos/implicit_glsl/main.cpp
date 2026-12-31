@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // demos/implicit_glsl (glsl_implicit_euler): mass-spring cloth
 // with implicit (backward) Euler simulated in GLSL fragment shaders, after
 // J. Rodriguez-Navarro and A. Susin, "Non structured meshes for Cloth GPU
@@ -24,6 +24,16 @@
 // 1000 N/m and Poisson's ratio 0.3 (Etzmuss, Keckeisen and Strasser 2003),
 // its rotation found once a step, with the bending springs; mass damping
 // 0.5 /s, 4 substeps of 50 iterations, as the CPU Corotated FEM's cloth.
+//
+// Built with OPENCLOTH_ESIC (glsl_esic), or with --esic, the cloth is
+// inextensible by fast projection instead (#99; Goldenthal, Harmon, Fattal,
+// Bercovier and Grinspun, "Efficient Simulation of Inextensible Cloth",
+// SIGGRAPH 2007), as the CPU ESIC demo: its structural edges constraints,
+// the shear and bending springs in the implicit step above, then 4
+// projections of 20 conjugate gradient iterations, each product two passes
+// (W dC^T p at the particles, then dC of that at the edges); 2 substeps.
+// Its --check: 2 um after a step, 0.5 mm after 30, the edges within about
+// 0.5 %; then the slide over the ellipsoid parts them, as for implicit Euler.
 //
 // Command line: --check N runs N steps on the GPU and on the CPU and prints
 // the largest distance between them (exit code 1 above 10 cm). The GPU computes
@@ -51,14 +61,22 @@ int main(int argc, char** argv) {
 #else
 	bool fem = false;
 #endif
+#ifdef OPENCLOTH_ESIC
+	bool esic = true;
+#else
+	bool esic = false;
+#endif
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--check") && i + 1 < argc) check = std::atoi(argv[i + 1]);
 		if (!std::strcmp(argv[i], "--fem")) fem = true;
+		if (!std::strcmp(argv[i], "--esic")) esic = true;
 	}
+	if (fem) esic = false;
 
 	Viewer viewer;
 	if (!viewer.Open(fem ? "OpenCloth demo: corotated FEM cloth in GLSL fragment shaders (VRIPHYS 2006)"
-	                     : "OpenCloth demo: implicit Euler in GLSL fragment shaders (VRIPHYS 2006)", argc, argv))
+	                 : esic ? "OpenCloth demo: inextensible cloth by fast projection in GLSL fragment shaders (SIGGRAPH 2007)"
+	                        : "OpenCloth demo: implicit Euler in GLSL fragment shaders (VRIPHYS 2006)", argc, argv))
 		return 1;
 	viewer.ShowNotice();		// compiling shaders, until WarmUpNewPrograms() below
 
@@ -70,8 +88,15 @@ int main(int argc, char** argv) {
 	// the implicit Euler demo's springs: ks 500/500/600 N/m, kd -2 N s/m, no
 	// air drag, strain limiting at 110 %; 2 substeps of 50 iterations
 	// (GPU Corotated FEM: the CPU Corotated FEM's cloth, 4 substeps)
+	// (GPU ESIC: the CPU ESIC demo's soft springs, no strain limiting)
 	GridImplicitEuler params;
 	params.fem = fem;
+	params.esic = esic;
+	if (esic) {
+		params.iterations = 20;
+		params.newton_iterations = 4;
+		params.projection_iterations = 20;
+	}
 	params.Init(p, 20, Real(4.0) / 20);
 	const int substeps = fem ? 4 : 2;
 	gpu_cloth::GpuCloth gpu;
@@ -79,6 +104,7 @@ int main(int argc, char** argv) {
 	gpu_cloth::GpuImplicit implicit;
 	implicit.Create(gpu);
 	if (fem) implicit.CreateFem(p);
+	if (esic) implicit.CreateEsic();
 
 	gpu_cloth::WarmUpNewPrograms();		// the shaders compiled now, not in the first steps
 	viewer.EndNotice();
@@ -101,7 +127,8 @@ int main(int argc, char** argv) {
 		const ParticleData& q = ref.particles;
 		for (std::size_t i = 0; i < p.size(); i++)
 			worst = std::max(worst, Length(Vec3(p.x[i] - q.x[i], p.y[i] - q.y[i], p.z[i] - q.z[i])));
-		std::printf("%d steps%s: GPU and CPU at most %.6f m apart\n", check, fem ? " (corotated FEM)" : "", double(worst));
+		std::printf("%d steps%s: GPU and CPU at most %.6f m apart\n", check, fem ? " (corotated FEM)" : esic ? " (ESIC)" : "", double(worst));
+		if (esic) std::printf("the CPU's largest edge strain after the last step: %.5f\n", double(cpu.MaxEsicStrain()));
 		return worst < Real(0.1) ? 0 : 1;
 	}
 

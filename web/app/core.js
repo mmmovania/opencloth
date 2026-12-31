@@ -2281,15 +2281,78 @@ export class GridImplicitEuler {
 		this.fem = false;
 		this.young = 1000; this.poisson = 0.3;		// Young's modulus x thickness (N/m), Poisson's ratio
 		this.massDamping = 0.5; this.stiffnessDamping = 0;		// alpha (1/s), beta (s)
+		// GPU ESIC (#99): the structural edges as fast projection's constraints (opencloth::GridImplicitEuler's 'esic')
+		this.esic = false;
+		this.esicStrain = 0;				// each edge held at l (1 + e)
+		this.newtonIterations = 4;			// projections a step, all of them
+		this.projectionIterations = 30;		// conjugate gradients a projection, all of them
+		this.projectionTolerance = 1e-4;
+		this.esicRegularization = 1e-2;		// a fraction of the diagonal added: the 0.1 scene's taut row makes the system singular
+		this.maxEsicStrain = 0;				// the largest edge strain after the last step
 	}
-	// a kind of spring's stiffness and damping (with 'fem', the bending springs alone)
-	ksOf(kind) { return this.fem && kind < 2 ? 0 : this.ks[kind]; }
-	kdOf(kind) { return this.fem && kind < 2 ? 0 : this.kd[kind]; }
+	// a kind of spring's stiffness and damping (with 'fem', the bending springs alone; 'esic', no structural springs)
+	ksOf(kind) { return (this.fem && kind < 2) || (this.esic && kind === 0) ? 0 : this.ks[kind]; }
+	kdOf(kind) { return (this.fem && kind < 2) || (this.esic && kind === 0) ? 0 : this.kd[kind]; }
+	esicLength() { return this.rest[0] * (1 + this.esicStrain); }
+	// 'esic' (GridImplicitEuler::EsicProject): the projection of positions x
+	// (3 n) onto the constraints, each edge's unknown at its lower corner
+	// (the edge right's at 3 i, the edge up's at 3 i + 1)
+	esicProject(p, x) {
+		const n = p.n, side = this.side, L = this.esicLength(), { b, r, u } = this, pv = this.p, y = this.x, g = this.g;
+		const end = (i, a) => { const ci = i % side, cj = Math.floor(i / side); return a === 0 ? (ci + 1 < side ? i + 1 : -1) : (cj + 1 < side ? i + side : -1); };
+		const dot = (i, j, w) => (x[3 * j] - x[3 * i]) * w[0] + (x[3 * j + 1] - x[3 * i + 1]) * w[1] + (x[3 * j + 2] - x[3 * i + 2]) * w[2];
+		const gatherInto = (w, out) => {		// out = W dC^T w (esic/gather.frag)
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i;
+				out[k3] = out[k3 + 1] = out[k3 + 2] = 0;
+				if (p.invMass[i] === 0) continue;
+				const ci = i % side, cj = Math.floor(i / side);
+				for (let a = 0; a < 2; a++) {
+					const j = end(i, a);
+					if (j < 0) continue;
+					for (let c = 0; c < 3; c++) out[k3 + c] -= (2 / L) * (x[3 * j + c] - x[k3 + c]) * w[k3 + a];
+				}
+				if (ci > 0) for (let c = 0; c < 3; c++) out[k3 + c] += (2 / L) * (x[k3 + c] - x[3 * (i - 1) + c]) * w[3 * (i - 1)];
+				if (cj > 0) for (let c = 0; c < 3; c++) out[k3 + c] += (2 / L) * (x[k3 + c] - x[3 * (i - side) + c]) * w[3 * (i - side) + 1];
+				for (let c = 0; c < 3; c++) out[k3 + c] *= p.invMass[i];
+			}
+		};
+		for (let it = 0; it < this.newtonIterations; it++) {
+			for (let i = 0; i < n; i++) {		// C (esic/constraints.frag)
+				b[3 * i] = b[3 * i + 1] = b[3 * i + 2] = 0;
+				for (let a = 0; a < 2; a++) {
+					const j = end(i, a);
+					if (j >= 0) { const d = [x[3 * j] - x[3 * i], x[3 * j + 1] - x[3 * i + 1], x[3 * j + 2] - x[3 * i + 2]]; b[3 * i + a] = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / L - L; }
+				}
+			}
+			y.fill(0);
+			gpuConjugateGradients(b, y, r, pv, u, this.projectionIterations, this.projectionTolerance, (w, out) => {
+				gatherInto(w, g);
+				for (let i = 0; i < n; i++) {		// dC g at each edge (esic/multiply.frag)
+					out[3 * i] = out[3 * i + 1] = out[3 * i + 2] = 0;
+					for (let a = 0; a < 2; a++) {
+						const j = end(i, a);
+						if (j >= 0) out[3 * i + a] = (2 / L) * dot(i, j, [g[3 * j] - g[3 * i], g[3 * j + 1] - g[3 * i + 1], g[3 * j + 2] - g[3 * i + 2]]) +
+							this.esicRegularization * 4 * (p.invMass[i] + p.invMass[j]) * w[3 * i + a];
+					}
+				}
+			});
+			gatherInto(y, g);
+			for (let k = 0; k < 3 * n; k++) x[k] -= g[k];
+		}
+		let worst = 0;
+		for (let i = 0; i < n; i++)
+			for (let a = 0; a < 2; a++) {
+				const j = end(i, a);
+				if (j >= 0) worst = Math.max(worst, Math.abs(Math.hypot(x[3 * j] - x[3 * i], x[3 * j + 1] - x[3 * i + 1], x[3 * j + 2] - x[3 * i + 2]) - L) / L);
+			}
+		this.maxEsicStrain = worst;
+	}
 	init(p, quads, spacing) {
 		this.side = quads + 1;
 		this.rest = [spacing, spacing * Math.SQRT2, 2 * spacing];
 		const v = () => new Float64Array(3 * p.n);
-		this.b = v(); this.x = v(); this.r = v(); this.p = v(); this.u = v(); this.next = v(); this.vel = v();
+		this.b = v(); this.x = v(); this.r = v(); this.p = v(); this.u = v(); this.next = v(); this.vel = v(); this.g = v();
 		({ tri: this.tri, area: this.area } = gridTriangleRests(p, this.side, this.side, 1));
 		this.rot = Array.from({ length: 4 * p.n }, () => [0, 0, 0]);
 	}
@@ -2412,6 +2475,19 @@ export class GridImplicitEuler {
 			x[3 * i] = pinned ? 0 : p.vx[i]; x[3 * i + 1] = pinned ? 0 : p.vy[i]; x[3 * i + 2] = pinned ? 0 : p.vz[i];
 		}
 		this.residual = gpuConjugateGradients(b, x, r, pv, u, this.iterations, this.tolerance, (w, y) => this.multiplyA(p, h, drag, w, y));
+		// 'esic': x_0 = x + h v~, projected onto the constraints, v' = (x_j - x) / h
+		if (this.esic) {
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i, pinned = p.invMass[i] === 0, dragged = i === drag.index;
+				const at = pinned ? (dragged ? drag.target : [p.x[i], p.y[i], p.z[i]]) : [p.x[i] + h * x[k3], p.y[i] + h * x[k3 + 1], p.z[i] + h * x[k3 + 2]];
+				next[k3] = at[0]; next[k3 + 1] = at[1]; next[k3 + 2] = at[2];
+			}
+			this.esicProject(p, next);
+			for (let i = 0; i < n; i++) {
+				const k3 = 3 * i, pinned = p.invMass[i] === 0;
+				x[k3] = pinned ? 0 : (next[k3] - p.x[i]) / h; x[k3 + 1] = pinned ? 0 : (next[k3 + 1] - p.y[i]) / h; x[k3 + 2] = pinned ? 0 : (next[k3 + 2] - p.z[i]) / h;
+			}
+		}
 		// x' = x + h v' (a pinned particle stays or follows the mouse), then the colliders
 		for (let i = 0; i < n; i++) {
 			const k3 = 3 * i;
@@ -2425,7 +2501,7 @@ export class GridImplicitEuler {
 			next[k3] = p.x[i]; next[k3 + 1] = p.y[i]; next[k3 + 2] = p.z[i];
 		}
 		// the colliders and strain limiting (gridEndStep; next and b its scratch)
-		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit && !this.fem, this.maxStretch, this.strainPasses, vel, next, b);
+		gridEndStep(p, side, this.rest, h, collide, this.friction, this.strainLimit && !this.fem && !this.esic, this.maxStretch, this.strainPasses, vel, next, b);
 		for (let i = 0; i < n; i++) { p.vx[i] = vel[3 * i]; p.vy[i] = vel[3 * i + 1]; p.vz[i] = vel[3 * i + 2]; }
 	}
 }

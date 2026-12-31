@@ -252,6 +252,9 @@ if(OPENCLOTH_DEMOS)
 	# glsl_corotated_fem: demos/implicit_glsl with corotated finite elements
 	opencloth_demo(glsl_corotated_fem implicit_glsl)
 	target_compile_definitions(glsl_corotated_fem PRIVATE OPENCLOTH_FEM)
+	# glsl_esic: demos/implicit_glsl with inextensible cloth by fast projection (#99)
+	opencloth_demo(glsl_esic implicit_glsl)
+	target_compile_definitions(glsl_esic PRIVATE OPENCLOTH_ESIC)
 	# glsl_avbd: demos/vbd_glsl with augmented VBD
 	opencloth_demo(glsl_avbd vbd_glsl)
 	target_compile_definitions(glsl_avbd PRIVATE OPENCLOTH_AVBD)

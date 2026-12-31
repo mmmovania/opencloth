@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // src/grid_implicit_euler.cpp: see opencloth/grid_implicit_euler.h
 #include "opencloth/grid_implicit_euler.h"
 #include "opencloth/grid_explicit_euler.h"		// GridEndStep
@@ -83,7 +83,7 @@ void GridImplicitEuler::Init(const ParticleData& p, int quads, Real spacing) {
 	rest_[1] = spacing * std::sqrt(Real(2));
 	rest_[2] = 2 * spacing;
 	const std::size_t n = p.size();
-	for (auto* v : { &b_, &x_, &r_, &p_, &u_, &next_, &vel_ })
+	for (auto* v : { &b_, &x_, &r_, &p_, &u_, &next_, &vel_, &g_ })
 		v->assign(n, Vec3(0, 0, 0));
 	GridTriangleRests(p, side_, side_, 1, tri_, area_);
 	rot_.assign(4 * n, Vec3(0, 0, 0));
@@ -164,6 +164,82 @@ void GridImplicitEuler::MultiplyA(const ParticleData& p, Real h, int drag, const
 	}
 }
 
+// 'esic': an edge (a lower corner, a = 0 the edge right, 1 the edge up) and
+// its other end, or false past the grid
+static bool EdgeEnd(int side, std::size_t i, int a, std::size_t& j) {
+	const int ci = int(i) % side, cj = int(i) / side;
+	if (a == 0 ? ci + 1 >= side : cj + 1 >= side) return false;
+	j = a == 0 ? i + 1 : i + std::size_t(side);
+	return true;
+}
+static Real& Component(Vec3& v, int a) { return a == 0 ? v.x : v.y; }
+static Real Component(const Vec3& v, int a) { return a == 0 ? v.x : v.y; }
+
+void GridImplicitEuler::EsicConstraints(const std::vector<Vec3>& x, std::vector<Vec3>& c) const {
+	const Real L = EsicLength();
+	for (std::size_t i = 0; i < x.size(); i++) {
+		c[i] = Vec3(0, 0, 0);
+		for (int a = 0; a < 2; a++) {
+			std::size_t j;
+			if (EdgeEnd(side_, i, a, j)) Component(c[i], a) = Dot(x[j] - x[i], x[j] - x[i]) / L - L;
+		}
+	}
+}
+
+void GridImplicitEuler::EsicGather(const ParticleData& p, const std::vector<Vec3>& x, const std::vector<Vec3>& w, std::vector<Vec3>& g) const {
+	const Real L = EsicLength();
+	for (std::size_t i = 0; i < x.size(); i++) {
+		if (p.inv_mass[i] == 0) { g[i] = Vec3(0, 0, 0); continue; }
+		const int ci = int(i) % side_, cj = int(i) / side_;
+		Vec3 sum(0, 0, 0);
+		std::size_t j;
+		// its own edges (it is their a: dC/dx_a = -2 (x_b - x_a) / L), then
+		// those of the particles left and below (it is their b: +2 (x_b - x_a) / L)
+		for (int a = 0; a < 2; a++)
+			if (EdgeEnd(side_, i, a, j)) sum -= (2 / L) * (x[j] - x[i]) * Component(w[i], a);
+		if (ci > 0) sum += (2 / L) * (x[i] - x[i - 1]) * w[i - 1].x;
+		if (cj > 0) sum += (2 / L) * (x[i] - x[i - std::size_t(side_)]) * w[i - std::size_t(side_)].y;
+		g[i] = p.inv_mass[i] * sum;
+	}
+}
+
+void GridImplicitEuler::EsicMultiply(const std::vector<Vec3>& x, const std::vector<Vec3>& g, const std::vector<Vec3>& w, std::vector<Vec3>& y) const {
+	const Real L = EsicLength();
+	for (std::size_t i = 0; i < x.size(); i++) {
+		y[i] = Vec3(0, 0, 0);
+		for (int a = 0; a < 2; a++) {
+			std::size_t j;
+			if (EdgeEnd(side_, i, a, j))		// plus the regularisation, a fraction of the diagonal 4 (w_a + w_b)
+				Component(y[i], a) = Dot((2 / L) * (x[j] - x[i]), g[j] - g[i]) + esic_regularization * 4 * (inv_mass_[i] + inv_mass_[j]) * Component(w[i], a);
+		}
+	}
+}
+
+void GridImplicitEuler::EsicProject(const ParticleData& p, std::vector<Vec3>& x) {
+	const std::size_t n = x.size();
+	inv_mass_.assign(p.inv_mass.begin(), p.inv_mass.end());
+	for (int it = 0; it < newton_iterations; it++) {
+		// (dC W dC^T) y = C, from y = 0; then x -= W dC^T y
+		EsicConstraints(x, b_);
+		for (std::size_t i = 0; i < n; i++) x_[i] = Vec3(0, 0, 0);
+		GpuConjugateGradients(b_, x_, r_, p_, u_, projection_iterations, projection_tolerance,
+		                      [&](const std::vector<Vec3>& w, std::vector<Vec3>& y) {
+			                      EsicGather(p, x, w, g_);
+			                      EsicMultiply(x, g_, w, y);
+		                      });
+		EsicGather(p, x, x_, g_);
+		for (std::size_t i = 0; i < n; i++) x[i] -= g_[i];
+	}
+	// how far it got: the largest strain of an edge
+	const Real L = EsicLength();
+	esic_worst_ = 0;
+	for (std::size_t i = 0; i < n; i++)
+		for (int a = 0; a < 2; a++) {
+			std::size_t j;
+			if (EdgeEnd(side_, i, a, j)) esic_worst_ = std::max(esic_worst_, std::fabs(Length(x[j] - x[i]) - L) / L);
+		}
+}
+
 void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& target, const Collide& collide) {
 	const std::size_t n = p.size();
 	auto pos = [&](std::size_t i) { return Vec3(p.x[i], p.y[i], p.z[i]); };
@@ -225,6 +301,14 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 	residual_ = GpuConjugateGradients(b_, x_, r_, p_, u_, iterations, tolerance,
 	                                  [&](const std::vector<Vec3>& w, std::vector<Vec3>& y) { MultiplyA(p, h, drag, target, w, y); });
 
+	// 'esic': x_0 = x + h v~ (esic/predict.frag), projected onto the
+	// constraints, and v' = (x_j - x) / h (esic/velocity.frag)
+	if (esic) {
+		for (std::size_t i = 0; i < n; i++)
+			next_[i] = p.inv_mass[i] != 0 ? pos(i) + h * x_[i] : (int)i == drag ? target : pos(i);
+		EsicProject(p, next_);
+		for (std::size_t i = 0; i < n; i++) x_[i] = p.inv_mass[i] != 0 ? (next_[i] - pos(i)) / h : Vec3(0, 0, 0);
+	}
 	// x' = x + h v'; a pinned particle stays or follows the mouse
 	for (std::size_t i = 0; i < n; i++) {
 		if (p.inv_mass[i] != 0) {
@@ -237,7 +321,7 @@ void GridImplicitEuler::Step(ParticleData& p, Real h, int drag, const Vec3& targ
 	}
 	for (std::size_t i = 0; i < n; i++) { p.x[i] = next_[i].x; p.y[i] = next_[i].y; p.z[i] = next_[i].z; }
 	// the colliders and strain limiting (GridEndStep; next_ and b_ its scratch)
-	GridEndStep(p, side_, rest_, h, collide, friction, strain_limit && !fem, max_stretch, strain_passes, vel_, next_, b_);
+	GridEndStep(p, side_, rest_, h, collide, friction, strain_limit && !fem && !esic, max_stretch, strain_passes, vel_, next_, b_);
 	for (std::size_t i = 0; i < n; i++) { p.vx[i] = vel_[i].x; p.vy[i] = vel_[i].y; p.vz[i] = vel_[i].z; }
 }
 

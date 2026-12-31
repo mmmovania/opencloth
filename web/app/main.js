@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // main.js: the OpenCloth web app, the browser version of the C++ app (app/ in
 // the repository): one page with every method. Pick one, change its
 // parameters, pause, step or reset it, drag the cloth, and compare how long
@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { FixedTimeStep, countIntersections } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
-import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './gpu_method.js';
+import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuEsic, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
@@ -432,7 +432,7 @@ Timing.history = 600;	// frames in the plot (10 s at 60 frames per second)
 
 const app = {
 	methods: [...makeMethods(), new GpuPbd(renderer), new GpuMassSpring(renderer), new GpuImplicit(renderer), new GpuExplicitEuler(renderer), new GpuSemiImplicitEuler(renderer),
-		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer), new GpuMeshlessFem(renderer), new GpuMeshlessCloth(renderer)],
+		new GpuMidpoint(renderer), new GpuRK4(renderer), new GpuImex(renderer), new GpuXpbd(renderer), new GpuSbd(renderer), new GpuPd(renderer), new GpuVbd(renderer), new GpuAvbd(renderer), new GpuCorotatedFem(renderer), new GpuMeshlessFem(renderer), new GpuMeshlessCloth(renderer), new GpuEsic(renderer)],
 	current: 0,
 	stepper: new FixedTimeStep(1 / 60, 5),
 	paused: false,
@@ -1270,7 +1270,7 @@ window.openclothApp = app;
 app.checkGpu = (steps, which = 'pbd') => {
 	if (which === 'tets') ClothMethod.scene.body = 'soft body (tetrahedra)';
 	const gpu = app.methods.find((m) => m instanceof ({ springs: GpuMassSpring, implicit: GpuImplicit, explicit: GpuExplicitEuler, semi: GpuSemiImplicitEuler,
-		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, tets: GpuCorotatedFem,
+		midpoint: GpuMidpoint, rk4: GpuRK4, imex: GpuImex, xpbd: GpuXpbd, sbd: GpuSbd, pd: GpuPd, vbd: GpuVbd, avbd: GpuAvbd, fem: GpuCorotatedFem, tets: GpuCorotatedFem, esic: GpuEsic,
 		meshless: GpuMeshlessFem, mcloth: GpuMeshlessCloth }[which] || GpuPbd));
 	select(app.methods.indexOf(gpu));
 	return gpu.check(steps);

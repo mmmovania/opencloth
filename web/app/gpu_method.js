@@ -1521,9 +1521,10 @@ function implicitSolverStart(m, start) {
 // gathering its tetrahedra from an index list (core.ListCorotatedFem is the
 // same on the CPU).
 export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
-	constructor(renderer, fem = false) {
+	constructor(renderer, fem = false, esic = false) {
 		super(renderer);
 		this.useFem(fem);
+		this.useEsic(esic);
 		const u = (value) => ({ value });
 		const V3 = () => u(new THREE.Vector3());
 		const springs = () => ({ grid: u([1, 1]), rest: V3(), ks: V3(), kd: V3(), mouse: V3(), h: u(0),
@@ -1558,13 +1559,26 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			P.tetRotation = this.pass(S.FEM_TET_ROTATION, { x_tex: u(null), tet_tex: u(null), dm0_tex: u(null), dm1_tex: u(null), dm2_tex: u(null),
 				grid: u([1, 1]), tet_count: u(0) });
 		}
+		if (esic) {		// GPU ESIC's passes (demos/common/gpu_implicit.h's CreateEsic)
+			const P = this.passes, edges = () => ({ grid: u([1, 1]), L: u(0), x_tex: u(null) });
+			P.predict = this.pass(S.ESIC_PREDICT, { x_tex: u(null), v_tex: u(null), pin_tex: u(null), h: u(0),
+				drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3() });
+			P.constraints = this.pass(S.ESIC_CONSTRAINTS, edges());
+			P.gather = this.pass(S.ESIC_GATHER, { ...edges(), w_tex: u(null), pin_tex: u(null), apply: u(0) });
+			P.edgeMultiply = this.pass(S.ESIC_MULTIPLY, { ...edges(), g_tex: u(null), w_tex: u(null), pin_tex: u(null), regularization: u(0) });
+			P.velocity = this.pass(S.ESIC_VELOCITY, { x_tex: u(null), xj_tex: u(null), pin_tex: u(null), h: u(0) });
+		}
 		this.vself = new VelocitySelf(this);		// the self-collision on the velocities
 		this.implicitContacts = true;		// with OGC's contact model, the self-contacts in the implicit step (#96)
 	}
-	get name() { return this.solver.fem ? 'GPU Corotated FEM (GLSL)' : 'GPU Implicit Euler (GLSL)'; }
+	get name() { return this.solver.fem ? 'GPU Corotated FEM (GLSL)' : this.solver.esic ? 'GPU ESIC (GLSL)' : 'GPU Implicit Euler (GLSL)'; }
 	// the soft body: a texel a particle, row by row (gpuMethod's initSolver)
 	get bodyColumns() { return this.softBody() ? 16 : 0; }
 	get description() {
+		if (this.solver.esic)
+			return 'Inextensible cloth by fast projection (Goldenthal et al., SIGGRAPH 2007) in GLSL fragment shaders: the structural edges constraints, the ' +
+				'soft springs in GPU Implicit Euler\'s step, then Newton projections, each (dC W dC^T) y = C by matrix-free conjugate gradients (two passes a ' +
+				'product: W dC^T p at the particles, dC of it at the edges).';
 		if (this.solver.fem)
 			return 'Corotated linear finite elements in GLSL fragment shaders, on the GPU implicit Euler of Rodriguez-Navarro and Susin (VRIPHYS 2006): ' +
 				'the cloth\'s triangles as membranes (Etzmuss et al. 2003) or the soft body\'s tetrahedra (Mueller et al. 2002; each particle gathers its ' +
@@ -1612,6 +1626,12 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			this.tetRows = rows;
 			this.targets.push(this.tetRot);
 		} else this.targets.push(...this.vself.create());
+		if (this.solver.esic) {		// GPU ESIC: the projected positions (ping-pong), W dC^T w, zeros
+			this.xp = [this.target(), this.target()];
+			this.esicG = this.target();
+			this.zero = this.target();
+			this.targets.push(...this.xp, this.esicG, this.zero);
+		}
 		if (this.solver.fem && !this.softBody()) {		// the rest shape (the cloth as it is made) and the rotations
 			const n = this.width * this.height, layers = this.rows > 0 ? this.height / this.rows : 1;
 			const g = gridTriangleRests(this.particles, this.width, this.rows, layers), t0 = new Float32Array(4 * n), t1 = new Float32Array(4 * n), a = new Float32Array(4 * n);
@@ -1640,8 +1660,8 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		for (const U of [PB.uniforms, PM.uniforms]) {
 			U.grid.value = [this.width, this.rows];
 			U.rest.value.fromArray(j.rest);
-			U.ks.value.fromArray(j.ks);
-			U.kd.value.fromArray(j.kd);
+			U.ks.value.set(j.ksOf(0), j.ksOf(1), j.ksOf(2));		// (GPU ESIC: no structural springs; 'fem' sets them again below)
+			U.kd.value.set(j.kdOf(0), j.kdOf(1), j.kdOf(2));
 			U.mouse.value.set(j.mouse.ks, j.mouse.kd, j.mouse.maxForce);
 			U.h.value = h;
 			U.drag_texel.value.set(texel[0], texel[1]);
@@ -1715,11 +1735,13 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 				this.run(P.update, this.cg[1 - k]);
 				k = 1 - k;
 			}
-			I.x_tex.value = x; I.v_tex.value = this.cg[k].textures[0];
+			let vNew = this.cg[k].textures[0];
+			if (j.esic) vNew = this.esicProject(x, vNew, h, texel, drag);		// GPU ESIC: v = (x_j - x) / h
+			I.x_tex.value = x; I.v_tex.value = vNew;
 			I.held_time.value = (o.time || 0) + (s + 1) * h;		// the held particles at the substep's end
 			this.run(P.integrate, this.spare);
 			[this.state, this.spare] = [this.spare, this.state];
-			for (let pass = 0; j.strainLimit && !fem && pass < j.strainPasses; pass++) {
+			for (let pass = 0; j.strainLimit && !fem && !j.esic && pass < j.strainPasses; pass++) {
 				S.x_tex.value = this.state.textures[0]; S.v_tex.value = this.state.textures[1];
 				this.run(P.strain, this.spare);
 				[this.state, this.spare] = [this.spare, this.state];
@@ -1728,6 +1750,53 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 			if (inSolver) this.vself.inSolverEnd();		// the bounds
 		}
 		this.current = { target: this.state, index: 0 };
+	}
+
+	// GPU ESIC (as gpu_implicit.h's Run): x_0 = x + h v~ (v the soft springs'
+	// step), 'newtonIterations' projections, each C, the conjugate gradients
+	// on (dC W dC^T) y = C from 0 (each product gather.frag and
+	// multiply.frag), x_j+1 = x_j - W dC^T y; the velocities (x_j - x) / h
+	// into b, which it returns
+	esicProject(x, v, h, texel, drag) {
+		const j = this.solver, P = this.passes, L = j.esicLength(), U = P.update.uniforms;
+		for (const p of [P.constraints, P.gather, P.edgeMultiply]) { p.uniforms.grid.value = [this.width, this.rows]; p.uniforms.L.value = L; }
+		const Pr = P.predict.uniforms;
+		Pr.x_tex.value = x; Pr.v_tex.value = v; Pr.pin_tex.value = this.pinTexture; Pr.h.value = h;
+		Pr.drag_texel.value.set(texel[0], texel[1]); Pr.drag_target.value.fromArray(drag.target);
+		this.run(P.predict, this.xp[0]);
+		let xk = 0;
+		U.tol2.value = j.projectionTolerance * j.projectionTolerance;
+		const G = P.gather.uniforms, M = P.edgeMultiply.uniforms, St = P.start.uniforms;
+		G.pin_tex.value = this.pinTexture;
+		for (let it = 0; it < j.newtonIterations; it++) {
+			const xj = this.xp[xk].texture;
+			P.constraints.uniforms.x_tex.value = xj;
+			this.run(P.constraints, this.b);
+			let e = 0;		// from y = 0: r = C, p = C
+			St.b_tex.value = this.b.texture; St.u_tex.value = this.zero.texture; St.v_tex.value = this.zero.texture; St.pin_tex.value = this.zero.texture;
+			this.run(P.start, this.cg[e]);
+			this.reduceTo(1, this.cg[e].textures[1], this.b.texture, null, this.norms);
+			G.x_tex.value = xj; M.x_tex.value = xj; M.g_tex.value = this.esicG.texture; M.pin_tex.value = this.pinTexture; M.regularization.value = j.esicRegularization;
+			for (let c = 0; c < j.projectionIterations; c++) {
+				const cg = this.cg[e].textures;
+				G.apply.value = 0; G.w_tex.value = cg[2]; M.w_tex.value = cg[2];
+				this.run(P.gather, this.esicG);
+				this.run(P.edgeMultiply, this.u);
+				this.reduceTo(0, cg[1], cg[2], this.u.texture, null);
+				U.x_tex.value = cg[0]; U.r_tex.value = cg[1]; U.p_tex.value = cg[2]; U.u_tex.value = this.u.texture;
+				this.run(P.update, this.cg[1 - e]);
+				e = 1 - e;
+			}
+			G.apply.value = 1; G.w_tex.value = this.cg[e].textures[0];
+			this.run(P.gather, this.xp[1 - xk]);
+			xk = 1 - xk;
+		}
+		U.tol2.value = j.tolerance * j.tolerance;
+		St.pin_tex.value = this.pinTexture;
+		const V = P.velocity.uniforms;
+		V.x_tex.value = x; V.xj_tex.value = this.xp[xk].texture; V.pin_tex.value = this.pinTexture; V.h.value = h;
+		this.run(P.velocity, this.b);
+		return this.b.texture;
 	}
 
 	// the soft body's step: the tetrahedra's rotations, then b, the conjugate
@@ -1831,9 +1900,11 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	makeReference() {
 		const ref = new GpuImplicitReference();
 		ref.useFem(this.solver.fem);
+		ref.useEsic(this.solver.esic);
 		Object.assign(ref.body, this.body);
 		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
-		for (const key of ['iterations', 'tolerance', 'strainPasses', 'young', 'poisson', 'massDamping', 'stiffnessDamping']) ref.solver[key] = this.solver[key];
+		for (const key of ['iterations', 'tolerance', 'strainPasses', 'young', 'poisson', 'massDamping', 'stiffnessDamping', 'esicStrain', 'newtonIterations',
+			'projectionIterations', 'projectionTolerance', 'esicRegularization']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);
@@ -1844,6 +1915,10 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 // GPU Corotated FEM (#52): GpuImplicit with 'fem'
 export class GpuCorotatedFem extends GpuImplicit {
 	constructor(renderer) { super(renderer, true); }
+}
+// GPU ESIC (#99): GpuImplicit with 'esic', inextensible cloth by fast projection
+export class GpuEsic extends GpuImplicit {
+	constructor(renderer) { super(renderer, false, true); }
 }
 
 // ---------------------------------------------------------------- GPU IMEX

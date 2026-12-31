@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // opencloth/grid_implicit_euler.h: implicit (backward) Euler for the
 // mass-spring cloth as fragment shaders compute it, after J. Rodriguez-Navarro
 // and A. Susin, "Non structured meshes for Cloth GPU simulation using FEM",
@@ -53,6 +53,26 @@
 // 'stiffness_damping'), as CorotatedFem's step; no strain limiting. The
 // solver is the plain conjugate gradients above (CorotatedFem's are
 // preconditioned).
+//
+// With 'esic', GPU ESIC (#99): inextensible cloth by fast projection, as
+// opencloth::FastProjectionSolver (Goldenthal et al., "Efficient Simulation
+// of Inextensible Cloth", SIGGRAPH 2007). The structural springs are
+// constraints, C = |x_b - x_a|^2 / L - L (L = l (1 + esic_strain)); the
+// shear and bending springs take the implicit step above (its ks and kd of
+// the structural kind 0), giving v~ and x_0 = x + h v~ (a pinned particle
+// stays, or follows the mouse). Then 'newton_iterations' times, at x_j:
+//   (dC W dC^T + r D) y = C(x_j)   by 'projection_iterations' conjugate gradients
+//                             (no change once |r| <= projection_tolerance |C|;
+//                             r D esic_regularization times the diagonal)
+//   x_j+1 = x_j - W dC^T y    (W = M^-1, 0 for a pinned particle)
+// each edge's unknown at its lower corner, (the right edge's, the edge up's)
+// in a particle's x and y, and the product (dC W dC^T) w as two gathers (g =
+// W dC^T w at each particle from its four edges; then each edge's
+// dC . (g_b - g_a)), the matrix never stored. Then v = (x_j - x) / h, x +=
+// h v, the colliders; no strain limiting. Where the CPU's solver halves a
+// step that does not converge and backtracks within an iteration, the GPU
+// cannot (it reads nothing back): a fixed number of each, and
+// MaxEsicStrain() says how far the last step got.
 #pragma once
 
 #include "opencloth/cloth.h"
@@ -96,6 +116,17 @@ public:
 	bool fem = false;
 	Real young = Real(1000), poisson = Real(0.3);		// Young's modulus x thickness (N/m), Poisson's ratio (plane stress)
 	Real mass_damping = Real(0.5), stiffness_damping = Real(0);		// alpha (1/s), beta (s)
+	// GPU ESIC (#99): the structural edges as fast projection's constraints
+	bool esic = false;
+	Real esic_strain = 0;					// the permissible strain e: each edge held at l (1 + e)
+	int newton_iterations = 4;				// projections a step, always all of them
+	int projection_iterations = 30;			// conjugate gradients a projection, always all of them
+	Real projection_tolerance = Real(1e-4);	// an iteration changes nothing once |r| <= this |C|
+	// the system's regularisation, a fraction of its diagonal added to it
+	// (dC W dC^T + r diag) y = C: the taut row between the 0.1 scene's
+	// corners makes it singular (the paper's case Q3), and in float the GPU's
+	// solve then drifted from the CPU's
+	Real esic_regularization = Real(1e-2);
 
 	// a cloth of (quads + 1)^2 particles at rest, spacing metres apart
 	void Init(const ParticleData& p, int quads, Real spacing);
@@ -107,8 +138,13 @@ public:
 	int side() const { return side_; }
 	const Real* rest() const { return rest_; }
 	// a kind of spring's stiffness and damping (with 'fem', the bending springs alone)
-	Real ks(int kind) const { return fem && kind < 2 ? Real(0) : kind == 0 ? stiffness.ks_struct : kind == 1 ? stiffness.ks_shear : stiffness.ks_bend; }
-	Real kd(int kind) const { return fem && kind < 2 ? Real(0) : kind == 0 ? stiffness.kd_struct : kind == 1 ? stiffness.kd_shear : stiffness.kd_bend; }
+	// ('esic': the structural edges are constraints, not springs)
+	Real ks(int kind) const { return (fem && kind < 2) || (esic && kind == 0) ? Real(0) : kind == 0 ? stiffness.ks_struct : kind == 1 ? stiffness.ks_shear : stiffness.ks_bend; }
+	Real kd(int kind) const { return (fem && kind < 2) || (esic && kind == 0) ? Real(0) : kind == 0 ? stiffness.kd_struct : kind == 1 ? stiffness.kd_shear : stiffness.kd_bend; }
+	// 'esic': the edges' held length L = l (1 + esic_strain), and the largest
+	// strain |len - L| / L of a structural edge after the last step
+	Real EsicLength() const { return rest_[0] * (1 + esic_strain); }
+	Real MaxEsicStrain() const { return esic_worst_; }
 	// 'fem': the membranes' Lame parameters (MembraneLameFromYoung), and what
 	// the GPU's textures hold (as GridPd's: opencloth/grid_triangles.h)
 	Lame lame() const { return MembraneLameFromYoung(young, poisson); }
@@ -120,8 +156,8 @@ public:
 private:
 	int side_ = 0;
 	Real rest_[3] = { 0, 0, 0 };
-	Real residual_ = 0;
-	std::vector<Vec3> b_, x_, r_, p_, u_, next_, vel_;
+	Real residual_ = 0, esic_worst_ = 0;
+	std::vector<Vec3> b_, x_, r_, p_, u_, next_, vel_, g_;
 	// 'fem': each quad's triangles' rest shape, and their rotations this step (2 columns each)
 	std::vector<Real> tri_, area_;
 	std::vector<Vec3> rot_;		// rot_[4 k + 2 t + c]: column c of triangle t of the quad at first corner k
@@ -131,6 +167,14 @@ private:
 	// y = A w, from the positions of p and the step h
 	void MultiplyA(const ParticleData& p, Real h, int drag, const Vec3& target, const std::vector<Vec3>& w,
 	               std::vector<Vec3>& y) const;
+	// 'esic' at positions x: each edge's C into c (esic/constraints.frag); g =
+	// W dC^T w at each particle (esic/gather.frag); y = dC g per edge
+	// (esic/multiply.frag); the projection of x (in place)
+	void EsicConstraints(const std::vector<Vec3>& x, std::vector<Vec3>& c) const;
+	void EsicGather(const ParticleData& p, const std::vector<Vec3>& x, const std::vector<Vec3>& w, std::vector<Vec3>& g) const;
+	void EsicMultiply(const std::vector<Vec3>& x, const std::vector<Vec3>& g, const std::vector<Vec3>& w, std::vector<Vec3>& y) const;
+	std::vector<Real> inv_mass_;
+	void EsicProject(const ParticleData& p, std::vector<Vec3>& x);
 };
 
 }	// namespace opencloth

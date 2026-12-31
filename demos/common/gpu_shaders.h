@@ -16553,6 +16553,248 @@ void main() {
 }
 )glsl";
 
+// shaders/esic/constraints.frag
+const char* const kEsicConstraints =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/esic/constraints.frag: GPU ESIC, each edge's C at the positions
+// x_j (x_tex): (C of the edge right, C of the edge up, 0, 0); 0 past the
+// grid (GridImplicitEuler::EsicConstraints)
+uniform sampler2D x_tex;
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 31 December 2026
+// shaders/esic/edges.glsl: GPU ESIC's constraints (#99; opencloth::
+// GridImplicitEuler with 'esic', after Goldenthal et al. 2007): each
+// structural edge at its lower corner, the edge right (x) and the edge up
+// (y) of texel c; C = |x_b - x_a|^2 / L - L, dC/dx_b = 2 (x_b - x_a) / L =
+// -dC/dx_a ('L' the held length, l (1 + e))
+uniform float L;
+// the edge from c along a (0 right, 1 up) on c's layer: its other end, or false
+bool edge_end(ivec2 rows, ivec2 c, int a, out ivec2 n) {
+	n = c + (a == 0 ? ivec2(1, 0) : ivec2(0, 1));
+	return !off_layer(rows, n);
+}
+layout(location = 0) out vec4 c_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c), n;
+	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	vec2 C = vec2(0.0);
+	for (int a = 0; a < 2; a++)
+		if (edge_end(rows, c, a, n)) {
+			vec3 d = texelFetch(x_tex, n, 0).xyz - x;
+			C[a] = dot(d, d) / L - L;
+		}
+	c_out = vec4(C, 0.0, 0.0);
+}
+)glsl";
+
+// shaders/esic/edges.glsl
+const char* const kEsicEdges =
+R"glsl(// Last modified: 31 December 2026
+// shaders/esic/edges.glsl: GPU ESIC's constraints (#99; opencloth::
+// GridImplicitEuler with 'esic', after Goldenthal et al. 2007): each
+// structural edge at its lower corner, the edge right (x) and the edge up
+// (y) of texel c; C = |x_b - x_a|^2 / L - L, dC/dx_b = 2 (x_b - x_a) / L =
+// -dC/dx_a ('L' the held length, l (1 + e))
+uniform float L;
+// the edge from c along a (0 right, 1 up) on c's layer: its other end, or false
+bool edge_end(ivec2 rows, ivec2 c, int a, out ivec2 n) {
+	n = c + (a == 0 ? ivec2(1, 0) : ivec2(0, 1));
+	return !off_layer(rows, n);
+}
+)glsl";
+
+// shaders/esic/gather.frag
+const char* const kEsicGather =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/esic/gather.frag: GPU ESIC, g = W dC^T w at each particle from its
+// four edges' unknowns w (w_tex: (the edge right's, the edge up's) at each
+// edge's lower corner), at the positions x_j (x_tex); W = 1/m, 0 for a pinned
+// particle (pin_tex: r pinned, g mass). 'apply' 0: g (the product's first
+// half), 1: x_j - g (the projection's step, x_j+1). GridImplicitEuler::EsicGather
+uniform sampler2D x_tex, w_tex, pin_tex;
+uniform int apply;
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 31 December 2026
+// shaders/esic/edges.glsl: GPU ESIC's constraints (#99; opencloth::
+// GridImplicitEuler with 'esic', after Goldenthal et al. 2007): each
+// structural edge at its lower corner, the edge right (x) and the edge up
+// (y) of texel c; C = |x_b - x_a|^2 / L - L, dC/dx_b = 2 (x_b - x_a) / L =
+// -dC/dx_a ('L' the held length, l (1 + e))
+uniform float L;
+// the edge from c along a (0 right, 1 up) on c's layer: its other end, or false
+bool edge_end(ivec2 rows, ivec2 c, int a, out ivec2 n) {
+	n = c + (a == 0 ? ivec2(1, 0) : ivec2(0, 1));
+	return !off_layer(rows, n);
+}
+layout(location = 0) out vec4 out_value;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c), n;
+	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	vec2 pin = texelFetch(pin_tex, c, 0).rg;
+	vec3 g = vec3(0.0);
+	if (pin.r < 0.5) {
+		vec2 w = texelFetch(w_tex, c, 0).xy;
+		// its own edges (it is their a), then those of the texels left and below (their b)
+		for (int a = 0; a < 2; a++)
+			if (edge_end(rows, c, a, n)) g -= (2.0 / L) * (texelFetch(x_tex, n, 0).xyz - x) * w[a];
+		ivec2 left = c - ivec2(1, 0), below = c - ivec2(0, 1);
+		if (!off_layer(rows, left)) g += (2.0 / L) * (x - texelFetch(x_tex, left, 0).xyz) * texelFetch(w_tex, left, 0).x;
+		if (!off_layer(rows, below)) g += (2.0 / L) * (x - texelFetch(x_tex, below, 0).xyz) * texelFetch(w_tex, below, 0).y;
+		g /= pin.g;
+	}
+	out_value = apply != 0 ? vec4(x - g, 1.0) : vec4(g, 0.0);
+}
+)glsl";
+
+// shaders/esic/multiply.frag
+const char* const kEsicMultiply =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/esic/multiply.frag: GPU ESIC, the product's second half: each
+// edge's dC . (g_b - g_a) from the particles' g = W dC^T w (g_tex), at the
+// positions x_j (x_tex), plus the regularisation 'regularization' 4 (w_a +
+// w_b) w_e (w_tex the edges' w, pin_tex: r pinned, g mass); (the edge
+// right's, the edge up's, 0, 0), 0 past the grid (GridImplicitEuler::EsicMultiply)
+uniform sampler2D x_tex, g_tex, w_tex, pin_tex;
+uniform float regularization;
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// Last modified: 31 December 2026
+// shaders/esic/edges.glsl: GPU ESIC's constraints (#99; opencloth::
+// GridImplicitEuler with 'esic', after Goldenthal et al. 2007): each
+// structural edge at its lower corner, the edge right (x) and the edge up
+// (y) of texel c; C = |x_b - x_a|^2 / L - L, dC/dx_b = 2 (x_b - x_a) / L =
+// -dC/dx_a ('L' the held length, l (1 + e))
+uniform float L;
+// the edge from c along a (0 right, 1 up) on c's layer: its other end, or false
+bool edge_end(ivec2 rows, ivec2 c, int a, out ivec2 n) {
+	n = c + (a == 0 ? ivec2(1, 0) : ivec2(0, 1));
+	return !off_layer(rows, n);
+}
+layout(location = 0) out vec4 u_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy), rows = layer_rows(c), n;
+	vec3 x = texelFetch(x_tex, c, 0).xyz, g = texelFetch(g_tex, c, 0).xyz;
+	vec2 w = texelFetch(w_tex, c, 0).xy, u = vec2(0.0);
+	vec2 pin = texelFetch(pin_tex, c, 0).rg;
+	float wa = pin.r > 0.5 ? 0.0 : 1.0 / pin.g;
+	for (int a = 0; a < 2; a++)
+		if (edge_end(rows, c, a, n)) {
+			vec2 pn = texelFetch(pin_tex, n, 0).rg;
+			float wb = pn.r > 0.5 ? 0.0 : 1.0 / pn.g;
+			u[a] = dot((2.0 / L) * (texelFetch(x_tex, n, 0).xyz - x), texelFetch(g_tex, n, 0).xyz - g) + regularization * 4.0 * (wa + wb) * w[a];
+		}
+	u_out = vec4(u, 0.0, 0.0);
+}
+)glsl";
+
+// shaders/esic/predict.frag
+const char* const kEsicPredict =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/esic/predict.frag: GPU ESIC, the positions before the projection,
+// x_0 = x + h v~ (v_tex: the soft springs' implicit step); a pinned particle
+// stays, or is where the mouse drags it
+uniform sampler2D x_tex, v_tex, pin_tex;
+uniform float h;
+// Last modified: 24 December 2026
+// shaders/common/drag.glsl: the particle the mouse drags ((-1, -1): none) and
+// where to, for the passes that move it or pull it
+uniform ivec2 drag_texel;
+uniform vec3 drag_target;
+layout(location = 0) out vec4 x_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 x = texelFetch(x_tex, c, 0).xyz;
+	if (texelFetch(pin_tex, c, 0).r > 0.5)
+		x_out = vec4(c == drag_texel ? drag_target : x, 1.0);
+	else
+		x_out = vec4(x + h * texelFetch(v_tex, c, 0).xyz, 1.0);
+}
+)glsl";
+
+// shaders/esic/velocity.frag
+const char* const kEsicVelocity =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/esic/velocity.frag: GPU ESIC, the velocities the projection gives,
+// v = (x_j - x) / h (xj_tex the projected positions, x_tex those at the
+// step's start); 0 for a pinned particle. implicit_euler/integrate.frag then
+// takes x + h v (x_j) and the obstacles
+uniform sampler2D x_tex, xj_tex, pin_tex;
+uniform float h;
+layout(location = 0) out vec4 v_out;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	bool pinned = texelFetch(pin_tex, c, 0).r > 0.5;
+	v_out = vec4(pinned ? vec3(0.0) : (texelFetch(xj_tex, c, 0).xyz - texelFetch(x_tex, c, 0).xyz) / h, 0.0);
+}
+)glsl";
+
 // shaders/explicit_euler/stage.frag
 const char* const kExplicitEulerStage =
 R"glsl(#version 330 core
@@ -38642,6 +38884,11 @@ const char* const kPassFragments[] = {
 	kDebugOgcProjection,
 	kDebugOgcTopology,
 	kDebugTextureView,
+	kEsicConstraints,
+	kEsicGather,
+	kEsicMultiply,
+	kEsicPredict,
+	kEsicVelocity,
 	kExplicitEulerStage,
 	kExplicitEulerStep,
 	kFemRotation,
@@ -38684,6 +38931,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 69;
+const int kPassFragmentCount = 74;
 
 }	// namespace gpu_shaders

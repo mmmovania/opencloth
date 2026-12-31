@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // demos/common/gpu_implicit.h: implicit (backward) Euler for the mass-spring
 // cloth in GLSL fragment shaders, after J. Rodriguez-Navarro and A. Susin,
 // "Non structured meshes for Cloth GPU simulation using FEM", VRIPHYS 2006:
@@ -64,6 +64,19 @@
 // their push; A: their blocks, so the conjugate gradients solve with them),
 // and its 'end', after 6., keeps the particles within their displacement
 // bounds and finds the next substep's.
+//
+// GPU ESIC (#99; g.esic, after CreateEsic()): inextensible cloth by fast
+// projection (opencloth::GridImplicitEuler's 'esic', Goldenthal et al.
+// 2007). 1. to 4. as above with the shear and bending springs alone (the
+// structural ones are constraints), giving v~; esic/predict.frag x_0 = x +
+// h v~; then 'newton_iterations' projections, each: esic/constraints.frag
+// C (into b), the conjugate gradients (cg_start.frag from 0, the reductions,
+// cg_update.frag) on (dC W dC^T) y = C with each product two passes,
+// esic/gather.frag (g = W dC^T p) and esic/multiply.frag (dC g, each edge),
+// and esic/gather.frag with 'apply' (x_j+1 = x_j - W dC^T y); each edge's
+// unknown at its lower corner, the edge right's in x, the edge up's in y.
+// esic/velocity.frag v = (x_j - x) / h (into b), then 5. as above (x + h v
+// = x_j, the obstacles); no strain limiting.
 // A pass costs about 10 us of overhead on desktop GPUs, more than the work at
 // these sizes, so the passes are few: 4 an iteration, the CG's three textures
 // in fixed framebuffers (no reattaching), the uniform locations cached.
@@ -99,6 +112,9 @@ struct GpuImplicit {
 	IndexLists support, cells;						// each node's support, each particle's cells
 	GLuint cell_rotation = 0, b_cells = 0, multiply_cells = 0;
 	GLuint self_b[3] = {}, self_multiply[3] = {};		// with SELF_CONTACTS (springs, membranes, cells), made when first used
+	Target xp[2], g, zero;							// GPU ESIC: the projected positions (ping-pong), W dC^T w, zeros
+	GLuint predict = 0, constraints = 0, gather = 0, edge_multiply = 0, velocity = 0;
+	int xp_k = 0;
 	int crot_k = 0, k_rows = 0;
 	static const int kBlocksWidth = 2048;			// meshless_cloth/cells.glsl's
 	GLuint cg_framebuffer[2] = { 0, 0 };				// x, r, p of each set attached once
@@ -155,6 +171,17 @@ struct GpuImplicit {
 		rotation = Program(kPassVertex, gpu_shaders::kFemRotation);
 		b_fem = Program(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerB, "FEM").c_str());
 		multiply_fem = Program(kPassVertex, WithDefine(gpu_shaders::kImplicitEulerMultiply, "FEM").c_str());
+	}
+
+	// GPU ESIC's textures and passes
+	void CreateEsic() {
+		const std::vector<float> zeros(4 * std::size_t(width) * std::size_t(height), 0.0f);
+		for (Target* t : { &xp[0], &xp[1], &g, &zero }) t->Create(width, height, zeros.data());
+		predict = Program(kPassVertex, gpu_shaders::kEsicPredict);
+		constraints = Program(kPassVertex, gpu_shaders::kEsicConstraints);
+		gather = Program(kPassVertex, gpu_shaders::kEsicGather);
+		edge_multiply = Program(kPassVertex, gpu_shaders::kEsicMultiply);
+		velocity = Program(kPassVertex, gpu_shaders::kEsicVelocity);
 	}
 
 	// GPU Corotated FEM on a soft body: the tetrahedra of the twin t (Init
@@ -263,6 +290,8 @@ struct GpuImplicit {
 			for (Target* t : { &tet, &dm[0], &dm[1], &dm[2], &rest, &trot[0], &trot[1], &trot[2] }) all.push_back(t);
 			tets.Release();
 		}
+		if (predict)
+			for (Target* t : { &xp[0], &xp[1], &g, &zero }) all.push_back(t);
 		if (cell_rotation) {
 			for (Target* t : { &rest, &frame[0], &frame[1], &frame[2], &krow[0], &krow[1], &krow[2] }) all.push_back(t);
 			for (auto& c : crot)
@@ -279,7 +308,8 @@ struct GpuImplicit {
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
 		for (GLuint p : { self_b[0], self_b[1], self_b[2], self_multiply[0], self_multiply[1], self_multiply[2] }) glDeleteProgram(p);
-		for (GLuint p : { b_pass, multiply, start, update, integrate, strain, rotation, b_fem, multiply_fem, tet_rotation, b_tets, multiply_tets, cell_rotation, b_cells, multiply_cells })
+		for (GLuint p : { b_pass, multiply, start, update, integrate, strain, rotation, b_fem, multiply_fem, tet_rotation, b_tets, multiply_tets, cell_rotation, b_cells, multiply_cells,
+		                  predict, constraints, gather, edge_multiply, velocity })
 			if (p) glDeleteProgram(p);
 		glDeleteFramebuffers(2, cg_framebuffer);
 		*this = GpuImplicit();
@@ -295,6 +325,10 @@ struct GpuImplicit {
 		opencloth::Lame lame = { 0, 0 };
 		int iterations = 0, strain_passes = 0;
 		bool strain_limit = false;
+		// GPU ESIC: the structural edges as constraints (GridImplicitEuler's 'esic')
+		bool esic = false;
+		float esic_length = 0, projection_tolerance = 0, esic_regularization = 0;
+		int newton_iterations = 0, projection_iterations = 0;
 	};
 
 	// one step of 'substeps' substeps with opencloth::GridImplicitEuler's parameters
@@ -317,9 +351,15 @@ struct GpuImplicit {
 		q.tolerance = float(g.tolerance);
 		q.lame = g.lame();
 		q.iterations = g.iterations;
-		q.strain_limit = g.strain_limit && q.mode == Params::kSprings;
+		q.esic = g.esic && predict && q.mode == Params::kSprings;
+		q.strain_limit = g.strain_limit && q.mode == Params::kSprings && !q.esic;
 		q.strain_passes = g.strain_passes;
 		q.max_stretch = float(g.max_stretch);
+		q.esic_length = float(g.EsicLength());
+		q.newton_iterations = g.newton_iterations;
+		q.projection_iterations = g.projection_iterations;
+		q.projection_tolerance = float(g.projection_tolerance);
+		q.esic_regularization = float(g.esic_regularization);
 		Run(gpu, q, substeps, dt, drag, target, o, hooks, in_solver);
 	}
 	// GPU Corotated FEM on a soft body (after CreateTets()): one step with the
@@ -432,6 +472,23 @@ struct GpuImplicit {
 			glUniform1f(loc(strain, "h"), h);
 		}
 
+		if (g.esic) {		// GPU ESIC's passes
+			for (GLuint p : { constraints, gather, edge_multiply }) {
+				gpu.Use(p);
+				glUniform2i(loc(p, "grid"), width, rows);
+				glUniform1f(loc(p, "L"), g.esic_length);
+			}
+			gpu.Use(predict);
+			glUniform1f(loc(predict, "h"), h);
+			glUniform2i(loc(predict, "drag_texel"), ti, tj);
+			glUniform3f(loc(predict, "drag_target"), float(target.x), float(target.y), float(target.z));
+			gpu.Use(velocity);
+			glUniform1f(loc(velocity, "h"), h);
+			gpu.Use(edge_multiply);
+			glUniform1f(loc(edge_multiply, "regularization"), g.esic_regularization);
+		}
+		const GLint gather_apply = g.esic ? loc(gather, "apply") : -1, tol2 = loc(update, "tol2");
+
 		const GLuint pins = gpu.pins.texture;
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
@@ -512,12 +569,47 @@ struct GpuImplicit {
 				            { "u_tex", u.texture }, { "sums", reduction.result() }, { "norms", norms.texture } });
 				k = 1 - k;
 			}
+			GLuint v_new = cg[k][0].texture;
+			// GPU ESIC: x_0 = x + h v~, projected onto the constraints, v = (x_j - x) / h
+			if (g.esic) {
+				gpu.Pass(predict, xp[0], { { "x_tex", x }, { "v_tex", v_new }, { "pin_tex", pins } });
+				xp_k = 0;
+				gpu.Use(update);
+				glUniform1f(tol2, g.projection_tolerance * g.projection_tolerance);
+				for (int it = 0; it < g.newton_iterations; it++) {
+					const GLuint xj = xp[xp_k].texture;
+					gpu.Pass(constraints, b, { { "x_tex", xj } });
+					int e = 0;		// (dC W dC^T) y = C from y = 0: r = C, p = C
+					gpu.PassTo(cg_framebuffer[e], 3, start,
+					           { { "b_tex", b.texture }, { "u_tex", zero.texture }, { "v_tex", zero.texture }, { "pin_tex", zero.texture } });
+					reduction.Reduce(gpu, 1, cg[e][1].texture, b.texture, 0, &norms);
+					for (int c = 0; c < g.projection_iterations; c++) {
+						gpu.Use(gather);
+						glUniform1i(gather_apply, 0);
+						gpu.Pass(gather, this->g, { { "x_tex", xj }, { "w_tex", cg[e][2].texture }, { "pin_tex", pins } });
+						gpu.Pass(edge_multiply, u, { { "x_tex", xj }, { "g_tex", this->g.texture }, { "w_tex", cg[e][2].texture }, { "pin_tex", pins } });
+						reduction.Reduce(gpu, 0, cg[e][1].texture, cg[e][2].texture, u.texture, nullptr);
+						gpu.PassTo(cg_framebuffer[1 - e], 3, update,
+						           { { "x_tex", cg[e][0].texture }, { "r_tex", cg[e][1].texture }, { "p_tex", cg[e][2].texture },
+						             { "u_tex", u.texture }, { "sums", reduction.result() }, { "norms", norms.texture } });
+						e = 1 - e;
+					}
+					gpu.Use(gather);
+					glUniform1i(gather_apply, 1);
+					gpu.Pass(gather, xp[1 - xp_k], { { "x_tex", xj }, { "w_tex", cg[e][0].texture }, { "pin_tex", pins } });
+					xp_k = 1 - xp_k;
+				}
+				gpu.Use(update);
+				glUniform1f(tol2, g.tolerance * g.tolerance);
+				gpu.Pass(velocity, b, { { "x_tex", x }, { "xj_tex", xp[xp_k].texture }, { "pin_tex", pins } });
+				v_new = b.texture;
+			}
 			// 5. positions and the obstacles, into the spare position texture and
 			// vel_spare; the held particles where they are at the substep's end
 			gpu.Use(integrate);
 			glUniform1f(held_time, o.time + float(s + 1) * h);
 			gpu.PassN(integrate, { &gpu.spare, &vel_spare },
-			          { { "x_tex", x }, { "v_tex", cg[k][0].texture }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
+			          { { "x_tex", x }, { "v_tex", v_new }, { "pin_tex", pins }, { "held_tex", gpu.held.texture } });
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(vel, vel_spare);
 			// 6. strain limiting

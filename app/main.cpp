@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // app/main.cpp: the OpenCloth showcase app. One window with every method:
 // pick one, change its parameters, pause, step or reset it, and compare how
 // long the methods take. The methods themselves are in methods/, behind the
@@ -99,6 +99,7 @@ std::vector<std::unique_ptr<Method>> MakeMethods() {
 	m.push_back(MakeGpuCorotatedFem());
 	m.push_back(MakeGpuMeshlessFem());
 	m.push_back(MakeGpuMeshlessCloth());
+	m.push_back(MakeGpuEsic());		// last: the methods' numbers (--method N) stay as they were
 	return m;
 }
 

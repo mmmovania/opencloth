@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // methods.js: the simulation methods of the OpenCloth web app, the same as
 // in the C++ app (app/ in the repository). Every method implements one
 // interface:
@@ -2658,8 +2658,18 @@ export class GpuImplicitReference extends MassSpringMethod {
 		this.solver.fem = on;
 		this.substeps = on ? 4 : 2;
 	}
-	get name() { return this.solver.fem ? 'GPU Corotated FEM (CPU reference)' : 'GPU Implicit Euler (CPU reference)'; }
+	// GPU ESIC (#99): the structural edges as fast projection's constraints;
+	// 20 conjugate gradient iterations for the soft springs, 4 projections of 20
+	useEsic(on) {
+		this.solver.esic = on;
+		this.solver.iterations = on ? 20 : 50;
+		this.solver.projectionIterations = 20;
+	}
+	get name() {
+		return this.solver.fem ? 'GPU Corotated FEM (CPU reference)' : this.solver.esic ? 'GPU ESIC (CPU reference)' : 'GPU Implicit Euler (CPU reference)';
+	}
 	get description() {
+		if (this.solver.esic) return 'Inextensible cloth by fast projection (Goldenthal et al., SIGGRAPH 2007) on the grid, as fragment shaders compute it: the structural edges constraints, the soft springs in an implicit step, then Newton projections each solved by matrix-free conjugate gradients.';
 		if (this.solver.fem) return 'Corotated linear membranes on the grid\'s triangles with implicit Euler and the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 		return 'Implicit Euler for the grid\'s springs, matrix-free, with the conjugate gradients of Rodriguez-Navarro and Susin (VRIPHYS 2006), as fragment shaders compute it.';
 	}
@@ -2733,6 +2743,11 @@ export class GpuImplicitReference extends MassSpringMethod {
 			f.add(j, 'stiffnessDamping', 0, 0.1, 0.0001).name('stiffness damping (s)');
 			f.add(this.stiffness, 'ksBend', 0, 5000, 1).name('ks bend (N/m)');
 			f.add(this.stiffness, 'kdBend', -5, 0, 0.01).name('kd bend (N s/m)');
+		} else if (this.solver.esic) {		// GPU ESIC: the projections
+			folder.add(this.solver, 'newtonIterations', 1, 20, 1).name('projections');
+			folder.add(this.solver, 'projectionIterations', 1, 200, 1).name('projection CG iterations');
+			folder.add(this.solver, 'esicStrain', 0, 0.2, 0.001).name('permissible strain');
+			this.springUI(folder);
 		} else {
 			folder.add(this.solver, 'strainPasses', 1, 10, 1).name('strain passes');
 			this.springUI(folder);

@@ -1,4 +1,4 @@
-// Last modified: 20 December 2026
+// Last modified: 31 December 2026
 // test_fast_projection: inextensible cloth by fast projection (Goldenthal et
 // al. 2007, opencloth/fast_projection.h).
 //   * a pendulum: the projection lands on the closest point of the circle
@@ -16,9 +16,17 @@
 //     its line, in half steps where a step does not converge
 //   * the contacts run once per (half) step, after the projection: a cloth
 //     dropped onto the ground comes to rest on it
+//   * GPU ESIC's CPU twin (#99, opencloth::GridImplicitEuler with 'esic': a
+//     fixed number of projections, each by matrix-free conjugate gradients):
+//     the 0.1 scene's cloth (its two held corners a taut row, the paper's case
+//     Q3) and the cloth held by one corner within 1 % for 2 s (about 0.55 %
+//     while swinging fastest); its first step within 2 mm of
+//     FastProjectionSolver's (1 um: their soft springs' solves differ, GPU
+//     Implicit Euler's conjugate gradients and ImplicitEuler's)
 //
 // Prints each failed check; returns 1 if any failed.
 #include "opencloth/fast_projection.h"
+#include "opencloth/grid_implicit_euler.h"
 #include "opencloth/mass_spring.h"
 
 #include <algorithm>
@@ -300,6 +308,54 @@ static void Contacts() {
 	CHECK(speed < Real(0.05));
 }
 
+static Cloth GpuEsicCloth(bool two_corners) {
+	GridDesc g;
+	g.nx = g.ny = 20;
+	g.size_u = g.size_v = 4;
+	g.origin[0] = -2; g.origin[1] = 5; g.origin[2] = 0;
+	g.gsm = 200;
+	Cloth c = MakeGrid(g);
+	c.Pin(0);
+	if (two_corners) c.Pin(20);
+	return c;
+}
+static void GpuEsicTwin() {
+	for (int two = 1; two >= 0; two--) {
+		Cloth c = GpuEsicCloth(two == 1);
+		GridImplicitEuler e;
+		e.esic = true;
+		e.iterations = 20;
+		e.projection_iterations = 20;
+		e.Init(c.particles, 20, Real(0.2));
+		Real worst = 0;
+		for (int frame = 0; frame < 120; frame++) {
+			for (int s = 0; s < 2; s++) e.Step(c.particles, Real(1) / 120, -1, Vec3(), [](Real*, Real*, Real*, std::size_t) {});
+			worst = std::max(worst, e.MaxEsicStrain());
+		}
+		bool finite = true;
+		for (std::size_t i = 0; i < c.particles.size(); i++) finite = finite && std::isfinite(double(c.particles.y[i]));
+		CHECK(finite);
+		std::printf("GPU ESIC's twin, %s: the largest edge strain over 2 s %.5f\n", two ? "two corners held" : "one corner held", double(worst));
+		CHECK(worst < Real(0.01));		// about 0.55 % at worst, while it swings fastest
+	}
+	// one step against FastProjectionSolver (the soft springs alike: shear and bending, kd -2)
+	Cloth a = GpuEsicCloth(true), b = GpuEsicCloth(true);
+	GridImplicitEuler e;
+	e.esic = true;
+	e.forces.damping = 0;
+	e.Init(a.particles, 20, Real(0.2));
+	e.Step(a.particles, Real(1) / 120, -1, Vec3(), [](Real*, Real*, Real*, std::size_t) {});
+	FastProjectionSolver fp;
+	fp.tolerance = Real(1e-5);
+	fp.AddCloth(b, e.stiffness);
+	fp.Step(b.particles, Real(1) / 120);
+	Real apart = 0;
+	for (std::size_t i = 0; i < a.particles.size(); i++)
+		apart = std::max(apart, Length(Vec3(a.particles.x[i] - b.particles.x[i], a.particles.y[i] - b.particles.y[i], a.particles.z[i] - b.particles.z[i])));
+	std::printf("GPU ESIC's twin and FastProjectionSolver after a step: %.2e m apart\n", double(apart));
+	CHECK(apart < Real(0.002));
+}
+
 int main() {
 	Pendulum();
 	Quadratic();
@@ -308,6 +364,7 @@ int main() {
 	Momentum();
 	TautRow();
 	Contacts();
+	GpuEsicTwin();
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
 	else

@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // app/methods/methods.h: the methods the app hosts. Adding a method: write a
 // class that implements Method (cloth methods derive from ClothMethod), add a
 // Make function here and a line in MakeMethods() in main.cpp.
@@ -37,6 +37,7 @@ std::unique_ptr<Method> MakeGpuPd();				// GPU PD (GLSL), projective dynamics, C
 std::unique_ptr<Method> MakeGpuVbd();				// GPU VBD (GLSL), vertex block descent in five colours (#79)
 std::unique_ptr<Method> MakeGpuAvbd();				// GPU AVBD (GLSL), augmented VBD, its state in textures (#79)
 std::unique_ptr<Method> MakeGpuCorotatedFem();		// GPU Corotated FEM (GLSL), corotated membranes on GPU implicit Euler (#52)
+std::unique_ptr<Method> MakeGpuEsic();		// GPU ESIC (GLSL), inextensible cloth by fast projection on GPU implicit Euler (#99)
 std::unique_ptr<Method> MakeGpuMeshlessFem();		// GPU Meshless FEM (GLSL), phyxels with index lists (#81)
 std::unique_ptr<Method> MakeGpuMeshlessCloth();		// GPU Meshless Cloth (GLSL), the meshless shell's cells with index lists (#90)
 
