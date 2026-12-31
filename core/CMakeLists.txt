@@ -1,4 +1,4 @@
-# Last modified: 30 December 2026
+# Last modified: 31 December 2026
 # opencloth_core: the cloth data and solvers shared by the demos (see README.md). It needs
 # only a C++14 compiler: no OpenGL, no window library, nothing from dep/.
 #
@@ -14,6 +14,14 @@ project(OpenClothCore LANGUAGES CXX)
 if(PROJECT_IS_TOP_LEVEL OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 	set(CMAKE_CXX_STANDARD 14)
 	set(CMAKE_CXX_STANDARD_REQUIRED ON)
+	# C++17 in a C++14 build an error, not GCC's and Clang's warning: the Visual
+	# Studio projects build as C++14 (/std:c++14) and refuse it (an inline
+	# variable got through as a warning here and failed there, C7525)
+	include(CheckCXXCompilerFlag)
+	check_cxx_compiler_flag(-Werror=c++17-extensions OPENCLOTH_HAS_CXX17_EXTENSIONS_ERROR)
+	if(OPENCLOTH_HAS_CXX17_EXTENSIONS_ERROR)
+		add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Werror=c++17-extensions>)
+	endif()
 	if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 		set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 	endif()
