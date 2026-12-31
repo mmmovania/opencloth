@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // opencloth/paper_scenes.h: scenes after figures of the methods' papers (#97),
 // each the comparison the paper makes, side by side, on the core's solvers.
 // One paper at a time; so far:
@@ -80,6 +80,21 @@
 //                    fine to coarse (the last fine at the sides, coarse
 //                    inside), PD's triangle constraints: they sag alike.
 //                    Drawn as the figure (panel_look "studio").
+//   kVbdRibbons      Chen, Liu, Yang and Yuksel, "Vertex Block Descent",
+//                    SIGGRAPH 2024, figure 2 ("Twisting two beams
+//                    together"), with two ribbons for the beams: a pink and a
+//                    blue ribbon, 1 m by 15 cm (61 x 11 particles each), one
+//                    in front of the other, crossed in an X at 20 degrees;
+//                    clamps hold both ends of both and turn about the long
+//                    axis, the left ones one way and the right ones the
+//                    other, three turns between them in 6 s while moving 10
+//                    cm in each, then stop. VBD (VbdSolver) with the
+//                    ribbons' contacts as Offset Geometric Contact's energy
+//                    in each vertex's step (opencloth/ogc.h) with friction,
+//                    and each particle within its displacement bound, so no
+//                    crossings; no gravity. The ribbons wrap round each other
+//                    and buckle into a coiled rope. Drawn as the figure:
+//                    pink and blue on white.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -92,13 +107,14 @@
 #include "opencloth/cloth.h"
 #include "opencloth/vec3.h"
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -164,6 +180,9 @@ public:
 	// how the figure draws its pieces: their colour, and whether with their
 	// warp and weft (Provot's meshes) or smooth (XPBD's figure)
 	float cloth_color[3] = { 0.82f, 0.82f, 0.85f };
+	// a colour per piece in place of cloth_color (VBD's pink and blue ribbons)
+	std::vector<std::array<float, 3>> piece_colors;
+	const float* PieceColor(std::size_t k) const { return k < piece_colors.size() ? piece_colors[k].data() : cloth_color; }
 	bool warp_and_weft = true;
 	// solids to draw (and that the scene collides with): upright cylinders
 	// with rounded edges, of 'radius' and 'height' standing on 'base'

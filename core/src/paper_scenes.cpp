@@ -2,6 +2,7 @@
 // opencloth/paper_scenes.cpp: see paper_scenes.h
 #include "opencloth/paper_scenes.h"
 
+#include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
 #include "opencloth/delaunay.h"
 #include "opencloth/fast_projection.h"
@@ -9,7 +10,9 @@
 #include "opencloth/mass_spring.h"
 #include "opencloth/pbd.h"
 #include "opencloth/pd.h"
+#include "opencloth/ogc.h"
 #include "opencloth/sbd.h"
+#include "opencloth/vbd.h"
 #include "opencloth/wind.h"
 #include "opencloth/xpbd.h"
 
@@ -31,6 +34,7 @@ const char* PaperSceneName(int id) {
 	case kSbdStrains: return "SBD figure 3: x-stretch, y-stretch and shear stiffness varied";
 	case kPdIterations: return "PD figure 4: PBD and PD at 4, 20, 40 and 80 iterations";
 	case kPdMeshes: return "PD figure 5: one surface on four meshes";
+	case kVbdRibbons: return "VBD figure 2: two ribbons twisted together";
 	default: return "";
 	}
 }
@@ -54,6 +58,8 @@ const char* PaperSceneReference(int id) {
 	case kPdIterations:
 	case kPdMeshes:
 		return "Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014";
+	case kVbdRibbons:
+		return "Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024";
 	default: return "";
 	}
 }
@@ -1012,6 +1018,152 @@ private:
 	std::vector<Real> rest_x_[4];
 };
 
+
+// VBD's figure 2 with two ribbons: see paper_scenes.h. Both ribbons are one
+// cloth here (the contacts between them are the cloth's with itself), copied
+// into the two pieces after each step.
+const Real kRibbonLength = 1, kRibbonWidth = Real(0.15), kRibbonCross = Real(10) * Real(3.14159265358979323846) / 180;
+const Real kRibbonTurns = 3, kRibbonTwistTime = 6, kRibbonSqueeze = Real(0.1), kRibbonThickness = Real(0.004);
+class VbdRibbons : public PaperScene {
+public:
+	VbdRibbons() {
+		const int along = 40, across = 6;
+		for (int k = 0; k < 2; k++) {
+			// level (facing up, lit from above as the figure), the pink (k 0) 1 cm
+			// above, turned +10 degrees about the vertical, the blue below, -10
+			const Real a = (k == 0 ? 1 : -1) * kRibbonCross, c = std::cos(a), sn = std::sin(a), y = kRibbonHeight + (k == 0 ? 1 : -1) * Real(0.01);
+			GridDesc g;
+			g.nx = along;
+			g.ny = across;
+			g.size_u = kRibbonLength;
+			g.size_v = kRibbonWidth;
+			g.axis_u[0] = c; g.axis_u[1] = 0; g.axis_u[2] = -sn;
+			g.axis_v[0] = -sn; g.axis_v[1] = 0; g.axis_v[2] = -c;
+			const Real u0 = -kRibbonLength / 2, v0 = -kRibbonWidth / 2;
+			g.origin[0] = u0 * c - v0 * sn; g.origin[1] = y; g.origin[2] = -u0 * sn - v0 * c;
+			g.gsm = 200;
+			Cloth ribbon = MakeGrid(g);
+			for (int j = 0; j <= across; j++)
+				for (int i : { 0, along }) ribbon.Pin(GridIndex(along, i, j));
+			const std::uint32_t offset = std::uint32_t(whole_.particles.size());
+			if (k == 0) whole_ = ribbon;
+			else whole_.Append(ribbon);
+			sizes_[k] = ribbon.particles.size();
+			for (int j = 0; j <= across; j++)
+				for (int i : { 0, along }) {
+					const std::uint32_t q = offset + GridIndex(along, i, j);
+					const ParticleData& p = whole_.particles;
+					held_.push_back(q);
+					held_start_.push_back(Vec3(p.x[q], p.y[q], p.z[q]));
+				}
+			pieces.push_back(std::move(ribbon));
+			labels.push_back(k == 0 ? "pink" : "blue");
+		}
+		// stiff along and across, softer in shear and much softer in bending,
+		// so that the twist buckles the ribbons into a coil
+		SpringStiffness ks;
+		ks.ks_shear *= Real(0.1); ks.kd_shear *= Real(0.1);
+		ks.ks_bend *= Real(0.02); ks.kd_bend *= Real(0.02);
+		vbd_.AddSprings(MakeSprings(whole_, ks));
+		vbd_.Build(whole_.particles.size());
+		vbd_.iterations = 6;
+		vbd_.gravity = Vec3(0, 0, 0);		// as the paper's: none
+		self_.Init(whole_);
+		self_.thickness = kRibbonThickness;
+		self_.ogc = true;
+		energy_.radius = kRibbonThickness;
+		energy_.stiffness = Real(1e4);
+		energy_.friction = Real(0.5);
+		piece_colors = { { 0.86f, 0.40f, 0.74f }, { 0.36f, 0.68f, 0.80f } };		// the figure's pink and blue
+		warp_and_weft = false;
+		backdrop = true;
+		backdrop_color[0] = backdrop_color[1] = backdrop_color[2] = 1.0f;
+		look_at = Vec3(0, kRibbonHeight, 0);
+		distance = 1.15f;
+		yaw = 0.0f;
+		pitch = 60.0f;		// from above and in front, as the figure
+		color_scale = Real(0.1);
+	}
+	void Step(Real dt) override {
+		ParticleData& p = whole_.particles;
+		const int substeps = 5;
+		// the bounds' reach for particles up to 1 m/s (the clamps' corners move at
+		// 0.4 m/s at most; the 10 m/s of the apps' contact scenes reaches 4 cm, a
+		// thousand pairs a particle on these 1.5 cm quads)
+		const Real h = dt / Real(substeps), gamma = Real(0.45), max_speed = 1;
+		Vec3Array& q = vbd_.positions;
+		for (int s = 0; s < substeps; s++) {
+			const Points start{ p.x.data(), p.y.data(), p.z.data() };
+			vbd_.Predict(p, h);
+			for (std::size_t k = 0; k < held_.size(); k++) {		// the clamps where they are at the substep's end
+				const Vec3 x = Held(k, time + Real(s + 1) * h);
+				q.set(held_[k], x.x, x.y, x.z);
+			}
+			// OGC's contacts among the pairs that may touch on the way to where
+			// the particles are headed, and each particle's bound
+			self_.ogc_edge_slack = Real(kOgcEdgeSlack) * kRibbonThickness;
+			self_.Gather(start, Points{ q.x.data(), q.y.data(), q.z.data() }, kRibbonThickness);
+			self_.ogc_edge_slack = 0;
+			energy_.friction_epsilon = Real(0.01) * h;
+			energy_.Build(self_.mesh(), self_.ogc_topology(), self_.gathered());
+			self_.Bounds(start, kRibbonThickness + max_speed * h / gamma, gamma, bounds_);
+			vbd_.self_contacts = &energy_;
+			vbd_.Solve(p, MouseDrag(), h);
+			for (std::size_t i = 0; i < q.size() && i < bounds_.size(); i++) {
+				if (!(p.inv_mass[i] > 0)) continue;
+				const Vec3 a = start(int(i)), e = Vec3(q.x[i], q.y[i], q.z[i]) - a;
+				const Real l = Length(e);
+				if (l > bounds_[i] && l > 0) q.set(i, a.x + e.x * bounds_[i] / l, a.y + e.y * bounds_[i] / l, a.z + e.z * bounds_[i] / l);
+			}
+			vbd_.Finish(p, h);
+		}
+		time += dt;
+		// into the two pieces
+		std::size_t at = 0;
+		for (int k = 0; k < 2; k++) {
+			ParticleData& r = pieces[std::size_t(k)].particles;
+			for (std::size_t i = 0; i < sizes_[k]; i++, at++) r.set_position(i, p.x[at], p.y[at], p.z[at]);
+		}
+		if (++frames_ % 10 == 1) crossings_ = CountIntersections(self_.mesh(), Points{ p.x.data(), p.y.data(), p.z.data() });
+	}
+	// the turns between the two ends so far
+	Real Turns() const { return kRibbonTurns * Ease(time); }
+	std::size_t Crossings() const { return CountIntersections(self_.mesh(), Points{ whole_.particles.x.data(), whole_.particles.y.data(), whole_.particles.z.data() }); }
+	std::string Status() const override {
+		char buf[96];
+		std::snprintf(buf, sizeof(buf), "%.2f turns of twist, %d crossings", double(Turns()), int(crossings_));
+		return buf;
+	}
+
+private:
+	static constexpr Real kRibbonHeight = Real(1.2);
+	// 0 to 1 over the twist's time, smoothly started and stopped
+	static Real Ease(Real t) {
+		const Real u = std::min(std::max(t / kRibbonTwistTime, Real(0)), Real(1));
+		return u * u * (3 - 2 * u);
+	}
+	// clamp particle k at time t: turned about the x axis through the middle,
+	// the left end (x < 0) by +half the turns, the right by -half, and moved in
+	Vec3 Held(std::size_t k, Real t) const {
+		const Vec3 x0 = held_start_[k], axis(1, 0, 0), middle(0, kRibbonHeight, 0);
+		const Real side = x0.x < 0 ? 1 : -1, e = Ease(t), angle = side * Real(3.14159265358979323846) * kRibbonTurns * e;
+		const Vec3 r = x0 - middle;
+		const Real d = Dot(r, axis);
+		const Vec3 w = r - d * axis, c = std::cos(angle) * w + std::sin(angle) * Cross(axis, w);
+		return middle + (d + side * kRibbonSqueeze * e) * axis + c;
+	}
+	Cloth whole_;
+	std::size_t sizes_[2] = { 0, 0 };
+	std::vector<std::uint32_t> held_;
+	std::vector<Vec3> held_start_;
+	VbdSolver vbd_;
+	SelfCollision self_;
+	OgcContactEnergy energy_;
+	std::vector<Real> bounds_;
+	std::size_t crossings_ = 0;
+	int frames_ = 0;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1028,6 +1180,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
 	case kSbdStrains: return std::unique_ptr<PaperScene>(new SbdStrains());
 	case kPdIterations: return std::unique_ptr<PaperScene>(new PdIterations());
 	case kPdMeshes: return std::unique_ptr<PaperScene>(new PdMeshes());
+	case kVbdRibbons: return std::unique_ptr<PaperScene>(new VbdRibbons());
 	default: return nullptr;
 	}
 }

@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // test_paper_scenes: the scenes after the papers' figures (#97).
 //   * ESIC's figure 1 patch: 17 x 17 particles pinned at the two top
 //     corners, 1 m apart; every structural edge starts at about l (1 + e)
@@ -34,6 +34,7 @@
 //     from one out of reach with the patch within its strain, and released
 //
 // Prints each failed check; returns 1 if any failed.
+#include "opencloth/ccd.h"
 #include "opencloth/delaunay.h"
 #include "opencloth/paper_scenes.h"
 #include "opencloth/pd.h"
@@ -42,6 +43,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 using namespace opencloth;
 
@@ -307,6 +309,43 @@ static void TestSbd() {
 	CHECK(m[2].stretch_x > Real(1.05) && m[2].shear < Real(0.05));		// low x-stretch: it stretches along x
 }
 
+// VBD's figure 2 with two ribbons: three turns in 6 s, no crossings at any
+// time, the ribbons coiled round the axis in the middle
+static void TestVbdRibbons() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kVbdRibbons);
+	CHECK(s->pieces.size() == 2 && s->piece_colors.size() == 2);
+	Cloth both = s->pieces[0];
+	both.Append(s->pieces[1]);
+	const CollisionMesh mesh = MakeCollisionMesh(both);
+	std::size_t most = 0;
+	for (int second = 0; second < 7; second++) {
+		Run(*s, 1);
+		both.particles = s->pieces[0].particles;
+		ParticleData& p = both.particles;
+		const ParticleData& b = s->pieces[1].particles;
+		for (std::size_t i = 0; i < b.size(); i++) { p.x.push_back(b.x[i]); p.y.push_back(b.y[i]); p.z.push_back(b.z[i]); }
+		most = std::max(most, CountIntersections(mesh, Points{ p.x.data(), p.y.data(), p.z.data() }));
+		CHECK(Finite(s->pieces[0]) && Finite(s->pieces[1]));
+	}
+	CHECK(most == 0);
+	CHECK(s->Status().find("3.00 turns") != std::string::npos);
+	// coiled into a rope: the middle columns of both ribbons (15 cm across
+	// when flat) drawn in to well under that
+	std::vector<Vec3> middle;
+	for (int k = 0; k < 2; k++) {
+		const ParticleData& p = s->pieces[std::size_t(k)].particles;
+		for (int j = 0; j <= 6; j++) {
+			const std::size_t i = std::size_t(j * 41 + 20);
+			middle.push_back(Vec3(p.x[i], p.y[i], p.z[i]));
+		}
+	}
+	Real across = 0;
+	for (const Vec3& a : middle)
+		for (const Vec3& b : middle) across = std::max(across, Length(a - b));
+	CHECK(across < Real(0.12));
+	std::printf("VBD ribbons: the middle %.2f cm across, %d crossings at most\n", double(100 * across), int(most));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -319,6 +358,7 @@ int main() {
 	TestSbd();
 	TestDelaunayRobust();
 	TestPd();
+	TestVbdRibbons();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

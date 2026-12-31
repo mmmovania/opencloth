@@ -41,7 +41,9 @@ import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
 	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet, PdSolver, uniqueTriangleEdges,
+	VbdSolver, appendCloth, countIntersections,
 } from './core.js';
+import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK } from './collision.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
 export function makeHangingSheet(corner, size, quads, gsm) {
@@ -149,6 +151,7 @@ class PaperScene {
 		this.rods = [];			// { a, b, radius }: cylinders to draw (XPBD's figure's bars)
 		// how the figure draws its pieces (PaperScene::cloth_color, warp_and_weft)
 		this.clothColor = [0.82, 0.82, 0.85];
+		this.pieceColors = [];		// a colour per piece in place of clothColor (PaperScene::piece_colors)
 		this.warpAndWeft = true;
 		// panelColumns > 0: each piece in a panel of its own, as XPBD's figure 6
 		// (PaperScene::panel_columns, panel_aspect, panel_target)
@@ -696,6 +699,102 @@ class PdMeshes extends PaperScene {
 	status() { return this.pieces.map((c, k) => `${this.labels[k]}: ${this.sag(k).toFixed(2)} m`).join(', '); }
 }
 
+// VBD's figure 2 with two ribbons for its beams (opencloth's VbdRibbons): both
+// ribbons one cloth (their contacts the cloth's with itself), copied into the
+// two pieces after each step
+const RIBBON = { length: 1, width: 0.15, cross: (10 * Math.PI) / 180, turns: 3, twistTime: 6, squeeze: 0.1, thickness: 0.004, height: 1.2 };
+class VbdRibbons extends PaperScene {
+	constructor() {
+		super();
+		const along = 40, across = 6, R = RIBBON;
+		this.held = []; this.heldStart = []; this.sizes = [];
+		for (let k = 0; k < 2; k++) {
+			// level, the pink (k 0) 1 cm above, turned +10 degrees about the vertical, the blue below, -10
+			const a = (k === 0 ? 1 : -1) * R.cross, c = Math.cos(a), sn = Math.sin(a), y = R.height + (k === 0 ? 1 : -1) * 0.01;
+			const u0 = -R.length / 2, v0 = -R.width / 2;
+			const ribbon = makeGrid({ nx: along, ny: across, sizeU: R.length, sizeV: R.width, axisU: [c, 0, -sn], axisV: [-sn, 0, -c],
+				origin: [u0 * c - v0 * sn, y, -u0 * sn - v0 * c], gsm: 200 });
+			for (let j = 0; j <= across; j++) for (const i of [0, along]) pin(ribbon, j * (along + 1) + i);
+			this.sizes.push(ribbon.particles.n);
+			this.pieces.push(ribbon);
+			this.labels.push(k === 0 ? 'pink' : 'blue');
+		}
+		const whole = appendCloth(this.pieces[0], this.pieces[1]), p = whole.particles;
+		this.whole = whole;
+		for (let k = 0; k < 2; k++)
+			for (let j = 0; j <= across; j++)
+				for (const i of [0, along]) {
+					const q = k * this.sizes[0] + j * (along + 1) + i;
+					this.held.push(q);
+					this.heldStart.push([p.x[q], p.y[q], p.z[q]]);
+				}
+		// stiff along and across, softer in shear and much softer in bending, so that the twist buckles them into a coil
+		this.vbd = new VbdSolver();
+		this.vbd.addSprings(makeSprings(whole, { ksStruct: 500, kdStruct: -1, ksShear: 50, kdShear: -0.1, ksBend: 12, kdBend: -0.02 }));
+		this.vbd.build(whole.particles.n);
+		this.vbd.iterations = 6;
+		this.vbd.gravity = [0, 0, 0];		// as the paper's: none
+		this.self = new SelfCollision();
+		this.self.init(whole);
+		this.self.thickness = R.thickness;
+		this.self.ogc = true;
+		this.energy = new OgcContactEnergy();
+		this.energy.radius = R.thickness;
+		this.energy.stiffness = 1e4;
+		this.energy.friction = 0.5;
+		this.crossings = 0; this.frames = 0;
+		this.pieceColors = [[0.86, 0.40, 0.74], [0.36, 0.68, 0.80]];		// the figure's pink and blue
+		this.warpAndWeft = false;
+		this.backdrop = true;
+		this.backdropColor = [1, 1, 1];
+		this.lookAt = [0, R.height, 0]; this.distance = 1.15; this.yaw = 0; this.pitch = 60;		// from above and in front, as the figure
+		this.colorScale = 0.1;
+	}
+	// 0 to 1 over the twist's time, smoothly started and stopped
+	ease(t) { const u = Math.min(Math.max(t / RIBBON.twistTime, 0), 1); return u * u * (3 - 2 * u); }
+	// clamp particle k at time t: turned about the x axis through the middle,
+	// the left end by +half the turns, the right by -half, and moved in
+	heldAt(k, t) {
+		const [x, y, z] = this.heldStart[k], side = x < 0 ? 1 : -1, e = this.ease(t), angle = side * Math.PI * RIBBON.turns * e;
+		const wy = y - RIBBON.height, wz = z, c = Math.cos(angle), s = Math.sin(angle);
+		return [x + side * RIBBON.squeeze * e, RIBBON.height + c * wy - s * wz, c * wz + s * wy];
+	}
+	turns() { return RIBBON.turns * this.ease(this.time); }
+	step(dt) {
+		const p = this.whole.particles, substeps = 5, h = dt / substeps, gamma = 0.45, maxSpeed = 1, R = RIBBON;
+		for (let s = 0; s < substeps; s++) {
+			const start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+			this.vbd.predict(p, h);
+			const q = this.vbd.positions;
+			this.held.forEach((i, k) => { const x = this.heldAt(k, this.time + (s + 1) * h); q.x[i] = x[0]; q.y[i] = x[1]; q.z[i] = x[2]; });
+			// OGC's contacts among the pairs that may touch on the way, and each particle's bound
+			this.self.ogcEdgeSlack = OGC_EDGE_SLACK * R.thickness;
+			this.self.gather(start, q, R.thickness);
+			this.self.ogcEdgeSlack = 0;
+			this.energy.frictionEpsilon = 0.01 * h;
+			this.energy.build(this.self.mesh, this.self.ogcTopology, this.self.gathered);
+			const bounds = this.self.bounds(start, R.thickness + (maxSpeed * h) / gamma, gamma);
+			this.vbd.selfContacts = this.energy;
+			this.vbd.solve(p, { index: -1 }, h);
+			for (let i = 0; i < p.n; i++) {
+				if (!(p.invMass[i] > 0)) continue;
+				const ex = q.x[i] - start.x[i], ey = q.y[i] - start.y[i], ez = q.z[i] - start.z[i], l = Math.sqrt(ex * ex + ey * ey + ez * ez);
+				if (l > bounds[i] && l > 0) { const f = bounds[i] / l; q.x[i] = start.x[i] + ex * f; q.y[i] = start.y[i] + ey * f; q.z[i] = start.z[i] + ez * f; }
+			}
+			this.vbd.finish(p, h);
+		}
+		this.time += dt;
+		let at = 0;
+		this.pieces.forEach((piece, k) => {
+			const r = piece.particles;
+			for (let i = 0; i < this.sizes[k]; i++, at++) { r.x[i] = p.x[at]; r.y[i] = p.y[at]; r.z[i] = p.z[at]; }
+		});
+		if (++this.frames % 10 === 1) this.crossings = countIntersections(this.whole, p);
+	}
+	status() { return `${this.turns().toFixed(2)} turns of twist, ${this.crossings} crossings`; }
+	grab() {}		// the clamps move the ribbons, not the mouse
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -724,4 +823,7 @@ export const PAPER_SCENES = {
 		make: () => new PdIterations() },
 	'pd-meshes': { name: 'PD figure 5: one surface on four meshes', reference: PD,
 		make: () => new PdMeshes() },
+	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
+		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
+		make: () => new VbdRibbons() },
 };

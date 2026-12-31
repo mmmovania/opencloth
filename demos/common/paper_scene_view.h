@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // demos/common/paper_scene_view.h: the scenes after the papers' figures
 // (opencloth/paper_scenes.h, #97) in a demo. PaperSceneView draws one, in
 // one of two views:
@@ -158,7 +158,7 @@ public:
 				std::fill(colors_.begin(), colors_.end(), 1.0f);
 			} else if (mesh) {
 				for (std::size_t i = 0; i < p.size(); i++)
-					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.PieceColor(k)[c];
 				if (s.warp_and_weft) AddWarpAndWeft(cloth, edges_);
 			} else {
 				opencloth::ParticleStretch(cloth, stretch_);
@@ -231,7 +231,7 @@ private:
 			if (fabric) std::fill(colors_.begin(), colors_.end(), 1.0f);
 			else if (!stretch) {		// the figure's colour (SBD's red), its edges drawn over it
 				for (std::size_t i = 0; i < p.size(); i++)
-					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.PieceColor(k)[c];
 				if (s.warp_and_weft) AddWarpAndWeft(cloth, edges_);
 			} else {
 				opencloth::ParticleStretch(cloth, stretch_);
@@ -384,7 +384,7 @@ private:
 				for (std::size_t i = 0; i < p.size(); i++) StretchColor(stretch_[i] / float(s.color_scale), &colors_[3 * i]);
 			} else {
 				for (std::size_t i = 0; i < p.size(); i++)
-					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.cloth_color[c];
+					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.PieceColor(k)[c];
 			}
 			const float back_side[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
 			viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back_side);

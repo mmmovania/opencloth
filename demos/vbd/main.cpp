@@ -1,4 +1,4 @@
-// Last modified: 19 December 2026
+// Last modified: 31 December 2026
 // demos/vbd: vertex block descent (Chen, Liu, Yang and Yuksel, SIGGRAPH
 // 2024), on opencloth_core. The cloth hangs from two corners and falls onto
 // an ellipsoid; drag it with the left mouse button.
@@ -17,6 +17,12 @@
 // iterations per substep, C turns the Chebyshev acceleration (rho 0.9) on and
 // off (it gets nearer the minimum in the same iterations, but with only a few
 // a step it overshoots and the cloth swings more and more), R restarts. The title shows them, the colours and the largest stretch.
+//
+// It starts with the paper's figure 2 (#97; opencloth/paper_scenes.h) with
+// two ribbons for its beams: clamps twist a pink and a blue ribbon round each
+// other, three turns, with their contacts as OGC's energy in VBD's step; P
+// this scene. V the stretch colours, R restarts.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -62,7 +68,11 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[200];
 
+	// the paper's figure first (P: then this scene)
+	PaperSceneRunner papers(viewer, { kVbdRibbons });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "VBD")) continue;		// the figure had the frame
+		if (papers.Left()) restart();
 		if (viewer.KeyPressed(GLFW_KEY_M)) { stvk = !stvk; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_UP)) iterations = std::min(100, iterations * 2);

@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // WebGLOpenClothPaperScenes.js: the scenes after the methods' papers'
 // figures (#97) on a web page, as the C++ demos show them (the core's
 // opencloth/paper_scenes.h; here app/paper_scenes.js), in two views: as the
@@ -17,6 +17,7 @@
 //   ?scene=sbd             SBD figure 3: x-stretch, y-stretch and shear varied
 //   ?scene=pd-iterations   PD figure 4: PBD and PD at 4, 20, 40, 80 iterations
 //   ?scene=pd-meshes       PD figure 5: one surface on four meshes
+//   ?scene=vbd-ribbons     VBD figure 2: two ribbons twisted together, three turns
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
@@ -425,8 +426,9 @@ function draw() {
 		paper.lines.forEach((v, i) => a.setXYZ(i, v[0], v[1], v[2]));
 		a.needsUpdate = true;
 	}
-	const clothLinear = paper.clothColor.map(linear);
+	const clothColors = paper.pieces.map((_, k) => (paper.pieceColors[k] || paper.clothColor).map(linear));
 	for (const d of drawn) {
+		const clothLinear = clothColors[drawn.indexOf(d)];
 		const p = d.cloth.particles, a = d.position.array, c = d.color.array;
 		const fabric = !state.stretch && d.texture;
 		if (d.material.map !== (fabric ? d.texture : null)) { d.material.map = fabric ? d.texture : null; d.material.needsUpdate = true; }
