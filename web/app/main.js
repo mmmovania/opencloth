@@ -839,8 +839,12 @@ function drawTiming() {
 	}
 
 	// every method side by side, a horizontal bar each with its value (none
-	// for those that have not run yet), as the C++ app
+	// for those that have not run yet), as the C++ app: a row of 15 px a
+	// method (the text's height and a gap), the canvas as tall as they need
+	// (the panel scrolls), the names right-aligned in a column of their own
 	{
+		const rowHeight = 15, tall = 18 + 16 + rowHeight * app.methods.length + 'px';
+		if (bars.style.height !== tall) bars.style.height = tall;
 		const { g, w, h } = setupCanvas(bars), top = 18, bottom = 16;
 		const means = app.timing.map((tm) => (stretching ? tm.meanStretch() : tm.meanPerStep())), xmax = niceMax(Math.max(...means) * 1.1);
 		const names = app.methods.map((m) => m.name.replace(/ \(.*\)$/, ''));
