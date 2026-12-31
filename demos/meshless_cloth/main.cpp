@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // demos/meshless_cloth: the meshless cloth on opencloth_core
 // (opencloth/meshless_cloth.h, #90), after W. Yuan, Y. Chen and
 // A. Gagalowicz, "Meshless Virtual Cloth" (MIRAGE 2009) and Yuan et al.'s
@@ -16,6 +16,12 @@
 // Keys: Space corotation on or off (off, a turning cloth counts as
 // deformed), B the bending stiffness (the shell's thickness 0.1, 1 or 5 mm),
 // R restart. Left drag pulls a particle.
+//
+// It starts with the paper's figure (b) (#97; opencloth/paper_scenes.h): a
+// sleeve, its two rims turned opposite ways, half a turn each, the sleeve
+// twisting into an hourglass; from the side and down its axis, in a
+// tartan; P this scene.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -51,7 +57,11 @@ int main(int argc, char** argv) {
 	std::vector<Contact> contacts;
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	char title[200];
+	// the paper's figure first (P: then this scene)
+	PaperSceneRunner papers(viewer, { kMeshlessSleeve });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "meshless cloth")) continue;		// the figure had the frame
+		if (papers.Left()) { restart(); viewer.SetView(Vec3(0, Real(2.5), Real(1.5)), 9.0f, 30.0f, 20.0f); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_SPACE)) solver.corotated = !solver.corotated;
 		if (viewer.KeyPressed(GLFW_KEY_B)) { thickness = (thickness + 1) % 3; restart(); }

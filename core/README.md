@@ -362,7 +362,8 @@ Pinned and held particles stay where the caller puts them. Lagged friction (`sel
 
 `#include "opencloth/meshless_cloth.h"`: `MeshlessCloth`, meshless cloth (#90), after Yuan, Chen and
 Gagalowicz, "Meshless Virtual Cloth" (MIRAGE 2009): the cloth a Kirchhoff-Love thin shell on moving
-least squares shape functions, stepped implicitly. `#include "opencloth/block_sparse.h"`: a sparse
+least squares shape functions, stepped implicitly; with `wrap_columns` the grid's columns go round, a
+sleeve with no seam (the paper's twisted sleeves). `#include "opencloth/block_sparse.h"`: a sparse
 symmetric matrix of 3 x 3 blocks, a row of blocks a particle, and block-Jacobi preconditioned
 conjugate gradients on it, the implicit solve of `CorotatedFem` and `MeshlessCloth`.
 

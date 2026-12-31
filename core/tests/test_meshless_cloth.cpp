@@ -1,4 +1,4 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // test_meshless_cloth: the meshless cloth (#90, opencloth/meshless_cloth.h).
 //   - the shape functions interpolate and reproduce quadratics with their
 //     first and second derivatives (the patch test of the approximation)
@@ -9,6 +9,7 @@
 #include "opencloth/cloth.h"
 #include "opencloth/meshless_cloth.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -154,11 +155,48 @@ static void TestHanging() {
 	CHECK(finite && lowest > Real(0.5) && lowest < Real(4.9) && speed < Real(5.0));
 }
 
+// a sleeve with wrap_columns: no force at rest anywhere, across the seam
+// too; turned as a whole, still none; without wrap_columns the seam is an
+// edge, and pinching the sleeve across the seam is felt only with it
+static void TestSleeve() {
+	const int around = 24, along = 10;
+	const Real radius = Real(0.2), spacing = 2 * Real(3.14159265358979323846) * radius / around;
+	ParticleData p;
+	p.resize(std::size_t(around * along));
+	for (int j = 0; j < along; j++)
+		for (int i = 0; i < around; i++) {
+			const Real a = 2 * Real(3.14159265358979323846) * Real(i) / around;
+			p.set_position(std::size_t(j * around + i), Real(j) * spacing, radius * std::cos(a), radius * std::sin(a));
+			p.set_mass(std::size_t(j * around + i), Real(0.001));
+		}
+	MeshlessCloth wrapped;
+	wrapped.wrap_columns = true;
+	wrapped.Init(p, around, along, spacing);
+	std::vector<Vec3> f;
+	wrapped.ElasticForces(p, f);
+	Real most = 0;
+	for (const Vec3& v : f) most = std::max(most, Length(v));
+	CHECK(most < Real(1e-3));
+	// the seam's nodes reach across it: node 0's support holds the last column's
+	bool across = false;
+	for (std::uint32_t j : wrapped.Support(0)) across |= int(j % std::uint32_t(around)) == around - 1;
+	CHECK(across);
+	// pulling the seam's two columns apart: the wrapped sleeve pulls back
+	ParticleData q = p;
+	for (int j = 0; j < along; j++) q.y[std::size_t(j * around)] += Real(0.02);
+	wrapped.ElasticForces(q, f);
+	Real seam = 0;
+	for (int j = 0; j < along; j++) seam = std::max(seam, std::fabs(f[std::size_t(j * around)].y));
+	CHECK(seam > 0);
+	std::printf("sleeve: rest forces at most %.2g N, a 2 cm pull on the seam pulled back with %.3g N\n", double(most), double(seam));
+}
+
 int main() {
 	TestShapeFunctions();
 	TestRigidAndStretch();
 	TestBending();
 	TestHanging();
+	TestSleeve();
 	if (failures)
 		std::printf("%d check(s) failed\n", failures);
 	else

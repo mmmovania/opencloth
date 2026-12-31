@@ -3613,7 +3613,8 @@ export class MeshlessCloth {
 	constructor() {
 		Object.assign(this, { young: 1000, poisson: 0.3, thickness: 0.001, massDamping: 0.5, stiffnessDamping: 0, corotated: true,
 			tolerance: 0.001, maxIterations: 200, support: 2.5, shape: 1, gauss: 3, iterations: 0,
-			gpuIterations: 50, friction: 0.2, residual: 0, selfContacts: null });		// stepGpu's (GPU Meshless Cloth's twin); the self-contacts in the step (#96)
+			gpuIterations: 50, friction: 0.2, residual: 0, selfContacts: null,		// stepGpu's (GPU Meshless Cloth's twin); the self-contacts in the step (#96)
+			wrapColumns: false });		// a sleeve: the columns go round (opencloth::MeshlessCloth::wrap_columns)
 	}
 	// the rest shape (the positions now) of the grids of columns x rows particles, 'spacing' apart
 	init(p, columns, rows, spacing) {
@@ -3622,23 +3623,29 @@ export class MeshlessCloth {
 		const c = this.shape * spacing, uOf = (i) => (i % columns) * spacing, vOf = (i) => (Math.floor(i / columns) % rows) * spacing;
 		this.rest = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
 		const X = (i) => [this.rest.x[i], this.rest.y[i], this.rest.z[i]];
+		// each node's support and its parameter coordinates from the node's (a sleeve's across the seam the short way)
 		this.supportOf = [];
+		const supportUv = [];
 		for (let i = 0; i < n; i++) {
 			const layer = Math.floor(i / perLayer), ci = i % columns, cj = Math.floor(i / columns) % rows;
-			let s = [];
+			let s = [], uv = [];
 			for (let radius = this.support; s.length < 10; radius += 0.5) {
-				s = [];
+				s = []; uv = [];
 				const reach = Math.floor(radius);
 				for (let dj = -reach; dj <= reach; dj++)
 					for (let di = -reach; di <= reach; di++) {
-						const ni = ci + di, nj = cj + dj;
+						let ni = ci + di;
+						const nj = cj + dj;
+						if (this.wrapColumns) ni = ((ni % columns) + columns) % columns;
 						if (ni < 0 || nj < 0 || ni >= columns || nj >= rows || di * di + dj * dj > radius * radius + 1e-9) continue;
 						s.push(layer * perLayer + nj * columns + ni);
+						uv.push((ci + di) * spacing, nj * spacing);
 					}
 			}
 			this.supportOf.push(Int32Array.from(s));
+			supportUv.push(uv);
 		}
-		const uvOf = (i) => { const uv = []; for (const j of this.supportOf[i]) uv.push(uOf(j), vOf(j)); return uv; };
+		const uvOf = (i) => supportUv[i];
 		this.grad = []; this.restFrameInv = [];
 		for (let i = 0; i < n; i++) {
 			const sf = meshlessShapeFunctions(uvOf(i), [uOf(i), vOf(i)], c), s = this.supportOf[i];
@@ -3660,7 +3667,7 @@ export class MeshlessCloth {
 		for (let i = 0; i < n; i++) {
 			const s = this.supportOf[i], ns = s.length, uv = uvOf(i), kc = new Float64Array(9 * ns * ns), slot = new Int32Array(ns * ns);
 			for (let a = 0; a < ns; a++) for (let q = 0; q < ns; q++) slot[a * ns + q] = this.pattern.slot(s[a], s[q]);
-			const u0 = Math.max(0, uOf(i) - spacing / 2), u1 = Math.min(umax, uOf(i) + spacing / 2);
+			const u0 = this.wrapColumns ? uOf(i) - spacing / 2 : Math.max(0, uOf(i) - spacing / 2), u1 = this.wrapColumns ? uOf(i) + spacing / 2 : Math.min(umax, uOf(i) + spacing / 2);
 			const v0 = Math.max(0, vOf(i) - spacing / 2), v1 = Math.min(vmax, vOf(i) + spacing / 2);
 			for (let gu = 0; gu < gx.length; gu++)
 				for (let gv = 0; gv < gx.length; gv++) {

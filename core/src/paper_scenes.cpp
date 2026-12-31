@@ -8,6 +8,7 @@
 #include "opencloth/fast_projection.h"
 #include "opencloth/imex.h"
 #include "opencloth/mass_spring.h"
+#include "opencloth/meshless_cloth.h"
 #include "opencloth/pbd.h"
 #include "opencloth/pd.h"
 #include "opencloth/ogc.h"
@@ -36,6 +37,7 @@ const char* PaperSceneName(int id) {
 	case kPdMeshes: return "PD figure 5: one surface on four meshes";
 	case kVbdRibbons: return "VBD figure 2: two ribbons twisted together";
 	case kAvbdFlag: return "AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20";
+	case kMeshlessSleeve: return "Meshless cloth: a sleeve twisted";
 	default: return "";
 	}
 }
@@ -63,6 +65,8 @@ const char* PaperSceneReference(int id) {
 		return "Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024";
 	case kAvbdFlag:
 		return "Giles, Diaz and Yuksel, Augmented Vertex Block Descent, SIGGRAPH 2025";
+	case kMeshlessSleeve:
+		return "Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009";
 	default: return "";
 	}
 }
@@ -1336,6 +1340,140 @@ private:
 	Gusts gusts_;
 };
 
+// The meshless cloth paper's twisted sleeve: see paper_scenes.h. The sleeve
+// is simulated as kSleeveAround x kSleeveAlong particles (MeshlessCloth's
+// grid with its columns round, wrap_columns) and drawn as a grid of one more
+// column, the last on the first (so that the fabric's texture coordinates run
+// 0 to 1 round it with no seam); the second panel's piece is the same sleeve
+// turned 90 degrees about the vertical, so the shared camera looks down its axis.
+const int kSleeveAround = 40, kSleeveAlong = 24;
+const Real kSleeveRadius = Real(0.2), kSleeveHeight = Real(1.2), kSleeveTurn = Real(3.14159265358979323846), kSleeveTwistTime = 4;
+class MeshlessSleeve : public PaperScene {
+public:
+	MeshlessSleeve() {
+		const Real spacing = 2 * Real(3.14159265358979323846) * kSleeveRadius / kSleeveAround, length = spacing * (kSleeveAlong - 1);
+		// the simulated sleeve: particle (i round, j along) at j kSleeveAround + i
+		const std::size_t n = std::size_t(kSleeveAround * kSleeveAlong);
+		p_.resize(n);
+		const Real area = 2 * Real(3.14159265358979323846) * kSleeveRadius * length, mass = Real(0.2) * area / Real(n);		// 200 g/m^2
+		for (int j = 0; j < kSleeveAlong; j++)
+			for (int i = 0; i < kSleeveAround; i++) {
+				const std::size_t k = std::size_t(j * kSleeveAround + i);
+				const Real a = 2 * Real(3.14159265358979323846) * Real(i) / kSleeveAround;
+				p_.set_position(k, Real(j) * spacing - length / 2, kSleeveHeight + kSleeveRadius * std::cos(a), kSleeveRadius * std::sin(a));
+				p_.set_mass(k, mass);
+				if (j == 0 || j == kSleeveAlong - 1) {
+					p_.inv_mass[k] = 0;		// the rims, held
+					held_.push_back(k);
+					held_start_.push_back(Vec3(p_.x[k], p_.y[k], p_.z[k]));
+				}
+			}
+		solver_.wrap_columns = true;
+		solver_.young = Real(2000);
+		solver_.thickness = Real(0.002);
+		solver_.mass_damping = Real(1.0);
+		solver_.Init(p_, kSleeveAround, kSleeveAlong, spacing);
+		// the drawn sleeve: one more column, the first again
+		GridDesc g;
+		g.nx = kSleeveAround;
+		g.ny = kSleeveAlong - 1;
+		g.size_u = 1;
+		g.size_v = 1;
+		const Cloth grid = MakeGrid(g);
+		std::vector<float> uv;
+		for (int j = 0; j < kSleeveAlong; j++)
+			for (int i = 0; i <= kSleeveAround; i++) uv.insert(uv.end(), { 2 * float(i) / float(kSleeveAround), 3 * float(j) / float(kSleeveAlong - 1) });		// the tartan's checks twice round, three times along
+		const char* names[2] = { "side", "end on" };		// (the panels' font has these letters)
+		for (int k = 0; k < 2; k++) {
+			pieces.push_back(grid);
+			uvs.push_back(uv);
+			labels.push_back(names[k]);
+			panel_centres.push_back(Vec3(Real(k) * kSleevePanelSpacing, 0, 0));
+		}
+		Draw();
+		fabric = "tartan";
+		warp_and_weft = false;
+		panel_look = "studio";
+		panel_columns = 2;
+		panel_aspect = 1.2f;
+		panel_target = Vec3(0, kSleeveHeight, 0);
+		distance = 1.9f;
+		yaw = 0.0f;
+		pitch = 12.0f;
+		color_scale = Real(0.2);
+	}
+	void Step(Real dt) override {
+		// the rims where they are at the step's end: turned about the axis (x) by
+		// +half the twist at the left rim, -half at the right, eased in and out
+		const Real u = std::min((time + dt) / kSleeveTwistTime, Real(1)), e = u * u * (3 - 2 * u);
+		for (std::size_t k = 0; k < held_.size(); k++) {
+			const Vec3 x0 = held_start_[k];
+			const Real angle = (x0.x < 0 ? 1 : -1) * Real(0.5) * kSleeveTurn * e, c = std::cos(angle), sn = std::sin(angle);
+			const Real y = x0.y - kSleeveHeight, z = x0.z;
+			p_.set_position(held_[k], x0.x, kSleeveHeight + c * y - sn * z, c * z + sn * y);
+		}
+		solver_.Step(p_, Vec3(0, -Real(9.81), 0), MouseDrag(), dt);
+		time += dt;
+		Draw();
+	}
+	// the rims' turn between them (degrees) and the waist: the narrowest
+	// ring's mean distance from its middle over the radius
+	Real Twist() const {
+		const Real u = std::min(time / kSleeveTwistTime, Real(1));
+		return kSleeveTurn * u * u * (3 - 2 * u) * Real(180) / Real(3.14159265358979323846);
+	}
+	Real Waist() const {
+		Real least = 1e30f;
+		for (int j = 0; j < kSleeveAlong; j++) {
+			Vec3 c(0, 0, 0);
+			for (int i = 0; i < kSleeveAround; i++) c += Vec3(p_.x[std::size_t(j * kSleeveAround + i)], p_.y[std::size_t(j * kSleeveAround + i)], p_.z[std::size_t(j * kSleeveAround + i)]);
+			c = c * (Real(1) / kSleeveAround);
+			Real r = 0;
+			for (int i = 0; i < kSleeveAround; i++) {
+				const std::size_t k = std::size_t(j * kSleeveAround + i);
+				r += Length(Vec3(p_.x[k], p_.y[k], p_.z[k]) - c);
+			}
+			least = std::min(least, r / kSleeveAround);
+		}
+		return least / kSleeveRadius;
+	}
+	bool Finite() const {
+		for (std::size_t i = 0; i < p_.size(); i++)
+			if (!std::isfinite(p_.x[i]) || !std::isfinite(p_.y[i]) || !std::isfinite(p_.z[i])) return false;
+		return true;
+	}
+	std::string Status() const override {
+		char buf[96];
+		std::snprintf(buf, sizeof(buf), "rims turned %.0f degrees, waist %.0f %% of the radius", double(Twist()), double(100 * Waist()));
+		return buf;
+	}
+
+private:
+	static constexpr Real kSleevePanelSpacing = 4;
+	// the drawn pieces from the simulated sleeve: the first as it is, the
+	// second turned 90 degrees about the vertical through its middle
+	void Draw() {
+		panel_labels.clear();
+		for (int k = 0; k < 2; k++) {
+			ParticleData& d = pieces[std::size_t(k)].particles;
+			for (int j = 0; j < kSleeveAlong; j++)
+				for (int i = 0; i <= kSleeveAround; i++) {
+					const std::size_t from = std::size_t(j * kSleeveAround + i % kSleeveAround), to = std::size_t(j * (kSleeveAround + 1) + i);
+					const Real x = p_.x[from], y = p_.y[from], z = p_.z[from];
+					if (k == 0) d.set_position(to, x, y, z);
+					else d.set_position(to, kSleevePanelSpacing - z, y, x);		// turned: the axis along z, towards the camera
+				}
+			char buf[96];
+			std::snprintf(buf, sizeof(buf), "%s: %.0f degrees", labels[std::size_t(k)].c_str(), double(Twist()));
+			panel_labels.push_back(buf);
+		}
+	}
+	ParticleData p_;
+	MeshlessCloth solver_;
+	std::vector<std::size_t> held_;
+	std::vector<Vec3> held_start_;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1354,6 +1492,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, i
 	case kPdMeshes: return std::unique_ptr<PaperScene>(new PdMeshes());
 	case kVbdRibbons: return std::unique_ptr<PaperScene>(new VbdRibbons());
 	case kAvbdFlag: return std::unique_ptr<PaperScene>(new AvbdFlag());
+	case kMeshlessSleeve: return std::unique_ptr<PaperScene>(new MeshlessSleeve());
 	default: return nullptr;
 	}
 }

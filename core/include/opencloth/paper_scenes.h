@@ -107,6 +107,16 @@
 //                    equality). Drawn as the figure (panel_look "flag": a
 //                    light blue sky over a checkered floor, the flag white
 //                    with an emblem, fabric "emblem", the pole a dark rod).
+//   kMeshlessSleeve  Yuan, Chen and Gagalowicz, "Meshless Virtual Cloth",
+//                    MIRAGE 2009, figure (b) ("Results of cylindrical
+//                    sleeves with twisting forces"): a sleeve, an open
+//                    cylinder of cloth 0.72 m long and 0.2 m in radius (40 x
+//                    24 particles, MeshlessCloth with wrap_columns: no seam),
+//                    its axis level, its two rims held and turned opposite
+//                    ways, half a turn each in 4 s, then still. Drawn as the
+//                    figure: two panels, from the side and down the axis
+//                    (the same sleeve, its copy turned 90 degrees), in a
+//                    tartan (fabric "tartan"), panel_look "studio".
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -126,7 +136,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };

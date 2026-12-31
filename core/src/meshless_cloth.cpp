@@ -166,28 +166,32 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 	rest_.resize(n);
 	for (std::size_t i = 0; i < n; i++) rest_[i] = Pos(p, i);
 
-	// each node's support: its layer's nodes within the radius (wider where too few)
+	// each node's support: its layer's nodes within the radius (wider where too
+	// few), and their parameter coordinates from the node's (with wrap_columns
+	// across the seam the short way, so a column past the last is the first)
 	support_.assign(n, {});
+	std::vector<std::vector<Real>> support_uv_all(n);
 	for (std::size_t i = 0; i < n; i++) {
 		const std::size_t layer = i / per_layer;
 		const int ci = int(i % std::size_t(columns)), cj = int((i / std::size_t(columns)) % std::size_t(rows));
 		for (Real radius = support; support_[i].size() < 10; radius += Real(0.5)) {
 			support_[i].clear();
+			support_uv_all[i].clear();
 			const int reach = int(std::floor(radius));
 			for (int dj = -reach; dj <= reach; dj++)
 				for (int di = -reach; di <= reach; di++) {
-					const int ni = ci + di, nj = cj + dj;
+					int ni = ci + di;
+					const int nj = cj + dj;
+					if (wrap_columns) ni = (ni % columns + columns) % columns;
 					if (ni < 0 || nj < 0 || ni >= columns || nj >= rows || Real(di * di + dj * dj) > radius * radius + Real(1e-9))
 						continue;
 					support_[i].push_back(std::uint32_t(layer * per_layer + std::size_t(nj) * std::size_t(columns) + std::size_t(ni)));
+					support_uv_all[i].push_back(Real(ci + di) * spacing);
+					support_uv_all[i].push_back(Real(nj) * spacing);
 				}
 		}
 	}
-	auto support_uv = [&](std::size_t i) {
-		std::vector<Real> uv;
-		for (std::uint32_t j : support_[i]) { uv.push_back(u_of(j)); uv.push_back(v_of(j)); }
-		return uv;
-	};
+	auto support_uv = [&](std::size_t i) { return support_uv_all[i]; };
 
 	// the rest frames at the nodes, and the shape functions' gradients there (for the rotations)
 	grad_.assign(n, {});
@@ -230,6 +234,7 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 	std::vector<Real> gx, gw;
 	GaussRule(gauss, gx, gw);
 	const Real umax = Real(columns - 1) * spacing, vmax = Real(rows - 1) * spacing;
+	const Real ulow = wrap_columns ? -Real(1e30) : Real(0), uhigh = wrap_columns ? Real(1e30) : umax;		// a sleeve's cells whole
 	std::vector<Vec3> bm, bb;
 	std::vector<Mat3> kc;		// a cell's K, row-major, before it goes into its packets
 	for (std::size_t i = 0; i < n; i++) {
@@ -237,7 +242,7 @@ void MeshlessCloth::Init(const ParticleData& p, int columns, int rows, Real spac
 		const std::size_t ns = s.size();
 		const std::vector<Real> uv = support_uv(i);
 		kc.assign(ns * ns, Mat3());
-		const Real u0 = std::max(Real(0), u_of(i) - spacing / 2), u1 = std::min(umax, u_of(i) + spacing / 2);
+		const Real u0 = std::max(ulow, u_of(i) - spacing / 2), u1 = std::min(uhigh, u_of(i) + spacing / 2);
 		const Real v0 = std::max(Real(0), v_of(i) - spacing / 2), v1 = std::min(vmax, v_of(i) + spacing / 2);
 		for (std::size_t gu = 0; gu < gx.size(); gu++)
 			for (std::size_t gv = 0; gv < gx.size(); gv++) {

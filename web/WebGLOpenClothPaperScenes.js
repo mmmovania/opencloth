@@ -19,6 +19,7 @@
 //   ?scene=pd-meshes       PD figure 5: one surface on four meshes
 //   ?scene=vbd-ribbons     VBD figure 2: two ribbons twisted together, three turns
 //   ?scene=avbd-flag       AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20
+//   ?scene=meshless-sleeve the meshless cloth paper's sleeve, twisted
 //   ?flagtexture=URL       a picture of your own on AVBD's flags (the emblem otherwise)
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
@@ -262,11 +263,42 @@ function skyFloorTexture(size = 512) {
 	g.putImageData(image, 0, 0);
 	return canvas;
 }
+// the meshless sleeve's tartan (paper_scene_view.h's TartanTexture): one
+// repeat of the sett, warp and weft alike, crossing in a 2/2 twill
+function tartanTexture(size = 512) {
+	const colours = [[0.80, 0.62, 0.36], [0.55, 0.36, 0.18], [0.93, 0.86, 0.70], [0.36, 0.42, 0.55], [0.70, 0.30, 0.16]];
+	const bands = [[0, 12], [1, 6], [2, 2], [1, 6], [0, 4], [3, 1], [0, 4], [4, 1]];		// half the sett, mirrored
+	const colour = (t) => {
+		let x = (t % 1) * 72;
+		if (x >= 36) x = 72 - x;
+		for (const [c, w] of bands) { if (x < w) return colours[c]; x -= w; }
+		return colours[0];
+	};
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size);
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const a = colour((x + 0.5) / size), b = colour((y + 0.5) / size), warpOnTop = ((Math.floor(x / 2) + Math.floor(y / 2)) % 4) < 2;
+			const top = warpOnTop ? a : b, shade = warpOnTop ? 1 : 0.92, o = 4 * (y * size + x);
+			for (let c = 0; c < 3; c++) image.data[o + c] = Math.min(0.6 * top[c] * shade + 0.2 * (a[c] + b[c]), 1) * 255;
+			image.data[o + 3] = 255;
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
 // ?flagtexture=URL: a picture of your own on AVBD's flags in place of the emblem
 const flagTextureUrl = new URLSearchParams(window.location.search).get('flagtexture');
 // a piece's texture by the scene's fabric
 function pieceTexture(k) {
 	if (paper.fabric === 'esic') return fabricTexture(paper.labels[k].replace(/ /g, ''));
+	if (paper.fabric === 'tartan') {		// repeated over the sleeve
+		const t = new THREE.CanvasTexture(tartanTexture());
+		t.colorSpace = THREE.SRGBColorSpace;
+		t.wrapS = t.wrapT = THREE.RepeatWrapping;
+		t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+		return t;
+	}
 	if (paper.fabric === 'emblem') {
 		const t = flagTextureUrl ? new THREE.TextureLoader().load(flagTextureUrl) : new THREE.CanvasTexture(emblemTexture());
 		t.colorSpace = THREE.SRGBColorSpace;

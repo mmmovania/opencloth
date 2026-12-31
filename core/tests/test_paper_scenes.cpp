@@ -379,6 +379,20 @@ static void TestAvbdFlag() {
 	CHECK(MaxStructuralStretch(s->pieces[2]) < MaxStructuralStretch(s->pieces[1]));
 }
 
+// the meshless sleeve: the rims turned half a turn each, the sleeve
+// twisted into an hourglass, finite
+static void TestMeshlessSleeve() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kMeshlessSleeve);
+	CHECK(s->pieces.size() == 2 && s->fabric == "tartan");
+	Run(*s, 5);
+	for (const Cloth& c : s->pieces) CHECK(Finite(c));
+	const std::string status = s->Status();
+	std::printf("meshless sleeve: %s\n", status.c_str());
+	CHECK(status.find("rims turned 180 degrees") != std::string::npos);
+	const std::size_t at = status.find("waist ");
+	CHECK(at != std::string::npos && std::atof(status.c_str() + at + 6) < 60);
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -393,6 +407,7 @@ int main() {
 	TestPd();
 	TestVbdRibbons();
 	TestAvbdFlag();
+	TestMeshlessSleeve();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

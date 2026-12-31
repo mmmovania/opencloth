@@ -41,7 +41,7 @@ import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
 	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet, PdSolver, uniqueTriangleEdges,
-	VbdSolver, appendCloth, countIntersections,
+	VbdSolver, appendCloth, countIntersections, MeshlessCloth,
 } from './core.js';
 import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK } from './collision.js';
 
@@ -898,6 +898,90 @@ class AvbdFlag extends PaperScene {
 	grab() {}		// the wind moves the flags, not the mouse
 }
 
+// The meshless cloth paper's twisted sleeve (opencloth's MeshlessSleeve): 40 x
+// 24 particles round and along (MeshlessCloth with wrapColumns), drawn as a
+// grid of one more column (the first again) for the tartan's texture
+// coordinates, and again turned 90 degrees about the vertical for the second
+// panel, down the axis
+const SLEEVE = { around: 40, along: 24, radius: 0.2, height: 1.2, turn: Math.PI, time: 4, spacing: 4 };
+class MeshlessSleeve extends PaperScene {
+	constructor() {
+		super();
+		const S = SLEEVE, n = S.around * S.along, spacing = (2 * Math.PI * S.radius) / S.around, length = spacing * (S.along - 1);
+		const mass = (0.2 * 2 * Math.PI * S.radius * length) / n;		// 200 g/m^2
+		const p = { n };
+		for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'mass', 'invMass']) p[k] = new Float32Array(n);
+		this.held = []; this.heldStart = [];
+		for (let j = 0; j < S.along; j++)
+			for (let i = 0; i < S.around; i++) {
+				const k = j * S.around + i, a = (2 * Math.PI * i) / S.around;
+				p.x[k] = j * spacing - length / 2; p.y[k] = S.height + S.radius * Math.cos(a); p.z[k] = S.radius * Math.sin(a);
+				p.mass[k] = mass; p.invMass[k] = 1 / mass;
+				if (j === 0 || j === S.along - 1) { p.invMass[k] = 0; this.held.push(k); this.heldStart.push([p.x[k], p.y[k], p.z[k]]); }
+			}
+		this.p = p;
+		this.solver = new MeshlessCloth();
+		Object.assign(this.solver, { wrapColumns: true, young: 2000, thickness: 0.002, massDamping: 1 });
+		this.solver.init(p, S.around, S.along, spacing);
+		const uv = new Float32Array(2 * (S.around + 1) * S.along);
+		for (let j = 0; j < S.along; j++)
+			for (let i = 0; i <= S.around; i++) { uv[2 * (j * (S.around + 1) + i)] = (2 * i) / S.around; uv[2 * (j * (S.around + 1) + i) + 1] = (3 * j) / (S.along - 1); }
+		['side', 'end on'].forEach((name, k) => {
+			this.pieces.push(makeGrid({ nx: S.around, ny: S.along - 1, sizeU: 1, sizeV: 1 }));
+			this.uvs.push(uv);
+			this.labels.push(name);
+			this.panelCentres.push([k * S.spacing, 0, 0]);
+		});
+		this.draw();
+		this.fabric = 'tartan';
+		this.warpAndWeft = false;
+		this.panelLook = 'studio';
+		this.panelColumns = 2;
+		this.panelAspect = 1.2;
+		this.panelTarget = [0, S.height, 0];
+		this.distance = 1.9; this.yaw = 0; this.pitch = 12;
+		this.colorScale = 0.2;
+	}
+	twist() { const u = Math.min(this.time / SLEEVE.time, 1); return (SLEEVE.turn * u * u * (3 - 2 * u) * 180) / Math.PI; }
+	step(dt) {
+		const S = SLEEVE, p = this.p, u = Math.min((this.time + dt) / S.time, 1), e = u * u * (3 - 2 * u);
+		this.held.forEach((k, m) => {		// the rims at the step's end: turned about x, the left +half, the right -half
+			const [x, y0, z] = this.heldStart[m], angle = (x < 0 ? 1 : -1) * 0.5 * S.turn * e, c = Math.cos(angle), s = Math.sin(angle), y = y0 - S.height;
+			p.x[k] = x; p.y[k] = S.height + c * y - s * z; p.z[k] = c * z + s * y;
+		});
+		this.solver.step(p, [0, -9.81, 0], { index: -1 }, dt);
+		this.time += dt;
+		this.draw();
+	}
+	waist() {
+		const S = SLEEVE, p = this.p;
+		let least = Infinity;
+		for (let j = 0; j < S.along; j++) {
+			let cx = 0, cy = 0, cz = 0, r = 0;
+			for (let i = 0; i < S.around; i++) { const k = j * S.around + i; cx += p.x[k]; cy += p.y[k]; cz += p.z[k]; }
+			cx /= S.around; cy /= S.around; cz /= S.around;
+			for (let i = 0; i < S.around; i++) { const k = j * S.around + i; r += Math.hypot(p.x[k] - cx, p.y[k] - cy, p.z[k] - cz); }
+			least = Math.min(least, r / S.around);
+		}
+		return least / S.radius;
+	}
+	draw() {
+		const S = SLEEVE, p = this.p;
+		this.pieces.forEach((piece, k) => {
+			const d = piece.particles;
+			for (let j = 0; j < S.along; j++)
+				for (let i = 0; i <= S.around; i++) {
+					const from = j * S.around + (i % S.around), to = j * (S.around + 1) + i;
+					if (k === 0) { d.x[to] = p.x[from]; d.y[to] = p.y[from]; d.z[to] = p.z[from]; }
+					else { d.x[to] = S.spacing - p.z[from]; d.y[to] = p.y[from]; d.z[to] = p.x[from]; }		// turned: the axis towards the camera
+				}
+		});
+		this.panelLabels = this.labels.map((name) => `${name}: ${this.twist().toFixed(0)} degrees`);
+	}
+	status() { return `rims turned ${this.twist().toFixed(0)} degrees, waist ${(100 * this.waist()).toFixed(0)} % of the radius`; }
+	grab() {}		// the rims move the sleeve, not the mouse
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -929,6 +1013,9 @@ export const PAPER_SCENES = {
 	'avbd-flag': { name: 'AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20',
 		reference: 'Giles, Diaz and Yuksel, Augmented Vertex Block Descent, SIGGRAPH 2025',
 		make: () => new AvbdFlag() },
+	'meshless-sleeve': { name: 'Meshless cloth: a sleeve twisted',
+		reference: 'Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009',
+		make: () => new MeshlessSleeve() },
 	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
 		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
 		make: () => new VbdRibbons() },

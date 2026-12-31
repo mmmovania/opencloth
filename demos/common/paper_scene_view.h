@@ -191,6 +191,35 @@ public:
 			}
 		return rgb;
 	}
+	// The meshless sleeve's fabric: a tartan, one repeat of the sett over the
+	// texture (the scene repeats it), warp and weft stripes alike, each
+	// thread's colour where warp and weft cross in a 2/2 twill
+	static std::vector<unsigned char> TartanTexture(int size = 512) {
+		// the sett: bands of (colour, width in 1/64 of the repeat), mirrored
+		static const float colours[5][3] = { { 0.80f, 0.62f, 0.36f }, { 0.55f, 0.36f, 0.18f }, { 0.93f, 0.86f, 0.70f }, { 0.36f, 0.42f, 0.55f }, { 0.70f, 0.30f, 0.16f } };
+		static const int bands[][2] = { { 0, 12 }, { 1, 6 }, { 2, 2 }, { 1, 6 }, { 0, 4 }, { 3, 1 }, { 0, 4 }, { 4, 1 } };		// half the sett: 36 of 64, mirrored
+		auto colour = [&](float t) {		// t in 0..1 across the repeat
+			float x = std::fmod(t, 1.0f) * 72.0f;
+			if (x >= 36.0f) x = 72.0f - x;
+			for (const auto& b : bands) {
+				if (x < float(b[1])) return colours[b[0]];
+				x -= float(b[1]);
+			}
+			return colours[0];
+		};
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const float u = (float(x) + 0.5f) / float(size), v = (float(y) + 0.5f) / float(size);
+				const bool warp_on_top = (((x / 2) + (y / 2)) % 4) < 2;		// the twill's diagonal ribs
+				const float* a = colour(u);
+				const float* b = colour(v);
+				const float* top = warp_on_top ? a : b;
+				const float shade = warp_on_top ? 1.0f : 0.92f;
+				for (int c = 0; c < 3; c++) rgb[std::size_t(3 * (y * size + x) + c)] = (unsigned char)(std::min(0.6f * top[c] * shade + 0.4f * 0.5f * (a[c] + b[c]), 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
 	// AVBD's figure 5's floor: 16 m of 1 m squares, blue grey and pale blue,
 	// fading into the sky's colour towards the edges
 	static std::vector<unsigned char> SkyFloorTexture(int size = 512) {
@@ -269,6 +298,7 @@ private:
 		for (const std::string& label : s.labels) {
 			if (s.fabric == "tiles") textures_.push_back(viewer.CreateTexture(TilesTexture(), 1024, 1024));
 			else if (s.fabric == "speckle") textures_.push_back(viewer.CreateTexture(SpeckleTexture(), 512, 512));
+			else if (s.fabric == "tartan") textures_.push_back(viewer.CreateTexture(TartanTexture(), 512, 512));
 			else if (s.fabric == "emblem") {		// AVBD's flag: an image of the user's (--flag-texture), else the emblem
 				int w = 0, h = 0;
 				std::vector<unsigned char> image;
@@ -427,10 +457,8 @@ private:
 			for (const opencloth::PaperScene::Rod& r : s.rods) rods_.push_back(Tube(r.a, r.b, r.radius));
 		}
 		const bool flag_look = s.panel_look == "flag";
-		if (flag_look) {
-			Textures(viewer, s);
-			if (!sky_floor_texture_) sky_floor_texture_ = viewer.CreateTexture(SkyFloorTexture(), 512, 512);
-		}
+		if (!s.uvs.empty()) Textures(viewer, s);		// the pieces' fabric (AVBD's flag, the meshless sleeve's tartan)
+		if (flag_look && !sky_floor_texture_) sky_floor_texture_ = viewer.CreateTexture(SkyFloorTexture(), 512, 512);
 		const int rows = int((s.pieces.size() + std::size_t(s.panel_columns) - 1) / std::size_t(s.panel_columns));
 		// the look: XPBD's spotlight (black, a checkered floor in a circle of
 		// light), PD's figure 4's sky (light blue over a white floor) or its
@@ -466,7 +494,7 @@ private:
 				const Vec3 on = light + (x - light) * t;
 				q.set_position(i, on.x, 0.012f, on.z);		// clear of the floor in the depth buffer
 			}
-			if (s.panel_look != "sky" && !flag_look) viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
+			if (s.panel_look != "sky" && !flag_look && s.uvs.empty()) viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
 			// the rod (XPBD's), or the panel's rods (AVBD's pole, dark)
 			if (moving) {
 				for (std::size_t r = 0; r < rods_.size(); r++)
@@ -484,7 +512,7 @@ private:
 					for (int c = 0; c < 3; c++) colors_[3 * i + std::size_t(c)] = s.PieceColor(k)[c];
 			}
 			const float back_side[3] = { 0.8f * colors_[0], 0.8f * colors_[1], 0.8f * colors_[2] };
-			const bool fabric = flag_look && !stretch && k < s.uvs.size() && k < textures_.size();
+			const bool fabric = !stretch && k < s.uvs.size() && k < textures_.size();
 			if (fabric) std::fill(colors_.begin(), colors_.end(), 1.0f);
 			if (fabric) viewer.DrawSurface(cloth, colors_, nullptr, textures_[k], s.uvs[k].data());
 			else viewer.DrawSurface(cloth, colors_, stretch ? nullptr : back_side);

@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/meshless_cloth.h: meshless cloth (#90), after W. Yuan, Y. Chen
 // and A. Gagalowicz, "Meshless Virtual Cloth", MIRAGE 2009 (LNCS 5496,
 // pp. 308-320), and W. Yuan, Y. Chen, A. Gagalowicz and K. Liu, "Application
@@ -68,7 +68,8 @@
 //
 // The cloth is one or more grids of 'columns' x 'rows' particles (particle
 // (layer, j, i) at index (layer rows + j) columns + i), as the contact scenes'
-// ribbon and layers; the rest shape is the positions at Init.
+// ribbon and layers, or with wrap_columns a sleeve; the rest shape is the
+// positions at Init.
 #pragma once
 
 #include "opencloth/block_sparse.h"
@@ -101,6 +102,12 @@ public:
 	// spacings, and the Gauss points per side of a cell (set before Init)
 	Real support = Real(2.5), shape = Real(1.0);
 	int gauss = 3;
+	// a sleeve (the meshless cloth paper's twisted sleeves): the grid's columns
+	// go round, the last next to the first, a spacing apart. A node's support
+	// then reaches across the seam, its neighbours there at their parameter
+	// coordinates measured the short way, and the cells by the seam are
+	// whole: no cut (set before Init)
+	bool wrap_columns = false;
 	int iterations = 50;				// StepGpu: the GPU's conjugate gradient iterations, always all of them
 	Real friction = Real(0.2);			// StepGpu: the obstacles' (collision/respond.glsl's 0.1 scene model)
 
