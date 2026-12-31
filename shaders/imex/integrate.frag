@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // shaders/imex/integrate.frag: GPU IMEX, 5. the velocities and positions:
 // v' = v + h y - w x (x - x_g) (the filtered force per kg y, the corrector's
 // rotation w about x_g from rot_tex, imex/rotation.frag; w 0 when
@@ -7,13 +7,15 @@
 // Compiled with SELF_CONTACTS (#96, OGC's contact model): before x' the
 // particle's contacts with the cloth itself on its own block (collision/
 // ogc_implicit.glsl's OGC_LOCAL, at x and the velocities before, v_tex):
-// (m I + h^2 D) v'' = m v' + h f_c - h^2 off.
+// (m I + h^2 D) v'' = m v' + h f_c - h^2 off, solved by common/solve3.glsl
+// (a scaled Cholesky; #98: inverse() zeroed the velocities on NVIDIA).
 uniform sampler2D x_tex, v_tex, y_tex, pin_tex, rot_tex;
 uniform float h;
 uniform int correct;
 #ifdef SELF_CONTACTS
 #define OGC_LOCAL
 #include "collision/ogc_implicit.glsl"
+#include "common/solve3.glsl"
 #endif
 #include "common/drag.glsl"
 #include "collision/held.glsl"
@@ -38,7 +40,7 @@ void main() {
 		mat3 D;
 		if (ogc_local(c.y * textureSize(x_tex, 0).x + c.x, f, D, off) > 0) {
 			float m = texelFetch(pin_tex, c, 0).g;
-			v = inverse(mat3(m) + (h * h) * D) * (m * v + h * f - (h * h) * off);
+			v = solve_spd3(mat3(m) + (h * h) * D, m * v + h * f - (h * h) * off, v);
 		}
 #endif
 		x += h * v;

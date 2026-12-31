@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -1334,6 +1334,100 @@ void CheckField(gpu_blocks::Blocks& b, Real cell) {
 
 }	// namespace
 
+// #98: GPU IMEX's self-contact blocks, m I + h^2 sum share^2 (g2 n n^T +
+// mu (-g1) f1/|u| (I - n n^T)), from gentle to the extremes of the scenes
+// (the barrier's curvature near 0.001 r, the friction near no sliding),
+// solved by common/solve3.glsl and by GLSL's inverse() against a double
+// solve; the solve's residual |A x - b| / (|A| |x| + |b|), its fallbacks and
+// non-finite values; inverse()'s worst error is printed, not checked (on
+// NVIDIA it zeroed the velocities)
+void CheckSolve3(gpu_blocks::Blocks& b) {
+	const int w = 64, h_rows = 64, n = w * h_rows;
+	std::mt19937 rng(98);
+	std::uniform_real_distribution<double> u01(0.0, 1.0);
+	auto log_uniform = [&](double lo, double hi) { return lo * std::pow(hi / lo, u01(rng)); };
+	std::vector<float> diag(4 * std::size_t(n)), off(4 * std::size_t(n)), rhs(4 * std::size_t(n));
+	std::vector<std::array<double, 9>> mats(static_cast<std::size_t>(n));
+	std::vector<std::array<double, 3>> rhs_d(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		const double m = log_uniform(1e-4, 1e-2), h = 1.0 / (60.0 * double(1 + int(u01(rng) * 16)));
+		const double r = 0.01, k_c = log_uniform(1e3, 1e5), tau = 0.5 * r, kp = tau * k_c * (r - tau), eps = 0.01 * h;
+		std::array<double, 9> a{};
+		for (int i = 0; i < 3; i++) a[std::size_t(4 * i)] = m;
+		const int contacts = 1 + int(u01(rng) * 6);
+		for (int c = 0; c < contacts; c++) {
+			const double z = 2 * u01(rng) - 1, phi = 6.283185307179586 * u01(rng), q = std::sqrt(1 - z * z);
+			const double nv[3] = { q * std::cos(phi), q * std::sin(phi), z };
+			const double d = k % 2 ? log_uniform(0.001 * r, r) : log_uniform(tau, r);		// half near the barrier
+			const double g1 = d >= tau ? -k_c * (r - d) : -kp / d, g2 = d >= tau ? k_c : kp / (d * d);
+			const double ul = k % 3 == 0 ? 0.0 : log_uniform(1e-3 * eps, 10 * eps);		// a third with no sliding
+			const double f1_over = ul >= eps ? 1 / ul : 2 / eps - ul / (eps * eps);
+			const double fr = 0.5 * (-g1) * f1_over, share = 0.2 + 0.8 * u01(rng), s2 = share * share * h * h;
+			for (int i = 0; i < 3; i++)
+				for (int j = 0; j < 3; j++) a[std::size_t(3 * i + j)] += s2 * (g2 * nv[i] * nv[j] + fr * ((i == j ? 1.0 : 0.0) - nv[i] * nv[j]));
+		}
+		const std::array<double, 3> bb = { m * (2 * u01(rng) - 1) * 3, m * (2 * u01(rng) - 1) * 3, m * (2 * u01(rng) - 1) * 3 };
+		mats[std::size_t(k)] = a;
+		rhs_d[std::size_t(k)] = bb;
+		const std::size_t t = 4 * std::size_t(k);
+		diag[t] = float(a[0]); diag[t + 1] = float(a[4]); diag[t + 2] = float(a[8]);
+		off[t] = float(a[1]); off[t + 1] = float(a[2]); off[t + 2] = float(a[5]);
+		rhs[t] = float(bb[0]); rhs[t + 1] = float(bb[1]); rhs[t + 2] = float(bb[2]);
+	}
+	Texture ad, ao, bt, solved, inverted;
+	ad.Create(w, h_rows, 4, diag.data());
+	ao.Create(w, h_rows, 4, off.data());
+	bt.Create(w, h_rows, 4, rhs.data());
+	solved.Create(w, h_rows, 4, nullptr);
+	inverted.Create(w, h_rows, 4, nullptr);
+	const GLuint q = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugSolve3);
+	glUseProgram(q);
+	gpu_blocks::Bind(q, "a_diag", 0, ad.texture);
+	gpu_blocks::Bind(q, "a_off", 1, ao.texture);
+	gpu_blocks::Bind(q, "b_tex", 2, bt.texture);
+	static const GLenum two[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+	glBindFramebuffer(GL_FRAMEBUFFER, solved.framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, inverted.texture, 0);
+	glDrawBuffers(2, two);
+	glViewport(0, 0, w, h_rows);
+	glBindVertexArray(b.vao);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+	glDrawBuffers(1, two);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	const std::vector<float> gs = solved.Read(4), gi = inverted.Read(4);
+	// the residual of x against block k, in double, relative to |A| |x| + |b|
+	auto residual = [&](int k, const float* x) {
+		const std::array<double, 9>& a = mats[std::size_t(k)];
+		const std::array<double, 3>& bb = rhs_d[std::size_t(k)];
+		double r2 = 0, amax = 0, x2 = 0, b2 = 0;
+		for (int i = 0; i < 3; i++) {
+			double ri = -bb[std::size_t(i)];
+			for (int j = 0; j < 3; j++) { ri += a[std::size_t(3 * i + j)] * double(x[j]); amax = std::max(amax, std::fabs(a[std::size_t(3 * i + j)])); }
+			r2 += ri * ri; x2 += double(x[i]) * double(x[i]); b2 += bb[std::size_t(i)] * bb[std::size_t(i)];
+		}
+		return std::sqrt(r2) / (3 * amax * std::sqrt(x2) + std::sqrt(b2) + 1e-300);
+	};
+	double worst = 0, worst_inverse = 0, cond_max = 0;
+	int fell_back = 0, not_finite = 0, inverse_not_finite = 0;
+	for (int k = 0; k < n; k++) {
+		const std::size_t t = 4 * std::size_t(k);
+		const std::array<double, 9>& a = mats[std::size_t(k)];
+		cond_max = std::max(cond_max, std::max({ a[0], a[4], a[8] }) / std::min({ a[0], a[4], a[8] }));
+		if (gs[t + 3] > 0.5f) { fell_back++; continue; }
+		if (!std::isfinite(gs[t]) || !std::isfinite(gs[t + 1]) || !std::isfinite(gs[t + 2])) { not_finite++; continue; }
+		worst = std::max(worst, residual(k, &gs[t]));
+		if (!std::isfinite(gi[t]) || !std::isfinite(gi[t + 1]) || !std::isfinite(gi[t + 2])) inverse_not_finite++;
+		else worst_inverse = std::max(worst_inverse, residual(k, &gi[t]));
+	}
+	char line[400];
+	std::snprintf(line, sizeof(line), "IMEX's self-contact blocks (#98; %d, diagonals up to %.1g apart): solve_spd3's residual %.2g, %d fallbacks, %d not finite "
+	              "(inverse(): residual %.2g, %d not finite)", n, cond_max, worst, fell_back, not_finite, worst_inverse, inverse_not_finite);
+	Check(fell_back == 0 && not_finite == 0 && worst < 1e-5, line);
+	glDeleteProgram(q);
+	for (Texture* t : { &ad, &ao, &bt, &solved, &inverted }) t->Release();
+}
+
 int main(int argc, char** argv) {
 	int size = 1323;
 	Real cell = Real(0.02);
@@ -1379,6 +1473,7 @@ int main(int argc, char** argv) {
 	CheckOgcEnergy(b, true);
 	CheckOgcEnergy(b, false, true);
 	CheckOgcEnergy(b, false, false, true);
+	CheckSolve3(b);
 	CheckOgcTopology(b);
 	CheckField(b, cell);
 	b.Release();

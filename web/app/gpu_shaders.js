@@ -12077,6 +12077,42 @@ mat3 polar_rotation3(mat3 f) {
 }
 `;
 
+// shaders/common/solve3.glsl
+export const COMMON_SOLVE3 = `// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
+`;
+
 // shaders/common/triangles.glsl
 export const COMMON_TRIANGLES = `// Last modified: 24 December 2026
 // shaders/common/triangles.glsl: the grid's triangles (MakeGrid's alternating
@@ -16338,6 +16374,59 @@ void main() {
 }
 `;
 
+// shaders/debug/solve3.frag
+export const DEBUG_SOLVE3 = `// Last modified: 31 December 2026
+// shaders/debug/solve3.frag: the GPU checks of #98 (demos/gpu_checks): each
+// texel's 3 x 3 symmetric block (its diagonal in a_diag, a01, a02, a12 in
+// a_off) solved against b_tex by common/solve3.glsl (location 0, w 1 if it
+// fell back) and by GLSL's inverse() (location 1, as GPU IMEX did)
+// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
+uniform sampler2D a_diag, a_off, b_tex;
+layout(location = 0) out vec4 solved;
+layout(location = 1) out vec4 inverted;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 d = texelFetch(a_diag, c, 0).xyz, o = texelFetch(a_off, c, 0).xyz, b = texelFetch(b_tex, c, 0).xyz;
+	mat3 A = mat3(d.x, o.x, o.y, o.x, d.y, o.z, o.y, o.z, d.z);
+	vec3 fallback = vec3(1.0e30);
+	vec3 x = solve_spd3(A, b, fallback);
+	solved = vec4(x, x == fallback ? 1.0 : 0.0);
+	inverted = vec4(inverse(A) * b, 0.0);
+}
+`;
+
 // shaders/debug/texture_view.frag
 export const DEBUG_TEXTURE_VIEW = `// Last modified: 23 December 2026
 // shaders/debug/texture_view.frag: the GPU textures window (C++ app): a float texture, or a slice of a 3D one,
@@ -19722,7 +19811,7 @@ void main() {
 `;
 
 // shaders/imex/integrate.frag
-export const IMEX_INTEGRATE = `// Last modified: 29 December 2026
+export const IMEX_INTEGRATE = `// Last modified: 31 December 2026
 // shaders/imex/integrate.frag: GPU IMEX, 5. the velocities and positions:
 // v' = v + h y - w x (x - x_g) (the filtered force per kg y, the corrector's
 // rotation w about x_g from rot_tex, imex/rotation.frag; w 0 when
@@ -19731,7 +19820,8 @@ export const IMEX_INTEGRATE = `// Last modified: 29 December 2026
 // Compiled with SELF_CONTACTS (#96, OGC's contact model): before x' the
 // particle's contacts with the cloth itself on its own block (collision/
 // ogc_implicit.glsl's OGC_LOCAL, at x and the velocities before, v_tex):
-// (m I + h^2 D) v'' = m v' + h f_c - h^2 off.
+// (m I + h^2 D) v'' = m v' + h f_c - h^2 off, solved by common/solve3.glsl
+// (a scaled Cholesky; #98: inverse() zeroed the velocities on NVIDIA).
 uniform sampler2D x_tex, v_tex, y_tex, pin_tex, rot_tex;
 uniform float h;
 uniform int correct;
@@ -20698,6 +20788,39 @@ vec3 ogc_force(int p, float m, out int count) {
 	return ogc_sum;
 }
 #endif
+// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
 #endif
 // Last modified: 24 December 2026
 // shaders/common/drag.glsl: the particle the mouse drags ((-1, -1): none) and
@@ -20895,7 +21018,7 @@ void main() {
 		mat3 D;
 		if (ogc_local(c.y * textureSize(x_tex, 0).x + c.x, f, D, off) > 0) {
 			float m = texelFetch(pin_tex, c, 0).g;
-			v = inverse(mat3(m) + (h * h) * D) * (m * v + h * f - (h * h) * off);
+			v = solve_spd3(mat3(m) + (h * h) * D, m * v + h * f - (h * h) * off, v);
 		}
 #endif
 		x += h * v;

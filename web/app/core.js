@@ -2680,9 +2680,9 @@ export class Imex {
 				if (p.invMass[i] === 0) continue;
 				const l = this.selfContacts.addLocalImplicit(i, p, v0, h);
 				if (l.count === 0) continue;
-				const m = p.mass[i], A = l.d.map((x, k) => h * h * x + (k % 4 === 0 ? m : 0)), inv = m3.inv(A);
+				const m = p.mass[i], A = l.d.map((x, k) => h * h * x + (k % 4 === 0 ? m : 0));
 				const b = [m * p.vx[i] + h * l.f[0] - h * h * l.off[0], m * p.vy[i] + h * l.f[1] - h * h * l.off[1], m * p.vz[i] + h * l.f[2] - h * h * l.off[2]];
-				next.push([i, m3.vec(inv, b)]);
+				next.push([i, m3.solveSpd(A, b, [p.vx[i], p.vy[i], p.vz[i]])]);		// #98: as the GPU's
 			}
 			for (const [i, v] of next) { p.vx[i] = v[0]; p.vy[i] = v[1]; p.vz[i] = v[2]; }
 		}
@@ -2990,6 +2990,22 @@ const m3 = {
 			(a[3] * a[7] - a[4] * a[6]) / d, (a[1] * a[6] - a[0] * a[7]) / d, (a[0] * a[4] - a[1] * a[3]) / d];
 	},
 	cols: (c0, c1, c2) => [c0[0], c1[0], c2[0], c0[1], c1[1], c2[1], c0[2], c1[2], c2[2]],
+	// x with A x = b for a symmetric positive definite A, by Cholesky of A scaled
+	// to a unit diagonal, or 'fallback' (opencloth::SolveSpd3, common/solve3.glsl; #98)
+	solveSpd: (a, b, fallback) => {
+		const d0 = a[0], d1 = a[4], d2 = a[8];
+		if (!(Math.min(d0, d1, d2) > 0)) return fallback;
+		const s0 = 1 / Math.sqrt(d0), s1 = 1 / Math.sqrt(d1), s2 = 1 / Math.sqrt(d2);
+		const l10 = a[3] * s0 * s1, l20 = a[6] * s0 * s2, b21 = a[7] * s1 * s2, d11 = 1 - l10 * l10;
+		if (!(d11 > 1e-12)) return fallback;
+		const l11 = Math.sqrt(d11), l21 = (b21 - l20 * l10) / l11, d22 = 1 - l20 * l20 - l21 * l21;
+		if (!(d22 > 1e-12)) return fallback;
+		const l22 = Math.sqrt(d22), c0 = s0 * b[0], c1 = s1 * b[1], c2 = s2 * b[2];
+		const y0 = c0, y1 = (c1 - l10 * y0) / l11, y2 = (c2 - l20 * y0 - l21 * y1) / l22;
+		const z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+		const x = [s0 * z0, s1 * z1, s2 * z2];
+		return x.every(Number.isFinite) ? x : fallback;
+	},
 	col: (a, j) => [a[j], a[3 + j], a[6 + j]],
 	row: (a, i) => [a[3 * i], a[3 * i + 1], a[3 * i + 2]],
 };

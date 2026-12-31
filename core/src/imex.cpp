@@ -162,7 +162,7 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 			Vec3 fc(0, 0, 0), off(0, 0, 0);
 			Mat3 d;
 			if (self_contacts->AddLocalImplicit(int(i), x, v0, h, fc, d, off) == 0) continue;
-			next[i] = Inverse(Mat3(p.mass[i]) + (h * h) * d) * (p.mass[i] * next[i] + h * fc - (h * h) * off);
+			next[i] = SolveSpd3(Mat3(p.mass[i]) + (h * h) * d, p.mass[i] * next[i] + h * fc - (h * h) * off, next[i]);		// #98: as the GPU's
 		}
 		for (std::size_t i = 0; i < n; i++) { p.vx[i] = next[i].x; p.vy[i] = next[i].y; p.vz[i] = next[i].z; }
 	}

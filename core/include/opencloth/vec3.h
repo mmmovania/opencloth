@@ -1,4 +1,4 @@
-// Last modified: 15 December 2026
+// Last modified: 31 December 2026
 // opencloth/vec3.h: a small 3D vector for the core's interfaces (the core does
 // not depend on GLM), in the core's number type Real (opencloth/real.h). The
 // operations are done component by component, in the same order as GLM's, so
@@ -8,6 +8,7 @@
 
 #include "opencloth/real.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace opencloth {
@@ -100,6 +101,30 @@ inline Mat3 Inverse(const Mat3& m) {
 	r.c[2].z = + (a.x * b.y - b.x * a.y);
 	r /= det;
 	return r;
+}
+
+// x with A x = b for a symmetric positive definite A (#98): A scaled to a
+// unit diagonal (S A S, S = diag(1 / sqrt(A_ii))), factored by Cholesky and
+// solved forwards and back, with no determinant; 'fallback' when A is not
+// positive definite or the result not finite. The same steps as
+// shaders/common/solve3.glsl's solve_spd3 (GPU IMEX's self-contacts) and
+// core.js's m3.solveSpd.
+inline Vec3 SolveSpd3(const Mat3& a, const Vec3& b, const Vec3& fallback) {
+	const Real d0 = a.c[0].x, d1 = a.c[1].y, d2 = a.c[2].z;
+	if (!(std::min(d0, std::min(d1, d2)) > 0)) return fallback;
+	const Vec3 s(Real(1) / std::sqrt(d0), Real(1) / std::sqrt(d1), Real(1) / std::sqrt(d2));
+	const Real b10 = a.c[0].y * s.x * s.y, b20 = a.c[0].z * s.x * s.z, b21 = a.c[1].z * s.y * s.z;
+	const Vec3 c(s.x * b.x, s.y * b.y, s.z * b.z);
+	const Real l10 = b10, l20 = b20, d11 = 1 - l10 * l10;
+	if (!(d11 > Real(1e-12))) return fallback;
+	const Real l11 = std::sqrt(d11), l21 = (b21 - l20 * l10) / l11, d22 = 1 - l20 * l20 - l21 * l21;
+	if (!(d22 > Real(1e-12))) return fallback;
+	const Real l22 = std::sqrt(d22);
+	const Real y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	const Real z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	const Vec3 x(s.x * z0, s.y * z1, s.z * z2);
+	if (!std::isfinite(x.x) || !std::isfinite(x.y) || !std::isfinite(x.z)) return fallback;
+	return x;
 }
 
 // a 4x4 matrix in column-major order, as OpenGL and glm::value_ptr store it:

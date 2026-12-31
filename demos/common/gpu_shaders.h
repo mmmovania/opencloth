@@ -12207,6 +12207,43 @@ mat3 polar_rotation3(mat3 f) {
 }
 )glsl";
 
+// shaders/common/solve3.glsl
+const char* const kCommonSolve3 =
+R"glsl(// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
+)glsl";
+
 // shaders/common/triangles.glsl
 const char* const kCommonTriangles =
 R"glsl(// Last modified: 24 December 2026
@@ -16506,6 +16543,61 @@ void main() {
 }
 )glsl";
 
+// shaders/debug/solve3.frag
+const char* const kDebugSolve3 =
+R"glsl(#version 330 core
+// Last modified: 31 December 2026
+// shaders/debug/solve3.frag: the GPU checks of #98 (demos/gpu_checks): each
+// texel's 3 x 3 symmetric block (its diagonal in a_diag, a01, a02, a12 in
+// a_off) solved against b_tex by common/solve3.glsl (location 0, w 1 if it
+// fell back) and by GLSL's inverse() (location 1, as GPU IMEX did)
+// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
+uniform sampler2D a_diag, a_off, b_tex;
+layout(location = 0) out vec4 solved;
+layout(location = 1) out vec4 inverted;
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	vec3 d = texelFetch(a_diag, c, 0).xyz, o = texelFetch(a_off, c, 0).xyz, b = texelFetch(b_tex, c, 0).xyz;
+	mat3 A = mat3(d.x, o.x, o.y, o.x, d.y, o.z, o.y, o.z, d.z);
+	vec3 fallback = vec3(1.0e30);
+	vec3 x = solve_spd3(A, b, fallback);
+	solved = vec4(x, x == fallback ? 1.0 : 0.0);
+	inverted = vec4(inverse(A) * b, 0.0);
+}
+)glsl";
+
 // shaders/debug/texture_view.frag
 const char* const kDebugTextureView =
 R"glsl(#version 330 core
@@ -19934,7 +20026,7 @@ void main() {
 // shaders/imex/integrate.frag
 const char* const kImexIntegrate =
 R"glsl(#version 330 core
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // shaders/imex/integrate.frag: GPU IMEX, 5. the velocities and positions:
 // v' = v + h y - w x (x - x_g) (the filtered force per kg y, the corrector's
 // rotation w about x_g from rot_tex, imex/rotation.frag; w 0 when
@@ -19943,7 +20035,8 @@ R"glsl(#version 330 core
 // Compiled with SELF_CONTACTS (#96, OGC's contact model): before x' the
 // particle's contacts with the cloth itself on its own block (collision/
 // ogc_implicit.glsl's OGC_LOCAL, at x and the velocities before, v_tex):
-// (m I + h^2 D) v'' = m v' + h f_c - h^2 off.
+// (m I + h^2 D) v'' = m v' + h f_c - h^2 off, solved by common/solve3.glsl
+// (a scaled Cholesky; #98: inverse() zeroed the velocities on NVIDIA).
 uniform sampler2D x_tex, v_tex, y_tex, pin_tex, rot_tex;
 uniform float h;
 uniform int correct;
@@ -20060,11 +20153,11 @@ uniform sampler2D now_tex, from_tex;
 // the search's first LIST_LAYERS (the number of contacts, then the first
 // kListCodes codes), then (#91) the second search's (SECOND_LIST: the next
 // kMoreCodes, for a particle with more). LIST_LAYERS: the outputs of a pass,
-// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
+)glsl"
+R"glsl(// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
 // (its passes draw into textures, copied into the array's layers).
 #ifndef LIST_LAYERS
-)glsl"
-R"glsl(#define LIST_LAYERS 8
+#define LIST_LAYERS 8
 #endif
 uniform highp sampler2DArray lists;
 vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
@@ -20209,10 +20302,10 @@ bool primitive_box(int q, int n, out int kind, out int prim, out Box b) {
 //   - bvh_table: the boxes of the sorted leaves, and of every run of 2^k of
 //     them from each leaf (a sparse table, bvh_table.frag): entry (k, s) at
 //     k bvh_count + s, two texels (lo, hi);
-//   - bvh_boxes: internal node i's box, texels 2 i and 2 i + 1: the union of
-//     the two runs of 2^k leaves that cover its span (bvh_boxes.frag).
 )glsl"
-R"glsl(// The codes are 30-bit Morton codes of the centre in cells of bvh_quantum,
+R"glsl(//   - bvh_boxes: internal node i's box, texels 2 i and 2 i + 1: the union of
+//     the two runs of 2^k leaves that cover its span (bvh_boxes.frag).
+// The codes are 30-bit Morton codes of the centre in cells of bvh_quantum,
 // kept in a float's bits (uintBitsToFloat(code + 2^23): normal positive
 // floats, in the order of the codes, so the bitonic sort of float keys
 // sorts them); a code equal to another is told apart by the leaves'
@@ -20363,10 +20456,10 @@ vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
 	return dot(n, s0) < 0.0 ? -n : n;
 }
 
-// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
-// weights of (p, a, b, c), the normal and the separation
 )glsl"
-R"glsl(bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
+R"glsl(// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
+// weights of (p, a, b, c), the normal and the separation
+bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
                      out vec4 w, out vec3 n, out float distance) {
 	vec3 bc = closest_on_triangle(p, a, b, c);
 	vec3 q = bc.x * a + bc.y * b + bc.z * c;
@@ -20518,10 +20611,10 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 // on the same piece (opencloth::OgcEvaluate)
 void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out float distance) {
 	vec3 xp = particle(now_tex, v), a = particle(now_tex, t.x), b = particle(now_tex, t.y), c = particle(now_tex, t.z);
-	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
-	if (count == 3) {
 )glsl"
-R"glsl(		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+R"glsl(	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
+	if (count == 3) {
+		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
 		                1e30, w, n, distance);
 		return;
 	}
@@ -20684,9 +20777,9 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
-	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 )glsl"
-R"glsl(	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+R"glsl(	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	int stack[kBvhStack];
 	int top = 0;
@@ -20872,11 +20965,11 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_D += (share * share) * m;
 	vec3 z = vec3(0.0);
 	for (int k = 0; k < 4; k++)
-		if (i[k] != ogc_p) z += w[k] * particle(v_tex, i[k]);
+)glsl"
+R"glsl(		if (i[k] != ogc_p) z += w[k] * particle(v_tex, i[k]);
 	ogc_off += share * (m * z);
 #else
-)glsl"
-R"glsl(	vec3 z = w.x * particle(OGC_PRODUCT, i.x) + w.y * particle(OGC_PRODUCT, i.y) + w.z * particle(OGC_PRODUCT, i.z) + w.w * particle(OGC_PRODUCT, i.w);
+	vec3 z = w.x * particle(OGC_PRODUCT, i.x) + w.y * particle(OGC_PRODUCT, i.y) + w.z * particle(OGC_PRODUCT, i.z) + w.w * particle(OGC_PRODUCT, i.w);
 	ogc_sum += share * (m * z);
 #endif
 #else
@@ -20916,6 +21009,39 @@ vec3 ogc_force(int p, float m, out int count) {
 	return ogc_sum;
 }
 #endif
+// Last modified: 31 December 2026
+// shaders/common/solve3.glsl: x with A x = b for a symmetric positive
+// definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
+// diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
+// and solved forwards and back: no determinant, which in float overflowed
+// or lost its digits on the large, badly conditioned blocks of IMEX's
+// self-contacts (m I + h^2 D: the lagged friction and the barrier's
+// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
+// is not positive definite or the result is not finite. Included by GPU
+// IMEX's integration with the self-contacts (imex/integrate.frag).
+vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
+	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
+	if (!(min(d.x, min(d.y, d.z)) > 0.0)) return fallback;
+	vec3 s = inversesqrt(d);
+	// the scaled matrix's lower half (A symmetric: A[col][row])
+	float b10 = A[0][1] * s.x * s.y, b20 = A[0][2] * s.x * s.z, b21 = A[1][2] * s.y * s.z;
+	vec3 c = s * b;
+	// Cholesky of [[1, b10, b20], [b10, 1, b21], [b20, b21, 1]]
+	float l10 = b10, l20 = b20;
+	float d11 = 1.0 - l10 * l10;
+	if (!(d11 > 1e-12)) return fallback;
+	float l11 = sqrt(d11), l21 = (b21 - l20 * l10) / l11;
+	float d22 = 1.0 - l20 * l20 - l21 * l21;
+	if (!(d22 > 1e-12)) return fallback;
+	float l22 = sqrt(d22);
+	// L y = c, then L^T z = y
+	float y0 = c.x, y1 = (c.y - l10 * y0) / l11, y2 = (c.z - l20 * y0 - l21 * y1) / l22;
+	float z2 = y2 / l22, z1 = (y1 - l21 * z2) / l11, z0 = y0 - l10 * z1 - l20 * z2;
+	vec3 x = s * vec3(z0, z1, z2);
+	// not finite (x != x: NaN; beyond the largest float: infinite)
+	if (any(notEqual(x, x)) || any(greaterThan(abs(x), vec3(3.0e38)))) return fallback;
+	return x;
+}
 #endif
 // Last modified: 24 December 2026
 // shaders/common/drag.glsl: the particle the mouse drags ((-1, -1): none) and
@@ -21007,7 +21133,8 @@ float field(vec3 p) {
 	float c10 = mix(field_at(i + ivec3(0, 1, 0)), field_at(i + ivec3(1, 1, 0)), f.x);
 	float c01 = mix(field_at(i + ivec3(0, 0, 1)), field_at(i + ivec3(1, 0, 1)), f.x);
 	float c11 = mix(field_at(i + ivec3(0, 1, 1)), field_at(i + ivec3(1, 1, 1)), f.x);
-	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
+)glsl"
+R"glsl(	return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + away;
 }
 // unit, by central differences half a cell apart
 vec3 field_gradient(vec3 p) {
@@ -21057,8 +21184,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (ellipsoid_on != 0) {
 		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
 		float dist = length(local);
-)glsl"
-R"glsl(		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
+		if (dist < radius * (1.0 + 1e-3) + slack && dist > 0.0) {
 			// the normal: the gradient of |local|, back in world space
 			n += normalize((transpose(ellipsoid_inverse) * vec4(local / dist, 0.0)).xyz);
 			mu = max(mu, friction);
@@ -21114,7 +21240,7 @@ void main() {
 		mat3 D;
 		if (ogc_local(c.y * textureSize(x_tex, 0).x + c.x, f, D, off) > 0) {
 			float m = texelFetch(pin_tex, c, 0).g;
-			v = inverse(mat3(m) + (h * h) * D) * (m * v + h * f - (h * h) * off);
+			v = solve_spd3(mat3(m) + (h * h) * D, m * v + h * f - (h * h) * off, v);
 		}
 #endif
 		x += h * v;
@@ -38883,6 +39009,7 @@ const char* const kPassFragments[] = {
 	kDebugOgcImplicit,
 	kDebugOgcProjection,
 	kDebugOgcTopology,
+	kDebugSolve3,
 	kDebugTextureView,
 	kEsicConstraints,
 	kEsicGather,
@@ -38931,6 +39058,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 74;
+const int kPassFragmentCount = 75;
 
 }	// namespace gpu_shaders
