@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -1869,8 +1869,10 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 			multiply: this.pass(S.IMEX_MULTIPLY, { w_tex: u(null), pin_tex: u(null), grid: u([1, 1]), ks: V3(), h: u(0) }),
 			start: this.pass(S.LINEAR_ALGEBRA_CG_START, { b_tex: u(null), u_tex: u(null), v_tex: u(null), pin_tex: u(null) }),
 			update: this.pass(S.LINEAR_ALGEBRA_CG_UPDATE, { x_tex: u(null), r_tex: u(null), p_tex: u(null), u_tex: u(null), sums: u(null), norms: u(null), tol2: u(0) }),
-			moments: this.pass(S.IMEX_MOMENTS, { x_tex: u(null), y_tex: u(null), b_tex: u(null), pin_tex: u(null), mass_tex: u(null), h: u(0) }),
-			rotation: this.pass(S.IMEX_ROTATION, { mass_tex: u(null), l_tex: u(null), diag_tex: u(null), off_tex: u(null) }),
+			moments: this.pass(S.IMEX_MOMENTS, { x_tex: u(null), y_tex: u(null), b_tex: u(null), pin_tex: u(null), mass_tex: u(null), h: u(0),
+				pivot_mode: u(0), pivot: u(new THREE.Vector3()) }),
+			rotation: this.pass(S.IMEX_ROTATION, { mass_tex: u(null), l_tex: u(null), diag_tex: u(null), off_tex: u(null),
+				pivot_mode: u(0), pivot: u(new THREE.Vector3()), axis: u(new THREE.Vector3()) }),
 			integrate: this.pass(S.IMEX_INTEGRATE, integrateUniforms()),
 			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts before x, each particle's own block
 			integrateSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.IMEX_INTEGRATE, { ...integrateUniforms(), lists: u(null), thickness: u(0.01),
@@ -1950,6 +1952,9 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		I.held_tex.value = this.heldTexture;
 		L.max_stretch.value = j.maxStretch;
 		const Mo = P.moments.uniforms, R = P.rotation.uniforms;
+		const held = j.pivot();		// the corrector about the held particles (GridImex.pivot)
+		Mo.pivot_mode.value = R.pivot_mode.value = held.mode;
+		Mo.pivot.value.fromArray(held.point); R.pivot.value.fromArray(held.point); R.axis.value.fromArray(held.axis);
 		R.mass_tex.value = Mo.mass_tex.value = this.sums.mass.texture;
 		R.l_tex.value = this.sums.l.texture; R.diag_tex.value = this.sums.diag.texture; R.off_tex.value = this.sums.off.texture;
 
@@ -2028,7 +2033,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 	makeReference() {
 		const ref = new GpuImexReference();
 		for (const key of ['substeps', 'strainLimit', 'maxStretch']) ref[key] = this[key];
-		for (const key of ['iterations', 'tolerance', 'strainPasses', 'correctRotation', 'implicitDamping']) ref.solver[key] = this.solver[key];
+		for (const key of ['iterations', 'tolerance', 'strainPasses', 'correctRotation', 'rotationAboutHeld', 'implicitDamping']) ref.solver[key] = this.solver[key];
 		Object.assign(ref.stiffness, this.stiffness);
 		ref.forces = { gravity: this.forces.gravity.slice(), damping: this.forces.damping };
 		Object.assign(ref.mouseSpring, this.mouseSpring);

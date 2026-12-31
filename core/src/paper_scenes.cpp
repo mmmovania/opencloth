@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // opencloth/paper_scenes.cpp: see paper_scenes.h
 #include "opencloth/paper_scenes.h"
 
@@ -694,10 +694,8 @@ public:
 			for (std::size_t i = 1; i < p.size(); i++)
 				p.z[i] += Real(0.004) * std::sin(Real(12.9898) * Real(i) + Real(k)) * std::cos(Real(4.1414) * Real(i) + Real(2 * k));
 			f_[k].resize(p.size());
-			// no rotation corrector: it takes the cloth for a free one, and the
-			// torque of the held corner is not in f; with it the cloths of
-			// 1,000 N/m and more gained energy every step and blew up
-			imex_[k].correct_rotation = false;
+			// the corrector about the held corner (Imex::rotation_about_held):
+			// about the centre of mass the stiff cloths gained energy and blew up
 			imex_[k].Init(p, springs_[k], kImexStep);
 			char name[32];
 			std::snprintf(name, sizeof(name), "ks %d", int(kStiffness[k]));

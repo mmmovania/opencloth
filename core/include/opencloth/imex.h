@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/imex.h: implicit-explicit (IMEX) integration of a mass-spring
 // cloth, after Desbrun, Schröder and Barr, "Interactive Animation of
 // Structured Deformable Objects", Graphics Interface 1999, as in the 0.1 demo
@@ -26,6 +26,17 @@
 // with f' = M A^-1 f the filtered forces, and removes it as a rigid rotation,
 // w = I^-1 dL with I the cloth's inertia tensor. The cloth's angular momentum
 // then changes exactly as the true forces say.
+//
+// That is for a free cloth. A held one (rotation_about_held, on) also turns
+// by its holds' forces, which are not in f, so the angular momentum about the
+// centre of mass is no measure of the filter's error (with it a cloth hanging
+// by one corner gained energy every step, and at 1,000 N/m blew up: #97, the
+// paper's figure 7). The holds have no moment about themselves, though
+// (HeldPivot), so the corrector measures there instead:
+//     one held point (or all at one place): dL and I about it, w = I^-1 dL
+//     held points in a line: about the line only, w = a (a.dL) / (a.I a)
+//     held points not in a line: they take any rotation, w = 0
+// false: always about the centre of mass, as the 0.1 demo (test_solvers).
 //
 // Fixed particles (inverse mass 0) neither move nor count in the corrector's
 // inertia, and are fixed in the filter: their springs hold the free particles
@@ -61,9 +72,25 @@
 
 namespace opencloth {
 
+// where the corrector measures the angular momentum the filter added: mode
+// kFree about the centre of mass (nothing held), kPoint about 'point', kAxis
+// about the line through 'point' along 'axis' (a unit vector), kNone not at
+// all (the held points take any rotation)
+struct HeldPivot {
+	enum Mode { kFree, kPoint, kAxis, kNone } mode = kFree;
+	Vec3 point, axis;
+};
+// the pivot of p's held particles (inverse mass 0): none, one place (within
+// 1e-9 m), in a line (within 1e-6 of their spread), or not
+HeldPivot FindHeldPivot(const ParticleData& p);
+// the rotation that removes dL, I the inertia tensor about the pivot (0 when
+// singular, or for kNone)
+Vec3 CorrectorRotation(const HeldPivot& pivot, const Mat3& inertia, const Vec3& dl);
+
 class Imex {
 public:
 	bool correct_rotation = true;	// the corrector; off shows the rotation the filter adds
+	bool rotation_about_held = true;	// the corrector about the held particles (above); false: the centre of mass, as 0.1
 	// The springs' damping applied exactly per spring after the filtered
 	// step, stable for any kd h / m (above); false: explicitly in f, as the
 	// 0.1 demo (and Desbrun et al.) did

@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // core.js: a JavaScript port of opencloth_core (core/ in the repository) for
 // the OpenCloth web app: the cloth grid, the mass-spring forces, explicit
 // Euler / midpoint / RK4, semi-implicit Euler, Verlet, implicit Euler, IMEX,
@@ -1203,6 +1203,46 @@ export function gridDampingGroup(dir, i, j) {
 	const [di, , kind] = GRID_SPRING_DIRECTIONS[dir], c = di !== 0 ? i : j;
 	return (kind === 2 ? Math.floor(c / 2) : c) % 2;
 }
+// where IMEX's corrector measures the angular momentum the filter added
+// (opencloth::FindHeldPivot): mode 0 the centre of mass (nothing held), 1
+// about 'point' (one held place), 2 about the line through 'point' along
+// 'axis' (held points in a line), 3 not at all (held points not in a line)
+export function findHeldPivot(p) {
+	const held = [];
+	for (let i = 0; i < p.n; i++) if (p.invMass[i] === 0) held.push([p.x[i], p.y[i], p.z[i]]);
+	const pivot = { mode: 0, point: [0, 0, 0], axis: [0, 0, 0] };
+	if (!held.length) return pivot;
+	pivot.point = held[0];
+	const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], len = (a) => Math.hypot(a[0], a[1], a[2]);
+	let far = 0, other = held[0];
+	for (const x of held) if (len(sub(x, held[0])) > far) { far = len(sub(x, held[0])); other = x; }
+	if (far <= 1e-9) { pivot.mode = 1; return pivot; }
+	pivot.axis = sub(other, held[0]).map((c) => c / far);
+	for (const x of held) {
+		const r = sub(x, held[0]), t = r[0] * pivot.axis[0] + r[1] * pivot.axis[1] + r[2] * pivot.axis[2];
+		if (len(sub(r, pivot.axis.map((c) => c * t))) > 1e-6 * far) { pivot.mode = 3; return pivot; }
+	}
+	pivot.mode = 2;
+	return pivot;
+}
+// the rotation that removes dl, I the symmetric inertia tensor about the
+// pivot as [xx, yy, zz, xy, xz, yz] (opencloth::CorrectorRotation)
+export function correctorRotation(pivot, I, dl) {
+	const [a11, a22, a33, a12, a13, a23] = I;
+	if (pivot.mode === 3) return [0, 0, 0];
+	if (pivot.mode === 2) {
+		const a = pivot.axis, Ia = [a11 * a[0] + a12 * a[1] + a13 * a[2], a12 * a[0] + a22 * a[1] + a23 * a[2], a13 * a[0] + a23 * a[1] + a33 * a[2]];
+		const ia = a[0] * Ia[0] + a[1] * Ia[1] + a[2] * Ia[2], t = (a[0] * dl[0] + a[1] * dl[1] + a[2] * dl[2]) / ia;
+		return ia > 0 ? a.map((c) => c * t) : [0, 0, 0];
+	}
+	const c11 = a22 * a33 - a23 * a23, c12 = a13 * a23 - a12 * a33, c13 = a12 * a23 - a13 * a22;
+	const det = a11 * c11 + a12 * c12 + a13 * c13;
+	if (det === 0) return [0, 0, 0];
+	const c22 = a11 * a33 - a13 * a13, c23 = a12 * a13 - a11 * a23, c33 = a11 * a22 - a12 * a12;
+	return [(c11 * dl[0] + c12 * dl[1] + c13 * dl[2]) / det, (c12 * dl[0] + c22 * dl[1] + c23 * dl[2]) / det,
+		(c13 * dl[0] + c23 * dl[1] + c33 * dl[2]) / det];
+}
+
 export class GridImex {
 	constructor() {
 		this.ks = [500, 500, 600];
@@ -1211,6 +1251,7 @@ export class GridImex {
 		this.damping = -1.25;
 		this.mouse = { ks: 200, kd: -1, maxForce: 100 };
 		this.correctRotation = true;
+		this.rotationAboutHeld = true;		// about the held particles found at init (findHeldPivot)
 		this.implicitDamping = true;
 		this.iterations = 20;
 		this.tolerance = 0.001;
@@ -1226,7 +1267,10 @@ export class GridImex {
 		this.b = v(); this.y = v(); this.r = v(); this.d = v(); this.u = v(); this.vel = v(); this.a = v(); this.b2 = v();
 		this.residual = 0;
 		this.lastRotation = [0, 0, 0];
+		this.heldPivot = findHeldPivot(p);
 	}
+	// where the corrector measures: the held particles at init, or the centre of mass
+	pivot() { return this.rotationAboutHeld ? this.heldPivot : { mode: 0, point: [0, 0, 0], axis: [0, 0, 0] }; }
 	// u = A w = m w + h^2 sum ks (w - w_j); 0 for a pinned particle
 	multiplyA(p, h, w, u) {
 		const side = this.side, h2 = h * h;
@@ -1317,6 +1361,8 @@ export class GridImex {
 			let total = 0;
 			for (let i = 0; i < n; i++) { const m = p.mass[i]; xg[0] += m * p.x[i]; xg[1] += m * p.y[i]; xg[2] += m * p.z[i]; total += m; }
 			xg = xg.map((c) => c / total);
+			const held = this.pivot();
+			if (held.mode !== 0) xg = held.point.slice();
 			const dl = [0, 0, 0], dg = [0, 0, 0], off = [0, 0, 0];
 			for (let i = 0; i < n; i++) {
 				if (p.invMass[i] === 0) continue;
@@ -1327,15 +1373,8 @@ export class GridImex {
 				dg[0] += m * (r2 - rx * rx); dg[1] += m * (r2 - ry * ry); dg[2] += m * (r2 - rz * rz);
 				off[0] += m * -rx * ry; off[1] += m * -rx * rz; off[2] += m * -ry * rz;
 			}
-			// w = I^-1 dL, I = [[dg0, off0, off1], [off0, dg1, off2], [off1, off2, dg2]] (symmetric)
-			const [a11, a22, a33] = dg, [a12, a13, a23] = off;
-			const c11 = a22 * a33 - a23 * a23, c12 = a13 * a23 - a12 * a33, c13 = a12 * a23 - a13 * a22;
-			const det = a11 * c11 + a12 * c12 + a13 * c13;
-			if (det !== 0) {
-				const c22 = a11 * a33 - a13 * a13, c23 = a12 * a13 - a11 * a23, c33 = a11 * a22 - a12 * a12;
-				w = [(c11 * dl[0] + c12 * dl[1] + c13 * dl[2]) / det, (c12 * dl[0] + c22 * dl[1] + c23 * dl[2]) / det,
-					(c13 * dl[0] + c23 * dl[1] + c33 * dl[2]) / det];
-			}
+			// w = I^-1 dL (or about the held line, or none), I = [[dg0, off0, off1], [off0, dg1, off2], [off1, off2, dg2]]
+			w = correctorRotation(held, [dg[0], dg[1], dg[2], off[0], off[1], off[2]], dl);
 		}
 		this.lastRotation = w;
 		// 5. the velocities and positions
@@ -2476,6 +2515,7 @@ export class BandedCholesky {
 export class Imex {
 	constructor() {
 		this.correctRotation = true; this.h = 0; this.lastCorrection = 0;
+		this.rotationAboutHeld = true;		// the corrector about the held particles (findHeldPivot); false: the centre of mass, as 0.1
 		// the springs' damping taken out of f and applied to each spring
 		// exactly, on the step's start velocities: the ends' relative velocity
 		// along it decays by exp(-kd h (1/m_a + 1/m_b)), stable for any kd h / m
@@ -2532,7 +2572,9 @@ export class Imex {
 		gx /= total; gy /= total; gz /= total;
 		let wx = 0, wy = 0, wz = 0;
 		if (this.correctRotation) {
-			// dL = sum r x h (f' - f), I = sum m (r.r 1 - r r^T), w = I^-1 dL
+			// dL = sum r x h (f' - f), I = sum m (r.r 1 - r r^T), w = I^-1 dL; about the held particles if any
+			const pivot = this.rotationAboutHeld ? findHeldPivot(p) : { mode: 0 };
+			if (pivot.mode !== 0) [gx, gy, gz] = pivot.point;
 			let lx = 0, ly = 0, lz = 0;
 			const I = [0, 0, 0, 0, 0, 0, 0, 0, 0];
 			for (let i = 0; i < n; i++) {
@@ -2544,16 +2586,7 @@ export class Imex {
 				I[0] += m * (rr - rx * rx); I[1] -= m * rx * ry; I[2] -= m * rx * rz;
 				I[4] += m * (rr - ry * ry); I[5] -= m * ry * rz; I[8] += m * (rr - rz * rz);
 			}
-			I[3] = I[1]; I[6] = I[2]; I[7] = I[5];
-			// the symmetric 3x3 solve by its adjugate
-			const c00 = I[4] * I[8] - I[5] * I[7], c01 = I[5] * I[6] - I[3] * I[8], c02 = I[3] * I[7] - I[4] * I[6];
-			const det = I[0] * c00 + I[1] * c01 + I[2] * c02;
-			if (det !== 0) {
-				const c11 = I[0] * I[8] - I[2] * I[6], c12 = I[2] * I[3] - I[0] * I[5], c22 = I[0] * I[4] - I[1] * I[3];
-				wx = (c00 * lx + c01 * ly + c02 * lz) / det;
-				wy = (c01 * lx + c11 * ly + c12 * lz) / det;
-				wz = (c02 * lx + c12 * ly + c22 * lz) / det;
-			}
+			[wx, wy, wz] = correctorRotation(pivot, [I[0], I[4], I[8], I[1], I[2], I[5]], [lx, ly, lz]);
 		}
 		this.lastCorrection = Math.sqrt(wx * wx + wy * wy + wz * wz);
 		for (let i = 0; i < n; i++) {

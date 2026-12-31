@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 31 December 2026
 // test_solvers: the core's explicit Euler, semi-implicit Euler, Verlet,
 // implicit Euler, IMEX and PBD solvers against the 0.1 demos. Each demo's scene (the hanging cloth falling
 // onto the ellipsoid) runs for one second with the same steps as the demo, and
@@ -213,6 +213,7 @@ static Cloth RunImex() {
 	Imex imex;
 	imex.implicit_damping = false;		// the 0.1 demo: the springs' damping explicit
 	imex.pins_in_filter = true;			// and its pinned corners in the filter as free particles
+	imex.rotation_about_held = false;	// and its corrector about the centre of mass
 	imex.Init(p, springs, h);
 	for (int frame = 0; frame < kFrames; frame++)
 		for (int s = 0; s < 8; s++) {
@@ -365,7 +366,9 @@ static void TestBandedCholesky() {
 }
 
 // IMEX's corrector: the cloth's angular momentum changes by h times the torque
-// of the true forces, whatever the filter added; without it, it does not
+// of the true forces, whatever the filter added; without it, it does not.
+// About the centre of mass for the free cloth's corrector, and about the line
+// of the two held corners for the corrector about them (rotation_about_held)
 static Vec3 AngularMomentum(const ParticleData& p, const Vec3& about) {
 	Vec3 l(0, 0, 0);
 	for (std::size_t i = 0; i < p.size(); i++)
@@ -398,6 +401,7 @@ static void TestImexCorrector() {
 		const Real h = Real(0.01);
 		Imex imex;
 		imex.correct_rotation = correct == 1;
+		imex.rotation_about_held = false;		// the free cloth's corrector, about the centre of mass
 		// the springs' damping, applied after the filtered step, pulls on the
 		// pinned corners too: an outside impulse the forces' torque does not
 		// count, so the corrector is checked without it
@@ -413,6 +417,37 @@ static void TestImexCorrector() {
 		if (correct) CHECK(error < Real(1e-3));
 		else CHECK(error > Real(1e-2));
 	}
+	// about the held corners (rotation_about_held): the two corners are a
+	// line, about which their holds have no moment, so the angular momentum
+	// about that line changes as the forces' torque about it says
+	Cloth c = DemoCloth();
+	ParticleData& p = c.particles;
+	for (std::size_t i = 0; i < p.size(); i++) {
+		p.x[i] *= Real(1.3);
+		p.y[i] += Real(0.3) * std::sin(Real(i));
+		p.z[i] += Real(0.2) * std::cos(Real(3 * i));
+	}
+	const std::vector<Spring> springs = MakeSprings(c, SpringStiffness());
+	ForceParams fp;
+	fp.gravity = Vec3(0, 0, 0);
+	Vec3Array f;
+	ComputeForces(p, springs, fp, MouseDrag(), f);
+	const HeldPivot pivot = FindHeldPivot(p);
+	CHECK(pivot.mode == HeldPivot::kAxis);
+	Vec3 torque(0, 0, 0);
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (p.inv_mass[i] > 0) torque += Cross(Vec3(p.x[i], p.y[i], p.z[i]) - pivot.point, Vec3(f.x[i], f.y[i], f.z[i]));
+	const Real h = Real(0.01);
+	Imex imex;
+	imex.implicit_damping = false;
+	imex.Init(p, springs, h);
+	const Real before = Dot(AngularMomentum(p, pivot.point), pivot.axis);
+	imex.Step(p, f, h);
+	for (std::size_t i = 0; i < p.size(); i++) { p.x[i] -= h * p.vx[i]; p.y[i] -= h * p.vy[i]; p.z[i] -= h * p.vz[i]; }
+	const Real error = std::fabs(Dot(AngularMomentum(p, pivot.point), pivot.axis) - before - h * Dot(torque, pivot.axis)) /
+	                   (h * Length(torque) + Real(1e-12));		// of the whole torque: about the line it is nearly 0
+	std::printf("IMEX with the corrector about the held corners: angular momentum about their line off by %g of h * torque\n", error);
+	CHECK(error < Real(1e-3));
 }
 
 // ---------------------------------------------------------------- strain limit

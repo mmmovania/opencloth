@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // demos/common/gpu_imex.h: implicit-explicit (IMEX) integration of the
 // mass-spring cloth (Desbrun, Schröder and Barr, Graphics Interface 1999) in
 // GLSL fragment shaders, on a GpuCloth (gpu_cloth.h): the passes of the demo
@@ -18,7 +18,8 @@
 //      passes of GPU Implicit Euler (linear_algebra/cg_start.frag,
 //      cg_update.frag, the reductions of gpu_reduce.h)
 //   4. with the corrector: the centre of mass (a reduction), each
-//      particle's angular momentum and inertia about it (imex/moments.frag,
+//      particle's angular momentum and inertia about it, or about the held
+//      particles (GridImex::pivot, opencloth::HeldPivot) (imex/moments.frag,
 //      three reductions), the rotation w = I^-1 dL (imex/rotation.frag, one
 //      fragment)
 //   5. imex/integrate.frag: v += h y - w x (x - x_g), x += h v, the obstacles
@@ -139,8 +140,16 @@ struct GpuImex {
 		glUniform1f(loc(multiply, "h"), h);
 		gpu.Use(update);
 		glUniform1f(loc(update, "tol2"), float(g.tolerance * g.tolerance));
+		// the corrector's pivot: the held particles as GridImex found them (HeldPivot)
+		const opencloth::HeldPivot held = g.pivot();
 		gpu.Use(moments_pass);
 		glUniform1f(loc(moments_pass, "h"), h);
+		glUniform1i(loc(moments_pass, "pivot_mode"), int(held.mode));
+		glUniform3f(loc(moments_pass, "pivot"), float(held.point.x), float(held.point.y), float(held.point.z));
+		gpu.Use(rotation);
+		glUniform1i(loc(rotation, "pivot_mode"), int(held.mode));
+		glUniform3f(loc(rotation, "pivot"), float(held.point.x), float(held.point.y), float(held.point.z));
+		glUniform3f(loc(rotation, "axis"), float(held.axis.x), float(held.axis.y), float(held.axis.z));
 		gpu.Use(integrate);
 		glUniform1f(loc(integrate, "h"), h);
 		glUniform1i(loc(integrate, "correct"), g.correct_rotation ? 1 : 0);

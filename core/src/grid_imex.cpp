@@ -1,4 +1,4 @@
-// Last modified: 24 December 2026
+// Last modified: 31 December 2026
 // src/grid_imex.cpp: see opencloth/grid_imex.h
 #include "opencloth/grid_imex.h"
 
@@ -19,6 +19,7 @@ void GridImex::Init(const ParticleData& p, int quads, Real spacing) {
 		v->assign(p.size(), Vec3(0, 0, 0));
 	residual_ = 0;
 	last_w_ = Vec3(0, 0, 0);
+	pivot_ = FindHeldPivot(p);
 }
 
 void GridImex::MultiplyA(const ParticleData& p, Real h, const std::vector<Vec3>& w, std::vector<Vec3>& u) const {
@@ -135,7 +136,8 @@ void GridImex::Step(ParticleData& p, Real h, int drag, const Vec3& target, const
 	}
 	residual_ = bb > 0 ? std::sqrt(rr / bb) : Real(0);
 
-	// 4. the corrector (imex/moments.frag, the reductions, imex/rotation.frag)
+	// 4. the corrector (imex/moments.frag, the reductions, imex/rotation.frag),
+	// about the centre of mass or the held particles
 	Vec3 xg(0, 0, 0), w(0, 0, 0);
 	if (correct_rotation) {
 		Vec3 mx(0, 0, 0);
@@ -145,6 +147,8 @@ void GridImex::Step(ParticleData& p, Real h, int drag, const Vec3& target, const
 			total += p.mass[i];
 		}
 		xg = mx / total;
+		const HeldPivot held = pivot();
+		if (held.mode != HeldPivot::kFree) xg = held.point;
 		Vec3 dl(0, 0, 0), diag(0, 0, 0), off(0, 0, 0);		// inertia: xx, yy, zz; xy, xz, yz
 		for (std::size_t i = 0; i < n; i++) {
 			if (p.inv_mass[i] == 0) continue;
@@ -159,8 +163,7 @@ void GridImex::Step(ParticleData& p, Real h, int drag, const Vec3& target, const
 		inertia.c[0] = Vec3(diag.x, off.x, off.y);
 		inertia.c[1] = Vec3(off.x, diag.y, off.z);
 		inertia.c[2] = Vec3(off.y, off.z, diag.z);
-		if (Determinant(inertia) != 0)
-			w = Inverse(inertia) * dl;
+		w = CorrectorRotation(held, inertia, dl);
 	}
 	last_w_ = w;
 

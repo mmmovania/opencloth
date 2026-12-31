@@ -20886,7 +20886,7 @@ void main() {
 // shaders/imex/moments.frag
 const char* const kImexMoments =
 R"glsl(#version 330 core
-// Last modified: 24 December 2026
+// Last modified: 31 December 2026
 // shaders/imex/moments.frag: GPU IMEX, 4. each free particle's part of the
 // corrector's sums about the centre of mass x_g = (sum m x) / (sum m)
 // (mass_tex, the reduced forces.frag output 1): r = x - x_g and the impulse
@@ -20894,9 +20894,13 @@ R"glsl(#version 330 core
 //   output 0: r x g                       (the angular momentum added, dL)
 //   output 1: m (r.r - rx^2, r.r - ry^2, r.r - rz^2)    (the inertia tensor's diagonal)
 //   output 2: -m (rx ry, rx rz, ry rz)                  (and the rest of it)
-// 0 for a pinned particle; the reductions (linear_algebra/, mode 2) sum them
+// 0 for a pinned particle; the reductions (linear_algebra/, mode 2) sum them.
+// pivot_mode above 0 (opencloth::HeldPivot, the held particles): about
+// 'pivot' instead of x_g
 uniform sampler2D x_tex, y_tex, b_tex, pin_tex, mass_tex;
 uniform float h;
+uniform int pivot_mode;
+uniform vec3 pivot;
 layout(location = 0) out vec4 l_out;
 layout(location = 1) out vec4 diag_out;
 layout(location = 2) out vec4 off_out;
@@ -20905,7 +20909,7 @@ void main() {
 	vec2 pin = texelFetch(pin_tex, c, 0).rg;
 	if (pin.r > 0.5) { l_out = diag_out = off_out = vec4(0.0); return; }
 	vec4 mass = texelFetch(mass_tex, ivec2(0), 0);
-	vec3 r = texelFetch(x_tex, c, 0).xyz - mass.xyz / mass.w;
+	vec3 r = texelFetch(x_tex, c, 0).xyz - (pivot_mode > 0 ? pivot : mass.xyz / mass.w);
 	float m = pin.g, rr = dot(r, r);
 	vec3 g = h * (m * texelFetch(y_tex, c, 0).xyz - texelFetch(b_tex, c, 0).xyz);
 	l_out = vec4(cross(r, g), 0.0);
@@ -20969,19 +20973,30 @@ void main() {
 // shaders/imex/rotation.frag
 const char* const kImexRotation =
 R"glsl(#version 330 core
-// Last modified: 24 December 2026
+// Last modified: 31 December 2026
 // shaders/imex/rotation.frag: GPU IMEX, 4. the corrector's rotation, into a
 // 2 x 1 target: texel 0 w = I^-1 dL (0 if the inertia tensor I is singular),
 // texel 1 the centre of mass x_g; from the reduced sums (the 1 x 1 textures
-// of the mass, dL and the inertia's diagonal and the rest)
+// of the mass, dL and the inertia's diagonal and the rest). pivot_mode
+// (opencloth::HeldPivot): 0 about x_g, 1 about 'pivot', 2 about the line
+// through 'pivot' along 'axis' only, w = a (a.dL) / (a.I a), 3 none; texel 1
+// then 'pivot'
 uniform sampler2D mass_tex, l_tex, diag_tex, off_tex;
+uniform int pivot_mode;
+uniform vec3 pivot, axis;
 layout(location = 0) out vec4 frag;
 void main() {
 	vec4 mass = texelFetch(mass_tex, ivec2(0), 0);
-	if (int(gl_FragCoord.x) == 1) { frag = vec4(mass.xyz / mass.w, 0.0); return; }
+	if (int(gl_FragCoord.x) == 1) { frag = vec4(pivot_mode > 0 ? pivot : mass.xyz / mass.w, 0.0); return; }
 	vec3 l = texelFetch(l_tex, ivec2(0), 0).xyz, d = texelFetch(diag_tex, ivec2(0), 0).xyz, o = texelFetch(off_tex, ivec2(0), 0).xyz;
 	mat3 inertia = mat3(d.x, o.x, o.y, o.x, d.y, o.z, o.y, o.z, d.z);
-	frag = vec4(determinant(inertia) != 0.0 ? inverse(inertia) * l : vec3(0.0), 0.0);
+	vec3 w = vec3(0.0);
+	if (pivot_mode == 2) {
+		float ia = dot(axis, inertia * axis);		// the moment of inertia about the line
+		if (ia > 0.0) w = axis * (dot(axis, l) / ia);
+	} else if (pivot_mode < 2 && determinant(inertia) != 0.0)
+		w = inverse(inertia) * l;
+	frag = vec4(w, 0.0);
 }
 )glsl";
 

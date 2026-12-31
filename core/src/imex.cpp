@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/imex.cpp: see opencloth/imex.h.
 #include "opencloth/imex.h"
 
@@ -121,7 +121,8 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 		p.vy[i] += by_[i] * s;
 		p.vz[i] += bz_[i] * s;
 	}
-	// corrector: remove the angular momentum the filter added, about the centre of mass
+	// corrector: remove the angular momentum the filter added, about the
+	// centre of mass or the held particles (HeldPivot)
 	Vec3 xg(0, 0, 0);
 	Real total = 0;
 	for (std::size_t i = 0; i < n; i++) {
@@ -131,6 +132,8 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 	xg = xg / total;
 	Vec3 w(0, 0, 0);
 	if (correct_rotation) {
+		const HeldPivot pivot = rotation_about_held ? FindHeldPivot(p) : HeldPivot();
+		if (pivot.mode != HeldPivot::kFree) xg = pivot.point;
 		Vec3 dl(0, 0, 0);
 		Mat3 inertia;
 		for (std::size_t i = 0; i < n; i++) {
@@ -139,7 +142,7 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 			dl += Cross(r, (Vec3(bx_[i], by_[i], bz_[i]) - Vec3(g.x[i], g.y[i], g.z[i])) * h);
 			inertia += p.mass[i] * (Mat3(Dot(r, r)) - OuterProduct(r, r));
 		}
-		w = Inverse(inertia) * dl;
+		w = CorrectorRotation(pivot, inertia, dl);
 	}
 	last_w_ = w;
 	for (std::size_t i = 0; i < n; i++) {
@@ -167,6 +170,39 @@ void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
 		p.x[i] += h * v.x;
 		p.y[i] += h * v.y;
 		p.z[i] += h * v.z;
+	}
+}
+
+HeldPivot FindHeldPivot(const ParticleData& p) {
+	HeldPivot pivot;
+	std::vector<Vec3> held;
+	for (std::size_t i = 0; i < p.size(); i++)
+		if (p.inv_mass[i] == 0) held.push_back(Vec3(p.x[i], p.y[i], p.z[i]));
+	if (held.empty()) return pivot;
+	pivot.point = held[0];
+	// the held point farthest from the first: none past 1e-9 m, all at one place
+	Real far = 0;
+	Vec3 other = held[0];
+	for (const Vec3& x : held)
+		if (Length(x - held[0]) > far) { far = Length(x - held[0]); other = x; }
+	if (far <= Real(1e-9)) { pivot.mode = HeldPivot::kPoint; return pivot; }
+	pivot.axis = (other - held[0]) / far;
+	for (const Vec3& x : held) {
+		const Vec3 r = x - held[0];
+		if (Length(r - pivot.axis * Dot(r, pivot.axis)) > Real(1e-6) * far) { pivot.mode = HeldPivot::kNone; return pivot; }
+	}
+	pivot.mode = HeldPivot::kAxis;
+	return pivot;
+}
+
+Vec3 CorrectorRotation(const HeldPivot& pivot, const Mat3& inertia, const Vec3& dl) {
+	switch (pivot.mode) {
+	case HeldPivot::kNone: return Vec3(0, 0, 0);
+	case HeldPivot::kAxis: {
+		const Real ia = Dot(pivot.axis, inertia * pivot.axis);		// the moment of inertia about the line
+		return ia > 0 ? pivot.axis * (Dot(pivot.axis, dl) / ia) : Vec3(0, 0, 0);
+	}
+	default: return Determinant(inertia) != 0 ? Inverse(inertia) * dl : Vec3(0, 0, 0);
 	}
 }
 

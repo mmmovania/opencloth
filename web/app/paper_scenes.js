@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // paper_scenes.js: the scenes after the methods' papers' figures (#97), as the
 // core's opencloth/paper_scenes.h: each the comparison the paper makes, side
 // by side, on core.js's solvers. One paper at a time; so far:
@@ -463,9 +463,9 @@ class BaraffScene extends PaperScene {
 // as paper_scenes.cpp's ImexPostures: four 1 m square cloths of 11 x 11
 // particles, upright diamonds held by the top corner, a few millimetres out
 // of their plane, springs of 10, 30, 100 and 1,000 N/m (bending a tenth);
-// one IMEX step of 1/60 s a frame without the rotation corrector (the held
-// corner's torque is not in f: with it the stiff cloths blew up), then four
-// rounds of the strain limit (10 %)
+// one IMEX step of 1/60 s a frame, the corrector about the held corner
+// (rotationAboutHeld: about the centre of mass the stiff cloths blew up),
+// then four rounds of the strain limit (10 %)
 const IMEX_HOLD = 1.8, IMEX_SPACING = 3;
 class ImexPostures extends PaperScene {
 	constructor() {
@@ -479,7 +479,6 @@ class ImexPostures extends PaperScene {
 			const p = cloth.particles;
 			for (let i = 1; i < p.n; i++) p.z[i] += 0.004 * Math.sin(12.9898 * i + k) * Math.cos(4.1414 * i + 2 * k);
 			const imex = new Imex();
-			imex.correctRotation = false;
 			imex.init(p, springs, 1 / 60);
 			this.pieces.push(cloth);
 			this.labels.push(`ks ${ks}`);

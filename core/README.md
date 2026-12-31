@@ -207,7 +207,10 @@ Graphics Interface 1999). `Init()` builds the filter A = M + h^2 L from the spri
 their Laplacian, as if they had no rest length) and factors it once; `Step()` filters the forces,
 dv = h A^-1 f, removes the angular momentum the filter added as a rigid rotation about the centre of
 mass (`correct_rotation`, on by default; it assumes a free cloth, whose angular momentum is
-conserved) and moves the particles. `implicit_damping` (on) takes the springs' damping out of the
+conserved), or, with `rotation_about_held` (on), about the held particles: about one held point,
+about the line of held points in one (only that component), none for held points not in a line
+(`FindHeldPivot`, `CorrectorRotation`; a cloth hanging by one corner blew up with the centre of
+mass version, #97), and moves the particles. `implicit_damping` (on) takes the springs' damping out of the
 forces and applies it to each spring exactly after the step (the ends' relative velocity along it
 decays by exp(-kd h (1/m_a + 1/m_b))): explicit, it blew up with light particles (a twisted
 ribbon's 0.1 g, kd h / m far above 2), and in the filter (A = M + h^2 L + h D) it damped the
@@ -640,4 +643,4 @@ itself.
 topology and pinning, and compares `MakeGrid()` with a copy of the demos' setup loops for the cloth
 sizes the demos use.
 
-_Last modified: 30 December 2026_
+_Last modified: 31 December 2026_
