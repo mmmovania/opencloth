@@ -1573,6 +1573,7 @@ std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVb
 std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
 void GpuProfileEnable(bool on) { gpu_cloth::GpuProfiler::Get().enabled = on; }
 void GpuProfileFrameEnd() { gpu_cloth::GpuProfiler::Get().FrameEnd(); }
+void GpuDebugSteps(int n, float from_time) { gpu_cloth::GpuCloth::DebugSteps() = n; gpu_cloth::GpuCloth::DebugAt() = from_time; }
 std::unique_ptr<Method> MakeGpuEsic() { return std::unique_ptr<Method>(new GpuImplicitMethod(false, true)); }
 std::unique_ptr<Method> MakeGpuMeshlessFem() { return std::unique_ptr<Method>(new GpuMeshlessFemMethod()); }
 std::unique_ptr<Method> MakeGpuMeshlessCloth() { return std::unique_ptr<Method>(new GpuMeshlessClothMethod()); }

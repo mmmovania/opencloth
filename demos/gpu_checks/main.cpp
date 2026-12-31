@@ -1339,8 +1339,8 @@ void CheckField(gpu_blocks::Blocks& b, Real cell) {
 // (the barrier's curvature near 0.001 r, the friction near no sliding),
 // solved by common/solve3.glsl and by GLSL's inverse() against a double
 // solve; the solve's residual |A x - b| / (|A| |x| + |b|), its fallbacks and
-// non-finite values; inverse()'s worst error is printed, not checked (on
-// NVIDIA it zeroed the velocities)
+// non-finite values; inverse()'s worst error is printed, not checked (on an
+// RTX 5090 both solve these blocks well: #98 lies elsewhere)
 void CheckSolve3(gpu_blocks::Blocks& b) {
 	const int w = 64, h_rows = 64, n = w * h_rows;
 	std::mt19937 rng(98);

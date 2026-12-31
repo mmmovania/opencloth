@@ -167,6 +167,13 @@ struct GpuImex {
 		for (int s = 0; s < substeps; s++) {
 			if (hooks && hooks->begin) hooks->begin(s);
 			if (in_solver) in_solver->begin(vel.texture);		// the self-contacts' pairs ahead
+			const bool debug = GpuCloth::DebugNow() = GpuCloth::DebugSteps() > 0 && o.time + float(s) * h >= GpuCloth::DebugAt();		// #98: each stage's numbers
+			if (debug) {
+				std::printf("[debug-steps] GPU IMEX at %.4f s, substep %d of %d (h %.4g s)%s\n", double(o.time + float(s) * h), s + 1, substeps, double(h),
+				            in_solver ? ", OGC's contacts in the integration" : "");
+				gpu.DebugLine("positions at the start", gpu.cur);
+				gpu.DebugLine("velocities at the start", vel);
+			}
 			const GLuint x = gpu.cur.texture;
 			// 1. the forces (and m x, m for the corrector)
 			if (g.correct_rotation)
@@ -205,6 +212,7 @@ struct GpuImex {
 			}
 			last = k;
 			const GLuint y = cg[k][0].texture;
+			if (debug) gpu.DebugLine("the solve's y (CG)", cg[k][0]);
 			// 4. the corrector's rotation
 			if (g.correct_rotation) {
 				reduction.Reduce(gpu, 2, mass.texture, 0, 0, &mass_sum);
@@ -227,6 +235,10 @@ struct GpuImex {
 			            { "held_tex", gpu.held.texture } });
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(vel, vel_spare);
+			if (debug) {
+				gpu.DebugLine("positions after integrating", gpu.cur);
+				gpu.DebugLine("velocities after integrating", vel);
+			}
 			// 6. strain limiting
 			for (int pass = 0; g.strain_limit && pass < g.strain_passes; pass++) {
 				gpu.PassN(strain, { &gpu.spare, &vel_spare },
@@ -236,6 +248,11 @@ struct GpuImex {
 			}
 			if (hooks && hooks->end) hooks->end(s);
 			if (in_solver) in_solver->end();		// the bounds
+			if (debug) {
+				gpu.DebugLine("velocities at the end", vel);
+				GpuCloth::DebugSteps()--;
+				GpuCloth::DebugNow() = false;
+			}
 		}
 		gpu.Normals();
 	}

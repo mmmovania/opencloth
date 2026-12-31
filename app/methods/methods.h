@@ -40,7 +40,9 @@ std::unique_ptr<Method> MakeGpuCorotatedFem();		// GPU Corotated FEM (GLSL), cor
 std::unique_ptr<Method> MakeGpuEsic();
 // the GPU passes' times for the Statistics window (gpu_cloth::GpuProfiler): on or off, and the frame's into opencloth::profile
 void GpuProfileEnable(bool on);
-void GpuProfileFrameEnd();		// GPU ESIC (GLSL), inextensible cloth by fast projection on GPU implicit Euler (#99)
+void GpuProfileFrameEnd();
+// #98: the GPU methods print each stage's numbers for n substeps from the scene time from_time on (--debug-steps n, --debug-at s; GPU IMEX)
+void GpuDebugSteps(int n, float from_time);		// GPU ESIC (GLSL), inextensible cloth by fast projection on GPU implicit Euler (#99)
 std::unique_ptr<Method> MakeGpuMeshlessFem();		// GPU Meshless FEM (GLSL), phyxels with index lists (#81)
 std::unique_ptr<Method> MakeGpuMeshlessCloth();		// GPU Meshless Cloth (GLSL), the meshless shell's cells with index lists (#90)
 

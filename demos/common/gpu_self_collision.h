@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
@@ -305,6 +305,11 @@ struct GpuSelfCollision {
 		InSolverSearch(gpu, hash_x.texture, h);
 	}
 	void ImplicitEnd(GpuCloth& gpu, Target& vel, Target& vel_spare, float h) {
+		const bool debug = GpuCloth::DebugNow();		// #98: the bounds and the limit's numbers (in a substep that prints)
+		if (debug) {
+			gpu.DebugLine("the bounds used (r)", bound, 0);
+			gpu.DebugLine("the substep's start (hash_x)", hash_x);
+		}
 		{
 			const gpu_stages::Scope stage(gpu_stages::kLimit);
 			LimitVelocityProgram(gpu, h, false);
@@ -312,6 +317,16 @@ struct GpuSelfCollision {
 			                                                       { "bound_tex", bound.texture }, { "v_tex", vel.texture } });
 			std::swap(gpu.cur, gpu.spare);
 			std::swap(vel, vel_spare);
+		}
+		if (debug) {
+			gpu.DebugLine("positions after the limit", gpu.cur);
+			gpu.DebugLine("velocities after the limit", vel);
+			// how many particles the limit held within their bound (moved back from where they went)
+			const std::vector<float> before = gpu.ReadTarget(gpu.spare), after = gpu.ReadTarget(gpu.cur);
+			std::size_t cut = 0, n = std::size_t(gpu.width) * std::size_t(gpu.height);
+			for (std::size_t i = 0; i < n; i++)
+				cut += std::fabs(before[4 * i] - after[4 * i]) + std::fabs(before[4 * i + 1] - after[4 * i + 1]) + std::fabs(before[4 * i + 2] - after[4 * i + 2]) > 1e-7f ? 1 : 0;
+			std::printf("  %-28s %zu of %zu particles\n", "cut back by the limit", cut, n);
 		}
 		passes++;
 		if (bounds) Bounds(gpu, h, hash_x.texture);		// each particle's radius from its move in this substep

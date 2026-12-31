@@ -12213,11 +12213,13 @@ R"glsl(// Last modified: 31 December 2026
 // shaders/common/solve3.glsl: x with A x = b for a symmetric positive
 // definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
 // diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
-// and solved forwards and back: no determinant, which in float overflowed
-// or lost its digits on the large, badly conditioned blocks of IMEX's
-// self-contacts (m I + h^2 D: the lagged friction and the barrier's
-// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
-// is not positive definite or the result is not finite. Included by GPU
+// and solved forwards and back: no determinant, which in float can lose
+// its digits on large, unevenly scaled blocks such as IMEX's self-contacts'
+// (m I + h^2 D: the lagged friction and the barrier's curvature). It was
+// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
+// fix that: on an RTX 5090 inverse() solves these blocks as accurately
+// (demos/gpu_checks). 'fallback' when A is not positive definite or the
+// result is not finite. Included by GPU
 // IMEX's integration with the self-contacts (imex/integrate.frag).
 vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
 	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
@@ -16555,11 +16557,13 @@ R"glsl(#version 330 core
 // shaders/common/solve3.glsl: x with A x = b for a symmetric positive
 // definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
 // diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
-// and solved forwards and back: no determinant, which in float overflowed
-// or lost its digits on the large, badly conditioned blocks of IMEX's
-// self-contacts (m I + h^2 D: the lagged friction and the barrier's
-// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
-// is not positive definite or the result is not finite. Included by GPU
+// and solved forwards and back: no determinant, which in float can lose
+// its digits on large, unevenly scaled blocks such as IMEX's self-contacts'
+// (m I + h^2 D: the lagged friction and the barrier's curvature). It was
+// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
+// fix that: on an RTX 5090 inverse() solves these blocks as accurately
+// (demos/gpu_checks). 'fallback' when A is not positive definite or the
+// result is not finite. Included by GPU
 // IMEX's integration with the self-contacts (imex/integrate.frag).
 vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
 	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);
@@ -20036,7 +20040,7 @@ R"glsl(#version 330 core
 // particle's contacts with the cloth itself on its own block (collision/
 // ogc_implicit.glsl's OGC_LOCAL, at x and the velocities before, v_tex):
 // (m I + h^2 D) v'' = m v' + h f_c - h^2 off, solved by common/solve3.glsl
-// (a scaled Cholesky; #98: inverse() zeroed the velocities on NVIDIA).
+// (a scaled Cholesky, safer than inverse(); not the cause of #98).
 uniform sampler2D x_tex, v_tex, y_tex, pin_tex, rot_tex;
 uniform float h;
 uniform int correct;
@@ -20153,9 +20157,9 @@ uniform sampler2D now_tex, from_tex;
 // the search's first LIST_LAYERS (the number of contacts, then the first
 // kListCodes codes), then (#91) the second search's (SECOND_LIST: the next
 // kMoreCodes, for a particle with more). LIST_LAYERS: the outputs of a pass,
+// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
 )glsl"
-R"glsl(// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
-// (its passes draw into textures, copied into the array's layers).
+R"glsl(// (its passes draw into textures, copied into the array's layers).
 #ifndef LIST_LAYERS
 #define LIST_LAYERS 8
 #endif
@@ -20302,9 +20306,9 @@ bool primitive_box(int q, int n, out int kind, out int prim, out Box b) {
 //   - bvh_table: the boxes of the sorted leaves, and of every run of 2^k of
 //     them from each leaf (a sparse table, bvh_table.frag): entry (k, s) at
 //     k bvh_count + s, two texels (lo, hi);
+//   - bvh_boxes: internal node i's box, texels 2 i and 2 i + 1: the union of
 )glsl"
-R"glsl(//   - bvh_boxes: internal node i's box, texels 2 i and 2 i + 1: the union of
-//     the two runs of 2^k leaves that cover its span (bvh_boxes.frag).
+R"glsl(//     the two runs of 2^k leaves that cover its span (bvh_boxes.frag).
 // The codes are 30-bit Morton codes of the centre in cells of bvh_quantum,
 // kept in a float's bits (uintBitsToFloat(code + 2^23): normal positive
 // floats, in the order of the codes, so the bitonic sort of float keys
@@ -20456,9 +20460,9 @@ vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
 	return dot(n, s0) < 0.0 ? -n : n;
 }
 
+// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
 )glsl"
-R"glsl(// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
-// weights of (p, a, b, c), the normal and the separation
+R"glsl(// weights of (p, a, b, c), the normal and the separation
 bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
                      out vec4 w, out vec3 n, out float distance) {
 	vec3 bc = closest_on_triangle(p, a, b, c);
@@ -20611,10 +20615,10 @@ bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
 // on the same piece (opencloth::OgcEvaluate)
 void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out float distance) {
 	vec3 xp = particle(now_tex, v), a = particle(now_tex, t.x), b = particle(now_tex, t.y), c = particle(now_tex, t.z);
-)glsl"
-R"glsl(	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
+	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
 	if (count == 3) {
-		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+)glsl"
+R"glsl(		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
 		                1e30, w, n, distance);
 		return;
 	}
@@ -20777,9 +20781,9 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
+	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 )glsl"
-R"glsl(	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+R"glsl(	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	int stack[kBvhStack];
 	int top = 0;
@@ -20965,11 +20969,11 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_D += (share * share) * m;
 	vec3 z = vec3(0.0);
 	for (int k = 0; k < 4; k++)
-)glsl"
-R"glsl(		if (i[k] != ogc_p) z += w[k] * particle(v_tex, i[k]);
+		if (i[k] != ogc_p) z += w[k] * particle(v_tex, i[k]);
 	ogc_off += share * (m * z);
 #else
-	vec3 z = w.x * particle(OGC_PRODUCT, i.x) + w.y * particle(OGC_PRODUCT, i.y) + w.z * particle(OGC_PRODUCT, i.z) + w.w * particle(OGC_PRODUCT, i.w);
+)glsl"
+R"glsl(	vec3 z = w.x * particle(OGC_PRODUCT, i.x) + w.y * particle(OGC_PRODUCT, i.y) + w.z * particle(OGC_PRODUCT, i.z) + w.w * particle(OGC_PRODUCT, i.w);
 	ogc_sum += share * (m * z);
 #endif
 #else
@@ -21013,11 +21017,13 @@ vec3 ogc_force(int p, float m, out int count) {
 // shaders/common/solve3.glsl: x with A x = b for a symmetric positive
 // definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
 // diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
-// and solved forwards and back: no determinant, which in float overflowed
-// or lost its digits on the large, badly conditioned blocks of IMEX's
-// self-contacts (m I + h^2 D: the lagged friction and the barrier's
-// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
-// is not positive definite or the result is not finite. Included by GPU
+// and solved forwards and back: no determinant, which in float can lose
+// its digits on large, unevenly scaled blocks such as IMEX's self-contacts'
+// (m I + h^2 D: the lagged friction and the barrier's curvature). It was
+// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
+// fix that: on an RTX 5090 inverse() solves these blocks as accurately
+// (demos/gpu_checks). 'fallback' when A is not positive definite or the
+// result is not finite. Included by GPU
 // IMEX's integration with the self-contacts (imex/integrate.frag).
 vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
 	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);

@@ -8,7 +8,7 @@
 // particle's contacts with the cloth itself on its own block (collision/
 // ogc_implicit.glsl's OGC_LOCAL, at x and the velocities before, v_tex):
 // (m I + h^2 D) v'' = m v' + h f_c - h^2 off, solved by common/solve3.glsl
-// (a scaled Cholesky; #98: inverse() zeroed the velocities on NVIDIA).
+// (a scaled Cholesky, safer than inverse(); not the cause of #98).
 uniform sampler2D x_tex, v_tex, y_tex, pin_tex, rot_tex;
 uniform float h;
 uniform int correct;

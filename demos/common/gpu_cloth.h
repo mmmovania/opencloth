@@ -692,6 +692,44 @@ struct GpuCloth {
 		BindFramebuffer(0);
 	}
 
+	// ---- #98's --debug-steps: for the first DebugSteps() substeps, the
+	// methods that call DebugLine print each stage's numbers (GPU IMEX with
+	// OGC's contacts: the solve, the integration, the bounds, the limit), to
+	// compare a GPU that misbehaves with one that does not
+	static int& DebugSteps() { static int n = 0; return n; }
+	static float& DebugAt() { static float t = 0; return t; }		// from this scene time on (s; --debug-at)
+	// true during a substep that prints (the method sets it; shared stages such
+	// as the self-contacts' ImplicitEnd print their part only then)
+	static bool& DebugNow() { static bool now = false; return now; }
+	// a target's texels back on the CPU (RGBA floats), the passes' state forgotten
+	std::vector<float> ReadTarget(const Target& t) {
+		std::vector<float> out(4 * std::size_t(width) * std::size_t(height));
+		glBindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
+		glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, out.data());
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		Forget();
+		return out;
+	}
+	// one line of a target's numbers over the particles' texels: of xyz the
+	// largest length, how many lengths are under 1e-7 and how many texels
+	// are not finite; of channel 'w' (0..3, or -1 none) the least, mean and largest
+	void DebugLine(const char* what, const Target& t, int w = -1) {
+		const std::vector<float> v = ReadTarget(t);
+		const std::size_t n = std::size_t(width) * std::size_t(height);
+		double most = 0, low = 1e300, high = -1e300, sum = 0;
+		std::size_t tiny = 0, bad = 0;
+		for (std::size_t i = 0; i < n; i++) {
+			const float* q = &v[4 * i];
+			if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2]) || !std::isfinite(q[3])) { bad++; continue; }
+			const double l = std::sqrt(double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2]);
+			most = std::max(most, l);
+			tiny += l < 1e-7 ? 1 : 0;
+			if (w >= 0) { low = std::min(low, double(q[w])); high = std::max(high, double(q[w])); sum += q[w]; }
+		}
+		if (w >= 0) std::printf("  %-28s |xyz| at most %.4g, %zu under 1e-7, %zu not finite; channel %d from %.4g to %.4g, mean %.4g\n", what, most, tiny, bad, w, low, high, sum / double(n ? n : 1));
+		else std::printf("  %-28s |xyz| at most %.4g, %zu under 1e-7, %zu not finite (of %zu texels)\n", what, most, tiny, bad, n);
+	}
+
 	// the positions, back on the CPU (to pick a particle, and for --check)
 	void Read(ParticleData& p) const {
 		std::vector<float> x(4 * std::size_t(width) * std::size_t(height));

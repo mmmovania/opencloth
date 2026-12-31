@@ -2,11 +2,13 @@
 // shaders/common/solve3.glsl: x with A x = b for a symmetric positive
 // definite 3 x 3 A (opencloth::SolveSpd3; #98). A is scaled to a unit
 // diagonal, S A S with S = diag(1 / sqrt(A_ii)), then factored by Cholesky
-// and solved forwards and back: no determinant, which in float overflowed
-// or lost its digits on the large, badly conditioned blocks of IMEX's
-// self-contacts (m I + h^2 D: the lagged friction and the barrier's
-// curvature), and on NVIDIA's GPUs zeroed the velocities. 'fallback' when A
-// is not positive definite or the result is not finite. Included by GPU
+// and solved forwards and back: no determinant, which in float can lose
+// its digits on large, unevenly scaled blocks such as IMEX's self-contacts'
+// (m I + h^2 D: the lagged friction and the barrier's curvature). It was
+// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
+// fix that: on an RTX 5090 inverse() solves these blocks as accurately
+// (demos/gpu_checks). 'fallback' when A is not positive definite or the
+// result is not finite. Included by GPU
 // IMEX's integration with the self-contacts (imex/integrate.frag).
 vec3 solve_spd3(mat3 A, vec3 b, vec3 fallback) {
 	vec3 d = vec3(A[0][0], A[1][1], A[2][2]);

@@ -555,6 +555,8 @@ void GlfwError(int code, const char* message) { std::fprintf(stderr, "GLFW error
 int main(int argc, char** argv) {
 	int start_method = 0, max_frames = 0, compare_frames = 0;
 	bool bench = false;
+	int debug_steps = 0;		// #98: --debug-steps, --debug-at
+	float debug_at = 0;
 	std::string screenshot;
 	for (int i = 1; i < argc; i++) {
 		if (!std::strcmp(argv[i], "--method") && i + 1 < argc) start_method = std::atoi(argv[++i]);
@@ -563,6 +565,8 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) ClothMethod::scene.setup = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--gpu-textures")) ClothMethod::display.gpu_textures = true;
 		else if (!std::strcmp(argv[i], "--gpu-bench")) bench = true;
+		else if (!std::strcmp(argv[i], "--debug-steps") && i + 1 < argc) debug_steps = std::atoi(argv[++i]);		// #98
+		else if (!std::strcmp(argv[i], "--debug-at") && i + 1 < argc) debug_at = float(std::atof(argv[++i]));
 		else if (!std::strcmp(argv[i], "--gpu-broad-phase") && i + 1 < argc) ClothMethod::collision.gpu_broad_phase = std::strcmp(argv[++i], "hash") == 0 ? 0 : 1;
 		else if (!std::strcmp(argv[i], "--contact-model") && i + 1 < argc) ClothMethod::collision.ogc = std::strcmp(argv[++i], "ogc") == 0;
 		else if (!std::strcmp(argv[i], "--show-ogc") && i + 1 < argc) {		// OGC's views: contacts, bounds or both
@@ -577,10 +581,11 @@ int main(int argc, char** argv) {
 		else if (!std::strcmp(argv[i], "--compare") && i + 1 < argc) compare_frames = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--wind") && i + 1 < argc) { ClothMethod::wind.on = true; ClothMethod::wind.speed = float(std::atof(argv[++i])); }
 		else {
-			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash] [--gpu-bounds off] [--contact-model ogc|proximity] [--show-ogc contacts|bounds|both]\n", argv[0]);
+			std::fprintf(stderr, "usage: %s [--method N] [--frames N] [--screenshot file.ppm] [--scene N] [--collision] [--shape N] [--body N] [--wind m/s] [--compare N] [--gpu-textures] [--gpu-bench] [--gpu-broad-phase bvh|hash] [--gpu-bounds off] [--contact-model ogc|proximity] [--show-ogc contacts|bounds|both] [--debug-steps N] [--debug-at s]\n", argv[0]);
 			return 1;
 		}
 	}
+	if (debug_steps > 0) GpuDebugSteps(debug_steps, debug_at);
 
 	glfwSetErrorCallback(GlfwError);
 	if (!glfwInit())
