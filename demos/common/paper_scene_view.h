@@ -135,8 +135,9 @@ class PaperSceneView {
 public:
 	bool stretch = false;		// false: the fabric
 	// the flag's picture in place of the emblem (AVBD's figure 5): a binary
-	// PPM file (P6, 8 bits), from the demos' --flag-texture
-	static inline std::string flag_texture;
+	// PPM file (P6, 8 bits), from the demos' --flag-texture (a function's
+	// static: the Visual Studio projects build as C++14, without inline variables)
+	static std::string& FlagTexture() { static std::string path; return path; }
 	static bool ReadPpm(const std::string& path, std::vector<unsigned char>& rgb, int& w, int& h) {
 		std::FILE* f = std::fopen(path.c_str(), "rb");
 		if (!f) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
@@ -271,7 +272,7 @@ private:
 			else if (s.fabric == "emblem") {		// AVBD's flag: an image of the user's (--flag-texture), else the emblem
 				int w = 0, h = 0;
 				std::vector<unsigned char> image;
-				if (!flag_texture.empty() && ReadPpm(flag_texture, image, w, h)) textures_.push_back(viewer.CreateTexture(image, w, h));
+				if (!FlagTexture().empty() && ReadPpm(FlagTexture(), image, w, h)) textures_.push_back(viewer.CreateTexture(image, w, h));
 				else textures_.push_back(viewer.CreateTexture(EmblemTexture(), 512, 512));
 			}
 			else {

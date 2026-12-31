@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
 
 	// the paper's figure first (P: then this scene)
 	for (int i = 1; i + 1 < argc; i++)
-		if (!std::strcmp(argv[i], "--flag-texture")) PaperSceneView::flag_texture = argv[i + 1];
+		if (!std::strcmp(argv[i], "--flag-texture")) PaperSceneView::FlagTexture() = argv[i + 1];
 	PaperSceneRunner papers(viewer, { kAvbdFlag });
 	while (viewer.NextFrame()) {
 		if (papers.Frame(viewer, "AVBD")) continue;		// the figure had the frame
