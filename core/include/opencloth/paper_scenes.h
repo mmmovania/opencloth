@@ -117,6 +117,19 @@
 //                    figure: two panels, from the side and down the axis
 //                    (the same sleeve, its copy turned 90 degrees), in a
 //                    tartan (fabric "tartan"), panel_look "studio".
+//   kOgcLayers       Chen, Hsu, Liu, Macklin, Yang and Yuksel, "Offset
+//                    Geometric Contact", SIGGRAPH 2025, figure 10 ("Fifty
+//                    layers of cloth are dropped onto a cylinder, then slide
+//                    to the ground"): 10 layers by default (or 20, of 17 x
+//                    17 particles, or 50 of 11 x 11: resolutions, N in the
+//                    demos), 1 m squares 1.2 cm apart over a cylinder lying
+//                    on the floor (0.3 m in radius), in the figure's
+//                    colours; they drape over it and slide off to the floor.
+//                    VBD with the cloth's contacts with itself as OGC's
+//                    energy in each vertex's step, each particle within its
+//                    displacement bound (no crossings), the cylinder and the
+//                    floor as contacts with friction. Drawn as the figure:
+//                    the backdrop with a grey checkered floor.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -136,7 +149,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kOgcLayers, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };
@@ -213,6 +226,7 @@ public:
 		Vec3 base;
 		Real radius, height, rounding;
 		float color[3];
+		bool lying = false;		// its axis along +z from 'base' (OGC's figure 10's cylinder), not up
 	};
 	std::vector<Solid> solids;
 	// the figure's backdrop (backdrop): one picture filling the window in
@@ -247,9 +261,13 @@ public:
 	std::vector<Vec3> panel_centres;
 	std::vector<std::string> panel_labels;
 	// the particles along a side the scene offers (XPBD's figure: 21, 32 and
-	// 64, by default 21), and the one it has; empty and 0: no choice
+	// 64, by default 21), and the one it has; empty and 0: no choice. With
+	// resolution_unit, the number is of that ("layers": OGC's figure 10's)
 	std::vector<int> resolutions;
 	int resolution = 0;
+	std::string resolution_unit;
+	// the backdrop with a floor of grey squares (OGC's figure 10)
+	bool backdrop_floor = false;
 	float panel_aspect = 1.1f;
 	Vec3 panel_target = Vec3(0, Real(-0.5), 0);
 	Vec3 look_at = Vec3(0, 2, 0);

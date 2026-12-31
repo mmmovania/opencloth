@@ -4,6 +4,7 @@
 
 #include "opencloth/ccd.h"
 #include "opencloth/colliders.h"
+#include "opencloth/contact.h"
 #include "opencloth/delaunay.h"
 #include "opencloth/fast_projection.h"
 #include "opencloth/imex.h"
@@ -38,6 +39,7 @@ const char* PaperSceneName(int id) {
 	case kVbdRibbons: return "VBD figure 2: two ribbons twisted together";
 	case kAvbdFlag: return "AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20";
 	case kMeshlessSleeve: return "Meshless cloth: a sleeve twisted";
+	case kOgcLayers: return "OGC figure 10: layers dropped onto a cylinder";
 	default: return "";
 	}
 }
@@ -67,6 +69,8 @@ const char* PaperSceneReference(int id) {
 		return "Giles, Diaz and Yuksel, Augmented Vertex Block Descent, SIGGRAPH 2025";
 	case kMeshlessSleeve:
 		return "Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009";
+	case kOgcLayers:
+		return "Chen, Hsu, Liu, Macklin, Yang and Yuksel, Offset Geometric Contact, SIGGRAPH 2025";
 	default: return "";
 	}
 }
@@ -1474,6 +1478,150 @@ private:
 	std::vector<Vec3> held_start_;
 };
 
+// OGC's figure 10: see paper_scenes.h. All the layers are one cloth in the
+// solver (their contacts are the cloth's with itself), copied into a piece
+// each after a step.
+const Real kLayersCylinder = Real(0.3), kLayersThickness = Real(0.004), kLayersGap = Real(0.012);
+class OgcLayers : public PaperScene {
+public:
+	explicit OgcLayers(int asked) {
+		const int choices[3] = { 10, 20, 50 }, sides[3] = { 17, 17, 11 };
+		int pick = 0;
+		for (int k = 0; k < 3; k++)
+			if (choices[k] == asked) pick = k;
+		resolutions.assign(choices, choices + 3);
+		resolution = choices[pick];
+		resolution_unit = "layers";
+		const int side = sides[pick];
+		static const float colours[7][3] = { { 0.80f, 0.10f, 0.80f }, { 0.35f, 0.50f, 0.85f }, { 0.40f, 0.85f, 0.70f }, { 0.80f, 0.20f, 0.10f },
+		                                     { 0.90f, 0.70f, 0.10f }, { 0.40f, 0.85f, 0.15f }, { 0.45f, 0.20f, 0.85f } };
+		std::uint32_t seed = 10;
+		auto jitter = [&]() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return Real(seed % 1000) / Real(1000) - Real(0.5); };
+		for (int k = 0; k < resolution; k++) {
+			// level, the lowest 4 cm above the cylinder's top, a little off its
+			// axis (towards +x: they slide off that way) and a centimetre or two apart
+			GridDesc g;
+			g.nx = g.ny = side - 1;
+			g.size_u = g.size_v = 1;
+			g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;
+			g.axis_v[0] = 0; g.axis_v[1] = 0; g.axis_v[2] = 1;
+			g.origin[0] = Real(-0.05) + Real(0.02) * jitter();		// their middle 0.45 m off the axis: more on one side
+			g.origin[1] = 2 * kLayersCylinder + Real(0.04) + Real(k) * kLayersGap;
+			g.origin[2] = Real(-0.5) + Real(0.02) * jitter();
+			g.gsm = 200;
+			Cloth layer = MakeGrid(g);
+			if (k == 0) whole_ = layer;
+			else whole_.Append(layer);
+			sizes_.push_back(layer.particles.size());
+			pieces.push_back(std::move(layer));
+			labels.push_back("layer");
+			piece_colors.push_back({ colours[k % 7][0], colours[k % 7][1], colours[k % 7][2] });
+		}
+		SpringStiffness ks;
+		ks.ks_shear *= Real(0.1); ks.kd_shear *= Real(0.1);
+		ks.ks_bend *= Real(0.1); ks.kd_bend *= Real(0.1);		// (at 0.02 the layers on the floor rolled up like scrolls)
+		vbd_.AddSprings(MakeSprings(whole_, ks));
+		vbd_.Build(whole_.particles.size());
+		vbd_.iterations = 4;
+		self_.Init(whole_);
+		self_.thickness = kLayersThickness;
+		self_.ogc = true;
+		energy_.radius = kLayersThickness;
+		energy_.stiffness = Real(1e4);
+		energy_.friction = Real(0.3);
+		cylinder_.a = Vec3(0, kLayersCylinder, -Real(0.8));
+		cylinder_.b = Vec3(0, kLayersCylinder, Real(0.8));
+		cylinder_.radius = kLayersCylinder + kLayersThickness;		// the cloth kept its thickness off it
+		Solid c;
+		c.base = Vec3(0, kLayersCylinder, -Real(0.8));
+		c.radius = kLayersCylinder;
+		c.height = Real(1.6);
+		c.rounding = Real(0.01);
+		c.color[0] = 0.93f; c.color[1] = 0.91f; c.color[2] = 0.62f;		// the figure's pale yellow
+		c.lying = true;
+		solids.push_back(c);
+		warp_and_weft = false;
+		backdrop = true;
+		backdrop_floor = true;
+		backdrop_color[0] = 0.92f; backdrop_color[1] = 0.92f; backdrop_color[2] = 0.93f;
+		look_at = Vec3(Real(0.3), Real(0.35), 0);
+		distance = 3.2f;
+		yaw = 35.0f;
+		pitch = 22.0f;
+		color_scale = Real(0.1);
+	}
+	void Step(Real dt) override {
+		ParticleData& p = whole_.particles;
+		const int substeps = 5;
+		const Real h = dt / Real(substeps), gamma = Real(0.45), max_speed = Real(1.5);		// the bounds' reach: up to 1.5 m/s
+		const Ground floor(kLayersThickness, Real(0.3));
+		Vec3Array& q = vbd_.positions;
+		for (int s = 0; s < substeps; s++) {
+			const Points start{ p.x.data(), p.y.data(), p.z.data() };
+			vbd_.Predict(p, h);
+			// the cylinder and the floor as contacts at y, with friction
+			const Vec3Array& y = vbd_.Inertia();
+			vbd_.contacts.clear();
+			Contact c;
+			for (std::size_t i = 0; i < y.size(); i++) {
+				const Vec3 x(y.x[i], y.y[i], y.z[i]);
+				if (CapsuleContact(cylinder_, int(i), x, Real(0.1), c)) { c.velocity = Vec3(0, 0, 0); vbd_.contacts.push_back(c); }
+				if (GroundContact(floor, int(i), x, c)) { c.friction = Real(0.3); vbd_.contacts.push_back(c); }
+			}
+			// OGC's contacts among the pairs that may touch on the way, and each particle's bound
+			self_.ogc_edge_slack = Real(kOgcEdgeSlack) * kLayersThickness;
+			self_.Gather(start, Points{ q.x.data(), q.y.data(), q.z.data() }, kLayersThickness);
+			self_.ogc_edge_slack = 0;
+			energy_.friction_epsilon = Real(0.01) * h;
+			energy_.Build(self_.mesh(), self_.ogc_topology(), self_.gathered());
+			self_.Bounds(start, kLayersThickness + max_speed * h / gamma, gamma, bounds_);
+			vbd_.self_contacts = &energy_;
+			vbd_.Solve(p, MouseDrag(), h);
+			for (std::size_t i = 0; i < q.size() && i < bounds_.size(); i++) {
+				if (!(p.inv_mass[i] > 0)) continue;
+				const Vec3 a = start(int(i)), e = Vec3(q.x[i], q.y[i], q.z[i]) - a;
+				const Real l = Length(e);
+				if (l > bounds_[i] && l > 0) q.set(i, a.x + e.x * bounds_[i] / l, a.y + e.y * bounds_[i] / l, a.z + e.z * bounds_[i] / l);
+			}
+			vbd_.Finish(p, h);
+		}
+		time += dt;
+		std::size_t at = 0;
+		for (std::size_t k = 0; k < pieces.size(); k++) {
+			ParticleData& r = pieces[k].particles;
+			for (std::size_t i = 0; i < sizes_[k]; i++, at++) r.set_position(i, p.x[at], p.y[at], p.z[at]);
+		}
+		if (++frames_ % 10 == 1) crossings_ = Crossings();
+	}
+	std::size_t Crossings() const {
+		const ParticleData& p = whole_.particles;
+		return CountIntersections(self_.mesh(), Points{ p.x.data(), p.y.data(), p.z.data() });
+	}
+	// the share of the particles within 15 cm of the floor
+	Real OnTheFloor() const {
+		const ParticleData& p = whole_.particles;
+		std::size_t low = 0;
+		for (std::size_t i = 0; i < p.size(); i++) low += p.y[i] < Real(0.15) ? 1 : 0;
+		return Real(low) / Real(p.size());
+	}
+	std::string Status() const override {
+		char buf[128];
+		std::snprintf(buf, sizeof(buf), "%d layers, %d crossings, %.0f %% on the floor", resolution, int(crossings_), double(100 * OnTheFloor()));
+		return buf;
+	}
+
+private:
+	Cloth whole_;
+	std::vector<std::size_t> sizes_;
+	VbdSolver vbd_;
+	SelfCollision self_;
+	OgcContactEnergy energy_;
+	Capsule cylinder_;
+	std::vector<Real> bounds_;
+	std::size_t crossings_ = 0;
+	int frames_ = 0;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1493,6 +1641,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, i
 	case kVbdRibbons: return std::unique_ptr<PaperScene>(new VbdRibbons());
 	case kAvbdFlag: return std::unique_ptr<PaperScene>(new AvbdFlag());
 	case kMeshlessSleeve: return std::unique_ptr<PaperScene>(new MeshlessSleeve());
+	case kOgcLayers: return std::unique_ptr<PaperScene>(new OgcLayers(resolution));
 	default: return nullptr;
 	}
 }

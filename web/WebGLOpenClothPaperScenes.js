@@ -23,6 +23,7 @@
 //   ?flagtexture=URL       a picture of your own on AVBD's flags (the emblem otherwise)
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
+//   ?scene=ogc-layers      OGC figure 10: layers dropped onto a cylinder (?layers=10|20|50)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
 //   mouse         drag a piece of cloth with the left button, drag empty
@@ -125,6 +126,26 @@ backdrop.add(new THREE.HemisphereLight(0xffffff, 0x303040, 1.0));
 	backdrop.add(light);
 }
 scene.add(backdrop);
+// OGC's figure 10's floor in the backdrop (backdropFloor): half-metre squares, two greys, fading
+// into the backdrop's colour (paper_scene_view.h's GreyFloorTexture)
+function greyFloorTexture(back, size = 512) {
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = size;
+	const g = canvas.getContext('2d'), image = g.createImageData(size, size);
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const u = ((x + 0.5) / size) * 16 - 8, v = ((y + 0.5) / size) * 16 - 8, light = ((Math.floor(2 * u) + Math.floor(2 * v)) & 1) !== 0;
+			const t = Math.min(Math.max((Math.hypot(u, v) - 3) / 5, 0), 1), fade = t * t * (3 - 2 * t), check = light ? 0.86 : 0.58, o = 4 * (y * size + x);
+			for (let k = 0; k < 3; k++) image.data[o + k] = Math.min(check + (back[k] - check) * fade, 1) * 255;
+			image.data[o + 3] = 255;
+		}
+	g.putImageData(image, 0, 0);
+	return canvas;
+}
+const backdropFloor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshStandardMaterial({ roughness: 0.95 }));
+backdropFloor.rotation.x = -Math.PI / 2;
+backdropFloor.visible = false;
+backdrop.add(backdropFloor);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 1000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -322,6 +343,7 @@ function solidMesh(c) {
 	const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 64),
 		new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...c.color.map(linear), THREE.LinearSRGBColorSpace), roughness: 0.6, side: THREE.DoubleSide }));
 	mesh.position.set(...c.base);
+	if (c.lying) mesh.rotation.x = Math.PI / 2;		// its axis along +z (OGC's cylinder): the lathe's y turned onto z
 	return mesh;
 }
 
@@ -415,6 +437,13 @@ function build() {
 		return f;
 	}) : [];
 	backdrop.visible = paper.backdrop;
+	backdropFloor.visible = !!paper.backdropFloor;
+	if (paper.backdropFloor && !backdropFloor.material.map) {
+		const t = new THREE.CanvasTexture(greyFloorTexture(paper.backdropColor));
+		t.colorSpace = THREE.SRGBColorSpace;
+		backdropFloor.material.map = t;
+		backdropFloor.material.needsUpdate = true;
+	}
 	scene.background = paper.backdrop ? new THREE.Color().setRGB(...paper.backdropColor.map(linear), THREE.LinearSRGBColorSpace) : background;
 	for (const d of drawn) if (paper.backdrop) d.label.style.display = 'none';
 	for (const h of headers) h.remove();
@@ -568,7 +597,8 @@ const query = new URLSearchParams(window.location.search);
 const state = {
 	scene: PAPER_SCENES.esic.name, paused: false, stretch: query.get('view') === 'stretch',
 	integrator: ['explicit', 'semi-implicit', 'verlet'].includes(query.get('integrator')) ? query.get('integrator') : 'explicit',
-	resolution: ['21', '32', '64'].includes(query.get('resolution')) ? Number(query.get('resolution')) : 21,
+	// XPBD's figure's particles a side, OGC's figure 10's layers (?resolution= or ?layers=; the scene's default if it has no such choice)
+	resolution: Number(query.get('resolution') || query.get('layers')) || 0,
 	pause() { this.paused = !this.paused; },
 	restart() { select(ids.find((id) => PAPER_SCENES[id].name === this.scene)); },
 };
@@ -576,8 +606,7 @@ const gui = new GUI({ title: 'OpenCloth: scenes from the papers' });
 gui.add(state, 'scene', ids.map((id) => PAPER_SCENES[id].name)).name('scene').onChange(() => state.restart());
 const integratorControl = gui.add(state, 'integrator', { 'explicit Euler (Provot)': 'explicit', 'semi-implicit Euler': 'semi-implicit', Verlet: 'verlet' })
 	.name('integrator').onChange(() => state.restart());
-const resolutionControl = gui.add(state, 'resolution', { '21 x 21': 21, '32 x 32': 32, '64 x 64 (slow)': 64 })
-	.name('resolution (N)').onChange(() => state.restart());
+let resolutionControl = gui.add(state, 'resolution', [0]).name('resolution (N)');		// its choices from the scene (select)
 gui.add(state, 'stretch').name('stretch colours (V)').listen();
 gui.add(state, 'pause').name('Pause (Space)');
 gui.add(state, 'restart').name('Restart (R)');
@@ -589,6 +618,16 @@ function select(id) {
 	const entry = PAPER_SCENES[id];
 	paper = entry.make(state.integrator, state.resolution);
 	integratorControl.show(!!entry.integrators);
+	// the scene's choices: '21 x 21' (particles a side) or '10 layers', the last the slowest
+	if (paper.resolutions.length) {
+		const choices = {};
+		paper.resolutions.forEach((r, k) => {
+			const label = paper.resolutionUnit ? `${r} ${paper.resolutionUnit}` : `${r} x ${r}`;
+			choices[k === paper.resolutions.length - 1 ? `${label} (slow)` : label] = r;
+		});
+		state.resolution = paper.resolution;
+		resolutionControl = resolutionControl.options(choices).name(paper.resolutionUnit ? `${paper.resolutionUnit} (N)` : 'resolution (N)').onChange(() => state.restart());
+	}
 	resolutionControl.show(paper.resolutions.length > 0);
 	state.scene = entry.name;
 	gui.controllersRecursive()[0].updateDisplay();

@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // demos/ogc: Offset Geometric Contact (Chen, Hsu, Liu, Macklin, Yang and
 // Yuksel, "Offset Geometric Contact", ACM TOG 44(4), article 160, SIGGRAPH
 // 2025, doi:10.1145/3731205; #96) on the core. Contact scene 5: three
@@ -36,6 +36,11 @@
 // Command line: --solver N (1 to 4), --proximity, --frames N (quits after
 // N frames of 1/60 s, printing the crossings and the contacts), --screenshot
 // file.ppm (the last frame).
+//
+// It starts with the paper's figure 10 (#97; opencloth/paper_scenes.h):
+// layers of cloth dropped onto a cylinder, sliding off to the floor, VBD
+// with OGC's contacts (10 layers; N 20 or 50); P this demo's scenes.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/ccd.h"
@@ -184,7 +189,11 @@ int main(int argc, char** argv) {
 	std::size_t crossings = 0, most = 0;
 	char title[320];
 	std::array<int, 4> last{};
+	// the paper's figure first (P: then this demo's scenes)
+	PaperSceneRunner papers(viewer, { kOgcLayers });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "OGC")) continue;		// the figure had the frame
+		if (papers.Left()) { restart(); viewer.SetView(scene.look_at, float(scene.view_distance), float(scene.view_yaw), float(scene.view_pitch)); }
 		for (int key = 1; key <= 4; key++)
 			if (viewer.KeyPressed(GLFW_KEY_0 + key) && key != solver) { solver = key; restart(); }
 		if (viewer.KeyPressed(GLFW_KEY_M)) { ogc = !ogc; restart(); most = 0; }

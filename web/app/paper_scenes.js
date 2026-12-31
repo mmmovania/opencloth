@@ -43,7 +43,7 @@ import {
 	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet, PdSolver, uniqueTriangleEdges,
 	VbdSolver, appendCloth, countIntersections, MeshlessCloth,
 } from './core.js';
-import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK } from './collision.js';
+import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK, capsuleContact } from './collision.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
 export function makeHangingSheet(corner, size, quads, gsm) {
@@ -156,9 +156,12 @@ class PaperScene {
 		// the scene gives them (PaperScene::panel_centres, panel_labels)
 		this.panelCentres = [];
 		this.panelLabels = [];
-		// the particles along a side the scene offers, and the one it has (PaperScene::resolutions)
+		// the particles along a side the scene offers, and the one it has (PaperScene::resolutions);
+		// with resolutionUnit, the number is of that ('layers')
 		this.resolutions = [];
 		this.resolution = 0;
+		this.resolutionUnit = '';
+		this.backdropFloor = false;		// the backdrop with a floor of grey squares (OGC's figure 10)
 		this.warpAndWeft = true;
 		// panelColumns > 0: each piece in a panel of its own, as XPBD's figure 6
 		// (PaperScene::panel_columns, panel_aspect, panel_target)
@@ -982,6 +985,91 @@ class MeshlessSleeve extends PaperScene {
 	grab() {}		// the rims move the sleeve, not the mouse
 }
 
+// OGC's figure 10 (opencloth's OgcLayers): 10 layers of 17 x 17 particles (or
+// 20, or 50 of 11 x 11) dropped onto a cylinder lying on the floor, sliding
+// off to it; one cloth in the solver, copied into a piece a layer
+const LAYERS = { cylinder: 0.3, thickness: 0.004, gap: 0.012, choices: [10, 20, 50], sides: [17, 17, 11],
+	colours: [[0.80, 0.10, 0.80], [0.35, 0.50, 0.85], [0.40, 0.85, 0.70], [0.80, 0.20, 0.10], [0.90, 0.70, 0.10], [0.40, 0.85, 0.15], [0.45, 0.20, 0.85]] };
+class OgcLayers extends PaperScene {
+	constructor(asked = 10) {
+		super();
+		const L = LAYERS, found = L.choices.indexOf(Number(asked)), pick = found >= 0 ? found : 0, side = L.sides[pick];
+		this.resolutions = L.choices; this.resolution = L.choices[pick]; this.resolutionUnit = 'layers';
+		let seed = 10;
+		const jitter = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return (seed % 1000) / 1000 - 0.5; };
+		this.sizes = [];
+		for (let k = 0; k < this.resolution; k++) {
+			const layer = makeGrid({ nx: side - 1, ny: side - 1, sizeU: 1, sizeV: 1, axisU: [1, 0, 0], axisV: [0, 0, 1],
+				origin: [-0.05 + 0.02 * jitter(), 2 * L.cylinder + 0.04 + k * L.gap, -0.5 + 0.02 * jitter()], gsm: 200 });
+			this.sizes.push(layer.particles.n);
+			this.pieces.push(layer);
+			this.labels.push('layer');
+			this.pieceColors.push(L.colours[k % 7]);
+		}
+		this.whole = this.pieces.slice(1).reduce((w, c) => appendCloth(w, c), this.pieces[0]);		// (10 layers or more)
+		this.vbd = new VbdSolver();
+		this.vbd.addSprings(makeSprings(this.whole, { ksStruct: 500, kdStruct: -1, ksShear: 50, kdShear: -0.1, ksBend: 12, kdBend: -0.02 }));
+		this.vbd.build(this.whole.particles.n);
+		this.vbd.iterations = 4;
+		this.self = new SelfCollision();
+		this.self.init(this.whole);
+		this.self.thickness = L.thickness;
+		this.self.ogc = true;
+		this.energy = new OgcContactEnergy();
+		this.energy.radius = L.thickness;
+		this.energy.stiffness = 1e4;
+		this.energy.friction = 0.3;
+		this.cylinder = { a: [0, L.cylinder, -0.8], b: [0, L.cylinder, 0.8], radius: L.cylinder + L.thickness };
+		this.solids.push({ base: [0, L.cylinder, -0.8], radius: L.cylinder, height: 1.6, rounding: 0.01, color: [0.93, 0.91, 0.62], lying: true });
+		this.crossings = 0; this.frames = 0;
+		this.warpAndWeft = false;
+		this.backdrop = true;
+		this.backdropFloor = true;
+		this.backdropColor = [0.92, 0.92, 0.93];
+		this.lookAt = [0.3, 0.35, 0]; this.distance = 3.2; this.yaw = 35; this.pitch = 22;
+		this.colorScale = 0.1;
+	}
+	step(dt) {
+		const L = LAYERS, p = this.whole.particles, substeps = 5, h = dt / substeps, gamma = 0.45, maxSpeed = 1.5;
+		for (let s = 0; s < substeps; s++) {
+			const start = { x: Float64Array.from(p.x), y: Float64Array.from(p.y), z: Float64Array.from(p.z) };
+			this.vbd.predict(p, h);
+			const y = this.vbd.y;		// where inertia puts them
+			this.vbd.contacts = [];
+			for (let i = 0; i < p.n; i++) {		// the cylinder and the floor at y, with friction
+				const x = [y.x[i], y.y[i], y.z[i]], c = capsuleContact(this.cylinder, i, x, 0.1);
+				if (c) this.vbd.contacts.push({ i, n: c.n, target: c.target, friction: 0.1, stop: false, velocity: [0, 0, 0] });
+				if (x[1] < L.thickness) this.vbd.contacts.push({ i, n: [0, 1, 0], target: [x[0], L.thickness, x[2]], friction: 0.5, stop: false, velocity: [0, 0, 0] });
+			}
+			const q = this.vbd.positions;
+			this.self.ogcEdgeSlack = OGC_EDGE_SLACK * L.thickness;
+			this.self.gather(start, q, L.thickness);
+			this.self.ogcEdgeSlack = 0;
+			this.energy.frictionEpsilon = 0.01 * h;
+			this.energy.build(this.self.mesh, this.self.ogcTopology, this.self.gathered);
+			const bounds = this.self.bounds(start, L.thickness + (maxSpeed * h) / gamma, gamma);
+			this.vbd.selfContacts = this.energy;
+			this.vbd.solve(p, { index: -1 }, h);
+			for (let i = 0; i < p.n; i++) {
+				if (!(p.invMass[i] > 0)) continue;
+				const ex = q.x[i] - start.x[i], ey = q.y[i] - start.y[i], ez = q.z[i] - start.z[i], l = Math.sqrt(ex * ex + ey * ey + ez * ez);
+				if (l > bounds[i] && l > 0) { const f = bounds[i] / l; q.x[i] = start.x[i] + ex * f; q.y[i] = start.y[i] + ey * f; q.z[i] = start.z[i] + ez * f; }
+			}
+			this.vbd.finish(p, h);
+		}
+		this.time += dt;
+		let at = 0;
+		this.pieces.forEach((piece, k) => {
+			const r = piece.particles;
+			for (let i = 0; i < this.sizes[k]; i++, at++) { r.x[i] = p.x[at]; r.y[i] = p.y[at]; r.z[i] = p.z[at]; }
+		});
+		if (++this.frames % 10 === 1) this.crossings = countIntersections(this.whole, p);
+	}
+	onTheFloor() { const p = this.whole.particles; let low = 0; for (let i = 0; i < p.n; i++) low += p.y[i] < 0.15 ? 1 : 0; return low / p.n; }
+	status() { return `${this.resolution} layers, ${this.crossings} crossings, ${(100 * this.onTheFloor()).toFixed(0)} % on the floor`; }
+	grab() {}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -1016,6 +1104,9 @@ export const PAPER_SCENES = {
 	'meshless-sleeve': { name: 'Meshless cloth: a sleeve twisted',
 		reference: 'Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009',
 		make: () => new MeshlessSleeve() },
+	'ogc-layers': { name: 'OGC figure 10: layers dropped onto a cylinder',
+		reference: 'Chen, Hsu, Liu, Macklin, Yang and Yuksel, Offset Geometric Contact, SIGGRAPH 2025',
+		make: (integrator, resolution) => new OgcLayers(resolution) },
 	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
 		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
 		make: () => new VbdRibbons() },

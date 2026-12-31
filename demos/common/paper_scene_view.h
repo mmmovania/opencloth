@@ -220,6 +220,20 @@ public:
 			}
 		return rgb;
 	}
+	// OGC's figure 10's floor: 16 m of half-metre squares, two greys, fading into
+	// the backdrop's colour towards the edges
+	static std::vector<unsigned char> GreyFloorTexture(const float* back, int size = 512) {
+		std::vector<unsigned char> rgb(std::size_t(3 * size * size));
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const float u = (float(x) + 0.5f) / float(size) * 16 - 8, v = (float(y) + 0.5f) / float(size) * 16 - 8;
+				const bool light = ((int(std::floor(2 * u)) + int(std::floor(2 * v))) & 1) != 0;
+				const float r = std::sqrt(u * u + v * v), t = std::min(std::max((r - 3.0f) / 5.0f, 0.0f), 1.0f), fade = t * t * (3 - 2 * t);
+				const float check = light ? 0.86f : 0.58f;
+				for (int c = 0; c < 3; c++) rgb[std::size_t(3 * (y * size + x) + c)] = (unsigned char)(std::min(check + (back[c] - check) * fade, 1.0f) * 255.0f);
+			}
+		return rgb;
+	}
 	// AVBD's figure 5's floor: 16 m of 1 m squares, blue grey and pale blue,
 	// fading into the sky's colour towards the edges
 	static std::vector<unsigned char> SkyFloorTexture(int size = 512) {
@@ -323,11 +337,24 @@ private:
 		viewer.Panel(0, 1, 1, viewer.WindowAspect(), s.look_at, b[0], b[1], b[2]);
 		std::vector<float> key;		// the solids' meshes, made again when the solids change
 		for (const opencloth::PaperScene::Solid& c : s.solids)
-			key.insert(key.end(), { float(c.base.x), float(c.base.y), float(c.base.z), float(c.radius), float(c.height), float(c.rounding) });
+			key.insert(key.end(), { float(c.base.x), float(c.base.y), float(c.base.z), float(c.radius), float(c.height), float(c.rounding), c.lying ? 1.0f : 0.0f });
 		if (key != solids_key_) {
 			solids_.clear();
 			for (const opencloth::PaperScene::Solid& c : s.solids) solids_.push_back(SolidMesh(c));
 			solids_key_ = key;
+		}
+		if (s.backdrop_floor) {		// OGC's figure 10's: grey squares to the backdrop's colour far off
+			if (!grey_floor_texture_) grey_floor_texture_ = viewer.CreateTexture(GreyFloorTexture(s.backdrop_color), 512, 512);
+			if (floor_.particles.size() == 0) {
+				floor_ = opencloth::MakeGrid(FloorGrid());
+				floor_uv_ = { 0, 0, 1, 0, 0, 1, 1, 1 };
+			}
+			const float half = 8.0f;
+			floor_.particles.set_position(0, -half, 0, -half);
+			floor_.particles.set_position(1, half, 0, -half);
+			floor_.particles.set_position(2, -half, 0, half);
+			floor_.particles.set_position(3, half, 0, half);
+			viewer.DrawSurface(floor_, std::vector<float>(12, 1.0f), nullptr, grey_floor_texture_, floor_uv_.data());
 		}
 		for (std::size_t k = 0; k < solids_.size(); k++) {
 			const float* c = s.solids[k].color;
@@ -380,8 +407,11 @@ private:
 			for (int i = 0; i <= g.nx; i++) {
 				const float t = 6.2831853f * float(i) / float(g.nx);
 				const float d = profile[std::size_t(j)].first;
-				mesh.particles.set_position(std::size_t(j * (g.nx + 1) + i), float(c.base.x) + d * std::cos(t),
-				                            float(c.base.y) + profile[std::size_t(j)].second, float(c.base.z) + d * std::sin(t));
+				const float along = profile[std::size_t(j)].second;
+				if (c.lying)		// its axis along +z (OGC's cylinder)
+					mesh.particles.set_position(std::size_t(j * (g.nx + 1) + i), float(c.base.x) + d * std::cos(t), float(c.base.y) + d * std::sin(t), float(c.base.z) + along);
+				else
+					mesh.particles.set_position(std::size_t(j * (g.nx + 1) + i), float(c.base.x) + d * std::cos(t), float(c.base.y) + along, float(c.base.z) + d * std::sin(t));
 			}
 		return mesh;
 	}
@@ -611,7 +641,7 @@ private:
 		return tube;
 	}
 
-	GLuint floor_texture_ = 0, sky_floor_texture_ = 0;
+	GLuint floor_texture_ = 0, sky_floor_texture_ = 0, grey_floor_texture_ = 0;
 	opencloth::Cloth floor_, shadow_;
 	std::vector<float> floor_uv_;
 	std::vector<opencloth::Cloth> rods_;
@@ -702,7 +732,8 @@ public:
 			viewer.DrawMouseSpring(opencloth::Vec3(q.x[i], q.y[i], q.z[i]));
 		}
 		char title[640], grid[64] = "";
-		if (scene_->resolution) std::snprintf(grid, sizeof(grid), ", %d x %d (N)", scene_->resolution, scene_->resolution);
+		if (scene_->resolution && !scene_->resolution_unit.empty()) std::snprintf(grid, sizeof(grid), ", %d %s (N)", scene_->resolution, scene_->resolution_unit.c_str());
+		else if (scene_->resolution) std::snprintf(grid, sizeof(grid), ", %d x %d (N)", scene_->resolution, scene_->resolution);
 		std::snprintf(title, sizeof(title), "OpenCloth demo: %s: %s%s, %s (V %s, P %s, R)", demo,
 		              opencloth::PaperSceneName(ids_[current_]), grid, scene_->Status().c_str(), view_.stretch ? "the figure" : "the stretch",
 		              current_ + 1 < ids_.size() ? "the next scene" : "the demo's own scene");

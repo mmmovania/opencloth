@@ -393,6 +393,24 @@ static void TestMeshlessSleeve() {
 	CHECK(at != std::string::npos && std::atof(status.c_str() + at + 6) < 60);
 }
 
+// OGC's figure 10: the 10 layers fall onto the cylinder and start to slide
+// off with no crossings at any time; 50 layers made
+static void TestOgcLayers() {
+	std::unique_ptr<PaperScene> fifty = MakePaperScene(kOgcLayers, PaperIntegrator::kExplicitEuler, 50);
+	CHECK(fifty->resolution == 50 && fifty->pieces.size() == 50 && fifty->resolution_unit == "layers");
+	std::unique_ptr<PaperScene> s = MakePaperScene(kOgcLayers);
+	CHECK(s->resolution == 10 && s->pieces.size() == 10 && s->solids.size() == 1 && s->solids[0].lying);
+	for (int k = 0; k < 4; k++) {		// 2 s, the crossings counted every half second
+		Run(*s, Real(0.5));
+		CHECK(s->Status().find(" 0 crossings") != std::string::npos);
+	}
+	for (const Cloth& c : s->pieces) CHECK(Finite(c));
+	const std::string status = s->Status();
+	std::printf("OGC layers: %s\n", status.c_str());
+	const std::size_t at = status.find("crossings, ");
+	CHECK(at != std::string::npos && std::atof(status.c_str() + at + 11) > 10);		// some on the floor
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -408,6 +426,7 @@ int main() {
 	TestVbdRibbons();
 	TestAvbdFlag();
 	TestMeshlessSleeve();
+	TestOgcLayers();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;
