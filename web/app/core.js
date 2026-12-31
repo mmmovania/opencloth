@@ -12,6 +12,8 @@
 // p.vx, p.vy, p.vz, p.mass and p.invMass are Float32Arrays of p.n values.
 // A "vec array" is { x, y, z } of Float32Arrays. Units are SI.
 
+import { profiled, profileMethods } from './profile.js';
+
 // ---------------------------------------------------------------- data
 
 // the length of (x, y, z); Math.hypot is much slower in the inner loops
@@ -5663,3 +5665,25 @@ export class FixedTimeStep {
 		return true;
 	}
 }
+
+// ---------------------------------------------------------------- the Statistics panel's stages
+// the solvers' stages timed while the panel's table is open (profile.js), with
+// the C++ core's names (OPENCLOTH_PROFILE in core/src)
+computeForces = profiled('ComputeForces', computeForces);
+integrateExplicitEuler = profiled('Integrate', integrateExplicitEuler);
+integrateSemiImplicitEuler = profiled('Integrate', integrateSemiImplicitEuler);
+integrateMidpoint = profiled('IntegrateMidpoint', integrateMidpoint);
+integrateRK4 = profiled('IntegrateRK4', integrateRK4);
+integrateVerlet = profiled('Integrate', integrateVerlet);
+limitStrain = profiled('LimitStrain', limitStrain);
+profileMethods(ImplicitEuler, { step: 'ImplicitEuler::Step' });
+profileMethods(Imex, { step: 'Imex::Step' });
+profileMethods(CorotatedFem, { step: 'CorotatedFem::Step' });
+profileMethods(MeshlessCloth, { step: 'MeshlessCloth::Step' });
+profileMethods(MeshlessFem, { step: 'MeshlessFem::Step' });
+profileMethods(PbdSolver, { predict: 'PbdSolver::Predict', project: 'PbdSolver::Project', finish: 'PbdSolver::Finish' });
+profileMethods(XpbdSolver, { predict: 'XpbdSolver::Predict', project: 'XpbdSolver::Project', finish: 'XpbdSolver::Finish' });
+profileMethods(SbdSolver, { project: 'SbdSolver::Project' });
+profileMethods(VbdSolver, { predict: 'VbdSolver::Predict', solve: 'VbdSolver::Solve', finish: 'VbdSolver::Finish' });
+profileMethods(PdSolver, { predict: 'PdSolver::Predict', solve: 'PdSolver::Solve', finish: 'PdSolver::Finish' });
+profileMethods(FastProjectionSolver, { predict: 'FastProjection::Predict', project: 'FastProjection::Project', finish: 'FastProjection::Finish' });

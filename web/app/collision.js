@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // collision.js: the collision code of opencloth_core for the web app (#50),
 // a port of opencloth/contact.h, proximity.h, broad_phase.h and ccd.h:
 //   contacts      one particle against an obstacle, or a vertex-triangle /
@@ -32,6 +32,8 @@
 // the rounding of the Float32Array positions.
 
 // ---------------------------------------------------------------- small vectors [x, y, z]
+import { profileMethods } from './profile.js';
+
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
@@ -2377,3 +2379,8 @@ export class SdfCollider {
 		return out;
 	}
 }
+
+// the Statistics panel's stages (profile.js), with the C++ core's names
+profileMethods(SelfCollision, { detect: 'SelfCollision::Detect', gather: 'SelfCollision::Gather', resolve: 'SelfCollision::Resolve' });
+profileMethods(CollisionPass, { predict: 'CollisionPass::Predict' });
+profileMethods(OgcContactEnergy, { project: 'OgcContactEnergy::Project' });

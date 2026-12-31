@@ -1,8 +1,9 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/mass_spring.cpp: see opencloth/mass_spring.h. The expressions keep
 // the operation order of the demos' GLM code (for example (d*m)*v, not d*(m*v)),
 // so that the results are the same to the last bit.
 #include "opencloth/mass_spring.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/energy.h"
 #include <algorithm>
@@ -31,6 +32,7 @@ inline void Set(Vec3Array& a, std::size_t i, const Vec3& v) { Put(a.x, a.y, a.z,
 void ComputeForcesImpl(const ParticleData& p, const Real* vx, const Real* vy, const Real* vz,
                        const std::vector<Spring>& springs, const ForceParams& params, const MouseDrag& mouse,
                        Vec3Array& f) {
+	OPENCLOTH_PROFILE("ComputeForces");
 	const std::size_t n = p.size();
 	if (f.size() != n)
 		f.resize(n);
@@ -114,6 +116,7 @@ void ComputeForces(const ParticleData& p, const std::vector<Spring>& springs,
 // ---------------------------------------------------------------- explicit
 
 void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
+	OPENCLOTH_PROFILE("Integrate");
 	for (std::size_t i = 0; i < p.size(); i++) {
 		const Vec3 old_v = Vel(p, i);
 		SetVel(p, i, Vel(p, i) + At(f, i) * (dt / p.mass[i]));
@@ -122,6 +125,7 @@ void IntegrateExplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
 }
 
 void IntegrateSemiImplicitEuler(ParticleData& p, const Vec3Array& f, Real dt) {
+	OPENCLOTH_PROFILE("Integrate");
 	for (std::size_t i = 0; i < p.size(); i++) {
 		SetVel(p, i, Vel(p, i) + At(f, i) * (dt / p.mass[i]));
 		SetPos(p, i, Pos(p, i) + dt * Vel(p, i));
@@ -139,6 +143,7 @@ struct State {
 }	// namespace
 
 void IntegrateMidpoint(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces) {
+	OPENCLOTH_PROFILE("IntegrateMidpoint");
 	const Real half = dt / Real(2.0);
 	const State s0(p);
 	const std::size_t n = p.size();
@@ -155,6 +160,7 @@ void IntegrateMidpoint(ParticleData& p, Vec3Array& f, Real dt, const std::functi
 }
 
 void IntegrateRK4(ParticleData& p, Vec3Array& f, Real dt, const std::function<void()>& compute_forces) {
+	OPENCLOTH_PROFILE("IntegrateRK4");
 	const State s0(p);
 	const std::size_t n = p.size();
 	std::vector<Vec3> kx[4], kv[4];
@@ -183,6 +189,7 @@ void IntegrateRK4(ParticleData& p, Vec3Array& f, Real dt, const std::function<vo
 // ---------------------------------------------------------------- Verlet
 
 void IntegrateVerlet(ParticleData& p, Vec3Array& x_last, const Vec3Array& f, Real dt) {
+	OPENCLOTH_PROFILE("Integrate");
 	for (std::size_t i = 0; i < p.size(); i++) {
 		const Vec3 x = Pos(p, i);
 		SetPos(p, i, x + (x - At(x_last, i)) + (dt * dt / p.mass[i]) * At(f, i));
@@ -245,6 +252,7 @@ void ImplicitEuler::MultiplyA(const ParticleData& p, const std::vector<Spring>& 
 
 void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, const Vec3Array& f,
                          const MouseDrag& mouse, Real h) {
+	OPENCLOTH_PROFILE("ImplicitEuler::Step");
 	const std::size_t n = p.size();
 	const std::size_t ns = springs.size();
 	kx_.resize(ns); kv_.resize(ns); off_.resize(ns);
@@ -332,6 +340,7 @@ void ImplicitEuler::Step(ParticleData& p, const std::vector<Spring>& springs, co
 namespace {
 template <bool kVelocities>
 void LimitStrainImpl(ParticleData& p, const std::vector<Spring>& springs, Real dt, Real max_stretch) {
+	OPENCLOTH_PROFILE("LimitStrain");
 	Real* x = p.x.data();
 	Real* y = p.y.data();
 	Real* z = p.z.data();

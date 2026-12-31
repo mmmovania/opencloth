@@ -1,4 +1,4 @@
-// Last modified: 27 December 2026
+// Last modified: 31 December 2026
 // ipc.js: incremental potential contact (#66) for the web app, as
 // opencloth/ipc.h: after Li, Ferguson, Schneider, Langlois, Zorin, Panozzo,
 // Jiang and Kaufman, "Incremental Potential Contact" (SIGGRAPH 2020), and its
@@ -26,6 +26,7 @@
 // Positions are vec arrays { x, y, z }; the particles { n, x, y, z, vx, vy,
 // vz, mass, invMass } as core.js's.
 import * as collision from './collision.js';
+import { profileMethods } from './profile.js';
 
 const barrier = (d, dhat) => { const u = d - dhat; return -u * u * Math.log(d / dhat); };
 const barrier1 = (d, dhat) => { const u = d - dhat; return -2 * u * Math.log(d / dhat) - (u * u) / d; };
@@ -464,3 +465,6 @@ export class IpcSolver {
 		return stats;
 	}
 }
+
+// the Statistics panel's stage (profile.js), with the C++ core's name
+profileMethods(IpcSolver, { step: 'IpcSolver::Step' });

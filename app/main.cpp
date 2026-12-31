@@ -43,6 +43,7 @@
 #include "timing.h"
 #include "../demos/common/gpu_stages.h"
 
+#include "opencloth/profile.h"
 #include "opencloth/ccd.h"
 #include "opencloth/stepping.h"
 
@@ -112,6 +113,13 @@ struct App {
 	bool paused = false;
 	bool step_once = false;
 	long steps = 0;					// since the last reset, for the simulated time
+	// the Statistics window's: frames drawn and steps taken since the start,
+	// the last frame's steps and their time on the CPU
+	long render_frames = 0, physics_frames = 0;
+	int frame_steps = 0;
+	double frame_cpu_ms = 0;
+	double total_mean_ms = 0;		// the Statistics table's Total, its mean over about 60 frames
+	bool show_kernels = true;		// the Solver timing table open: the solvers' stages timed
 	bool dragging_particle = false;	// the method took the mouse
 	bool turning_camera = false;
 
@@ -171,6 +179,7 @@ struct App {
 		if (i == current)
 			return;
 		current = i;
+		total_mean_ms = 0;
 		Reset();
 	}
 
@@ -239,6 +248,15 @@ struct App {
 			            n > 1 ? "s" : "", first.count());
 			std::fflush(stdout);
 			time_first_step = false;
+		}
+		frame_steps = n;
+		physics_frames += n;
+		frame_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		GpuProfileFrameEnd();		// the GPU passes' times, into the profile (gpu_verlet_method.cpp)
+		opencloth::profile::FrameEnd();
+		if (n > 0) {
+			const double gpu = method().GpuStepMs(), total = gpu >= 0 ? gpu * n : frame_cpu_ms;
+			total_mean_ms = total_mean_ms > 0 ? total_mean_ms + (total - total_mean_ms) / 60 : total;
 		}
 		if (n > 0) {
 			const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
@@ -353,6 +371,108 @@ struct App {
 		ImGui::SameLine();
 		ImGui::TextDisabled("(switch methods to compare them)");
 		ImGui::End();
+	}
+
+	// The statistics, as other cloth simulators show them: the device, the
+	// frames drawn and simulated, the frame rate, the CPU and GPU time of the
+	// last frame's steps, the particles; the solver's time a step frame by
+	// frame; and the solver's stages (opencloth/profile.h: a CPU method's
+	// marked stages, a GPU method's passes by shader, gpu_cloth::GpuProfiler)
+	// with their time this frame, their mean and their share, the two
+	// longest in orange. The stages are timed only while that table is open.
+	void DrawStatistics(float window_width) {
+		ImGui::SetNextWindowPos(ImVec2(window_width - 470, 10), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(460, 600), ImGuiCond_FirstUseEver);
+		const bool open = ImGui::Begin("Statistics");
+		bool timing_stages = false;
+		if (open) {
+			const Timing& t = timing[current];
+			const double gpu = method().GpuStepMs();
+			const char* device = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+			if (ImGui::BeginTable("stats", 2)) {
+				auto row = [](const char* name, const char* format, double value, const char* text = nullptr) {
+					ImGui::TableNextRow();
+					ImGui::TableNextColumn();
+					ImGui::TextUnformatted(name);
+					ImGui::TableNextColumn();
+					if (text) ImGui::TextUnformatted(text);
+					else ImGui::Text(format, value);
+				};
+				row("Device:", "", 0, device ? device : "?");
+				row("Render Frame:", "%.0f", double(render_frames));
+				row("Physics Frame:", "%.0f", double(physics_frames));
+				row("Render FrameRate:", "%.0f FPS", double(ImGui::GetIO().Framerate));
+				row("CPU time:", "%.2f ms", frame_cpu_ms);
+				if (gpu >= 0) row("GPU time:", "%.2f ms", gpu * frame_steps);
+				else row("GPU time:", "", 0, "- (a CPU method)");
+				row("Num Particles:", "%.0f", double(method().NumParticles()));
+				ImGui::EndTable();
+			}
+			char title[96];
+			const double per_step = t.MeanPerStep();
+			std::snprintf(title, sizeof(title), "Solver: %.2f ms (%.2f FPS)##solver", per_step, per_step > 0 ? 1000.0 / per_step : 0.0);
+			if (ImPlot::BeginPlot(title, ImVec2(-1, 110), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
+				ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_AutoFit | ImPlotAxisFlags_NoTickLabels, ImPlotAxisFlags_AutoFit);
+				ImPlotSpec spec;
+				spec.Offset = (t.frames == Timing::kHistory) ? t.head : 0;
+				spec.LineColor = ImVec4(0.85f, 0.85f, 0.85f, 1.0f);
+				ImPlot::PlotLine("solver", t.frame_ms.data(), t.frames, 1.0, 0.0, spec);
+				ImPlot::EndPlot();
+			}
+			show_kernels = ImGui::CollapsingHeader("Solver timing", show_kernels ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+			ImGui::SameLine();
+			ImGui::TextDisabled("(?)");
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Each stage's time in the last frame's steps, its mean, and its share of the total.\n"
+				                  "CPU methods: the solvers' marked stages (opencloth/profile.h), nested ones indented.\n"
+				                  "GPU methods: each pass's GPU time by its shader (timestamp queries).\n"
+				                  "Timing them costs a little: only while this table is open.");
+			if (show_kernels) {
+				timing_stages = true;
+				const std::vector<opencloth::profile::Stage>& stages = opencloth::profile::LastFrame();
+				const double total = gpu >= 0 ? gpu * frame_steps : frame_cpu_ms;
+				double sum = 0, sum_mean = 0, first = -1, second = -1;
+				for (const opencloth::profile::Stage& st : stages)
+					if (st.depth == 0) {
+						sum += st.ms;
+						sum_mean += st.mean_ms;
+						if (st.ms > first) { second = first; first = st.ms; }
+						else if (st.ms > second) second = st.ms;
+					}
+				if (stages.empty())
+					ImGui::TextDisabled(paused ? "Paused: run or step to time the stages." : "Timing the stages from the next frame.");
+				else if (ImGui::BeginTable("kernels", 4, ImGuiTableFlags_RowBg)) {
+					const float number = ImGui::CalcTextSize("000.00 ms").x;
+					ImGui::TableSetupColumn("Kernel", ImGuiTableColumnFlags_WidthStretch);
+					ImGui::TableSetupColumn("Time (ms)", ImGuiTableColumnFlags_WidthFixed, number);
+					ImGui::TableSetupColumn("Avg (ms)", ImGuiTableColumnFlags_WidthFixed, number);
+					ImGui::TableSetupColumn("%", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("100.00 %").x);
+					ImGui::TableHeadersRow();
+					auto line = [total](const std::string& name, double ms, double mean, bool hot) {
+						const ImVec4 orange(1.0f, 0.65f, 0.1f, 1.0f), plain = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+						ImGui::TableNextRow();
+						ImGui::TableNextColumn();
+						ImGui::TextColored(hot ? orange : plain, "%s", name.c_str());
+						ImGui::TableNextColumn();
+						ImGui::TextColored(hot ? orange : plain, "%.2f ms", ms);
+						ImGui::TableNextColumn();
+						ImGui::TextColored(hot ? orange : plain, "%.2f ms", mean);
+						ImGui::TableNextColumn();
+						ImGui::TextColored(hot ? orange : plain, "%.2f %%", total > 0 ? 100.0 * ms / total : 0.0);
+					};
+					for (const opencloth::profile::Stage& st : stages)
+						line(std::string(std::size_t(2 * st.depth), ' ') + st.name, st.ms, st.mean_ms,
+						     st.depth == 0 && st.ms > 0 && (st.ms == first || st.ms == second));
+					line("KernelSum", sum, sum_mean, false);
+					line("Total", total, total_mean_ms, false);
+					ImGui::EndTable();
+				}
+			}
+		}
+		ImGui::End();
+		// the stages timed only while the table shows them
+		if (opencloth::profile::Enabled() != timing_stages) opencloth::profile::Enable(timing_stages);
+		GpuProfileEnable(timing_stages);
 	}
 
 	// one measure: the current method frame by frame, and every method side
@@ -598,7 +718,9 @@ int main(int argc, char** argv) {
 		}
 		app.DrawPanel();
 		app.DrawTiming(float(win_w), float(win_h));
+		app.DrawStatistics(float(win_w));
 		app.method().DrawWindows();
+		app.render_frames++;
 
 		glViewport(0, 0, fb_w, fb_h);
 		glClearColor(0.18f, 0.2f, 0.24f, 1.0f);

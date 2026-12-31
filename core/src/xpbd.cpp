@@ -1,6 +1,7 @@
-// Last modified: 24 December 2026
+// Last modified: 31 December 2026
 // opencloth/xpbd.cpp: see opencloth/xpbd.h.
 #include "opencloth/xpbd.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/energy.h"
 
@@ -44,6 +45,7 @@ void XpbdSolver::AddTriangleBending(const Cloth& cloth, Real k, Real beta) {
 }
 
 void XpbdSolver::Predict(ParticleData& p, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("XpbdSolver::Predict");
 	const std::size_t n = p.size();
 	predicted.resize(n);
 	for (std::size_t i = 0; i < n; i++) {
@@ -62,6 +64,7 @@ void XpbdSolver::Predict(ParticleData& p, Real h, const Vec3Array* external) {
 }
 
 void XpbdSolver::Project(const ParticleData& p, const MouseDrag& mouse, const Ground& ground, Real h) {
+	OPENCLOTH_PROFILE("XpbdSolver::Project");
 	const Real h2 = h * h;
 	// one constraint on 'count' particles with gradients g: the XPBD update
 	auto solve = [&](const int* idx, const Vec3* g, int count, Real c, Real compliance, Real beta, Real& lambda) {
@@ -123,6 +126,7 @@ void XpbdSolver::Project(const ParticleData& p, const MouseDrag& mouse, const Gr
 }
 
 void XpbdSolver::Finish(ParticleData& p, Real h) {
+	OPENCLOTH_PROFILE("XpbdSolver::Finish");
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		if (p.inv_mass[i] > 0) {

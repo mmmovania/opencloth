@@ -1,6 +1,7 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // opencloth/pd.cpp: see opencloth/pd.h.
 #include "opencloth/pd.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/ogc.h"
 
@@ -181,6 +182,7 @@ bool PdSolver::Factor(const ParticleData& p, Real h) {
 }
 
 bool PdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external, const MouseDrag& mouse) {
+	OPENCLOTH_PROFILE("PdSolver::Predict");
 	const std::size_t n = p.size();
 	bool ok = true;
 	bool refactor = dirty_ || h != h_ || mass_ != p.mass || index_.size() != n;
@@ -215,6 +217,7 @@ void PdSolver::Columns(const PdElement& e, const Vec3Array& x, Vec3 f[3]) const 
 // m/h^2 y + w A^T p (large, nearly cancelling) out of the positions. The
 // pinned particles' x - y is 0, so they drop out.
 void PdSolver::Project(const Vec3Array& x) {
+	OPENCLOTH_PROFILE("PdSolver::LocalStep");
 	const std::size_t n = x.size();
 	bx_.assign(n, 0); by_.assign(n, 0); bz_.assign(n, 0);
 	auto add = [&](int i, const Vec3& v) { bx_[std::size_t(i)] += v.x; by_[std::size_t(i)] += v.y; bz_[std::size_t(i)] += v.z; };
@@ -247,6 +250,7 @@ void PdSolver::Project(const Vec3Array& x) {
 }
 
 void PdSolver::Solve(const ParticleData& p, Real /*h*/) {
+	OPENCLOTH_PROFILE("PdSolver::Solve");
 	const std::size_t n = p.size(), m = particle_.size();
 	rx_.resize(m); ry_.resize(m); rz_.resize(m);
 	// A y, for every iteration's right-hand side
@@ -342,6 +346,7 @@ void PdSolver::SolveWithContacts(const ParticleData& p, const Points& start) {
 }
 
 void PdSolver::Finish(ParticleData& p, Real h) {
+	OPENCLOTH_PROFILE("PdSolver::Finish");
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		// a pinned particle keeps its velocity (zero, or the rate the caller

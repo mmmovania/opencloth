@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<!-- Last modified: 30 December 2026 -->
+<!-- Last modified: 31 December 2026 -->
 <!-- The core library (core\): cloth data, solvers and collision, with no OpenGL.
      Built once as a static library that the app and every demo of opencloth.sln link. 64-bit only. -->
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -76,6 +76,7 @@
     <ClCompile Include="$(OpenClothRoot)core\src\contact.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\contact_scenes.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\delaunay.cpp" />
+    <ClCompile Include="$(OpenClothRoot)core\src\profile.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\corotated_fem.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\energy.cpp" />
     <ClCompile Include="$(OpenClothRoot)core\src\grid_explicit_euler.cpp" />
@@ -119,6 +120,7 @@
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\contact_scenes.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\delaunay.h" />
+    <ClInclude Include="$(OpenClothRoot)core\include\opencloth\profile.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\corotated_fem.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\energy.h" />
     <ClInclude Include="$(OpenClothRoot)core\include\opencloth\grid_explicit_euler.h" />

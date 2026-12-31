@@ -1571,6 +1571,8 @@ std::unique_ptr<Method> MakeGpuImplicit() { return std::unique_ptr<Method>(new G
 std::unique_ptr<Method> MakeGpuVbd() { return std::unique_ptr<Method>(new GpuVbdMethod()); }
 std::unique_ptr<Method> MakeGpuAvbd() { return std::unique_ptr<Method>(new GpuVbdMethod(true)); }
 std::unique_ptr<Method> MakeGpuCorotatedFem() { return std::unique_ptr<Method>(new GpuImplicitMethod(true)); }
+void GpuProfileEnable(bool on) { gpu_cloth::GpuProfiler::Get().enabled = on; }
+void GpuProfileFrameEnd() { gpu_cloth::GpuProfiler::Get().FrameEnd(); }
 std::unique_ptr<Method> MakeGpuEsic() { return std::unique_ptr<Method>(new GpuImplicitMethod(false, true)); }
 std::unique_ptr<Method> MakeGpuMeshlessFem() { return std::unique_ptr<Method>(new GpuMeshlessFemMethod()); }
 std::unique_ptr<Method> MakeGpuMeshlessCloth() { return std::unique_ptr<Method>(new GpuMeshlessClothMethod()); }

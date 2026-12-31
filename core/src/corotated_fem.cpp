@@ -1,6 +1,7 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/corotated_fem.cpp: see opencloth/corotated_fem.h.
 #include "opencloth/corotated_fem.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/interaction.h"
 
@@ -224,6 +225,7 @@ void CorotatedFem::AddPlasticity(const ParticleData& p, Real h, std::vector<Vec3
 }
 
 void CorotatedFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("CorotatedFem::Step");
 	const std::size_t n = p.size();
 	UpdateRotations(p);
 	Assemble(p);

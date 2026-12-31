@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 31 December 2026
 // web/app/gpu_blocks.js: the building blocks of the GPU collision and solvers
 // of 0.6 (#74) in WebGL2, as demos/common/gpu_blocks.h in OpenGL 3.3:
 //   - scatterAdd: contributions added into the texels they name, drawn as
@@ -25,6 +25,7 @@
 // CPU (tools/check_gpu_web.sh runs it in a headless browser).
 
 import * as S from './gpu_shaders.js';
+import { gpuProfile, shaderName } from './profile.js';
 
 const PASS_VERTEX = `#version 300 es
 void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0); }`;
@@ -54,8 +55,11 @@ export function program(gl, vertex, fragment) {
 	gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment));
 	gl.linkProgram(p);
 	if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+	programNames.set(p, shaderName(fragment));
 	return p;
 }
+// each program's shader file, for the Statistics panel's rows (profile.js)
+const programNames = new WeakMap();
 
 // a w x h texture of float texels (1, 2 or 4 channels) with a framebuffer
 export class Texture {
@@ -136,7 +140,9 @@ export class Blocks {
 		gl.viewport(0, 0, target.w, target.h);
 		gl.useProgram(prog);
 		gl.bindVertexArray(this.vao);
+		const timed = gpuProfile.begin(gl);
 		gl.drawArrays(gl.TRIANGLES, 0, 3);
+		if (timed) gpuProfile.end(programNames.get(prog) || 'pass');
 	}
 	// adds the 'count' contributions of 'values' (RGBA) into the texels of
 	// 'target' (RGBA) that 'targets' (r) names; 'clear' first. By blending
@@ -155,7 +161,9 @@ export class Blocks {
 		gl.blendFunc(gl.ONE, gl.ONE);
 		gl.blendEquation(gl.FUNC_ADD);
 		gl.bindVertexArray(this.vao);
+		const timed = gpuProfile.begin(gl);
 		gl.drawArrays(gl.POINTS, 0, count);
+		if (timed) gpuProfile.end(programNames.get(this.scatter));
 		gl.disable(gl.BLEND);
 	}
 	// sorts 'pairs' (RG, a power of two texels; padding keys above every real

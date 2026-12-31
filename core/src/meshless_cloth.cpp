@@ -1,6 +1,7 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/meshless_cloth.cpp: see opencloth/meshless_cloth.h.
 #include "opencloth/meshless_cloth.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/grid_explicit_euler.h"		// GridEndStep
 #include "opencloth/grid_implicit_euler.h"		// GpuConjugateGradients, MouseBlockTimes
@@ -373,6 +374,7 @@ void MeshlessCloth::ElasticForces(const ParticleData& p, std::vector<Vec3>& f) {
 }
 
 void MeshlessCloth::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("MeshlessCloth::Step");
 	const std::size_t n = p.size();
 	ElasticForces(p, f_);		// the rotations too
 	for (std::size_t i = 0; i < n; i++) {

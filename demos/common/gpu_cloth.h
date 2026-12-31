@@ -1,4 +1,4 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -46,6 +46,7 @@
 #include "opencloth/colliders.h"
 #include "opencloth/grid_spring_verlet.h"
 #include "opencloth/jacobi_verlet.h"
+#include "opencloth/profile.h"
 
 #include "gpu_obstacles.h"
 #include "gpu_shaders.h"
@@ -113,6 +114,64 @@ inline std::map<std::string, ProgramBinary>& ProgramBinaries() {
 }
 inline std::string ProgramKey(const char* vertex, const char* fragment) { return std::string(vertex) + '\0' + fragment; }
 inline bool CanKeepBinaries() { return GLEW_ARB_get_program_binary || GLEW_VERSION_4_1; }
+// each program's name for the Statistics panel: its fragment shader's file
+// under shaders/ ("imex/forces"), from the first comment of its source
+inline std::map<GLuint, std::string>& ProgramNames() {
+	static std::map<GLuint, std::string> names;
+	return names;
+}
+inline std::string ShaderName(const char* fragment) {
+	const std::string s = fragment;
+	const std::size_t a = s.find("shaders/"), b = a == std::string::npos ? a : s.find(".frag", a);
+	return b == std::string::npos ? std::string("pass") : s.substr(a + 8, b - a - 8);
+}
+
+// The GPU passes' times for the Statistics panel (opencloth/profile.h's
+// rows): while on, a timestamp query before a frame's first pass and after
+// each pass (glQueryCounter, so the GPU methods' own GL_TIME_ELAPSED query
+// round a step still works), each pass's time the difference from the one
+// before, summed under its program's name; FrameEnd() reads them (waiting for
+// the GPU: only while the panel shows them) into opencloth::profile
+struct GpuProfiler {
+	bool enabled = false;
+	std::vector<GLuint> pool;					// the queries, reused
+	std::vector<std::pair<GLuint, GLuint>> marks;	// (program, query) this frame; the first a start mark
+	static GpuProfiler& Get() { static GpuProfiler p; return p; }
+	GLuint Query(std::size_t k) {
+		while (pool.size() <= k) {
+			GLuint q = 0;
+			glGenQueries(1, &q);
+			pool.push_back(q);
+		}
+		return pool[k];
+	}
+	void Mark(GLuint program) {
+		if (!enabled) return;
+		if (marks.empty()) {		// the frame's start
+			const GLuint q = Query(0);
+			glQueryCounter(q, GL_TIMESTAMP);
+			marks.push_back({ 0, q });
+		}
+		const GLuint q = Query(marks.size());
+		glQueryCounter(q, GL_TIMESTAMP);
+		marks.push_back({ program, q });
+	}
+	void FrameEnd() {
+		if (marks.size() > 1) {
+			GLuint64 last = 0;
+			glGetQueryObjectui64v(marks[0].second, GL_QUERY_RESULT, &last);
+			for (std::size_t k = 1; k < marks.size(); k++) {
+				GLuint64 t = 0;
+				glGetQueryObjectui64v(marks[k].second, GL_QUERY_RESULT, &t);
+				const auto found = ProgramNames().find(marks[k].first);
+				opencloth::profile::Add(found == ProgramNames().end() ? "pass" : found->second.c_str(), double(t - last) * 1e-6);
+				last = t;
+			}
+		}
+		marks.clear();
+	}
+};
+
 // the programs made since gpu_precompile.h's WarmUpNewPrograms() last drew them
 inline std::vector<GLuint>& NewPrograms() {
 	static std::vector<GLuint> programs;
@@ -137,7 +196,7 @@ inline GLuint Program(const char* vertex, const char* fragment, bool retrievable
 			glProgramBinary(p, found->second.format, found->second.bytes.data(), GLsizei(found->second.bytes.size()));
 			GLint ok = 0;
 			glGetProgramiv(p, GL_LINK_STATUS, &ok);
-			if (ok) { NewPrograms().push_back(p); return p; }
+			if (ok) { NewPrograms().push_back(p); ProgramNames()[p] = ShaderName(fragment); return p; }
 			glDeleteProgram(p);		// the driver changed: compiled as usual
 			ProgramBinaries().erase(found);
 		}
@@ -167,6 +226,7 @@ inline GLuint Program(const char* vertex, const char* fragment, bool retrievable
 	glDeleteShader(vs);		// deleted once the program no longer needs them
 	glDeleteShader(fs);
 	if (!retrievable) NewPrograms().push_back(p);
+	ProgramNames()[p] = ShaderName(fragment);
 	return p;
 }
 
@@ -478,6 +538,7 @@ struct GpuCloth {
 		}
 		if (bound_vao_ != vao) { glBindVertexArray(vao); bound_vao_ = vao; }
 		glDrawArrays(GL_TRIANGLES, 0, 3);
+		GpuProfiler::Get().Mark(program);		// (the Statistics panel's, while it shows the passes)
 	}
 
 	// one step with the obstacles 'o' (gpu_obstacles.h; the 0.1 demos':

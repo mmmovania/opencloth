@@ -1,7 +1,8 @@
-// Last modified: 26 December 2026
+// Last modified: 31 December 2026
 // opencloth/meshless_fem.cpp: see opencloth/meshless_fem.h. The numbers in
 // comments are the equations of Mueller et al. 2004.
 #include "opencloth/meshless_fem.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/energy.h"
 #include "opencloth/interaction.h"
@@ -177,6 +178,7 @@ void MeshlessFem::Forces(const ParticleData& p, const Vec3& gravity, const Mouse
 }
 
 void MeshlessFem::Step(ParticleData& p, const Vec3& gravity, const MouseDrag& mouse, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("MeshlessFem::Step");
 	const std::size_t n = p.size();
 	// x += h v + h^2/2 a, with a from the forces now
 	Forces(p, gravity, mouse, external);

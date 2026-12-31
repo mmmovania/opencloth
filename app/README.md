@@ -146,6 +146,13 @@ implicit Euler's substeps to 1, each method gives exactly the positions of its s
   stretch of a warp or weft edge after every frame, (length - rest) / rest (for the soft body, of
   any edge), and every method's mean, side by side; the GPU methods keep their particles on the
   GPU and show none. `--compare N` fills both for every method at once.
+* **Statistics** (its own window): the device, the render frames and physics steps, the frame
+  rate, the CPU and GPU time of the last frame's steps, the particles, the solver's time per frame
+  ("Solver: x ms (y FPS)"), and **Solver timing**: each stage of the current method in the last
+  frame, its mean and its share, the two slowest in orange, then KernelSum and Total. CPU methods'
+  stages are the core's `OPENCLOTH_PROFILE` marks (`opencloth/profile.h`), nested ones indented;
+  GPU methods' are their passes, by shader file, timed with timestamp queries
+  (`gpu_cloth::GpuProfiler`). Timed only while the table is open.
 * **Implicit Euler: derivatives and stability.** Under **Derivatives** in its solver settings:
   * **color springs by** df/dx or df/dv: each spring in the colour of the size (Frobenius norm)
     of its 3x3 block in the solver's matrix, over a grey surface, with a colour scale. The auto
@@ -226,7 +233,7 @@ Offset Geometric Contact page.
 | File | |
 |---|---|
 | `method.h` | The interface every method implements: `Init`, `Step`, `Render`, `DrawUI`, `OnMouse`, and optionally `DrawWindows` for windows of its own. |
-| `main.cpp` | The window, the method selector, pause/step/reset, fixed time stepping, timing and the plots. |
+| `main.cpp` | The window, the method selector, pause/step/reset, fixed time stepping, timing, the Statistics window and the plots. |
 | `camera.h` | The orbit camera, and the ray through the mouse for picking. |
 | `renderer.h/.cpp` | Lines (in one colour or a colour per vertex), points and lit triangle meshes with OpenGL 3.3. |
 | `cloth_method.h/.cpp` | What the cloth methods share: the scene, drawing it, picking and dragging. |

@@ -1,6 +1,7 @@
 // Last modified: 31 December 2026
 // opencloth/imex.cpp: see opencloth/imex.h.
 #include "opencloth/imex.h"
+#include "opencloth/profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,7 @@ void Imex::Build() {
 }
 
 void Imex::Step(ParticleData& p, const Vec3Array& f, Real h) {
+	OPENCLOTH_PROFILE("Imex::Step");
 	const std::size_t n = p.size();
 	if (self_contacts) { v0x_ = p.vx; v0y_ = p.vy; v0z_ = p.vz; }		// the velocities before the step
 	bool pins = fixed_.size() != n;

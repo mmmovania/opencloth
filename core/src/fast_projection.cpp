@@ -1,6 +1,7 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // opencloth/fast_projection.cpp: see opencloth/fast_projection.h.
 #include "opencloth/fast_projection.h"
+#include "opencloth/profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -79,6 +80,7 @@ void FastProjectionSolver::Build(std::size_t num_particles) {
 }
 
 void FastProjectionSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external, const MouseDrag& mouse) {
+	OPENCLOTH_PROFILE("FastProjection::Predict");
 	const std::size_t n = p.size();
 	ForceParams params;
 	params.gravity = gravity;
@@ -130,6 +132,7 @@ Real FastProjectionSolver::Evaluate(const ParticleData& p) {
 }
 
 bool FastProjectionSolver::Project(const ParticleData& p, Real h) {
+	OPENCLOTH_PROFILE("FastProjection::Project");
 	if (dirty_ || num_particles_ != p.size()) Build(p.size());
 	const std::size_t m = row_.size();
 	std::fill(lambda_.begin(), lambda_.end(), Real(0.0));
@@ -187,6 +190,7 @@ bool FastProjectionSolver::Project(const ParticleData& p, Real h) {
 }
 
 void FastProjectionSolver::Finish(ParticleData& p, Real h) {
+	OPENCLOTH_PROFILE("FastProjection::Finish");
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		// a pinned particle keeps its velocity and goes where the caller put it

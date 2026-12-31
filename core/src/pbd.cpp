@@ -1,7 +1,8 @@
-// Last modified: 27 December 2026
+// Last modified: 31 December 2026
 // opencloth/pbd.cpp: see opencloth/pbd.h. The expressions keep the operation
 // order of the PositionBasedDynamics demo's GLM code.
 #include "opencloth/pbd.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/energy.h"
 #include "opencloth/interaction.h"
@@ -124,6 +125,7 @@ void PbdSolver::SetSpringStiffness(const ParticleData& p, Real h) {
 }
 
 void PbdSolver::Predict(ParticleData& p, Real dt, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("PbdSolver::Predict");
 	const std::size_t n = p.size();
 	if (predicted.size() != n)
 		predicted.resize(n);
@@ -191,6 +193,7 @@ void PbdSolver::ProjectBending(const ParticleData& p, const BendingConstraint& c
 }
 
 void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground) {
+	OPENCLOTH_PROFILE("PbdSolver::Project");
 	const Real* w = p.inv_mass.data();
 	for (int it = 0; it < iterations; it++) {
 		Real* x = predicted.x.data();
@@ -213,6 +216,7 @@ void PbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Grou
 }
 
 void PbdSolver::Finish(ParticleData& p, Real dt) {
+	OPENCLOTH_PROFILE("PbdSolver::Finish");
 	const Real inv_dt = Real(1.0) / dt;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		SetVel(p, i, (Get(predicted, i) - Pos(p, i)) * inv_dt);

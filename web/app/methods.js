@@ -25,6 +25,7 @@ import * as core from './core.js';
 import * as collision from './collision.js';
 import { makeContactScene, CONTACT_SCENES } from './contact_scenes.js';
 import { IpcSolver } from './ipc.js';
+import { profileMethods } from './profile.js';
 
 // ---------------------------------------------------------------- the shared scene
 
@@ -3037,6 +3038,9 @@ export class GpuVbdReference extends ClothMethod {
 		folder.$children.appendChild(note);
 	}
 }
+
+// the Statistics panel's stages round the solvers' (profile.js), as the C++ app's
+profileMethods(ClothMethod, { beforeStep: 'Collisions (before the step)', afterStep: 'Collisions (after the step)', collideSelf: 'Self-collision' });
 
 export function makeMethods() {
 	return [new ExplicitEuler(), new SemiImplicitEuler(), new Verlet(), new ImplicitEuler(), new Imex(), new CorotatedFem(), new MeshlessFem(), new Pbd(), new Xpbd(), new Sbd(), new Vbd(), new Avbd(), new Pd(), new Esic(), new Ipc(), new MeshlessCloth()];

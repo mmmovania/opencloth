@@ -58,6 +58,7 @@
 // The positions are read back only to pick a particle with the mouse, and to
 // draw the mouse spring while dragging. core.JacobiVerlet computes the same on
 // the CPU (core.js); check(steps) compares the two.
+import { gpuProfile, shaderName } from './profile.js';
 import * as THREE from 'three';
 import { ClothMethod, GpuVerletReference, GpuSpringReference, GpuImplicitReference, GpuExplicitReference, GpuSemiImplicitReference, GpuMidpointReference,
 	GpuRK4Reference, GpuImexReference, GpuXpbdReference, GpuSbdReference, GpuPdReference, GpuVbdReference, GpuMeshlessFemReference, GpuMeshlessClothReference } from './methods.js';
@@ -174,6 +175,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		if (fragmentShader.includes('vec3 push_out(') || fragmentShader.includes('bool held_at(')) uniforms = { held_tex: { value: null }, ...uniforms, ...obstacleUniforms() };
 		fragmentShader = 'precision highp sampler2D;\nprecision highp sampler3D;\n' + fragmentShader;
 		const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+		material.name = shaderName(fragmentShader);		// the Statistics panel's row (profile.js)
 		this.materials.push(material);
 		return material;
 	}
@@ -495,7 +497,9 @@ const gpuMethod = (Reference) => class extends Reference {
 		const r = this.renderer, before = r.getRenderTarget();
 		this.quad.material = material;
 		r.setRenderTarget(target);
+		const timed = gpuProfile.begin(r.getContext());		// its GPU time, while the Statistics panel's table is open
 		r.render(this.quadScene, this.quadCamera);
+		if (timed) gpuProfile.end(material.name || 'pass');
 		r.setRenderTarget(before);
 	}
 
@@ -577,12 +581,13 @@ const gpuMethod = (Reference) => class extends Reference {
 	// where the browser has no timer (then the app times step() on the CPU)
 	gpuStepMs() {
 		if (!this.timer) return -1;
+		if (gpuProfile.on(this.renderer.getContext()) && gpuProfile.stepMs > 0) return gpuProfile.stepMs;		// the passes' sum meanwhile
 		const t = Number(this.gpu.time);
 		return Number.isFinite(t) ? t : 0;
 	}
 	// a timer query around a step, now and then; read a few frames later
 	beginTimer() {
-		if (!this.timer || this.pendingQuery) return null;
+		if (!this.timer || this.pendingQuery || gpuProfile.on(this.renderer.getContext())) return null;		// not while the passes are timed: queries cannot nest
 		const gl = this.renderer.getContext(), q = gl.createQuery();
 		gl.beginQuery(this.timer.TIME_ELAPSED_EXT, q);
 		return q;

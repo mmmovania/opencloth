@@ -1,7 +1,8 @@
-// Last modified: 27 December 2026
+// Last modified: 31 December 2026
 // opencloth/sbd.cpp: see opencloth/sbd.h. Equation numbers are those of
 // Mueller et al. 2014.
 #include "opencloth/sbd.h"
+#include "opencloth/profile.h"
 
 #include <cmath>
 
@@ -223,6 +224,7 @@ void SbdSolver::ProjectElement(const ParticleData& p, const SbdElement& e) {
 }
 
 void SbdSolver::Project(const ParticleData& p, const PbdMouse& mouse, const Ground& ground) {
+	OPENCLOTH_PROFILE("SbdSolver::Project");
 	pbd.iterations = 1;
 	const Modes m = { k_stretch_, k_shear_, k_area_, modified_stretch, normalized_shear };
 	const Real* w = p.inv_mass.data();

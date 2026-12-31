@@ -1,4 +1,4 @@
-// Last modified: 28 December 2026
+// Last modified: 31 December 2026
 // demos/common/gpu_blocks.h: the building blocks of the GPU collision and
 // solvers of 0.6 (#74), in GLSL fragment shaders (OpenGL 3.3 core, GLEW). A
 // fragment shader writes only its own texel and reads any; these give it what
@@ -94,6 +94,7 @@ inline void Pass(GLuint program, GLuint vao, const Texture& target) {
 	glUseProgram(program);
 	glBindVertexArray(vao);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
+	gpu_cloth::GpuProfiler::Get().Mark(program);
 }
 inline void Bind(GLuint program, const char* name, int unit, GLuint texture, GLenum kind = GL_TEXTURE_2D) {
 	glActiveTexture(GLenum(GL_TEXTURE0 + unit));
@@ -143,6 +144,7 @@ struct Blocks {
 		glBlendEquation(GL_FUNC_ADD);
 		glBindVertexArray(vao);
 		glDrawArrays(GL_POINTS, 0, count);
+		gpu_cloth::GpuProfiler::Get().Mark(scatter);
 		glDisable(GL_BLEND);
 	}
 

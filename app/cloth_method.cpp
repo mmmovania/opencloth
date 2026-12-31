@@ -1,9 +1,10 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
 #include "renderer.h"
 
+#include "opencloth/profile.h"
 #include "opencloth/broad_phase.h"
 #include "opencloth/interaction.h"
 #include "opencloth/tet_mesh.h"
@@ -465,6 +466,7 @@ void ClothMethod::CollideStep(const opencloth::Points& start, opencloth::Real un
 }
 
 void ClothMethod::AfterStep(opencloth::Real dt) {
+	OPENCLOTH_PROFILE("Collisions (after the step)");
 	if (PositionBased() || !Collides() || frame_start_.size() != cloth_.particles.size())
 		return;
 	// the step's motion, from where the particles were before it to where the
@@ -500,6 +502,7 @@ void ClothMethod::ApplyCorrection(const opencloth::Vec3Array& delta, opencloth::
 }
 
 void ClothMethod::BeforeStep(opencloth::Real dt) {
+	OPENCLOTH_PROFILE("Collisions (before the step)");
 	pass_ms_ = 0;
 	if (InContactScene()) {
 		scene_time_ = next_time_;
@@ -614,6 +617,7 @@ void ClothMethod::AddContactForces(const opencloth::OgcContactEnergy* e, openclo
 }
 
 void ClothMethod::CollideSelf(opencloth::Real h, opencloth::Vec3Array* x_last) {
+	OPENCLOTH_PROFILE("Self-collision");
 	if (self_in_solver_ && SubstepContacts()) {		// the self-contacts were in the step: the bounds
 		opencloth::ParticleData& p = cloth_.particles;
 		if (self_bounds_.size() != p.size() || sub_start_.size() != p.size()) return;

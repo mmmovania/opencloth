@@ -1,6 +1,7 @@
-// Last modified: 27 December 2026
+// Last modified: 31 December 2026
 // opencloth/ipc.cpp: see opencloth/ipc.h.
 #include "opencloth/ipc.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/proximity.h"
 
@@ -456,6 +457,7 @@ Real IpcSolver::MaxStep(const ParticleData& p, const Vec3Array& x, const Vec3Arr
 }
 
 IpcStats IpcSolver::Step(ParticleData& p, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("IpcSolver::Step");
 	IpcStats stats;
 	const std::size_t n = p.size();
 	h2_ = h * h;

@@ -65,6 +65,7 @@ set(opencloth_core_sources
 	src/contact.cpp
 	src/contact_scenes.cpp
 	src/delaunay.cpp
+	src/profile.cpp
 	src/corotated_fem.cpp
 	src/energy.cpp
 	src/fast_projection.cpp

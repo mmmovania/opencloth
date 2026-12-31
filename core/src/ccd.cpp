@@ -1,7 +1,8 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // src/ccd.cpp: see opencloth/ccd.h. The tests follow the 0.1 demo
 // OpenCloth_PBD_SelfCollision_CCD, in double.
 #include "opencloth/ccd.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/proximity.h"
 
@@ -422,6 +423,7 @@ inline bool Same(Real a, Real b) { return std::memcmp(&a, &b, sizeof(Real)) == 0
 
 void SelfCollision::Detect(const Points& x0, const Points& x1, bool proximity, bool candidates, Real margin,
                            std::vector<Contact>& out) {
+	OPENCLOTH_PROFILE("SelfCollision::Detect");
 	out.clear();
 	const std::size_t n = mesh_.num_particles;
 	if (candidates) {
@@ -617,6 +619,7 @@ void SelfCollision::Bounds(const Points& x, Real query, Real gamma, std::vector<
 }
 
 std::size_t SelfCollision::Gather(const Points& x0, const Points& x1, Real margin) {
+	OPENCLOTH_PROFILE("SelfCollision::Gather");
 	gathered_.clear();
 	ParticleBoxes(x0, &x1, mesh_.num_particles, thickness + margin, boxes_);
 	broad_->Find(mesh_, boxes_, candidates_);
@@ -859,6 +862,7 @@ std::size_t SelfCollision::MoveZones(const Points& x0, Real* x, Real* y, Real* z
 
 SelfCollisionStats SelfCollision::Resolve(const Points& x0, Real* x, Real* y, Real* z, const Real* inv_mass,
                                           std::vector<char>* frozen) {
+	OPENCLOTH_PROFILE("SelfCollision::Resolve");
 	SelfCollisionStats stats;
 	const Points x1{ x, y, z };
 	kept_valid_ = candidates_valid_ = false;		// (Detect(): nothing kept from another step)

@@ -1,6 +1,7 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/vbd.cpp: see opencloth/vbd.h.
 #include "opencloth/vbd.h"
+#include "opencloth/profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +131,7 @@ void VbdSolver::Build(std::size_t n) {
 }
 
 void VbdSolver::Predict(const ParticleData& p, Real h, const Vec3Array* external) {
+	OPENCLOTH_PROFILE("VbdSolver::Predict");
 	const std::size_t n = p.size();
 	if (n != n_) Build(n);
 	y_.resize(n);
@@ -350,6 +352,7 @@ void VbdSolver::UpdateVertex(const ParticleData& p, const MouseDrag& mouse, Real
 }
 
 void VbdSolver::Solve(const ParticleData& p, const MouseDrag& mouse, Real h) {
+	OPENCLOTH_PROFILE("VbdSolver::Solve");
 	const std::size_t n = p.size();
 	// each particle's contacts
 	contact_start_.assign(n + 1, 0);
@@ -470,6 +473,7 @@ Real VbdSolver::ContactForce(std::size_t c) const {
 }
 
 void VbdSolver::Finish(ParticleData& p, Real h) {
+	OPENCLOTH_PROFILE("VbdSolver::Finish");
 	const Real inv_h = Real(1.0) / h;
 	for (std::size_t i = 0; i < p.size(); i++) {
 		if (p.inv_mass[i] > 0) {

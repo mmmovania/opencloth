@@ -1,6 +1,7 @@
-// Last modified: 30 December 2026
+// Last modified: 31 December 2026
 // src/ogc.cpp: see opencloth/ogc.h
 #include "opencloth/ogc.h"
+#include "opencloth/profile.h"
 
 #include "opencloth/proximity.h"
 
@@ -286,6 +287,7 @@ int OgcContactEnergy::Correct(int v, const Points& x, const Points& start, const
 }
 
 void OgcContactEnergy::Project(const Points& x, const Points& start, const Real* inv_mass, std::vector<Vec3>& dx) const {
+	OPENCLOTH_PROFILE("OgcContactEnergy::Project");
 	const std::size_t n = first_.empty() ? 0 : first_.size() - 1;
 	dx.assign(n, Vec3(0, 0, 0));
 	for (std::size_t v = 0; v < n; v++)

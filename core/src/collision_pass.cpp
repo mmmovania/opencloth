@@ -1,6 +1,7 @@
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // opencloth/collision_pass.cpp: see collision_pass.h
 #include "opencloth/collision_pass.h"
+#include "opencloth/profile.h"
 
 #include <algorithm>
 
@@ -36,6 +37,7 @@ std::size_t CollisionPass::Reproject(const Points& x0, Real* x, Real* y, Real* z
 Real CollisionPass::Thickness() const { return std::min(thickness, max_thickness * spacing_); }
 
 std::size_t CollisionPass::Predict(const Points& x0, const Points& x1, const Obstacles& obstacles) {
+	OPENCLOTH_PROFILE("CollisionPass::Predict");
 	predicted_.clear();
 	if (obstacles) obstacles(x1, &x0, predicted_);
 	std::size_t pairs = 0;

@@ -25,6 +25,7 @@ import { FixedTimeStep, countIntersections } from './core.js';
 import { ClothMethod, makeMethods, sceneShapes } from './methods.js';
 import { GpuPbd, GpuMassSpring, GpuImplicit, GpuExplicitEuler, GpuSemiImplicitEuler, GpuMidpoint, GpuRK4, GpuImex, GpuXpbd, GpuSbd, GpuPd, GpuVbd, GpuAvbd, GpuCorotatedFem, GpuEsic, GpuMeshlessFem, GpuMeshlessCloth, compilingNotice, afterPaint } from './gpu_method.js';
 import { TexturesWindow } from './gpu_debug.js';
+import { profile, gpuProfile } from './profile.js';
 
 // the viridis colour map of the C++ app (ImPlot's), t in 0..1 -> [r, g, b] in 0..1
 const VIRIDIS = [[68, 1, 84], [72, 36, 117], [65, 68, 135], [53, 95, 141], [42, 120, 142], [33, 145, 140],
@@ -501,6 +502,7 @@ function select(i) {
 	if (i === app.current) return;
 	app.current = i;
 	app.waiting = false;
+	app.totalMean = 0;
 	compilingNotice(null);
 	reset();
 	prepareShaders(app.method);
@@ -514,6 +516,7 @@ function simulate(seconds) {
 	if (app.waiting) return;
 	if (!app.paused) app.stepper.addTime(seconds);
 	const start = performance.now();
+	app.frameSteps = 0;
 	let n = 0;
 	while (app.stepper.takeStep()) { app.method.step(app.stepper.step); n++; }
 	if (app.stepOnce) { app.method.step(app.stepper.step); n++; app.stepOnce = false; }
@@ -530,6 +533,14 @@ function simulate(seconds) {
 		if (gpu < 0) app.timing[app.current].add(performance.now() - start, n, stretch < 0 ? -1 : stretch * 100);
 		else if (gpu > 0) app.timing[app.current].add(gpu * n, n);
 		app.steps += n;
+		app.physicsFrames += n;
+	}
+	app.frameSteps = n;
+	app.frameCpuMs = performance.now() - start;		// the CPU's time for the frame's steps (a GPU method's: sending its commands)
+	profile.frameEnd(n);
+	if (n > 0) {		// the Statistics table's Total, its mean over about 60 frames
+		const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1, total = gpu > 0 ? gpu * n : app.frameCpuMs;
+		app.totalMean = app.totalMean > 0 ? app.totalMean + (total - app.totalMean) / 60 : total;
 	}
 }
 
@@ -739,6 +750,110 @@ help.innerHTML =
 	'Space: pause or run. S: one step when paused. R: reset.<br>' +
 	'The simulation advances in fixed steps of 1/60 s; a slow frame catches up by at most 5 steps.';
 helpFolder.$children.appendChild(help);
+
+// ---------------------------------------------------------------- the Statistics panel
+// the C++ app's Statistics window: the device, the frames, the CPU and GPU
+// times, the particles, the solver's time per frame and, while its table is
+// open, the time of each of the method's stages (profile.js)
+app.renderFrames = 0; app.physicsFrames = 0; app.frameSteps = 0; app.frameCpuMs = 0; app.frameRate = 0; app.totalMean = 0;
+const statsPanel = document.getElementById('stats');
+const statsInfo = document.getElementById('stats-info');
+const statsPlot = document.getElementById('stats-plot');
+const statsRows = document.getElementById('stats-rows');
+const statsNote = document.getElementById('stats-note');
+const kernelsBlock = statsPanel.querySelector('.kernels');
+const deviceName = (() => {
+	const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
+	return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+})();
+// a heading that folds its block, remembered in this browser
+function foldable(block, title, key, onOpen) {
+	const fold = (collapsed) => {
+		block.classList.toggle('collapsed', collapsed);
+		title.setAttribute('aria-expanded', String(!collapsed));
+		try { localStorage.setItem(key, collapsed ? '1' : '0'); } catch (e) { /* not kept */ }
+		onOpen();
+	};
+	let start = false;
+	try { start = localStorage.getItem(key) === '1'; } catch (e) { /* open */ }
+	block.classList.toggle('collapsed', start);
+	title.setAttribute('aria-expanded', String(!start));
+	title.addEventListener('click', () => fold(!block.classList.contains('collapsed')));
+	title.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fold(!block.classList.contains('collapsed')); }
+	});
+}
+foldable(statsPanel, statsPanel.querySelector('h3'), 'opencloth.stats.collapsed', () => drawStatistics());
+foldable(kernelsBlock, kernelsBlock.querySelector('h4'), 'opencloth.kernels.collapsed', () => drawStatistics());
+// the stages are timed only while their table shows
+function kernelsShown() { return !statsPanel.classList.contains('collapsed') && !kernelsBlock.classList.contains('collapsed') && !statsPanel.hidden; }
+
+function drawStatistics() {
+	const shown = kernelsShown();
+	if (profile.enabled !== shown) profile.enable(shown);
+	if (statsPanel.classList.contains('collapsed') || statsPanel.hidden) return;
+	const t = app.timing[app.current], gl = renderer.getContext();
+	const gpu = app.method.gpuStepMs ? app.method.gpuStepMs() : -1;
+	const gpuFrame = gpu > 0 ? gpu * app.frameSteps : -1;
+	const rows = [
+		['Device:', deviceName],
+		['Render Frame:', String(app.renderFrames)],
+		['Physics Frame:', String(app.physicsFrames)],
+		['Render FrameRate:', `${app.frameRate.toFixed(0)} FPS`],
+		['CPU time:', `${app.frameCpuMs.toFixed(2)} ms`],
+		['GPU time:', !app.method.gpuStepMs ? '– (a CPU method)' : gpu < 0 ? '– (no GPU timer in this browser)' : `${Math.max(gpuFrame, 0).toFixed(2)} ms`],
+		['Num Particles:', String(app.method.numParticles())],
+	];
+	statsInfo.replaceChildren(...rows.map(([name, value]) => {
+		const tr = document.createElement('tr');
+		for (const text of [name, value]) { const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); }
+		return tr;
+	}));
+	// the solver's time per frame, its mean per step and that as a rate in the title
+	{
+		const { g, w, h } = setupCanvas(statsPlot), values = t.values(), perStep = t.meanPerStep();
+		const ymax = niceMax(Math.max(1e-3, ...values) * 1.1), left = 36, bottom = 6;
+		drawAxes(g, w, h, left, bottom, ymax, '');
+		const title = `Solver: ${perStep.toFixed(2)} ms (${(perStep > 0 ? 1000 / perStep : 0).toFixed(2)} FPS)`;
+		g.fillStyle = '#ddd';
+		g.fillText(title, (w - g.measureText(title).width) / 2, 12);
+		if (values.length > 1) {
+			g.strokeStyle = '#d9d9d9'; g.lineWidth = 1.5; g.beginPath();
+			values.forEach((v, k) => {
+				const x = left + ((w - 6 - left) * k) / (Timing.history - 1), y = 18 + (h - 18 - bottom) * (1 - v / ymax);
+				if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+			});
+			g.stroke();
+		}
+	}
+	if (kernelsBlock.classList.contains('collapsed')) return;
+	// the stages: the two slowest top-level ones in orange, their sum, the total
+	const stages = profile.last, total = gpuFrame > 0 ? gpuFrame : app.frameCpuMs;
+	let sum = 0, sumMean = 0;
+	const top = stages.filter((s) => s.depth === 0);
+	for (const s of top) { sum += s.ms; sumMean += s.mean; }
+	const hot = new Set([...top].filter((s) => s.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, 2));
+	const notes = [];
+	if (app.method.gpuStepMs && !gpuProfile.available(gl)) notes.push('This browser has no GPU timer (EXT_disjoint_timer_query_webgl2): the GPU passes are not timed; the CPU stages are.');
+	if (!stages.length) notes.push(app.paused ? 'Paused: run or step to time the stages.' : 'Timing the stages from the next frames.');
+	statsNote.textContent = notes.join(' ');
+	statsNote.style.display = notes.length ? '' : 'none';
+	const line = (name, ms, mean, cls = '') => {
+		const tr = document.createElement('tr');
+		if (cls) tr.className = cls;
+		for (const text of [name, `${ms.toFixed(2)} ms`, `${mean.toFixed(2)} ms`, `${(total > 0 ? (100 * ms) / total : 0).toFixed(2)} %`]) {
+			const td = document.createElement('td'); td.textContent = text; tr.appendChild(td);
+		}
+		return tr;
+	};
+	const out = stages.map((s) => {
+		const tr = line(s.name, s.ms, s.mean, hot.has(s) ? 'hot' : '');
+		tr.firstChild.style.paddingLeft = `${4 + 12 * s.depth}px`;
+		return tr;
+	});
+	if (stages.length) out.push(line('KernelSum', sum, sumMean, 'sum'), line('Total', total, app.totalMean));
+	statsRows.replaceChildren(...out);
+}
 
 // ---------------------------------------------------------------- the timing panel
 const timingPanel = document.getElementById('timing');
@@ -1246,7 +1361,10 @@ timer.connect(document);		// pauses the clock while the tab is hidden
 let frame = 0;
 renderer.setAnimationLoop((timestamp) => {
 	timer.update(timestamp);
-	simulate(timer.getDelta());
+	const delta = timer.getDelta();
+	if (delta > 0) app.frameRate = app.frameRate ? app.frameRate + (1 / delta - app.frameRate) * 0.05 : 1 / delta;
+	simulate(delta);
+	app.renderFrames++;
 	statsLine.textContent = `${app.method.numParticles()} particles, ${(app.steps * app.stepper.step).toFixed(2)} s simulated` +
 		(app.shadersLeft > 0 ? ` · compiling the GPU methods' shaders: ${app.shadersLeft} left` : '');
 	if (frame % crossingsEvery === 0) {
@@ -1259,6 +1377,13 @@ renderer.setAnimationLoop((timestamp) => {
 	controls.update();
 	renderer.render(scene, camera);
 	if (frame % 4 === 0 && plot.offsetParent !== null) drawTiming();	// the plots at 15 Hz are plenty; none while folded
+	if (frame % 4 === 1) {		// the Statistics and Timing panels below the implicit Euler plots while they show
+		const plots = document.getElementById('plots'), side = document.getElementById('side');
+		const top = plots.hidden ? 10 : plots.offsetHeight + 20;
+		side.style.top = `${top}px`;
+		side.style.maxHeight = `calc(100vh - ${top + 10}px)`;
+		drawStatistics();
+	}
 	if (frame++ % 4 === 2) drawPlots();
 	textures.update();
 });
