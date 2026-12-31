@@ -6571,7 +6571,7 @@ void main() {
 // shaders/collision/self_bound.frag
 const char* const kCollisionSelfBound =
 R"glsl(#version 330 core
-// Last modified: 29 December 2026
+// Last modified: 31 December 2026
 // shaders/collision/self_bound.frag: each particle's displacement bound
 // after Offset Geometric Contact (Chen, Hsu, Liu, Macklin, Yang and Yuksel,
 // SIGGRAPH 2025, Eq. 21; #95): b = gamma min(d_v, d_E, d_T), where
@@ -6589,7 +6589,7 @@ R"glsl(#version 330 core
 // second role, its own edges against the edges near them the third, and it
 // against the triangles near it the first (collision/self_contacts.glsl,
 // with gather_tex = start_tex = the positions now and reach = r_q). Writes
-// b in r.
+// b in r, and d_v, d_T and d_E in g, b and a.
 //
 // The query radius of each particle its own (#91; OGC's small r_q): the
 // thickness + max(motion_scale |x - motion_tex|, floor_move) / gamma, at
@@ -7436,7 +7436,9 @@ void main() {
 	own_grow = max(radius - 2.0 * box_margin, 0.0);
 	nearest[0] = nearest[1] = nearest[2] = radius;
 	contacts(p);
-	bound_out = vec4(gamma * max(min(nearest[0], min(nearest[1], nearest[2])) - standoff, 0.0), 0.0, 0.0, 0.0);
+	// r the bound; g, b, a the nearest of each role (d_v, d_T, d_E), for
+	// --debug-steps (#98)
+	bound_out = vec4(gamma * max(min(nearest[0], min(nearest[1], nearest[2])) - standoff, 0.0), nearest[0], nearest[1], nearest[2]);
 }
 )glsl";
 

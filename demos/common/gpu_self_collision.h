@@ -309,6 +309,21 @@ struct GpuSelfCollision {
 		if (debug) {
 			gpu.DebugLine("the bounds used (r)", bound, 0);
 			gpu.DebugLine("the substep's start (hash_x)", hash_x);
+			// the particles whose bound is 0: where they are on the grid, and
+			// what each of the bound's three searches found nearest (d_v: to a
+			// triangle, d_T: its triangles to a particle, d_E: its edges to an edge)
+			const std::vector<float> b = gpu.ReadTarget(bound), x = gpu.ReadTarget(gpu.cur);
+			const std::size_t n = std::size_t(gpu.width) * std::size_t(gpu.height);
+			int shown = 0, zero = 0;
+			for (std::size_t i = 0; i < n; i++) {
+				if (b[4 * i] > 0) continue;
+				zero++;
+				if (shown++ >= 12) continue;
+				std::printf("    bound 0 at particle %zu (column %zu, row %zu) at (%.4f, %.4f, %.4f): d_v %.3g, d_T %.3g, d_E %.3g\n", i, i % std::size_t(gpu.width),
+				            i / std::size_t(gpu.width), double(x[4 * i]), double(x[4 * i + 1]), double(x[4 * i + 2]), double(b[4 * i + 1]), double(b[4 * i + 2]),
+				            double(b[4 * i + 3]));
+			}
+			if (zero > 12) std::printf("    ... %d particles with bound 0 in all\n", zero);
 		}
 		{
 			const gpu_stages::Scope stage(gpu_stages::kLimit);
