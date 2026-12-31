@@ -44,6 +44,7 @@ import {
 	VbdSolver, appendCloth, countIntersections, MeshlessCloth,
 } from './core.js';
 import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK, capsuleContact } from './collision.js';
+import { IpcSolver } from './ipc.js';
 
 // a level square sheet held by two corners (opencloth::MakeHangingSheet)
 export function makeHangingSheet(corner, size, quads, gsm) {
@@ -1070,6 +1071,94 @@ class OgcLayers extends PaperScene {
 	grab() {}
 }
 
+// IPC's figure 14 (opencloth::IpcTwist): a mat in the air twisted by its
+// clamped ends, 8 turns in 16 s (or 40), IpcSolver with its self-contact;
+// the first panel keeps the mat from when the clamps reach 2 turns
+const TWIST = { width: 1, depth: 0.6, turns: 8, squeeze: 0.3, thickness: 0.002, height: 0.8, spacing: 1.6, frozen: 2, along: 30, across: 18, clampMass: 1000 };
+class IpcTwist extends PaperScene {
+	constructor(seconds = 16) {
+		super();
+		const T = TWIST;
+		this.resolutions = [16, 40]; this.resolution = Number(seconds) === 40 ? 40 : 16; this.resolutionUnit = 's';
+		const grid = () => makeGrid({ nx: T.along, ny: T.across, sizeU: T.width, sizeV: T.depth, axisU: [1, 0, 0], axisV: [0, 0, -1],
+			origin: [-T.width / 2, T.height, T.depth / 2], gsm: 200 });
+		this.mat = grid();
+		this.held = []; this.heldStart = [];
+		for (let j = 0; j <= T.across; j++)
+			for (const i of [0, T.along]) {
+				// the clamps: not pinned but a thousand times heavier, sent each substep
+				// towards where they should be, so that the solve moves them with the
+				// rest and the barrier keeps the cloth off them
+				const q = j * (T.along + 1) + i, r = this.mat.particles;
+				r.mass[q] *= T.clampMass; r.invMass[q] /= T.clampMass;
+				this.held.push(q);
+				this.heldStart.push([r.x[q], r.y[q], r.z[q]]);
+			}
+		this.ipc = new IpcSolver();
+		this.ipc.gravity = [0, 0, 0];		// in the air, as the figure
+		this.ipc.thickness = T.thickness;
+		this.ipc.dhat = 0.003;
+		this.ipc.kappa = 1000;			// as stiff as the springs (the default, from a particle's weight, is far too soft here)
+		this.ipc.selfFriction = 0.2;
+		this.ipc.tolerance = 1e-2;
+		// stiff in stretch, soft in bending, so the twist buckles the mat into coils
+		this.ipc.init(this.mat, makeSprings(this.mat, { ksStruct: 500, kdStruct: -1, ksShear: 50, kdShear: -0.1, ksBend: 12, kdBend: -0.02 }));
+		['2 turns', '8 turns'].forEach((name, k) => {
+			const piece = grid();
+			for (let i = 0; i < piece.particles.n; i++) piece.particles.x[i] += k * T.spacing;		// over to its panel
+			this.pieces.push(piece);
+			this.labels.push(name);
+			this.panelCentres.push([k * T.spacing, 0, 0]);
+			this.pieceColors.push([0.33, 0.52, 0.85]);		// the figure's flat blue
+		});
+		this.stats = { newton: 0, minDistance: 0 };
+		this.crossings = 0; this.frames = 0;
+		this.warpAndWeft = false;
+		this.panelLook = 'studio';
+		this.panelColumns = 2;
+		this.panelAspect = 1.1;
+		this.panelTarget = [0, T.height, 0];
+		this.distance = 1.4; this.yaw = 0; this.pitch = 20;
+		this.colorScale = 0.1;
+		this.labelPanels();
+	}
+	// 0 to 1 over the twist's time, at a steady rate after an eased start
+	progress(t) {
+		const u = Math.min(Math.max(t / this.resolution, 0), 1), a = 0.1;
+		return u < a ? (u * u) / (2 * a * (1 - a / 2)) : (u - a / 2) / (1 - a / 2);
+	}
+	turns() { return TWIST.turns * this.progress(this.time); }
+	// clamp particle k at time t: turned about the x axis through the mat's
+	// middle, the left edge by +half the turns, the right by -half, and moved in
+	heldAt(k, t) {
+		const T = TWIST, x0 = this.heldStart[k], side = x0[0] < 0 ? 1 : -1, e = this.progress(t), angle = side * Math.PI * T.turns * e;
+		const wy = x0[1] - T.height, wz = x0[2], c = Math.cos(angle), s = Math.sin(angle);
+		return [x0[0] + side * T.squeeze * e, T.height + c * wy - s * wz, c * wz + s * wy];
+	}
+	step(dt) {
+		const p = this.mat.particles, substeps = 2, h = dt / substeps;
+		for (let s = 0; s < substeps; s++) {
+			const t = this.time + (s + 1) * h;
+			this.held.forEach((q, k) => {		// each clamp's velocity to reach its place at the substep's end
+				const to = this.heldAt(k, t);
+				p.vx[q] = (to[0] - p.x[q]) / h; p.vy[q] = (to[1] - p.y[q]) / h; p.vz[q] = (to[2] - p.z[q]) / h;
+			});
+			this.stats = this.ipc.step(p, h);
+		}
+		this.time += dt;
+		const copy = (piece, across) => { const r = piece.particles; for (let i = 0; i < p.n; i++) { r.x[i] = p.x[i] + across; r.y[i] = p.y[i]; r.z[i] = p.z[i]; } };
+		copy(this.pieces[1], TWIST.spacing);
+		if (this.turns() < TWIST.frozen) copy(this.pieces[0], 0);
+		if (++this.frames % 10 === 1) this.crossings = countIntersections(this.mat, p);
+		this.labelPanels();
+	}
+	labelPanels() { this.panelLabels = [`${Math.min(this.turns(), TWIST.frozen).toFixed(1)} turns`, `${this.turns().toFixed(1)} turns`]; }
+	status() {
+		return `${this.turns().toFixed(2)} turns of twist, ${this.crossings} crossings, ${this.stats.newton} Newton iterations, closest ${(1000 * this.stats.minDistance).toFixed(1)} mm`;
+	}
+	grab() {}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -1107,6 +1196,9 @@ export const PAPER_SCENES = {
 	'ogc-layers': { name: 'OGC figure 10: layers dropped onto a cylinder',
 		reference: 'Chen, Hsu, Liu, Macklin, Yang and Yuksel, Offset Geometric Contact, SIGGRAPH 2025',
 		make: (integrator, resolution) => new OgcLayers(resolution) },
+	'ipc-twist': { name: 'IPC figure 14: a mat twisted by its ends',
+		reference: 'Li, Ferguson, Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, Incremental Potential Contact, SIGGRAPH 2020',
+		make: (integrator, resolution) => new IpcTwist(resolution) },
 	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
 		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
 		make: () => new VbdRibbons() },

@@ -84,7 +84,7 @@ export class IpcSolver {
 		const p = cloth.particles;
 		let mass = 0, free = 0;
 		for (let i = 0; i < p.n; i++) if (p.invMass[i] > 0) { mass += p.mass[i]; free++; }
-		const m = free ? mass / free : 1, g = Math.hypot(...this.gravity);
+		const m = free ? mass / free : 1, g = Math.hypot(...this.gravity) || 9.81;		// (with no gravity, the earth's: a weight of 0 left the barrier with no stiffness)
 		this.kappaUsed = this.kappa > 0 ? this.kappa : (10 * m * g) / (Math.abs(barrier1(this.dhat / 2, this.dhat)) + 1e-12);
 	}
 

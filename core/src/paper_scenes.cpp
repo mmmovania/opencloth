@@ -8,6 +8,7 @@
 #include "opencloth/delaunay.h"
 #include "opencloth/fast_projection.h"
 #include "opencloth/imex.h"
+#include "opencloth/ipc.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/meshless_cloth.h"
 #include "opencloth/pbd.h"
@@ -40,6 +41,7 @@ const char* PaperSceneName(int id) {
 	case kAvbdFlag: return "AVBD figure 5: a flag, VBD at 20 iterations, AVBD at 5 and 20";
 	case kMeshlessSleeve: return "Meshless cloth: a sleeve twisted";
 	case kOgcLayers: return "OGC figure 10: layers dropped onto a cylinder";
+	case kIpcTwist: return "IPC figure 14: a mat twisted by its ends";
 	default: return "";
 	}
 }
@@ -71,6 +73,8 @@ const char* PaperSceneReference(int id) {
 		return "Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009";
 	case kOgcLayers:
 		return "Chen, Hsu, Liu, Macklin, Yang and Yuksel, Offset Geometric Contact, SIGGRAPH 2025";
+	case kIpcTwist:
+		return "Li, Ferguson, Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, Incremental Potential Contact, SIGGRAPH 2020";
 	default: return "";
 	}
 }
@@ -1622,6 +1626,155 @@ private:
 	int frames_ = 0;
 };
 
+
+// IPC's figure 14: see paper_scenes.h. The mat is one cloth; the first
+// panel keeps a copy of it from when the clamps reach 2 turns.
+const Real kTwistWidth = 1, kTwistDepth = Real(0.6), kTwistTurns = 8, kTwistSqueeze = Real(0.3), kTwistThickness = Real(0.002);
+const Real kTwistHeight = Real(0.8), kTwistPanelSpacing = Real(1.6), kTwistFrozenTurns = 2, kTwistClampMass = 1000;
+class IpcTwist : public PaperScene {
+public:
+	explicit IpcTwist(int seconds) {
+		resolutions = { 16, 40 };
+		resolution = seconds == 40 ? 40 : 16;
+		resolution_unit = "s";
+		twist_time_ = Real(resolution);
+		const int along = 30, across = 18;		// 31 x 19 particles, 3.3 cm apart
+		GridDesc g;
+		g.nx = along;
+		g.ny = across;
+		g.size_u = kTwistWidth;
+		g.size_v = kTwistDepth;
+		g.axis_u[0] = 1; g.axis_u[1] = 0; g.axis_u[2] = 0;
+		g.axis_v[0] = 0; g.axis_v[1] = 0; g.axis_v[2] = -1;
+		g.origin[0] = -kTwistWidth / 2; g.origin[1] = kTwistHeight; g.origin[2] = kTwistDepth / 2;
+		g.gsm = 200;
+		mat_ = MakeGrid(g);
+		for (int j = 0; j <= across; j++)
+			for (int i : { 0, along }) {
+				// the clamps: not pinned but a thousand times heavier, sent each
+				// substep towards where they should be (x^ = their place), so that
+				// the solve moves them with the rest and the barrier keeps the
+				// cloth off them (a pinned clamp put at its place could pass through it)
+				const std::uint32_t q = GridIndex(along, i, j);
+				mat_.particles.mass[q] *= kTwistClampMass;
+				mat_.particles.inv_mass[q] /= kTwistClampMass;
+				held_.push_back(q);
+				held_start_.push_back(Vec3(mat_.particles.x[q], mat_.particles.y[q], mat_.particles.z[q]));
+			}
+		// stiff in stretch, soft in bending, so the twist buckles the mat into coils
+		SpringStiffness ks;
+		ks.ks_shear *= Real(0.1); ks.kd_shear *= Real(0.1);
+		ks.ks_bend *= Real(0.02); ks.kd_bend *= Real(0.02);
+		ipc_.gravity = Vec3(0, 0, 0);		// in the air, as the figure
+		ipc_.thickness = kTwistThickness;
+		ipc_.dhat = Real(0.003);
+		// the barrier as stiff as the springs (about 4 N at dhat / 2): the default,
+		// from a particle's weight, is a few mN here, and the twisted springs
+		// pressed the layers flat until nothing could move
+		ipc_.kappa = Real(1000);
+		ipc_.Init(mat_, MakeSprings(mat_, ks));		// (after dhat: the barrier's stiffness from it)
+		ipc_.self_friction = Real(0.2);
+		ipc_.tolerance = Real(1e-2);
+		const char* names[2] = { "2 turns", "8 turns" };
+		for (int k = 0; k < 2; k++) {
+			pieces.push_back(mat_);
+			Copy(pieces.back(), Real(k) * kTwistPanelSpacing);
+			labels.push_back(names[k]);
+			panel_centres.push_back(Vec3(Real(k) * kTwistPanelSpacing, 0, 0));
+		}
+		piece_colors = { { 0.33f, 0.52f, 0.85f }, { 0.33f, 0.52f, 0.85f } };		// the figure's flat blue
+		warp_and_weft = false;
+		panel_look = "studio";
+		panel_columns = 2;
+		panel_aspect = 1.1f;
+		panel_target = Vec3(0, kTwistHeight, 0);
+		distance = 1.4f;
+		yaw = 0.0f;
+		pitch = 20.0f;
+		color_scale = Real(0.1);
+		Labels();
+	}
+	void Step(Real dt) override {
+		ParticleData& p = mat_.particles;
+		const int substeps = 2;
+		const Real h = dt / Real(substeps);
+		for (int s = 0; s < substeps; s++) {
+			const Real t = time + Real(s + 1) * h;
+			// each clamp's velocity to reach its place at the substep's end
+			for (std::size_t k = 0; k < held_.size(); k++) {
+				const std::size_t q = held_[k];
+				const Vec3 to = Held(k, t);
+				p.vx[q] = (to.x - p.x[q]) / h; p.vy[q] = (to.y - p.y[q]) / h; p.vz[q] = (to.z - p.z[q]) / h;
+			}
+			stats_ = ipc_.Step(p, h);
+		}
+		time += dt;
+		Copy(pieces[1], kTwistPanelSpacing);
+		if (Turns() < kTwistFrozenTurns) Copy(pieces[0], 0);
+		if (++frames_ % 10 == 1) crossings_ = Crossings();
+		Labels();
+	}
+	// the turns between the clamps so far
+	Real Turns() const { return kTwistTurns * Progress(time); }
+	std::size_t Crossings() const { return CountIntersections(ipc_.mesh(), Points{ mat_.particles.x.data(), mat_.particles.y.data(), mat_.particles.z.data() }); }
+	// the mat's extent across the axis: its largest distance from the axis (m)
+	Real Radius() const {
+		const ParticleData& p = mat_.particles;
+		Real r = 0;
+		for (std::size_t i = 0; i < p.size(); i++) r = std::max(r, std::hypot(p.y[i] - kTwistHeight, p.z[i]));
+		return r;
+	}
+	bool Finite() const {
+		const ParticleData& p = mat_.particles;
+		for (std::size_t i = 0; i < p.size(); i++)
+			if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i])) return false;
+		return true;
+	}
+	std::string Status() const override {
+		char buf[128];
+		std::snprintf(buf, sizeof(buf), "%.2f turns of twist, %d crossings, %d Newton iterations, closest %.1f mm", double(Turns()), int(crossings_), stats_.newton, double(1000 * stats_.min_distance));
+		return buf;
+	}
+
+private:
+	// 0 to 1 over the twist's time, at a steady rate after an eased start
+	Real Progress(Real t) const {
+		const Real u = std::min(std::max(t / twist_time_, Real(0)), Real(1)), a = Real(0.1);
+		return u < a ? u * u / (2 * a * (1 - a / 2)) : (u - a / 2) / (1 - a / 2);
+	}
+	// clamp particle k at time t: turned about the x axis through the mat's
+	// middle, the left edge by +half the turns, the right by -half, and moved in
+	Vec3 Held(std::size_t k, Real t) const {
+		const Vec3 x0 = held_start_[k], axis(1, 0, 0), middle(0, kTwistHeight, 0);
+		const Real side = x0.x < 0 ? 1 : -1, e = Progress(t), angle = side * Real(3.14159265358979323846) * kTwistTurns * e;
+		const Vec3 r = x0 - middle;
+		const Real d = Dot(r, axis);
+		const Vec3 w = r - d * axis, c = std::cos(angle) * w + std::sin(angle) * Cross(axis, w);
+		return middle + (d + side * kTwistSqueeze * e) * axis + c;
+	}
+	// the mat into a panel's piece, moved over to its panel
+	void Copy(Cloth& to, Real across) const {
+		const ParticleData& p = mat_.particles;
+		for (std::size_t i = 0; i < p.size(); i++) to.particles.set_position(i, p.x[i] + across, p.y[i], p.z[i]);
+	}
+	void Labels() {
+		panel_labels.clear();
+		char buf[64];
+		std::snprintf(buf, sizeof(buf), "%.1f turns", double(std::min(Turns(), kTwistFrozenTurns)));
+		panel_labels.push_back(buf);
+		std::snprintf(buf, sizeof(buf), "%.1f turns", double(Turns()));
+		panel_labels.push_back(buf);
+	}
+	Real twist_time_ = 16;
+	Cloth mat_;
+	std::vector<std::uint32_t> held_;
+	std::vector<Vec3> held_start_;
+	IpcSolver ipc_;
+	IpcStats stats_;
+	std::size_t crossings_ = 0;
+	int frames_ = 0;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1642,6 +1795,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, i
 	case kAvbdFlag: return std::unique_ptr<PaperScene>(new AvbdFlag());
 	case kMeshlessSleeve: return std::unique_ptr<PaperScene>(new MeshlessSleeve());
 	case kOgcLayers: return std::unique_ptr<PaperScene>(new OgcLayers(resolution));
+	case kIpcTwist: return std::unique_ptr<PaperScene>(new IpcTwist(resolution));
 	default: return nullptr;
 	}
 }

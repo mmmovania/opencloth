@@ -51,7 +51,9 @@ void IpcSolver::Init(const Cloth& cloth, const std::vector<Spring>& springs) {
 	for (std::size_t i = 0; i < p.size(); i++)
 		if (p.inv_mass[i] > 0) { mass += p.mass[i]; free++; }
 	const Real m = free ? mass / Real(free) : Real(1);
-	kappa_ = kappa > 0 ? kappa : 10 * m * Length(gravity) / (std::fabs(Barrier1(dhat / 2, dhat)) + Real(1e-12));
+	// (with no gravity, the earth's: a weight of 0 had left the barrier with no stiffness at all)
+	const Real g = Length(gravity) > 0 ? Length(gravity) : Real(9.81);
+	kappa_ = kappa > 0 ? kappa : 10 * m * g / (std::fabs(Barrier1(dhat / 2, dhat)) + Real(1e-12));
 }
 
 void IpcSolver::SetMesh(const TriangleMesh* mesh, Real friction) {

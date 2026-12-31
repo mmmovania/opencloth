@@ -130,6 +130,17 @@
 //                    displacement bound (no crossings), the cylinder and the
 //                    floor as contacts with friction. Drawn as the figure:
 //                    the backdrop with a grey checkered floor.
+//   kIpcTwist        Li, Ferguson, Schneider, Langlois, Zorin, Panozzo,
+//                    Jiang and Kaufman, "Incremental Potential Contact",
+//                    SIGGRAPH 2020, figure 14 (a volumetric mat twisted at
+//                    both ends, 2 rounds at 10 s and 8 at 40 s), as cloth:
+//                    a 1 x 0.6 m mat (31 x 19 particles) in the air, its left
+//                    and right edges clamped and turned opposite ways, 8
+//                    turns between them in 16 s (or 40 s: resolutions, N in
+//                    the demos), moved 0.3 m in each; IpcSolver with its
+//                    self-contact (no crossings) coils it into a rope. Drawn
+//                    as the figure: two panels, the mat at 2 turns (kept)
+//                    and as it twists on to 8, flat blue, panel_look "studio".
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -149,7 +160,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kOgcLayers, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kOgcLayers, kIpcTwist, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };

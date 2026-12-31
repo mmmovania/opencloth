@@ -411,6 +411,29 @@ static void TestOgcLayers() {
 	CHECK(at != std::string::npos && std::atof(status.c_str() + at + 11) > 10);		// some on the floor
 }
 
+// IPC's figure 14: 3 s of the 16 s twist (1.2 turns): no crossings every
+// half second, and the mat's middle drawn in towards the axis as it coils
+// (it starts 0.3 m out at its edges). The 40 s twist made.
+static void TestIpcTwist() {
+	CHECK(MakePaperScene(kIpcTwist, PaperIntegrator::kExplicitEuler, 40)->resolution == 40);
+	std::unique_ptr<PaperScene> s = MakePaperScene(kIpcTwist);
+	CHECK(s->resolution == 16 && s->pieces.size() == 2 && s->resolution_unit == "s");
+	for (int k = 0; k < 6; k++) {
+		Run(*s, Real(0.5));
+		CHECK(s->Status().find(" 0 crossings") != std::string::npos);
+	}
+	for (const Cloth& c : s->pieces) CHECK(Finite(c));
+	// the middle column of the live mat (31 x 19 particles): its farthest from the axis (y 0.8, z 0)
+	const ParticleData& p = s->pieces[1].particles;
+	Real out = 0;
+	for (std::size_t j = 0; j < 19; j++) {
+		const std::size_t i = j * 31 + 15;
+		out = std::max(out, std::hypot(p.y[i] - Real(0.8), p.z[i]));
+	}
+	std::printf("IPC twist: %s, the middle %.3f m from the axis\n", s->Status().c_str(), double(out));
+	CHECK(out < Real(0.25));
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -427,6 +450,7 @@ int main() {
 	TestAvbdFlag();
 	TestMeshlessSleeve();
 	TestOgcLayers();
+	TestIpcTwist();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

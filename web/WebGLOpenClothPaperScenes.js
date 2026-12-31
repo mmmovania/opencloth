@@ -24,6 +24,7 @@
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
 //   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
 //   ?scene=ogc-layers      OGC figure 10: layers dropped onto a cylinder (?layers=10|20|50)
+//   ?scene=ipc-twist       IPC figure 14: a mat twisted by its ends (?resolution=16|40: the twist's seconds)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
 //   mouse         drag a piece of cloth with the left button, drag empty
@@ -623,10 +624,10 @@ function select(id) {
 		const choices = {};
 		paper.resolutions.forEach((r, k) => {
 			const label = paper.resolutionUnit ? `${r} ${paper.resolutionUnit}` : `${r} x ${r}`;
-			choices[k === paper.resolutions.length - 1 ? `${label} (slow)` : label] = r;
+			choices[k === paper.resolutions.length - 1 && paper.resolutionUnit !== 's' ? `${label} (slow)` : label] = r;		// (seconds: a slower twist, not a slower frame)
 		});
 		state.resolution = paper.resolution;
-		resolutionControl = resolutionControl.options(choices).name(paper.resolutionUnit ? `${paper.resolutionUnit} (N)` : 'resolution (N)').onChange(() => state.restart());
+		resolutionControl = resolutionControl.options(choices).name(paper.resolutionUnit === 's' ? 'duration (N)' : paper.resolutionUnit ? `${paper.resolutionUnit} (N)` : 'resolution (N)').onChange(() => state.restart());
 	}
 	resolutionControl.show(paper.resolutions.length > 0);
 	state.scene = entry.name;
