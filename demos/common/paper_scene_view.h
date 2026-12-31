@@ -12,8 +12,11 @@
 // pinned particles as small red crosses.
 // PaperSceneRunner runs a demo's paper scenes before its own: P the next
 // (after the last, the demo's own scene, then the first again), R restarts,
-// V the view, the left mouse button drags a piece (PaperScene::Grab) or
-// turns the camera, the title the scene and each piece's largest stretch.
+// V the view, N the next resolution (a scene that offers one: XPBD's figure),
+// the left mouse button drags a piece (PaperScene::Grab) or turns the camera,
+// the title the scene and its status. One step a frame at most: a heavy scene
+// (XPBD's figure at 64 x 64) runs in slow motion rather than falling behind
+// (catching up five steps a frame, it fell ever further behind).
 //
 //   PaperSceneRunner papers(viewer, { kProvotSheets, kProvotFlags }, PaperIntegrator::kVerlet);
 //   while (viewer.NextFrame()) {
@@ -550,6 +553,13 @@ public:
 		if (!Active()) return false;
 		if (viewer.KeyPressed(GLFW_KEY_R)) Restart();
 		if (viewer.KeyPressed(GLFW_KEY_V)) view_.stretch = !view_.stretch;
+		if (viewer.KeyPressed(GLFW_KEY_N) && !scene_->resolutions.empty()) {		// the next resolution the scene offers
+			const std::vector<int>& r = scene_->resolutions;
+			std::size_t k = 0;
+			while (k < r.size() && r[k] != scene_->resolution) k++;
+			resolution_ = r[(k + 1) % r.size()];
+			Restart();
+		}
 		// the mouse: the nearest particle of any piece under it, moved towards
 		// the mouse while the button is held; empty space turns the camera
 		std::vector<const opencloth::ParticleData*> parts;
@@ -565,16 +575,17 @@ public:
 			const std::size_t i = std::size_t(scene_->GrabbedIndex());
 			viewer.DrawMouseSpring(opencloth::Vec3(q.x[i], q.y[i], q.z[i]));
 		}
-		char title[512];
-		std::snprintf(title, sizeof(title), "OpenCloth demo: %s: %s, largest stretch %s (V %s, P %s, R)", demo,
-		              opencloth::PaperSceneName(ids_[current_]), scene_->Status().c_str(), view_.stretch ? "the figure" : "the stretch",
+		char title[640], grid[64] = "";
+		if (scene_->resolution) std::snprintf(grid, sizeof(grid), ", %d x %d (N)", scene_->resolution, scene_->resolution);
+		std::snprintf(title, sizeof(title), "OpenCloth demo: %s: %s%s, %s (V %s, P %s, R)", demo,
+		              opencloth::PaperSceneName(ids_[current_]), grid, scene_->Status().c_str(), view_.stretch ? "the figure" : "the stretch",
 		              current_ + 1 < ids_.size() ? "the next scene" : "the demo's own scene");
 		viewer.SetTitle(title);
 		return true;
 	}
 
 private:
-	void Restart() { scene_ = opencloth::MakePaperScene(ids_[current_], integrator_); }
+	void Restart() { scene_ = opencloth::MakePaperScene(ids_[current_], integrator_, resolution_); }
 	void Start(Viewer& viewer) {
 		Restart();
 		ShowPaperScene(viewer, *scene_);
@@ -584,9 +595,10 @@ private:
 	opencloth::PaperIntegrator integrator_;
 	std::size_t current_ = 0;
 	bool left_ = false;
+	int resolution_ = 0;		// N's choice; 0 the scene's default
 	std::unique_ptr<opencloth::PaperScene> scene_;
 	PaperSceneView view_;
-	opencloth::FixedTimeStep stepper_ = opencloth::FixedTimeStep(opencloth::Real(1) / 60, 5);
+	opencloth::FixedTimeStep stepper_ = opencloth::FixedTimeStep(opencloth::Real(1) / 60, 1);
 	opencloth::Vec3 view_target_;
 	float view_distance_ = 10, view_yaw_ = 0, view_pitch_ = 0;
 };

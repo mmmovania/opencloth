@@ -27,7 +27,8 @@
 //                    wind (wind.h), on poles
 //   kXpbdIterations  Macklin, Mueller and Chentanez, "XPBD: Position-Based
 //                    Simulation of Compliant Constrained Dynamics", MIG 2016,
-//                    figure 6: a hanging cloth with 20, 40, 80 and 160
+//                    figure 6: a hanging cloth (21 x 21 particles, or 32 or
+//                    64: N in the demos) with 20, 40, 80 and 160
 //                    iterations a step, PBD above (a fixed stiffness per
 //                    iteration), XPBD below, on the same springs: PBD's cloth
 //                    hangs higher the more iterations, XPBD's hangs the same.
@@ -216,6 +217,10 @@ public:
 	// and how far it hangs below its held particles
 	std::string panel_look = "spotlight";
 	int panel_columns = 0;
+	// the particles along a side the scene offers (XPBD's figure: 21, 32 and
+	// 64, by default 21), and the one it has; empty and 0: no choice
+	std::vector<int> resolutions;
+	int resolution = 0;
 	float panel_aspect = 1.1f;
 	Vec3 panel_target = Vec3(0, Real(-0.5), 0);
 	Vec3 look_at = Vec3(0, 2, 0);
@@ -223,7 +228,7 @@ public:
 	Real color_scale = Real(0.1);		// the stretch drawn in full red
 	Real time = 0;
 
-	// "10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest
+	// "largest stretch 10 %: 9.8 %, 1 %: 1.0 %, ...": each label and its piece's largest
 	// stretch (XPBD's figure 6: how far each cloth hangs below its corners)
 	virtual std::string Status() const;
 
@@ -252,6 +257,8 @@ private:
 	Vec3 grab_target_ = Vec3(0, 0, 0);
 };
 
-std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator = PaperIntegrator::kExplicitEuler);
+// resolution: the particles along a side, for a scene that offers a choice
+// (PaperScene::resolutions; 0 or one not offered: its default)
+std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator = PaperIntegrator::kExplicitEuler, int resolution = 0);
 
 }	// namespace opencloth

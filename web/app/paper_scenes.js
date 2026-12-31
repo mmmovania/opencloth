@@ -152,6 +152,9 @@ class PaperScene {
 		// how the figure draws its pieces (PaperScene::cloth_color, warp_and_weft)
 		this.clothColor = [0.82, 0.82, 0.85];
 		this.pieceColors = [];		// a colour per piece in place of clothColor (PaperScene::piece_colors)
+		// the particles along a side the scene offers, and the one it has (PaperScene::resolutions)
+		this.resolutions = [];
+		this.resolution = 0;
 		this.warpAndWeft = true;
 		// panelColumns > 0: each piece in a panel of its own, as XPBD's figure 6
 		// (PaperScene::panel_columns, panel_aspect, panel_target)
@@ -325,27 +328,32 @@ class ProvotFlags extends ProvotScene {
 
 // ---------------------------------------------------------------- XPBD figure 6
 // as paper_scenes.cpp's XpbdIterations: one step a frame, 21 x 21 particles
-// hanging by their top corners from rods, PBD's constraints closing 0.05 of
-// their error per iteration whatever the count, XPBD's the springs'
-// compliance; soft springs (30 N/m, bending 3 N/m); each cloth in a panel of
+// (or 32 or 64) hanging by their top corners from rods, PBD's constraints
+// closing a fixed fraction of their error per iteration whatever the count
+// (0.05 at 21, 0.12 at 32, 0.5 at 64: its rows sag alike), XPBD's the
+// springs' compliance; soft springs (30 N/m, bending 3 N/m); each cloth in a panel of
 // its own, teal, on a checkered floor under a spotlight
 const XPBD_HOLD = 1.9, XPBD_SPACING = 4;
 class XpbdIterations extends PaperScene {
-	constructor() {
+	// resolution: 21 (the default), 32 or 64 particles a side
+	constructor(asked = 21) {
 		super();
+		const choices = [21, 32, 64], stiffness = [0.05, 0.12, 0.5], found = choices.indexOf(Number(asked)), pick = found >= 0 ? found : 0;
+		this.resolutions = choices;
+		this.resolution = choices[pick];
 		const k = { ksStruct: 30, ksShear: 30, ksBend: 3, kdStruct: -0.015, kdShear: -0.015, kdBend: -0.015 }, iterations = [20, 40, 80, 160];
 		this.solvers = [];
 		for (let row = 0; row < 2; row++)
 			iterations.forEach((n, c) => {
 				const x = (4 * row + c - 3.5) * XPBD_SPACING - 0.5;
-				const cloth = makeHangingCurtain([x, XPBD_HOLD, 0], 1, 20, 200), springs = makeSprings(cloth, k), p = cloth.particles;
+				const cloth = makeHangingCurtain([x, XPBD_HOLD, 0], 1, this.resolution - 1, 200), springs = makeSprings(cloth, k), p = cloth.particles;
 				for (let i = 0; i < p.n; i++)		// 2 mm out of the plane, for the folds to start from
 					if (p.invMass[i] > 0) p.z[i] += 0.002 * Math.sin(12.9898 * i) * Math.cos(4.1414 * i);
 				let s;
 				if (row) { s = new XpbdSolver(); s.iterations = n; s.init(springs); }
 				else {
 					s = new PbdSolver(); s.iterations = n; s.initSprings(cloth, springs, 1 / 60);
-					for (const d of s.distance) d.kPrime = 0.05;		// classic PBD: a fixed stiffness per iteration
+					for (const d of s.distance) d.kPrime = stiffness[pick];		// classic PBD: a fixed stiffness per iteration
 				}
 				this.solvers.push(s);
 				this.pieces.push(cloth);
@@ -808,7 +816,7 @@ export const PAPER_SCENES = {
 		make: (integrator = 'explicit') => new ProvotFlags(integrator) },
 	xpbd: { name: 'XPBD figure 6: PBD and XPBD at 20, 40, 80 and 160 iterations',
 		reference: 'Macklin, Mueller and Chentanez, XPBD: Position-Based Simulation of Compliant Constrained Dynamics, MIG 2016',
-		make: () => new XpbdIterations() },
+		make: (integrator, resolution) => new XpbdIterations(resolution) },
 	'baraff-table': { name: 'Baraff and Witkin figure 1: a cloth falling onto a round table', reference: BARAFF,
 		make: () => new BaraffScene(false) },
 	'baraff-cylinder': { name: 'Baraff and Witkin figure 2: a sheet falling onto a cylinder', reference: BARAFF,

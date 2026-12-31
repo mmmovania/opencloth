@@ -212,7 +212,7 @@ void ParticleStretch(const Cloth& cloth, std::vector<float>& out) {
 }
 
 std::string PaperScene::Status() const {
-	std::string s;
+	std::string s = "largest stretch ";
 	char buf[96];
 	for (std::size_t k = 0; k < pieces.size(); k++) {
 		std::snprintf(buf, sizeof(buf), "%s%s: %.1f %%", k ? ", " : "", labels[k].c_str(), double(MaxStructuralStretch(pieces[k])) * 100.0);
@@ -445,10 +445,15 @@ private:
 };
 
 // ---------------------------------------------------------------- XPBD figure 6
-// One step a frame, 21 x 21 particles, 1 m, hanging by its top corners. PBD
-// takes the same springs as distance constraints, each closing the fraction
-// 0.05 of its error per iteration whatever the count (so its cloth stiffens
-// as the iterations grow); XPBD takes them with their compliance 1 / ks.
+// One step a frame, 21 x 21 particles (or 32 or 64), 1 m, hanging by its top
+// corners. PBD takes the same springs as distance constraints, each closing a
+// fixed fraction of its error per iteration whatever the count (0.05 at 21,
+// 0.12 at 32, 0.5 at 64, so that its rows sag alike at each: 1.6, 1.3, 1.2
+// and 1.1 m; so its cloth stiffens as the iterations grow); XPBD takes them
+// with their compliance 1 / ks. At 64 x 64, 20 and 40 of XPBD's iterations
+// no longer converge (it hangs 1.22 m at 20, 1.09 m at 160), and a frame
+// takes ten times as long: 21 is the default, the finer ones the figure's
+// finer folds.
 // Soft springs (30 N/m), so that XPBD's cloth sags visibly and 20 of its
 // iterations converge.
 // "Hanging cloth with 20, 40, 80, and 160 iterations respectively (left to
@@ -460,7 +465,18 @@ const Real kSpacing = Real(4.0);	// between the cloths, out of each other's pane
 
 class XpbdIterations : public PaperScene {
 public:
-	XpbdIterations() {
+	explicit XpbdIterations(int asked) {
+		// 21 x 21 particles by default; 32 and 64 for finer folds. PBD's fixed
+		// stiffness per iteration for each, so that its rows sag alike at
+		// every resolution (finer, PBD's cloth is softer at the same iterations)
+		const int choices[3] = { 21, 32, 64 };
+		const Real stiffness[3] = { Real(0.05), Real(0.12), Real(0.5) };
+		int pick = 0;
+		for (int k = 0; k < 3; k++)
+			if (choices[k] == asked) pick = k;
+		resolutions.assign(choices, choices + 3);
+		resolution = choices[pick];
+		const Real pbd_stiffness = stiffness[pick];
 		// soft springs, so that 20 XPBD iterations a step converge
 		SpringStiffness k;
 		k.ks_struct = k.ks_shear = Real(30.0);
@@ -470,7 +486,7 @@ public:
 		for (int row = 0; row < 2; row++)
 			for (int c = 0; c < 4; c++) {
 				const Real x = (Real(4 * row + c) - Real(3.5)) * kSpacing - Real(0.5);
-				Cloth cloth = MakeHangingCurtain(Vec3(x, kHold, 0), 1, 20, 200);
+				Cloth cloth = MakeHangingCurtain(Vec3(x, kHold, 0), 1, resolution - 1, 200);
 				const std::vector<Spring> springs = MakeSprings(cloth, k);		// from the flat rest shape
 				ParticleData& p = cloth.particles;
 				for (std::size_t i = 0; i < p.size(); i++)		// 2 mm out of the plane, the same in every panel, for the folds to start from
@@ -485,7 +501,7 @@ public:
 					// fraction of its error per iteration, whatever the count
 					pbd_[c].iterations = iterations[c];
 					pbd_[c].InitSprings(cloth, springs, kStep);
-					for (DistanceConstraint& d : pbd_[c].distance) d.k_prime = kPbdStiffness;
+					for (DistanceConstraint& d : pbd_[c].distance) d.k_prime = pbd_stiffness;
 				}
 				pieces.push_back(std::move(cloth));
 				labels.push_back(name);
@@ -535,7 +551,6 @@ public:
 
 private:
 	static constexpr Real kStep = Real(1.0) / Real(60.0);		// one step a frame, as in the paper
-	static constexpr Real kPbdStiffness = Real(0.05);		// the figure's deep sag at 20 iterations
 	PbdSolver pbd_[4];
 	XpbdSolver xpbd_[4];
 };
@@ -1168,12 +1183,12 @@ private:
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
 
-std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator) {
+std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, int resolution) {
 	switch (id) {
 	case kEsicPatches: return std::unique_ptr<PaperScene>(new EsicPatches());
 	case kProvotSheets: return std::unique_ptr<PaperScene>(new ProvotSheets(integrator));
 	case kProvotFlags: return std::unique_ptr<PaperScene>(new ProvotFlags(integrator));
-	case kXpbdIterations: return std::unique_ptr<PaperScene>(new XpbdIterations());
+	case kXpbdIterations: return std::unique_ptr<PaperScene>(new XpbdIterations(resolution));
 	case kBaraffTable: return std::unique_ptr<PaperScene>(new BaraffScene(false));
 	case kBaraffCylinder: return std::unique_ptr<PaperScene>(new BaraffScene(true));
 	case kImexPostures: return std::unique_ptr<PaperScene>(new ImexPostures());

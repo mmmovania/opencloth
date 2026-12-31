@@ -149,8 +149,20 @@ static void TestProvot() {
 }
 
 static void TestXpbd() {
+	// the resolutions: 21 x 21 by default; 64 x 64 made, and a few steps finite
+	std::unique_ptr<PaperScene> fine = MakePaperScene(kXpbdIterations, PaperIntegrator::kExplicitEuler, 64);
+	CHECK(fine->resolution == 64 && fine->pieces[0].num_particles() == 64 * 64 && fine->resolutions.size() == 3);
+	Run(*fine, Real(0.2));
+	for (const Cloth& c : fine->pieces) CHECK(Finite(c));
+	// at 32 x 32, PBD's rows sag as at 21 (its stiffness per iteration for each)
+	std::unique_ptr<PaperScene> mid = MakePaperScene(kXpbdIterations, PaperIntegrator::kExplicitEuler, 32);
+	CHECK(mid->resolution == 32 && mid->pieces[0].num_particles() == 32 * 32);
+	Run(*mid, 3);
 	std::unique_ptr<PaperScene> s = MakePaperScene(kXpbdIterations);
+	CHECK(s->resolution == 21 && s->pieces[0].num_particles() == 21 * 21);
 	Run(*s, 3);
+	for (int k = 0; k < 4; k++)
+		CHECK(std::fabs(Lowest(mid->pieces[std::size_t(k)]) - Lowest(s->pieces[std::size_t(k)])) < Real(0.03));
 	Real drop[8];
 	for (int k = 0; k < 8; k++) {
 		CHECK(Finite(s->pieces[std::size_t(k)]));

@@ -19,6 +19,7 @@
 //   ?scene=pd-meshes       PD figure 5: one surface on four meshes
 //   ?scene=vbd-ribbons     VBD figure 2: two ribbons twisted together, three turns
 //   ?integrator=explicit|semi-implicit|verlet   the Provot scenes' (explicit)
+//   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
 //   mouse         drag a piece of cloth with the left button, drag empty
@@ -468,6 +469,7 @@ const query = new URLSearchParams(window.location.search);
 const state = {
 	scene: PAPER_SCENES.esic.name, paused: false, stretch: query.get('view') === 'stretch',
 	integrator: ['explicit', 'semi-implicit', 'verlet'].includes(query.get('integrator')) ? query.get('integrator') : 'explicit',
+	resolution: ['21', '32', '64'].includes(query.get('resolution')) ? Number(query.get('resolution')) : 21,
 	pause() { this.paused = !this.paused; },
 	restart() { select(ids.find((id) => PAPER_SCENES[id].name === this.scene)); },
 };
@@ -475,6 +477,8 @@ const gui = new GUI({ title: 'OpenCloth: scenes from the papers' });
 gui.add(state, 'scene', ids.map((id) => PAPER_SCENES[id].name)).name('scene').onChange(() => state.restart());
 const integratorControl = gui.add(state, 'integrator', { 'explicit Euler (Provot)': 'explicit', 'semi-implicit Euler': 'semi-implicit', Verlet: 'verlet' })
 	.name('integrator').onChange(() => state.restart());
+const resolutionControl = gui.add(state, 'resolution', { '21 x 21': 21, '32 x 32': 32, '64 x 64 (slow)': 64 })
+	.name('resolution (N)').onChange(() => state.restart());
 gui.add(state, 'stretch').name('stretch colours (V)').listen();
 gui.add(state, 'pause').name('Pause (Space)');
 gui.add(state, 'restart').name('Restart (R)');
@@ -484,8 +488,9 @@ gui.$children.appendChild(note);
 
 function select(id) {
 	const entry = PAPER_SCENES[id];
-	paper = entry.make(state.integrator);
+	paper = entry.make(state.integrator, state.resolution);
 	integratorControl.show(!!entry.integrators);
+	resolutionControl.show(paper.resolutions.length > 0);
 	state.scene = entry.name;
 	gui.controllersRecursive()[0].updateDisplay();
 	build();
@@ -546,6 +551,12 @@ window.addEventListener('keydown', (event) => {
 	if (event.code === 'Space') { state.pause(); event.preventDefault(); }
 	else if (event.code === 'KeyR') state.restart();
 	else if (event.code === 'KeyV') state.stretch = !state.stretch;
+	else if (event.code === 'KeyN' && paper.resolutions.length) {		// the next resolution the scene offers
+		const r = paper.resolutions;
+		state.resolution = r[(r.indexOf(paper.resolution) + 1) % r.length];
+		resolutionControl.updateDisplay();
+		state.restart();
+	}
 });
 window.addEventListener('resize', () => {
 	camera.aspect = window.innerWidth / window.innerHeight;
