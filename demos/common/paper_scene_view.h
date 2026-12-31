@@ -524,6 +524,14 @@ private:
 				const Vec3 on = light + (x - light) * t;
 				q.set_position(i, on.x, 0.012f, on.z);		// clear of the floor in the depth buffer
 			}
+			// each flattened triangle turned to face up: a closed piece (Meshless
+			// FEM's bars) flattens into triangles facing both ways, whose normals
+			// cancel and left the shadow speckled
+			for (std::size_t t = 0; t < shadow_.num_triangles(); t++) {
+				std::uint32_t* tri = &shadow_.triangles[3 * t];
+				const Vec3 a(q.x[tri[0]], 0, q.z[tri[0]]), b(q.x[tri[1]], 0, q.z[tri[1]]), c(q.x[tri[2]], 0, q.z[tri[2]]);
+				if (opencloth::Cross(b - a, c - a).y < 0) std::swap(tri[1], tri[2]);
+			}
 			if (s.panel_look != "sky" && !flag_look && s.uvs.empty()) viewer.DrawSurface(shadow_, std::vector<float>(3 * q.size(), spotlight ? 0.5f : 0.72f));		// the sky's figure shows none
 			// the rod (XPBD's), or the panel's rods (AVBD's pole, dark)
 			if (moving) {

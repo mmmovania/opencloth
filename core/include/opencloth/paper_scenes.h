@@ -141,6 +141,20 @@
 //                    self-contact (no crossings) coils it into a rope. Drawn
 //                    as the figure: two panels, the mat at 2 turns (kept)
 //                    and as it twists on to 8, flat blue, panel_look "studio".
+//   kMeshlessPoisson Mueller, Keiser, Nealen, Pauly, Gross and Alexa, "Point
+//                    Based Animation of Elastic, Plastic and Melting
+//                    Objects", SCA 2004, figure 6 (the effect of Poisson's
+//                    ratio: a model undeformed, then stretched with 0 and
+//                    with 0.49): two bars of 4 x 13 x 4 phyxels (0.3 x 1.2 x
+//                    0.3 m, MeshlessFem with 20 neighbours, Young's modulus
+//                    0.1 MPa, no volume
+//                    term), their ends held and pulled apart to 1.2 times
+//                    their length over 2 s, in the air; with 0.49 the middle
+//                    narrows (85 %) and the volume nearly stays (93 %), with
+//                    0 neither (100 %, 119 %)
+//                    (the Green strain's linear stress loses volume when
+//                    stretched further: 55 % at 1.5 times). Three panels:
+//                    the block at rest and the two bars.
 // The Provot scenes take the integrator of the demo that shows them
 // (explicit Euler, as in the paper, semi-implicit Euler or Verlet).
 //
@@ -160,7 +174,7 @@
 
 namespace opencloth {
 
-enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kOgcLayers, kIpcTwist, kNumPaperScenes };
+enum PaperSceneId { kEsicPatches = 0, kProvotSheets, kProvotFlags, kXpbdIterations, kBaraffTable, kBaraffCylinder, kImexPostures, kSbdStrains, kPdIterations, kPdMeshes, kVbdRibbons, kAvbdFlag, kMeshlessSleeve, kOgcLayers, kIpcTwist, kMeshlessPoisson, kNumPaperScenes };
 
 // the integrator of the Provot scenes (the others have their own solvers)
 enum class PaperIntegrator { kExplicitEuler, kSemiImplicitEuler, kVerlet };

@@ -434,6 +434,23 @@ static void TestIpcTwist() {
 	CHECK(out < Real(0.25));
 }
 
+// Meshless FEM's figure 6: stretched to 1.2 times, the bar with Poisson's
+// ratio 0.49 narrows in the middle and keeps most of its volume; with 0 it
+// keeps its width and gains volume
+static void TestMeshlessPoisson() {
+	std::unique_ptr<PaperScene> s = MakePaperScene(kMeshlessPoisson);
+	CHECK(s->pieces.size() == 3);
+	Run(*s, Real(3));
+	for (const Cloth& c : s->pieces) CHECK(Finite(c));
+	const std::string status = s->Status();
+	std::printf("Meshless FEM Poisson: %s\n", status.c_str());
+	double stretched = 0, w0 = 0, w49 = 0, v0 = 0, v49 = 0;
+	CHECK(std::sscanf(status.c_str(), "stretched %lf %%; the middle's width: Poisson 0 %lf %%, 0.49 %lf %%; volume %lf %%, %lf %%", &stretched, &w0, &w49, &v0, &v49) == 5);
+	CHECK(stretched > 119 && stretched < 121);
+	CHECK(w0 > 97 && w49 < 90);
+	CHECK(v0 > 110 && v49 > 88 && v49 < 100);
+}
+
 int main() {
 	TestBuilders();
 	TestEsic();
@@ -451,6 +468,7 @@ int main() {
 	TestMeshlessSleeve();
 	TestOgcLayers();
 	TestIpcTwist();
+	TestMeshlessPoisson();
 	if (failures) std::printf("%d check(s) failed\n", failures);
 	else std::printf("all paper scene checks passed\n");
 	return failures ? 1 : 0;

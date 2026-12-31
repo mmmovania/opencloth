@@ -25,6 +25,7 @@
 //   ?resolution=21|32|64   XPBD's figure's particles along a side (21; N the next)
 //   ?scene=ogc-layers      OGC figure 10: layers dropped onto a cylinder (?layers=10|20|50)
 //   ?scene=ipc-twist       IPC figure 14: a mat twisted by its ends (?resolution=16|40: the twist's seconds)
+//   ?scene=meshless-poisson Meshless FEM figure 6: the effect of Poisson's ratio
 //   ?view=stretch          the stretch colours
 //   V             switches the view; R restarts the scene; Space pauses
 //   mouse         drag a piece of cloth with the left button, drag empty

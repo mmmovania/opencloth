@@ -11,10 +11,12 @@
 #include "opencloth/ipc.h"
 #include "opencloth/mass_spring.h"
 #include "opencloth/meshless_cloth.h"
+#include "opencloth/meshless_fem.h"
 #include "opencloth/pbd.h"
 #include "opencloth/pd.h"
 #include "opencloth/ogc.h"
 #include "opencloth/sbd.h"
+#include "opencloth/tet_mesh.h"
 #include "opencloth/vbd.h"
 #include "opencloth/wind.h"
 #include "opencloth/xpbd.h"
@@ -42,6 +44,7 @@ const char* PaperSceneName(int id) {
 	case kMeshlessSleeve: return "Meshless cloth: a sleeve twisted";
 	case kOgcLayers: return "OGC figure 10: layers dropped onto a cylinder";
 	case kIpcTwist: return "IPC figure 14: a mat twisted by its ends";
+	case kMeshlessPoisson: return "Meshless FEM figure 6: the effect of Poisson's ratio";
 	default: return "";
 	}
 }
@@ -73,6 +76,8 @@ const char* PaperSceneReference(int id) {
 		return "Yuan, Chen and Gagalowicz, Meshless Virtual Cloth, MIRAGE 2009";
 	case kOgcLayers:
 		return "Chen, Hsu, Liu, Macklin, Yang and Yuksel, Offset Geometric Contact, SIGGRAPH 2025";
+	case kMeshlessPoisson:
+		return "Mueller, Keiser, Nealen, Pauly, Gross and Alexa, Point Based Animation of Elastic, Plastic and Melting Objects, SCA 2004";
 	case kIpcTwist:
 		return "Li, Ferguson, Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, Incremental Potential Contact, SIGGRAPH 2020";
 	default: return "";
@@ -1775,6 +1780,139 @@ private:
 	int frames_ = 0;
 };
 
+
+// Meshless FEM's figure 6: see paper_scenes.h. Two bars of phyxels, one
+// with Poisson's ratio 0 and one with 0.49, both ends held and pulled apart.
+const int kPoissonAcross = 3, kPoissonAlong = 12;		// cells: 4 x 13 x 4 phyxels
+// 20 neighbours a phyxel: with the usual 10 on this lattice the bars had modes
+// with no energy, and the float, double and JS builds settled in different shapes
+const int kPoissonNeighbours = 20;
+const Real kPoissonCell = Real(0.1), kPoissonBottom = Real(0.4), kPoissonStretch = Real(1.2), kPoissonTime = 2, kPoissonPanelSpacing = 3;
+class MeshlessPoisson : public PaperScene {
+public:
+	MeshlessPoisson() {
+		desc_.nx = kPoissonAcross; desc_.ny = kPoissonAlong; desc_.nz = kPoissonAcross;
+		desc_.cell[0] = desc_.cell[1] = desc_.cell[2] = kPoissonCell;
+		desc_.origin[0] = -kPoissonCell * kPoissonAcross / 2; desc_.origin[1] = kPoissonBottom; desc_.origin[2] = -kPoissonCell * kPoissonAcross / 2;
+		const Cloth block = MakeTetBlock(desc_);
+		const Real ratios[2] = { 0, Real(0.49) };
+		const char* names[3] = { "undeformed", "Poisson 0", "Poisson 0.49" };
+		for (int b = 0; b < 2; b++) {
+			body_[b] = block;
+			ParticleData& p = body_[b].particles;
+			for (int i = 0; i <= kPoissonAcross; i++)
+				for (int j = 0; j <= kPoissonAcross; j++)
+					for (int k : { 0, kPoissonAlong }) {		// the ends, held
+						const std::uint32_t q = TetBlockIndex(desc_, i, j, k);
+						body_[b].Pin(q);
+						if (b == 0) { held_.push_back(q); held_start_.push_back(Vec3(p.x[q], p.y[q], p.z[q])); }
+					}
+			MeshlessFem& f = fem_[b];
+			f.young = Real(1e5);
+			f.poisson = ratios[b];
+			f.volume_stiffness = 0;		// Poisson's ratio alone keeps the volume (or not)
+			f.damping = Real(2);
+			f.mass_damping = Real(4);
+			f.Init(p, 1000, kPoissonNeighbours);
+			// the step: half the stable one (the bar stiffens as it stretches)
+			const Real stable = SemiImplicitStableStep(f.Rates(p));
+			substeps_[b] = std::max(1, int(std::ceil(Real(1) / 60 / (Real(0.5) * stable))));
+		}
+		for (int k = 0; k < 3; k++) {
+			pieces.push_back(block);
+			labels.push_back(names[k]);
+			panel_centres.push_back(Vec3(Real(k) * kPoissonPanelSpacing, 0, 0));
+			piece_colors.push_back({ 0.82f, 0.62f, 0.42f });
+		}
+		Copy();
+		warp_and_weft = false;
+		panel_look = "studio";
+		panel_columns = 3;
+		panel_aspect = 0.6f;
+		panel_target = Vec3(0, Middle() + Real(0.1), 0);
+		distance = 3.2f;
+		yaw = 25.0f;
+		pitch = 15.0f;
+		color_scale = Real(0.5);
+	}
+	void Step(Real dt) override {
+		for (int b = 0; b < 2; b++) {
+			ParticleData& p = body_[b].particles;
+			const Real h = dt / Real(substeps_[b]);
+			for (int s = 0; s < substeps_[b]; s++) {
+				const Real e = Ease(time + Real(s + 1) * h);
+				for (std::size_t k = 0; k < held_.size(); k++) {		// the ends moved apart about the middle
+					const Vec3 x0 = held_start_[k];
+					p.set_position(held_[k], x0.x, Middle() + (x0.y - Middle()) * (1 + (kPoissonStretch - 1) * e), x0.z);
+				}
+				fem_[b].Step(p, Vec3(0, 0, 0), MouseDrag(), h);
+			}
+		}
+		time += dt;
+		Copy();
+	}
+	// the stretch so far (1 at rest)
+	Real Stretch() const { return 1 + (kPoissonStretch - 1) * Ease(time); }
+	// bar b's width across its middle over its width at rest
+	Real Width(int b) const {
+		const ParticleData& p = body_[b].particles;
+		Real lo = 1e30f, hi = -1e30f;
+		for (int i = 0; i <= kPoissonAcross; i++)
+			for (int j = 0; j <= kPoissonAcross; j++) {
+				const Real x = p.x[TetBlockIndex(desc_, i, j, kPoissonAlong / 2)];
+				lo = std::min(lo, x); hi = std::max(hi, x);
+			}
+		return (hi - lo) / (kPoissonCell * kPoissonAcross);
+	}
+	// bar b's volume over its volume at rest: the phyxels' mean det J
+	Real Volume(int b) const {
+		std::vector<MeshlessFem::PhyxelState> states;
+		fem_[b].PhyxelStates(body_[b].particles, states);
+		Real sum = 0;
+		for (const MeshlessFem::PhyxelState& s : states) sum += s.volume_ratio;
+		return sum / Real(states.size());
+	}
+	bool Finite() const {
+		for (int b = 0; b < 2; b++) {
+			const ParticleData& p = body_[b].particles;
+			for (std::size_t i = 0; i < p.size(); i++)
+				if (!std::isfinite(p.x[i]) || !std::isfinite(p.y[i]) || !std::isfinite(p.z[i])) return false;
+		}
+		return true;
+	}
+	std::string Status() const override {
+		char buf[160];
+		std::snprintf(buf, sizeof(buf), "stretched %.0f %%; the middle's width: Poisson 0 %.0f %%, 0.49 %.0f %%; volume %.0f %%, %.0f %%", double(100 * Stretch()),
+		              double(100 * Width(0)), double(100 * Width(1)), double(100 * Volume(0)), double(100 * Volume(1)));
+		return buf;
+	}
+
+private:
+	static Real Middle() { return kPoissonBottom + kPoissonCell * kPoissonAlong / 2; }
+	static Real Ease(Real t) { const Real u = std::min(std::max(t / kPoissonTime, Real(0)), Real(1)); return u * u * (3 - 2 * u); }
+	// the pieces: the block at rest, then the two bars, each over in its panel
+	void Copy() {
+		for (int k = 1; k < 3; k++) {
+			const ParticleData& from = body_[k - 1].particles;
+			ParticleData& to = pieces[std::size_t(k)].particles;
+			for (std::size_t i = 0; i < from.size(); i++) to.set_position(i, from.x[i] + Real(k) * kPoissonPanelSpacing, from.y[i], from.z[i]);
+		}
+		panel_labels.clear();
+		char buf[64];
+		panel_labels.push_back("undeformed");
+		for (int b = 0; b < 2; b++) {
+			std::snprintf(buf, sizeof(buf), "Poisson %s: volume %.0f %%", b == 0 ? "0" : "0.49", double(100 * Volume(b)));
+			panel_labels.push_back(buf);
+		}
+	}
+	TetBlockDesc desc_;
+	Cloth body_[2];
+	MeshlessFem fem_[2];
+	int substeps_[2] = { 1, 1 };
+	std::vector<std::uint32_t> held_;
+	std::vector<Vec3> held_start_;
+};
+
 }	// namespace
 
 Real SagBelowHeld(const Cloth& cloth) { return Sag(cloth); }
@@ -1796,6 +1934,7 @@ std::unique_ptr<PaperScene> MakePaperScene(int id, PaperIntegrator integrator, i
 	case kMeshlessSleeve: return std::unique_ptr<PaperScene>(new MeshlessSleeve());
 	case kOgcLayers: return std::unique_ptr<PaperScene>(new OgcLayers(resolution));
 	case kIpcTwist: return std::unique_ptr<PaperScene>(new IpcTwist(resolution));
+	case kMeshlessPoisson: return std::unique_ptr<PaperScene>(new MeshlessPoisson());
 	default: return nullptr;
 	}
 }

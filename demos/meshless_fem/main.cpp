@@ -1,4 +1,4 @@
-// Last modified: 17 December 2026
+// Last modified: 31 December 2026
 // demos/meshless_fem: meshless finite elements on opencloth_core
 // (opencloth/meshless_fem.h, #58), the scene of the 0.1 demo
 // OpenCloth_MeshlessFEM: a block of 4 x 1 x 1 m sampled by 10 x 5 x 5 points
@@ -14,6 +14,13 @@
 //
 // Keys: L the links to each phyxel's neighbours, J each phyxel's J (its
 // columns: x red, y green, z blue), R restart. Left drag pulls a phyxel.
+//
+// It starts with the paper's figure 6 (#97; opencloth/paper_scenes.h), the
+// effect of Poisson's ratio: two bars of phyxels, Poisson's ratio 0 and
+// 0.49, their ends pulled apart to 1.2 times their length; with 0.49 the
+// middle narrows (85 %) and the volume nearly stays (93 %), with 0 neither
+// (100 %, 119 %). The third panel is the block at rest. P this scene.
+#include "../common/paper_scene_view.h"
 #include "../common/viewer.h"
 
 #include "opencloth/contact.h"
@@ -65,7 +72,11 @@ int main(int argc, char** argv) {
 	FixedTimeStep stepper(Real(1) / 60, 5);
 	std::vector<float> lines;
 	char title[160];
+	// the paper's figure 6 first (P: this scene, then the figure again)
+	PaperSceneRunner papers(viewer, { kMeshlessPoisson });
 	while (viewer.NextFrame()) {
+		if (papers.Frame(viewer, "meshless FEM")) continue;		// the figure had the frame
+		if (papers.Left()) { restart(); viewer.SetView(Vec3(2, 3.5f, 0), 8.0f, 20.0f, 15.0f); }
 		if (viewer.KeyPressed(GLFW_KEY_R)) restart();
 		if (viewer.KeyPressed(GLFW_KEY_L)) links = !links;
 		if (viewer.KeyPressed(GLFW_KEY_J)) jacobians = !jacobians;

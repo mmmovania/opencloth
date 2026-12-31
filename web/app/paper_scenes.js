@@ -41,7 +41,7 @@ import {
 	FastProjectionSolver, makeGrid, pin, makeSprings, makeVecArray, computeForces, velocitiesOf, integrateExplicitEuler,
 	integrateSemiImplicitEuler, integrateVerlet, verletVelocities, limitStrain, computeWindForces, defaultWind, Gusts,
 	PbdSolver, XpbdSolver, ImplicitEuler, Imex, SbdSolver, makeDelaunaySheet, PdSolver, uniqueTriangleEdges,
-	VbdSolver, appendCloth, countIntersections, MeshlessCloth,
+	VbdSolver, appendCloth, countIntersections, MeshlessCloth, MeshlessFem, makeTetBlock, semiImplicitStableStep,
 } from './core.js';
 import { SelfCollision, OgcContactEnergy, OGC_EDGE_SLACK, capsuleContact } from './collision.js';
 import { IpcSolver } from './ipc.js';
@@ -1159,6 +1159,99 @@ class IpcTwist extends PaperScene {
 	grab() {}
 }
 
+// Meshless FEM's figure 6 (opencloth::MeshlessPoisson): two bars of phyxels,
+// Poisson's ratio 0 and 0.49, their ends pulled apart to 1.2 times their
+// length; the first panel the block at rest
+const POISSON = { across: 3, along: 12, neighbours: 20, cell: 0.1, bottom: 0.4, stretch: 1.2, time: 2, spacing: 3 };
+class MeshlessPoisson extends PaperScene {
+	constructor() {
+		super();
+		const P = POISSON, half = (P.cell * P.across) / 2;
+		const block = () => makeTetBlock({ nx: P.across, ny: P.along, nz: P.across, cell: [P.cell, P.cell, P.cell], origin: [-half, P.bottom, -half] });
+		this.index = (i, j, k) => (i * (P.across + 1) + j) * (P.along + 1) + k;		// tetBlockIndex: i along x, j along z, k along y
+		this.middle = P.bottom + (P.cell * P.along) / 2;
+		this.bodies = []; this.fems = []; this.substeps = [];
+		this.held = []; this.heldStart = [];
+		[0, 0.49].forEach((ratio, b) => {
+			const body = block(), p = body.particles;
+			for (let i = 0; i <= P.across; i++)
+				for (let j = 0; j <= P.across; j++)
+					for (const k of [0, P.along]) {		// the ends, held
+						const q = this.index(i, j, k);
+						pin(body, q);
+						if (b === 0) { this.held.push(q); this.heldStart.push([p.x[q], p.y[q], p.z[q]]); }
+					}
+			const f = new MeshlessFem();
+			f.young = 1e5; f.poisson = ratio;
+			f.volumeStiffness = 0;		// Poisson's ratio alone keeps the volume (or not)
+			f.damping = 2; f.massDamping = 4;
+			f.init(p, 1000, POISSON.neighbours);
+			const stable = semiImplicitStableStep(f.rates(p));		// half of it: the bar stiffens as it stretches
+			this.substeps.push(Math.max(1, Math.ceil(1 / 60 / (0.5 * stable))));
+			this.bodies.push(body); this.fems.push(f);
+		});
+		['undeformed', 'Poisson 0', 'Poisson 0.49'].forEach((name, k) => {
+			const piece = block();
+			for (let i = 0; i < piece.particles.n; i++) piece.particles.x[i] += k * P.spacing;
+			this.pieces.push(piece);
+			this.labels.push(name);
+			this.panelCentres.push([k * P.spacing, 0, 0]);
+			this.pieceColors.push([0.82, 0.62, 0.42]);
+		});
+		this.warpAndWeft = false;
+		this.panelLook = 'studio';
+		this.panelColumns = 3;
+		this.panelAspect = 0.6;
+		this.panelTarget = [0, this.middle + 0.1, 0];
+		this.distance = 3.2; this.yaw = 25; this.pitch = 15;
+		this.colorScale = 0.5;
+		this.copy();
+	}
+	ease(t) { const u = Math.min(Math.max(t / POISSON.time, 0), 1); return u * u * (3 - 2 * u); }
+	stretch() { return 1 + (POISSON.stretch - 1) * this.ease(this.time); }
+	step(dt) {
+		this.bodies.forEach((body, b) => {
+			const p = body.particles, h = dt / this.substeps[b];
+			for (let s = 0; s < this.substeps[b]; s++) {
+				const e = this.ease(this.time + (s + 1) * h);
+				this.held.forEach((q, k) => {		// the ends moved apart about the middle
+					const x0 = this.heldStart[k];
+					p.x[q] = x0[0]; p.y[q] = this.middle + (x0[1] - this.middle) * (1 + (POISSON.stretch - 1) * e); p.z[q] = x0[2];
+				});
+				this.fems[b].step(p, [0, 0, 0], null, h);
+			}
+		});
+		this.time += dt;
+		this.copy();
+	}
+	// bar b's width across its middle over its width at rest
+	width(b) {
+		const P = POISSON, p = this.bodies[b].particles;
+		let lo = Infinity, hi = -Infinity;
+		for (let i = 0; i <= P.across; i++)
+			for (let j = 0; j <= P.across; j++) { const x = p.x[this.index(i, j, P.along / 2)]; lo = Math.min(lo, x); hi = Math.max(hi, x); }
+		return (hi - lo) / (P.cell * P.across);
+	}
+	// bar b's volume over its volume at rest: the phyxels' mean det J
+	volume(b) {
+		const states = this.fems[b].phyxelStates(this.bodies[b].particles);
+		return states.reduce((sum, s) => sum + s.volumeRatio, 0) / states.length;
+	}
+	copy() {
+		for (let k = 1; k < 3; k++) {
+			const from = this.bodies[k - 1].particles, to = this.pieces[k].particles;
+			for (let i = 0; i < from.n; i++) { to.x[i] = from.x[i] + k * POISSON.spacing; to.y[i] = from.y[i]; to.z[i] = from.z[i]; }
+		}
+		this.volumes = [this.volume(0), this.volume(1)];
+		this.panelLabels = ['undeformed', `Poisson 0: volume ${(100 * this.volumes[0]).toFixed(0)} %`, `Poisson 0.49: volume ${(100 * this.volumes[1]).toFixed(0)} %`];
+	}
+	status() {
+		return `stretched ${(100 * this.stretch()).toFixed(0)} %; the middle's width: Poisson 0 ${(100 * this.width(0)).toFixed(0)} %, 0.49 ${(100 * this.width(1)).toFixed(0)} %; ` +
+			`volume ${(100 * this.volumes[0]).toFixed(0)} %, ${(100 * this.volumes[1]).toFixed(0)} %`;
+	}
+	grab() {}
+}
+
 const PROVOT = 'Provot, Deformation Constraints in a Mass-Spring Model to Describe Rigid Cloth Behavior, Graphics Interface 1995';
 const PD = 'Bouaziz, Martin, Liu, Kavan and Pauly, Projective Dynamics: Fusing Constraint Projections for Fast Simulation, SIGGRAPH 2014';
 const BARAFF = 'Baraff and Witkin, Large Steps in Cloth Simulation, SIGGRAPH 1998';
@@ -1199,6 +1292,9 @@ export const PAPER_SCENES = {
 	'ipc-twist': { name: 'IPC figure 14: a mat twisted by its ends',
 		reference: 'Li, Ferguson, Schneider, Langlois, Zorin, Panozzo, Jiang and Kaufman, Incremental Potential Contact, SIGGRAPH 2020',
 		make: (integrator, resolution) => new IpcTwist(resolution) },
+	'meshless-poisson': { name: "Meshless FEM figure 6: the effect of Poisson's ratio",
+		reference: 'Mueller, Keiser, Nealen, Pauly, Gross and Alexa, Point Based Animation of Elastic, Plastic and Melting Objects, SCA 2004',
+		make: () => new MeshlessPoisson() },
 	'vbd-ribbons': { name: 'VBD figure 2: two ribbons twisted together',
 		reference: 'Chen, Liu, Yang and Yuksel, Vertex Block Descent, SIGGRAPH 2024',
 		make: () => new VbdRibbons() },
