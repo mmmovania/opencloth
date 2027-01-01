@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 1 January 2027
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 // Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
@@ -43,7 +43,7 @@ void main() {
 #if defined(TETS)
 	f += tetrahedra(c, x_tex, x_tex, false);
 #elif defined(CELLS)
-	f += cells(c, x_tex, x_tex, false);
+	f += cells(c, x_tex);
 #else
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;

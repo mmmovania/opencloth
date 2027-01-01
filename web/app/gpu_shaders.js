@@ -21149,7 +21149,7 @@ void main() {
 `;
 
 // shaders/implicit_euler/b.frag
-export const IMPLICIT_EULER_B = `// Last modified: 29 December 2026
+export const IMPLICIT_EULER_B = `// Last modified: 1 January 2027
 // shaders/implicit_euler/b.frag: GPU Implicit Euler, the right-hand side b
 // 1. b = M v + h f - h (df/dv) v (pin_tex: r pinned, g mass)
 // Compiled with FEM, GPU Corotated FEM's (#52): f also has the corotated
@@ -21366,7 +21366,7 @@ vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 }
 #endif
 #ifdef CELLS
-// Last modified: 26 December 2026
+// Last modified: 1 January 2027
 // shaders/meshless_cloth/cells.glsl: GPU Meshless Cloth (#90), a particle's
 // share of the meshless shell's cells (opencloth/meshless_cloth.h, after Yuan,
 // Chen and Gagalowicz, MIRAGE 2009), included by implicit_euler/b.frag and
@@ -21379,15 +21379,25 @@ vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 // the nodes q; K^I's blocks (3 x 3, rest frame) are in three textures of
 // block rows, block b at (b % kBlocksWidth, b / kBlocksWidth):
 //   force:   -sum_I R_I sum_q K^I_aq (R_I^T (x_q - x_I) - (X_q - X_I))   (X: the rest positions)
-//   product:  sum_I R_I sum_q K^I_aq R_I^T w_q   (A's part is (h beta + h^2) times it)
+// The product (A's part is (h beta + h^2) times it) is
+//   sum_I R_I sum_q K^I_aq R_I^T w_q = sum_Q A_JQ w_Q,
+// A_JQ = sum over the cells I holding both J and Q of R_I K^I_aq R_I^T,
+// added up once a substep by meshless_cloth/assemble.frag (the rotations
+// change only between substeps): cells_product reads J's pairs list (items
+// (Q, the block of A_JQ)), about 81 blocks inside the cloth, where gathering
+// the cells took 21 x 21 in every product of the conjugate gradients.
 // The includer includes common/grid.glsl and common/lists.glsl first.
 uniform sampler2D rest_tex;							// each particle's rest position
 uniform sampler2D cells_heads_tex, cells_items_tex;		// each particle's cells
 uniform sampler2D support_heads_tex, support_items_tex;	// each node's support (items: j, dPhi/du, dPhi/dv)
 uniform sampler2D k0_tex, k1_tex, k2_tex;				// the cells' K, block rows 0, 1, 2
 uniform sampler2D rot0_tex, rot1_tex, rot2_tex;			// each node's R's columns
+uniform sampler2D pairs_heads_tex, pairs_items_tex;		// each particle's pairs (items: Q, A_JQ's block)
+uniform sampler2D a0_tex, a1_tex, a2_tex;				// the assembled blocks A_JQ, block rows 0, 1, 2
 const int kBlocksWidth = 2048;
-vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+ivec2 block_texel(int b) { return ivec2(b % kBlocksWidth, b / kBlocksWidth); }
+// the elastic force on particle c from its cells
+vec3 cells(ivec2 c, sampler2D x_tex) {
 	vec3 sum = vec3(0.0);
 	vec4 head = texelFetch(cells_heads_tex, c, 0);
 	for (int k = int(head.x); k < int(head.x + head.y); k++) {
@@ -21401,14 +21411,25 @@ vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 		vec3 acc = vec3(0.0);
 		for (int q = 0; q < ns; q++) {
 			ivec2 cq = particle_texel(int(texelFetch(support_items_tex, item_texel(first + q), 0).x), grid.x);
-			vec3 u = product ? rt * texelFetch(w_tex, cq, 0).xyz
-			                 : rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
-			ivec2 bt = ivec2((block + q) % kBlocksWidth, (block + q) / kBlocksWidth);
+			vec3 u = rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
+			ivec2 bt = block_texel(block + q);
 			acc += vec3(dot(texelFetch(k0_tex, bt, 0).xyz, u), dot(texelFetch(k1_tex, bt, 0).xyz, u), dot(texelFetch(k2_tex, bt, 0).xyz, u));
 		}
 		sum += r * acc;
 	}
-	return product ? sum : -sum;
+	return -sum;
+}
+// sum_Q A_JQ w_Q for particle c, from the assembled blocks
+vec3 cells_product(ivec2 c, sampler2D w_tex) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(pairs_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(pairs_items_tex, item_texel(k), 0);
+		vec3 w = texelFetch(w_tex, particle_texel(int(it.x), grid.x), 0).xyz;
+		ivec2 bt = block_texel(int(it.y));
+		sum += vec3(dot(texelFetch(a0_tex, bt, 0).xyz, w), dot(texelFetch(a1_tex, bt, 0).xyz, w), dot(texelFetch(a2_tex, bt, 0).xyz, w));
+	}
+	return sum;
 }
 #endif
 #ifdef SELF_CONTACTS
@@ -22365,7 +22386,7 @@ void main() {
 #if defined(TETS)
 	f += tetrahedra(c, x_tex, x_tex, false);
 #elif defined(CELLS)
-	f += cells(c, x_tex, x_tex, false);
+	f += cells(c, x_tex);
 #else
 	for (int k = 0; k < 12; k++) {
 		ivec2 n = c + kNeighbours[k].xy;
@@ -22614,7 +22635,7 @@ void main() {
 `;
 
 // shaders/implicit_euler/multiply.frag
-export const IMPLICIT_EULER_MULTIPLY = `// Last modified: 29 December 2026
+export const IMPLICIT_EULER_MULTIPLY = `// Last modified: 1 January 2027
 // shaders/implicit_euler/multiply.frag: GPU Implicit Euler, the product A w (the matrix is never stored)
 // u = A w: M w minus the springs' blocks times the differences
 // Compiled with FEM, GPU Corotated FEM's (#52): M (1 + h alpha) w plus
@@ -22623,7 +22644,8 @@ export const IMPLICIT_EULER_MULTIPLY = `// Last modified: 29 December 2026
 // with TETS, GPU Corotated FEM on a soft body (#81): M (1 + h alpha) w plus
 // (h beta + h^2) times the corotated tetrahedra's K' w (fem/tetrahedra.glsl),
 // no springs. Compiled with CELLS, GPU Meshless Cloth (#90): the same with
-// the meshless shell's cells' R K R^T w (meshless_cloth/cells.glsl).
+// the meshless shell's R K R^T w, its blocks assembled once a substep
+// (meshless_cloth/cells.glsl's cells_product).
 // Compiled with SELF_CONTACTS (#96, OGC's contact model): plus h^2 times the
 // cloth's contacts' blocks times w (collision/ogc_implicit.glsl; v_tex, the
 // velocities, for their friction).
@@ -22832,7 +22854,7 @@ vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 }
 #endif
 #ifdef CELLS
-// Last modified: 26 December 2026
+// Last modified: 1 January 2027
 // shaders/meshless_cloth/cells.glsl: GPU Meshless Cloth (#90), a particle's
 // share of the meshless shell's cells (opencloth/meshless_cloth.h, after Yuan,
 // Chen and Gagalowicz, MIRAGE 2009), included by implicit_euler/b.frag and
@@ -22845,15 +22867,25 @@ vec3 tetrahedra(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 // the nodes q; K^I's blocks (3 x 3, rest frame) are in three textures of
 // block rows, block b at (b % kBlocksWidth, b / kBlocksWidth):
 //   force:   -sum_I R_I sum_q K^I_aq (R_I^T (x_q - x_I) - (X_q - X_I))   (X: the rest positions)
-//   product:  sum_I R_I sum_q K^I_aq R_I^T w_q   (A's part is (h beta + h^2) times it)
+// The product (A's part is (h beta + h^2) times it) is
+//   sum_I R_I sum_q K^I_aq R_I^T w_q = sum_Q A_JQ w_Q,
+// A_JQ = sum over the cells I holding both J and Q of R_I K^I_aq R_I^T,
+// added up once a substep by meshless_cloth/assemble.frag (the rotations
+// change only between substeps): cells_product reads J's pairs list (items
+// (Q, the block of A_JQ)), about 81 blocks inside the cloth, where gathering
+// the cells took 21 x 21 in every product of the conjugate gradients.
 // The includer includes common/grid.glsl and common/lists.glsl first.
 uniform sampler2D rest_tex;							// each particle's rest position
 uniform sampler2D cells_heads_tex, cells_items_tex;		// each particle's cells
 uniform sampler2D support_heads_tex, support_items_tex;	// each node's support (items: j, dPhi/du, dPhi/dv)
 uniform sampler2D k0_tex, k1_tex, k2_tex;				// the cells' K, block rows 0, 1, 2
 uniform sampler2D rot0_tex, rot1_tex, rot2_tex;			// each node's R's columns
+uniform sampler2D pairs_heads_tex, pairs_items_tex;		// each particle's pairs (items: Q, A_JQ's block)
+uniform sampler2D a0_tex, a1_tex, a2_tex;				// the assembled blocks A_JQ, block rows 0, 1, 2
 const int kBlocksWidth = 2048;
-vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+ivec2 block_texel(int b) { return ivec2(b % kBlocksWidth, b / kBlocksWidth); }
+// the elastic force on particle c from its cells
+vec3 cells(ivec2 c, sampler2D x_tex) {
 	vec3 sum = vec3(0.0);
 	vec4 head = texelFetch(cells_heads_tex, c, 0);
 	for (int k = int(head.x); k < int(head.x + head.y); k++) {
@@ -22867,14 +22899,25 @@ vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 		vec3 acc = vec3(0.0);
 		for (int q = 0; q < ns; q++) {
 			ivec2 cq = particle_texel(int(texelFetch(support_items_tex, item_texel(first + q), 0).x), grid.x);
-			vec3 u = product ? rt * texelFetch(w_tex, cq, 0).xyz
-			                 : rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
-			ivec2 bt = ivec2((block + q) % kBlocksWidth, (block + q) / kBlocksWidth);
+			vec3 u = rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
+			ivec2 bt = block_texel(block + q);
 			acc += vec3(dot(texelFetch(k0_tex, bt, 0).xyz, u), dot(texelFetch(k1_tex, bt, 0).xyz, u), dot(texelFetch(k2_tex, bt, 0).xyz, u));
 		}
 		sum += r * acc;
 	}
-	return product ? sum : -sum;
+	return -sum;
+}
+// sum_Q A_JQ w_Q for particle c, from the assembled blocks
+vec3 cells_product(ivec2 c, sampler2D w_tex) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(pairs_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(pairs_items_tex, item_texel(k), 0);
+		vec3 w = texelFetch(w_tex, particle_texel(int(it.x), grid.x), 0).xyz;
+		ivec2 bt = block_texel(int(it.y));
+		sum += vec3(dot(texelFetch(a0_tex, bt, 0).xyz, w), dot(texelFetch(a1_tex, bt, 0).xyz, w), dot(texelFetch(a2_tex, bt, 0).xyz, w));
+	}
+	return sum;
 }
 #endif
 #if defined(FEM) || defined(TETS) || defined(CELLS)
@@ -23836,7 +23879,7 @@ void main() {
 #elif defined(TETS)
 	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * tetrahedra(c, x_tex, w_tex, true);
 #elif defined(CELLS)
-	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * cells(c, x_tex, w_tex, true);
+	vec3 sum = pin.g * (1.0 + h * damping.x) * w + (h * damping.y + h * h) * cells_product(c, w_tex);
 #else
 	vec3 sum = pin.g * w;
 #endif
@@ -25789,8 +25832,62 @@ void main() {
 }
 `;
 
+// shaders/meshless_cloth/assemble.frag
+export const MESHLESS_CLOTH_ASSEMBLE = `// Last modified: 1 January 2027
+// shaders/meshless_cloth/assemble.frag: GPU Meshless Cloth, once a substep
+// after the rotations (meshless_cloth/rotation.frag): the blocks of the
+// shell's stiffness matrix, A_JQ = sum over the cells I holding both
+// particles J and Q of R_I K^I_aq R_I^T (a, q: their places in I's support;
+// K^I in the rest frame, opencloth::MeshlessCloth's cell stiffness). One
+// fragment a block, at (e % kBlocksWidth, e / kBlocksWidth), its list of
+// cells (items: I, the block of K^I_aq, at K's texture texel as
+// meshless_cloth/cells.glsl's) in entry_heads_tex / entry_items_tex. Three
+// outputs, the rows of A_JQ. The conjugate gradients' products then read
+// the blocks (meshless_cloth/cells.glsl's cells_product) instead of
+// gathering every cell in every product: about 81 blocks a particle in
+// place of 21 x 21.
+// Last modified: 26 December 2026
+// shaders/common/lists.glsl: index lists (#81), for the GPU methods beyond
+// the grid. A body's particle i is at texel (i % grid.x, i / grid.x) (no
+// grid's neighbours to find by offsets); each of its lists is a "heads"
+// texture, at its texel (first item, item count), and an "items" texture of
+// every particle's items one after another, item k at texel
+// (k % kItemsWidth, k / kItemsWidth), each a vec4 (an index, three numbers):
+// demos/common/gpu_cloth.h's IndexLists, web/app/gpu_method.js's indexLists().
+// A shader reads its particle's list, and nothing is ever added into another
+// particle's texel: what a scatter would add, the receiver gathers.
+const int kItemsWidth = 256;
+ivec2 item_texel(int k) { return ivec2(k % kItemsWidth, k / kItemsWidth); }
+ivec2 particle_texel(int i, int width) { return ivec2(i % width, i / width); }
+uniform ivec2 grid;
+uniform sampler2D entry_heads_tex, entry_items_tex;		// each block's cells
+uniform sampler2D k0_tex, k1_tex, k2_tex;				// the cells' K, block rows 0, 1, 2
+uniform sampler2D rot0_tex, rot1_tex, rot2_tex;			// each node's R's columns
+const int kBlocksWidth = 2048;
+layout(location = 0) out vec4 a0;
+layout(location = 1) out vec4 a1;
+layout(location = 2) out vec4 a2;
+void main() {
+	ivec2 e = ivec2(gl_FragCoord.xy);
+	vec4 head = texelFetch(entry_heads_tex, e, 0);
+	mat3 sum = mat3(0.0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(entry_items_tex, item_texel(k), 0);
+		ivec2 ci = particle_texel(int(it.x), grid.x);
+		mat3 r = mat3(texelFetch(rot0_tex, ci, 0).xyz, texelFetch(rot1_tex, ci, 0).xyz, texelFetch(rot2_tex, ci, 0).xyz);
+		int b = int(it.y);
+		ivec2 bt = ivec2(b % kBlocksWidth, b / kBlocksWidth);
+		mat3 kb = transpose(mat3(texelFetch(k0_tex, bt, 0).xyz, texelFetch(k1_tex, bt, 0).xyz, texelFetch(k2_tex, bt, 0).xyz));		// its rows
+		sum += r * kb * transpose(r);
+	}
+	a0 = vec4(sum[0][0], sum[1][0], sum[2][0], 0.0);
+	a1 = vec4(sum[0][1], sum[1][1], sum[2][1], 0.0);
+	a2 = vec4(sum[0][2], sum[1][2], sum[2][2], 0.0);
+}
+`;
+
 // shaders/meshless_cloth/cells.glsl
-export const MESHLESS_CLOTH_CELLS = `// Last modified: 26 December 2026
+export const MESHLESS_CLOTH_CELLS = `// Last modified: 1 January 2027
 // shaders/meshless_cloth/cells.glsl: GPU Meshless Cloth (#90), a particle's
 // share of the meshless shell's cells (opencloth/meshless_cloth.h, after Yuan,
 // Chen and Gagalowicz, MIRAGE 2009), included by implicit_euler/b.frag and
@@ -25803,15 +25900,25 @@ export const MESHLESS_CLOTH_CELLS = `// Last modified: 26 December 2026
 // the nodes q; K^I's blocks (3 x 3, rest frame) are in three textures of
 // block rows, block b at (b % kBlocksWidth, b / kBlocksWidth):
 //   force:   -sum_I R_I sum_q K^I_aq (R_I^T (x_q - x_I) - (X_q - X_I))   (X: the rest positions)
-//   product:  sum_I R_I sum_q K^I_aq R_I^T w_q   (A's part is (h beta + h^2) times it)
+// The product (A's part is (h beta + h^2) times it) is
+//   sum_I R_I sum_q K^I_aq R_I^T w_q = sum_Q A_JQ w_Q,
+// A_JQ = sum over the cells I holding both J and Q of R_I K^I_aq R_I^T,
+// added up once a substep by meshless_cloth/assemble.frag (the rotations
+// change only between substeps): cells_product reads J's pairs list (items
+// (Q, the block of A_JQ)), about 81 blocks inside the cloth, where gathering
+// the cells took 21 x 21 in every product of the conjugate gradients.
 // The includer includes common/grid.glsl and common/lists.glsl first.
 uniform sampler2D rest_tex;							// each particle's rest position
 uniform sampler2D cells_heads_tex, cells_items_tex;		// each particle's cells
 uniform sampler2D support_heads_tex, support_items_tex;	// each node's support (items: j, dPhi/du, dPhi/dv)
 uniform sampler2D k0_tex, k1_tex, k2_tex;				// the cells' K, block rows 0, 1, 2
 uniform sampler2D rot0_tex, rot1_tex, rot2_tex;			// each node's R's columns
+uniform sampler2D pairs_heads_tex, pairs_items_tex;		// each particle's pairs (items: Q, A_JQ's block)
+uniform sampler2D a0_tex, a1_tex, a2_tex;				// the assembled blocks A_JQ, block rows 0, 1, 2
 const int kBlocksWidth = 2048;
-vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
+ivec2 block_texel(int b) { return ivec2(b % kBlocksWidth, b / kBlocksWidth); }
+// the elastic force on particle c from its cells
+vec3 cells(ivec2 c, sampler2D x_tex) {
 	vec3 sum = vec3(0.0);
 	vec4 head = texelFetch(cells_heads_tex, c, 0);
 	for (int k = int(head.x); k < int(head.x + head.y); k++) {
@@ -25825,14 +25932,25 @@ vec3 cells(ivec2 c, sampler2D x_tex, sampler2D w_tex, bool product) {
 		vec3 acc = vec3(0.0);
 		for (int q = 0; q < ns; q++) {
 			ivec2 cq = particle_texel(int(texelFetch(support_items_tex, item_texel(first + q), 0).x), grid.x);
-			vec3 u = product ? rt * texelFetch(w_tex, cq, 0).xyz
-			                 : rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
-			ivec2 bt = ivec2((block + q) % kBlocksWidth, (block + q) / kBlocksWidth);
+			vec3 u = rt * (texelFetch(x_tex, cq, 0).xyz - xi) - (texelFetch(rest_tex, cq, 0).xyz - ri);
+			ivec2 bt = block_texel(block + q);
 			acc += vec3(dot(texelFetch(k0_tex, bt, 0).xyz, u), dot(texelFetch(k1_tex, bt, 0).xyz, u), dot(texelFetch(k2_tex, bt, 0).xyz, u));
 		}
 		sum += r * acc;
 	}
-	return product ? sum : -sum;
+	return -sum;
+}
+// sum_Q A_JQ w_Q for particle c, from the assembled blocks
+vec3 cells_product(ivec2 c, sampler2D w_tex) {
+	vec3 sum = vec3(0.0);
+	vec4 head = texelFetch(pairs_heads_tex, c, 0);
+	for (int k = int(head.x); k < int(head.x + head.y); k++) {
+		vec4 it = texelFetch(pairs_items_tex, item_texel(k), 0);
+		vec3 w = texelFetch(w_tex, particle_texel(int(it.x), grid.x), 0).xyz;
+		ivec2 bt = block_texel(int(it.y));
+		sum += vec3(dot(texelFetch(a0_tex, bt, 0).xyz, w), dot(texelFetch(a1_tex, bt, 0).xyz, w), dot(texelFetch(a2_tex, bt, 0).xyz, w));
+	}
+	return sum;
 }
 `;
 

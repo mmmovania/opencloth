@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 1 January 2027
 // app/methods/gpu_verlet_method.cpp: the GPU methods, cloth in GLSL
 // fragment shaders (demos/common/gpu_cloth.h). The cloth is drawn straight
 // from the solver's textures; its positions come back to the CPU only to pick
@@ -1473,7 +1473,7 @@ public:
 	const char* Name() const override { return "GPU Meshless Cloth (GLSL)"; }
 	const char* Description() const override {
 		return "Meshless cloth (Yuan et al. 2009) in GLSL fragment shaders: a Kirchhoff-Love shell with radial basis shape functions in the "
-		       "cloth's (u, v) plane, each node's rotation a pass, each particle gathering its cells' R K R^T from index textures, on GPU "
+		       "cloth's (u, v) plane, each node's rotation a pass, the matrix's blocks R K R^T added up once a substep from index textures, on GPU "
 		       "Implicit Euler's conjugate gradients.";
 	}
 

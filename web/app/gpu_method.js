@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 1 January 2027
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -506,9 +506,10 @@ const gpuMethod = (Reference) => class extends Reference {
 	// index lists (#81, shaders/common/lists.glsl): one list per particle of
 	// 4-number items ([index, a, b, c]); heads at each particle's texel (first
 	// item, count), items one after another, item k at (k % 256, k / 256):
-	// two data textures (demos/common/gpu_cloth.h's IndexLists)
-	indexLists(lists) {
-		const w = this.width, h = this.height, heads = new Float32Array(4 * w * h), items = [];
+	// two data textures (demos/common/gpu_cloth.h's IndexLists); the heads
+	// w x h (the particles' texture's unless given)
+	indexLists(lists, w = this.width, h = this.height) {
+		const heads = new Float32Array(4 * w * h), items = [];
 		lists.forEach((list, i) => {
 			if (i >= w * h) return;
 			heads[4 * i] = items.length / 4;
@@ -3057,8 +3058,10 @@ export class GpuMeshlessFem extends gpuMethod(GpuMeshlessFemReference) {
 // once on the CPU), each node's support and each particle's cells as index
 // lists, the cells' K in three textures of block rows 2048 wide;
 // meshless_cloth/rotation.frag each node's rotation (ping-pong: it starts
-// from the last), b.frag and multiply.frag compiled with CELLS, each particle
-// gathering R K R^T from its cells (meshless_cloth/cells.glsl);
+// from the last), meshless_cloth/assemble.frag the matrix's blocks
+// A_JQ = sum R K R^T once a substep, b.frag and multiply.frag compiled with
+// CELLS, b's forces gathered from each particle's cells and the products
+// from its blocks (meshless_cloth/cells.glsl);
 // core.MeshlessCloth.stepGpu is the same on the CPU.
 const BLOCKS_WIDTH = 2048;		// meshless_cloth/cells.glsl's kBlocksWidth
 export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
@@ -3068,18 +3071,21 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 		const V3 = () => u(new THREE.Vector3());
 		const cells = () => ({ grid: u([1, 1]), mouse: V3(), h: u(0), drag_texel: u(new THREE.Vector2(-1, -1)), drag_target: V3(), pin_tex: u(null),
 			x_tex: u(null), rest_tex: u(null), cells_heads_tex: u(null), cells_items_tex: u(null), support_heads_tex: u(null), support_items_tex: u(null),
-			k0_tex: u(null), k1_tex: u(null), k2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) });
+			k0_tex: u(null), k1_tex: u(null), k2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null),
+			pairs_heads_tex: u(null), pairs_items_tex: u(null), a0_tex: u(null), a1_tex: u(null), a2_tex: u(null) });
 		const inSolver = () => ({ lists: u(null), thickness: u(0.01), reach: u(0.01), evaluate_now: u(0), ogc_k: u(1e4), ogc_friction: u(0), ogc_eps: u(1e-4) });
 		this.passes = {
 			...implicitSolverPasses(this),
 			normals: this.pass(S.COMMON_NORMALS, { x_tex: u(null), grid: u([1, 1]) }),
 			bCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_B, { ...cells(), v_tex: u(null), gravity: V3(), damping: u(0) }),
 			multiplyCells: this.pass('#define CELLS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...cells(), w_tex: u(null), damping: u(new THREE.Vector2()) }),
-			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts in the step (16 samplers in A's: the lists and v_tex)
+			// with SELF_CONTACTS (#96, OGC's contact model): the self-contacts in the step (A's samplers: the blocks, the lists and v_tex)
 			bCellsSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n#define CELLS\n' + S.IMPLICIT_EULER_B, { ...cells(), v_tex: u(null), gravity: V3(), damping: u(0),
 				...inSolver() }),
 			multiplyCellsSelf: this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n#define CELLS\n' + S.IMPLICIT_EULER_MULTIPLY, { ...cells(), w_tex: u(null), v_tex: u(null),
 				damping: u(new THREE.Vector2()), ...inSolver() }),
+			assemble: this.pass(S.MESHLESS_CLOTH_ASSEMBLE, { grid: u([1, 1]), entry_heads_tex: u(null), entry_items_tex: u(null),
+				k0_tex: u(null), k1_tex: u(null), k2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) }),
 			cellRotation: this.pass(S.MESHLESS_CLOTH_ROTATION, { x_tex: u(null), grid: u([1, 1]), support_heads_tex: u(null), support_items_tex: u(null),
 				frame0_tex: u(null), frame1_tex: u(null), frame2_tex: u(null), rot0_tex: u(null), rot1_tex: u(null), rot2_tex: u(null) }),
 		};
@@ -3089,7 +3095,7 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 	get name() { return 'GPU Meshless Cloth (GLSL)'; }
 	get description() {
 		return 'Meshless cloth (Yuan et al. 2009) in GLSL fragment shaders: a Kirchhoff-Love shell with radial basis shape functions in the cloth\'s (u, v) ' +
-			'plane, each node\'s rotation a pass, each particle gathering its cells\' R K R^T from index textures, on GPU Implicit Euler\'s conjugate gradients.';
+			'plane, each node\'s rotation a pass, the matrix\'s blocks R K R^T added up once a substep from index textures, on GPU Implicit Euler\'s conjugate gradients.';
 	}
 	canRunContactScenes() { return true; }
 	// 16 substeps of 25 iterations in a contact scene, as GPU Implicit Euler
@@ -3140,12 +3146,35 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 		};
 		this.supportLists = this.indexLists(support);
 		this.cellLists = this.indexLists(held);
+		// the assembled matrix's blocks A_JQ (meshless_cloth/assemble.frag): one for
+		// each pair of particles sharing a cell, in each particle's pairs list
+		// [Q, block], each block's cells in entry lists [I, K^I_aq's block]
+		const pairs = Array.from({ length: n }, () => []), entries = [], entryOf = Array.from({ length: n }, () => new Map());
+		for (let i = 0; i < n; i++) {
+			const sup = t.supportOf[i], ns = sup.length;
+			for (let a = 0; a < ns; a++)
+				for (let q = 0; q < ns; q++) {
+					let e = entryOf[sup[a]].get(sup[q]);
+					if (e === undefined) {
+						e = entries.length;
+						entryOf[sup[a]].set(sup[q], e);
+						pairs[sup[a]].push([sup[q], e, 0, 0]);
+						entries.push([]);
+					}
+					entries[e].push([i, base[i] + a * ns + q, 0, 0]);
+				}
+		}
+		const aRows = Math.max(1, Math.ceil(entries.length / BLOCKS_WIDTH));
+		this.pairLists = this.indexLists(pairs);
+		this.entryLists = this.indexLists(entries, BLOCKS_WIDTH, aRows);
+		this.aTarget = this.target(3, BLOCKS_WIDTH, aRows);
+		this.targets.push(this.aTarget);
 		this.restTexture = texture(rest, w, this.height);
 		this.frameTextures = frames.map((a) => texture(a, w, this.height));
 		this.kTextures = k.map((a) => texture(a, BLOCKS_WIDTH, rows));
 		this.rotStart = id.map((a) => texture(a, w, this.height));		// the identity, before the first rotation pass
 		this.cellTextures = [this.restTexture, ...this.frameTextures, ...this.kTextures, ...this.rotStart, this.supportLists.heads, this.supportLists.items,
-			this.cellLists.heads, this.cellLists.items];
+			this.cellLists.heads, this.cellLists.items, this.pairLists.heads, this.pairLists.items, this.entryLists.heads, this.entryLists.items];
 		this.rotTargets = [this.target(3), this.target(3)];
 		this.targets.push(...this.rotTargets);
 		this.rotK = 0;
@@ -3158,6 +3187,10 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 		R.grid.value = [this.width, this.rows];
 		R.support_heads_tex.value = this.supportLists.heads; R.support_items_tex.value = this.supportLists.items;
 		[R.frame0_tex.value, R.frame1_tex.value, R.frame2_tex.value] = this.frameTextures;
+		const A = P.assemble.uniforms;
+		A.grid.value = [this.width, this.rows];
+		A.entry_heads_tex.value = this.entryLists.heads; A.entry_items_tex.value = this.entryLists.items;
+		[A.k0_tex.value, A.k1_tex.value, A.k2_tex.value] = this.kTextures;
 		this.matrixFreeStep(dt, {
 			B: P.bCells, M: P.multiplyCells, BSelf: P.bCellsSelf, MSelf: P.multiplyCellsSelf, substeps: m.substeps, iterations: m.iterations, tolerance: this.solver.tolerance, friction: this.solver.friction,
 			massDamping: m.massDamping, stiffnessDamping: m.stiffnessDamping, mouse: this.mouseSpring, gravity: [0, this.gravity, 0], self: true, rebind: true,
@@ -3167,6 +3200,8 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 				U.support_heads_tex.value = this.supportLists.heads; U.support_items_tex.value = this.supportLists.items;
 				[U.k0_tex.value, U.k1_tex.value, U.k2_tex.value] = this.kTextures;
 				[U.rot0_tex.value, U.rot1_tex.value, U.rot2_tex.value] = this.rotNow;
+				U.pairs_heads_tex.value = this.pairLists.heads; U.pairs_items_tex.value = this.pairLists.items;
+				[U.a0_tex.value, U.a1_tex.value, U.a2_tex.value] = this.aTarget.textures;
 			},
 			rotate: (x) => {
 				R.x_tex.value = x;
@@ -3174,6 +3209,9 @@ export class GpuMeshlessCloth extends gpuMethod(GpuMeshlessClothReference) {
 				this.rotK = 1 - this.rotK;
 				this.run(P.cellRotation, this.rotTargets[this.rotK]);
 				this.rotNow = this.rotTargets[this.rotK].textures;
+				// the blocks A_JQ = sum R K R^T for this substep's products
+				[A.rot0_tex.value, A.rot1_tex.value, A.rot2_tex.value] = this.rotNow;
+				this.run(P.assemble, this.aTarget);
 			},
 		});
 	}

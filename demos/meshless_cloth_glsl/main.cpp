@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 1 January 2027
 // demos/meshless_cloth_glsl: the meshless cloth (W. Yuan, Y. Chen and
 // A. Gagalowicz, "Meshless Virtual Cloth", MIRAGE 2009; Yuan et al.'s MLPG
 // paper, CMES 2008) simulated in GLSL fragment shaders: the demo
@@ -10,9 +10,11 @@
 // functions in its own (u, v) plane (opencloth::MeshlessCloth, which builds
 // the shape functions and each node's cell stiffness once, on the CPU). On
 // the GPU, each node's rotation is a pass (Higham's iteration); then GPU
-// Implicit Euler's passes with each particle gathering R K R^T from the cells
-// that hold it (index lists, the blocks in textures): the matrix is never
-// assembled. Two substeps of 50 conjugate gradient iterations a 1/60 s step.
+// Implicit Euler's passes: once a substep the matrix's blocks R K R^T added
+// up for each pair of particles sharing a cell (meshless_cloth/assemble.frag,
+// index lists, the blocks in textures), each product of the conjugate
+// gradients reading them; the forces gathered from the cells that hold each
+// particle. Two substeps of 50 conjugate gradient iterations a 1/60 s step.
 // The passes are in ../common/gpu_implicit.h (CreateCells), shared with the
 // OpenCloth app's GPU Meshless Cloth; MeshlessCloth::StepGpu is the same on
 // the CPU, and the web app has it too (web/app/gpu_method.js).
