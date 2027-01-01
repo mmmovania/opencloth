@@ -219,6 +219,8 @@ protected:
 		vself_.broad_phase = collision.gpu_broad_phase;
 		vself_.bounds = collision.gpu_bounds;
 		vself_.ogc = collision.ogc;
+		vself_.ccd = collision.ccd;			// (#92: with the bounds off and the proximity tests)
+		vself_.ccd_passes = collision.passes;
 		const float h = float(dt / substeps), frame = float(dt);
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
@@ -233,7 +235,7 @@ protected:
 			ImGui::SetTooltip("Each particle moves at most 0.45 of its distance to the nearest primitive it is not part of\n"
 			                  "(Offset Geometric Contact, Chen et al. 2025): in a substep for the position-based methods,\n"
 			                  "between gatherings for the force-based ones; the cloth cannot pass through itself.\n"
-			                  "Off: every particle at most 10 m/s.");
+			                  "Off: every particle at most 10 m/s, and with CCD on (and the proximity tests) CCD after each substep (#92).");
 	}
 	// the GPU self-collision's broad phase (#40), in both modes' settings
 	static void BroadPhaseUI() {
@@ -476,6 +478,8 @@ protected:
 		self_.broad_phase = collision.gpu_broad_phase;
 		self_.bounds = collision.gpu_bounds;
 		self_.ogc = collision.ogc;
+		self_.ccd = collision.ccd;			// (#92: with the bounds off and the proximity tests)
+		self_.ccd_passes = collision.passes;
 		const float hf = float(h);
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };

@@ -1,4 +1,4 @@
-// Last modified: 29 December 2026
+// Last modified: 1 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -81,6 +81,12 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
 #endif
 #endif
 #include "collision/proximity.glsl"
+// with CCD defined (#92, collision/self_ccd.frag): a contact is a pair that
+// meets on its way from start_tex to gather_tex (collision/ccd.glsl), or
+// ends there closer than the thickness
+#ifdef CCD
+#include "collision/ccd.glsl"
+#endif
 // the particle's own boxes as the search takes them: as they are, or as
 // the includer defines OWN_BOX (self_bound.frag: grown by a query radius
 // of the particle's own)
@@ -102,6 +108,14 @@ void vt(int v, ivec3 t, int tid, int p) {
 	vec4 w;
 	vec3 n;
 	float distance;
+#ifdef CCD
+	if (!vertex_triangle_ccd(particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                         particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                         thickness, w, n, distance)) return;
+	ivec4 ci = ivec4(v, t);
+	use(ci, w, n, distance, p == ci.x ? w.x : p == ci.y ? w.y : p == ci.z ? w.z : w.w);
+	return;
+#endif
 #ifdef OGC
 	bool at_gather = searching || evaluate_now == 0;
 	if (!vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
@@ -148,6 +162,14 @@ void ee(ivec2 a, ivec2 b, int p) {
 	vec4 w;
 	vec3 n;
 	float distance;
+#ifdef CCD
+	if (!edge_edge_ccd(particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
+	                   particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	                   thickness, w, n, distance)) return;
+	ivec4 ci = ivec4(a, b);
+	use(ci, w, n, distance, p == ci.x ? w.x : p == ci.y ? w.y : p == ci.z ? w.z : w.w);
+	return;
+#endif
 	if ((searching || evaluate_now == 0) &&
 	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
 	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),

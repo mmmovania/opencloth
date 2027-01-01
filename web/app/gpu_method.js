@@ -728,6 +728,48 @@ function boundRadius(before, scale, floorMove) {
 	return { motion_tex: { value: before }, adaptive: { value: 1 }, motion_scale: { value: scale }, floor_move: { value: floorMove } };
 }
 
+// continuous collision detection (#92; gpu_self_collision.h's Ccd): with
+// CCD on, the displacement bounds off and the proximity tests (the bounds
+// keep the cloth from passing through itself already), collision.passes
+// passes of self_ccd.frag after a substep's self-collision: the broad phase
+// of the paths from the substep's start built again, each pair tested along
+// its path (collision/ccd.glsl) and pushed apart, each particle at most half
+// the spacing a pass. 'velocity': the force-based methods' state (x, v), the
+// moves added to v (Verlet's (x, prev): kept)
+const CCD = '#define CCD\n', VELOCITY = '#define VELOCITY\n';
+const ccdOn = () => { const c = ClothMethod.collision; return c.self && c.ccd && !c.gpuBounds && !c.ogc && c.passes > 0; };
+function ccdPass(m, velocity) {
+	const key = (useBvh() ? 1 : 0) + (velocity ? 2 : 0);
+	m.ccdPasses = m.ccdPasses || {};
+	if (!m.ccdPasses[key]) {
+		const u = (value) => ({ value });
+		m.ccdPasses[key] = m.pass(LIST_TEXTURES + CCD + (key & 1 ? BVH : '') + (velocity ? VELOCITY : '') + S.COLLISION_SELF_CCD,
+			{ ...selfUniforms(), max_correction: u(0.05), v_tex: u(null), h: u(0), verlet: u(0) });
+	}
+	return m.ccdPasses[key];
+}
+// on m: x() the positions' texture now (v() the velocities', velocity mode),
+// out() the target written, swap() after each pass; start the substep's
+// start; returns the passes run
+function selfCcd(m, { start, h, spacing, thickness, maxSpeed, o, velocity = false, verlet = false, x, v, out, swap }) {
+	const P = ccdPass(m, velocity), U = P.uniforms, most = 0.5 * spacing;
+	let passes = 0;
+	for (let pass = 0; pass < ClothMethod.collision.passes; pass++) {
+		// the cells as wide as the widest box: the path at most maxSpeed h and what the pushes and the passes before moved
+		const cell = 1.5 * Math.SQRT2 * spacing + 2 * (thickness + maxSpeed * h + (1 + pass) * most);
+		const built = m.buildBroadPhase(start, x(), thickness, cell, 0.5 * spacing, true);
+		Object.assign(U, built.uniforms, { gather_tex: { value: x() }, start_tex: { value: start }, pin_tex: { value: m.pinTexture },
+			thickness: { value: thickness }, reach: { value: thickness }, evaluate_now: { value: 0 }, grid: { value: [m.width, m.rows] } });
+		U.max_correction.value = most;
+		if (velocity) { U.v_tex.value = v(); U.h.value = h; U.verlet.value = verlet ? 1 : 0; }
+		if (o) setObstacles(U, o);
+		m.run(P, out());
+		swap();
+		passes += built.passes + 1;
+	}
+	return passes;
+}
+
 // ---------------------------------------------------------------- the self-collision on the positions
 // What GPU PBD and GPU XPBD share (#76; gpu_self_collision.h, the C++ app's
 // GpuPositionMethod): the self-collision as the CPU's position-based methods'
@@ -773,7 +815,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
 		contactModelUI(folder, !!this.takesContactEnergy);		// GPU VBD, AVBD (OGC's energy) and PD (projective terms): their stiffness
 		broadPhaseUI(folder);
-		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
+		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');		// off: with the Collision folder's CCD and the proximity tests, CCD after each substep (#92)
 	}
 	// the box hash's pairs (twice, for the sort; 48 a particle) and each
 	// key's first, the positions where the pairs are gathered and the
@@ -910,6 +952,9 @@ const positionSelf = (Base) => class extends Base {
 			[this.cur, this.spare] = [this.spare, this.cur];
 		}
 		this.selfPasses += 5 + passes + c.iterations + (c.selfFriction > 0 ? 1 : 0);
+		if (ccdOn())		// CCD (#92), with the bounds off
+			this.selfPasses += selfCcd(this, { start: this.prev.texture, h, spacing: this.selfSpacing, thickness: t, maxSpeed: this.selfMaxSpeed, o,
+				x: () => this.cur.texture, out: () => this.spare, swap: () => { [this.cur, this.spare] = [this.spare, this.cur]; } });
 		if (c.gpuBounds) {		// the pushes kept within the bounds too, then the next substep's
 			this.selfLimit(h);
 			this.selfBounds(this.cur.texture, this.prev.texture);
@@ -1150,7 +1195,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 // box hash of the paths, self_gather.frag within twice the thickness); after
 // each substep (end) 4 sweeps of self_velocity.frag over those pairs where
 // they are now, the last keeping the particles to maxSpeed (the displacement
-// limit, in place of CCD). The method's state: a target of (x, v), or (x, prev) for
+// limit; with CCD on and the bounds off, CCD after them, selfCcd). The method's state: a target of (x, v), or (x, prev) for
 // Verlet; create() in its createState() gives the targets.
 class VelocitySelf {
 	constructor(m) {
@@ -1342,6 +1387,10 @@ class VelocitySelf {
 		}
 		if (this.verlet) [m.state, m.spare] = [m.spare, m.state];
 		this.passCount += this.sweeps;
+		if (ccdOn())		// CCD (#92), with the bounds off: the paths from the substep's start
+			this.passCount += selfCcd(m, { start: this.from.texture, h: this.h, spacing: this.spacing, thickness: this.thickness(), maxSpeed: this.maxSpeed,
+				velocity: true, verlet: this.verlet, x: () => m.state.textures[0], v: () => m.state.textures[1], out: () => m.spare,
+				swap: () => { [m.state, m.spare] = [m.spare, m.state]; } });
 	}
 }
 

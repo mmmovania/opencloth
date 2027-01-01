@@ -1,9 +1,9 @@
-// Last modified: 29 December 2026
+// Last modified: 1 January 2027
 // demos/common/gpu_stages.h: where a GPU method's frame spends its time (#91),
 // for OpenCloth_App --gpu-bench. A timestamp query (glQueryCounter) at each
 // change of stage: the solver, the self-collision's displacement limit, its
 // broad phase, the search, the bounds (#95), the pushes apart, the friction
-// and the force-based methods' sweeps. The queries of a frame are read at the
+// and the force-based methods' sweeps, CCD (#92). The queries of a frame are read at the
 // next frame's start, when the GPU has long finished them; timestamps, not
 // GL_TIME_ELAPSED, so that they run inside the frame's own elapsed-time query.
 // Off (the default) every call returns at once.
@@ -17,10 +17,10 @@
 
 namespace gpu_stages {
 
-enum Stage { kSolver, kLimit, kBroadPhase, kSearch, kBounds, kPushes, kFriction, kSweeps, kStages };
+enum Stage { kSolver, kLimit, kBroadPhase, kSearch, kBounds, kPushes, kFriction, kSweeps, kCcd, kStages };
 
 inline const char* Name(int stage) {
-	static const char* const names[kStages] = { "solver", "limit", "broad phase", "search", "bounds", "pushes", "friction", "sweeps" };
+	static const char* const names[kStages] = { "solver", "limit", "broad phase", "search", "bounds", "pushes", "friction", "sweeps", "CCD" };
 	return names[stage];
 }
 

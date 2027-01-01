@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 1 January 2027
 // app/cloth_method.cpp: see cloth_method.h
 #include "cloth_method.h"
 #include "camera.h"
@@ -801,7 +801,9 @@ void ClothMethod::DrawCollisionUI() {
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("Continuous collision detection: the motion checked from start to end, contacts pushed apart, and a "
 		                  "fail-safe that puts back what still crosses, so the cloth never passes through itself; the obstacles' "
-		                  "contacts are also found along the paths.");
+		                  "contacts are also found along the paths.\nThe GPU methods (#92): with the displacement bounds off and the "
+		                  "proximity tests, 'resolve passes' passes of CCD after each substep's self-collision (no impact zones or "
+		                  "fail-safe on the GPU yet).");
 	ImGui::TextDisabled(PositionBased() ? "Every substep, on the solver's end positions." : "In each substep, impulses on the velocities stop close pairs (Bridson et al. 2002); once a step, CCD on the step's motion.");
 	if (!collision.self && !collision.ccd)
 		return;

@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 1 January 2027
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -14,6 +14,10 @@
 //      they come close, one push apart and the friction through the box
 //      hash (BoxHash, the broad phase),
 //      against opencloth::SelfCollision in Jacobi form on the CPU
+//   4c. continuous collision detection in float (#92, collision/ccd.glsl):
+//      random and set-up vertex-triangle and edge-edge motions against
+//      VertexTriangleCcd and EdgeEdgeCcd on the CPU; 4d. its passes
+//      (self_ccd.frag) in scene 5's layers, the crossings before and after
 //   4b. the force-based methods' self-collision on the velocities (#76,
 //      self_ahead.frag, self_gather.frag, self_velocity.frag): the layers
 //      moving towards each other, the pairs gathered ahead and 4 sweeps,
@@ -504,6 +508,170 @@ std::vector<std::vector<int>> CheckSelfCollision(gpu_blocks::Blocks& b, bool bvh
 	if (bvh) tree.Release(); else hash.Release();
 	for (Texture* t : { &start, &now, &pt, &pushed, &rubbed }) t->Release();
 	return codes;
+}
+
+// 4c. continuous collision detection (#92, collision/ccd.glsl in float):
+// random vertex-triangle and edge-edge motions, a quarter of them set up to
+// pass through each other and a quarter nearly coplanar, against
+// opencloth::VertexTriangleCcd and EdgeEdgeCcd (double) on the CPU: the GPU
+// must find every pair the CPU finds (it may find a few more, near grazing:
+// a hit pushes only a pair that ends closer than the thickness), with the
+// same side (the normal) where both find one
+void CheckCcd(gpu_blocks::Blocks& b) {
+	const int cols = 64, rows = 64, n = cols * rows, edge_rows = rows / 2;
+	const float thickness = 0.005f;
+	std::mt19937 rng(92);
+	std::uniform_real_distribution<double> u(-1.0, 1.0);
+	std::vector<float> pts(4 * 8 * std::size_t(n), 0.0f);
+	std::vector<std::array<double, 24>> cases(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		const int kind = k % 4;		// 0, 1 random; 2 through each other; 3 nearly coplanar
+		std::array<double, 24>& c = cases[std::size_t(k)];
+		for (int j = 0; j < 4; j++)		// the starts: about 5 cm across, 1 m from the origin (float's rounding as in a scene)
+			for (int a = 0; a < 3; a++) c[std::size_t(3 * j + a)] = 0.05 * u(rng) + (a == 1 ? 1.0 : 0.3);
+		if (kind == 2) {				// the first point (or edge) from one side of the others' plane to the other
+			const double lift = 0.02 + 0.01 * u(rng);
+			for (int j = 0; j < 4; j++) c[std::size_t(3 * j + 1)] = 1.0 + 0.002 * u(rng) + (j == 0 || (k / cols >= edge_rows && j == 1) ? lift : 0.0);
+		}
+		if (kind == 3)
+			for (int j = 0; j < 4; j++) c[std::size_t(3 * j + 1)] = 1.0 + 0.5 * thickness * u(rng);
+		for (int j = 0; j < 4; j++)		// the ends: moved up to 3 cm, the set-up ones down through the plane
+			for (int a = 0; a < 3; a++) {
+				double d = 0.03 * u(rng);
+				if (kind == 2 && a == 1) d = (j == 0 || (k / cols >= edge_rows && j == 1)) ? -0.045 + 0.005 * u(rng) : 0.002 * u(rng);
+				if (kind == 3 && a == 1) d = 0.5 * thickness * u(rng);
+				c[std::size_t(12 + 3 * j + a)] = c[std::size_t(3 * j + a)] + d;
+			}
+		const int col = k % cols, row = k / cols;
+		for (int j = 0; j < 8; j++)
+			for (int a = 0; a < 3; a++) pts[4 * (std::size_t(row) * 8 * cols + 8 * std::size_t(col) + std::size_t(j)) + std::size_t(a)] = float(c[std::size_t(3 * j + a)]);
+	}
+	Texture points, result, normal;
+	points.Create(8 * cols, rows, 4, pts.data());
+	result.Create(cols, rows, 4, nullptr);
+	normal.Create(cols, rows, 4, nullptr);
+	const GLuint q = gpu_cloth::Program(gpu_cloth::kPassVertex, gpu_shaders::kDebugCheckCcd);
+	glUseProgram(q);
+	gpu_blocks::Bind(q, "points", 0, points.texture);
+	glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
+	glUniform1i(glGetUniformLocation(q, "edge_rows"), edge_rows);
+	static const GLenum two[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+	glBindFramebuffer(GL_FRAMEBUFFER, result.framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, normal.texture, 0);
+	glDrawBuffers(2, two);
+	glViewport(0, 0, cols, rows);
+	glBindVertexArray(b.vao);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+	glDrawBuffers(1, two);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	const std::vector<float> got = result.Read(4), gn = normal.Read(4);
+	int cpu_hits[2] = { 0, 0 }, missed[2] = { 0, 0 }, extra[2] = { 0, 0 }, flipped = 0;
+	for (int k = 0; k < n; k++) {
+		const std::array<double, 24>& c = cases[std::size_t(k)];
+		Real x[8], y[8], z[8];
+		for (int j = 0; j < 8; j++) { x[j] = Real(c[std::size_t(3 * j)]); y[j] = Real(c[std::size_t(3 * j + 1)]); z[j] = Real(c[std::size_t(3 * j + 2)]); }
+		const Points x0{ x, y, z }, x1{ x + 4, y + 4, z + 4 };
+		const bool edges = k / cols >= edge_rows;
+		Contact contact;
+		const bool hit = edges ? EdgeEdgeCcd(0, 1, 2, 3, x0, x1, Real(thickness), true, contact)
+		                       : VertexTriangleCcd(0, 1, 2, 3, x0, x1, Real(thickness), true, contact);
+		const bool gpu = got[4 * std::size_t(k)] > 0.5f;
+		cpu_hits[edges] += hit ? 1 : 0;
+		if (hit && !gpu) missed[edges]++;
+		if (gpu && !hit) extra[edges]++;
+		if (hit && gpu) {
+			const std::size_t t = 4 * std::size_t(k);
+			if (Dot(contact.n, Vec3(Real(gn[t]), Real(gn[t + 1]), Real(gn[t + 2]))) < Real(0)) flipped++;
+		}
+	}
+	char line[320];
+	std::snprintf(line, sizeof(line), "CCD in float (#92): %d vertex-triangle and %d edge-edge cases, the CPU finds %d and %d; the GPU misses %d and %d, "
+	              "finds %d and %d more (near grazing), %d on the other side",
+	              n - edge_rows * cols, edge_rows * cols, cpu_hits[0], cpu_hits[1], missed[0], missed[1], extra[0], extra[1], flipped);
+	Check(missed[0] == 0 && missed[1] == 0 && flipped == 0 && cpu_hits[0] > n / 32 && cpu_hits[1] > n / 32 && extra[0] + extra[1] < n / 50, line);
+	glDeleteProgram(q);
+	for (Texture* t : { &points, &result, &normal }) t->Release();
+}
+
+// 4d. CCD in a scene (#92, collision/self_ccd.frag): scene 5's layers shaken
+// and moving towards each other by up to 2 cm in a substep, so that some pass
+// through; the crossings at the end (opencloth::CountIntersections) before
+// and after self_ccd.frag's passes, the broad phase of the paths built again
+// before each, through the box hash or the linear BVH
+void CheckCcdScene(gpu_blocks::Blocks& b, bool bvh) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size()), w = scene.columns, h = n / w;
+	const float thickness = 0.01f, spacing = 0.1f, motion = 0.02f, max_correction = 0.5f * spacing;
+	std::mt19937 rng(93);
+	std::uniform_real_distribution<float> u(-1, 1);
+	std::vector<float> x0(4 * std::size_t(n), 0.0f), x1(4 * std::size_t(n), 0.0f), pins(4 * std::size_t(n), 0.0f);
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		const int layer = k / (w * scene.rows);
+		x0[q] = float(p.x[std::size_t(k)]);
+		x0[q + 1] = float(p.y[std::size_t(k)]) + 0.02f * u(rng);
+		x0[q + 2] = float(p.z[std::size_t(k)]);
+		for (int c = 0; c < 3; c++)
+			x1[q + std::size_t(c)] = x0[q + std::size_t(c)] + (c == 1 ? (layer == 1 ? -motion : motion) * (0.5f + 0.5f * u(rng)) : 0.3f * motion * u(rng));
+		const bool pinned = k % 97 == 0;
+		pins[q] = pinned ? 1.0f : 0.0f;
+		pins[q + 1] = float(p.mass[std::size_t(k)]);
+	}
+	const CollisionMesh mesh = MakeCollisionMesh(scene.cloth);
+	auto crossings = [&](const std::vector<float>& x) {
+		std::vector<Real> cx(static_cast<std::size_t>(n)), cy(static_cast<std::size_t>(n)), cz(static_cast<std::size_t>(n));
+		for (int k = 0; k < n; k++) { cx[std::size_t(k)] = x[4 * std::size_t(k)]; cy[std::size_t(k)] = x[4 * std::size_t(k) + 1]; cz[std::size_t(k)] = x[4 * std::size_t(k) + 2]; }
+		return CountIntersections(mesh, Points{ cx.data(), cy.data(), cz.data() });
+	};
+	const std::size_t before = crossings(x1);
+	Texture start, now[2], pt;
+	start.Create(w, h, 4, x0.data());
+	now[0].Create(w, h, 4, x1.data());
+	now[1].Create(w, h, 4, nullptr);
+	pt.Create(w, h, 4, pins.data());
+	gpu_blocks::BoxHash hash;
+	gpu_blocks::BoxBvh tree;
+	if (bvh) tree.Create(n); else hash.Create(n);
+	std::string source = gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfCcd, "CCD");
+	if (bvh) source = gpu_cloth::WithDefine(source.c_str(), "BVH");
+	const GLuint program = gpu_cloth::Program(gpu_cloth::kPassVertex, source.c_str());
+	CodeLists lists;		// unused by the pass: its sampler array on a unit of its own
+	lists.Create(w, h);
+	const int passes = 2;
+	int cur = 0, build_passes = 0;
+	std::vector<std::size_t> after;
+	const auto t0 = std::chrono::steady_clock::now();
+	for (int pass = 0; pass < 4; pass++) {
+		const float cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (thickness + 1.5f * motion + float(1 + pass) * max_correction);
+		build_passes += bvh ? (pass == 0 ? tree.Build(b, start.texture, now[cur].texture, scene.columns, scene.rows, thickness, 0.5f * spacing)
+		                                 : tree.Refit(b, start.texture, now[cur].texture, scene.columns, scene.rows, thickness))
+		                    : hash.Build(b, start.texture, now[cur].texture, scene.columns, scene.rows, thickness, cell);
+		glUseProgram(program);
+		gpu_blocks::Bind(program, "gather_tex", 0, now[cur].texture);
+		gpu_blocks::Bind(program, "start_tex", 1, start.texture);
+		gpu_blocks::Bind(program, "pin_tex", 2, pt.texture);
+		if (bvh) tree.Use(program, 7, 1, 0, thickness); else hash.Use(program, 4, 1, 0, thickness);
+		glUniform2i(glGetUniformLocation(program, "grid"), scene.columns, scene.rows);
+		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
+		glUniform1f(glGetUniformLocation(program, "reach"), thickness);
+		glUniform1f(glGetUniformLocation(program, "max_correction"), max_correction);
+		glUniform1i(glGetUniformLocation(program, "field_tex"), gpu_obstacles::kFieldUnit);
+		lists.Bind(program);
+		gpu_blocks::Pass(program, b.vao, now[1 - cur]);
+		cur = 1 - cur;
+		after.push_back(crossings(now[cur].Read(4)));
+	}
+	const double ms = Ms(t0);
+	char line[320];
+	std::snprintf(line, sizeof(line), "CCD in scene 5's layers (#92, %s): %zu crossings at the end of the substep, after 1, 2, 3, 4 passes %zu, %zu, %zu, %zu (%.1f ms, the builds' %d passes)",
+	              bvh ? "the linear BVH" : "the box hash", before, after[0], after[1], after[2], after[3], ms, build_passes);
+	Check(before > 20 && after[std::size_t(passes - 1)] * 10 <= before && after[3] <= after[1], line);
+	glDeleteProgram(program);
+	lists.Release();
+	if (bvh) tree.Release(); else hash.Release();
+	for (Texture* t : { &start, &now[0], &now[1], &pt }) t->Release();
 }
 
 // 4b. the force-based methods' self-collision (#76, velocity mode):
@@ -1462,6 +1630,9 @@ int main(int argc, char** argv) {
 	CheckBounds(b, false);
 	CheckBounds(b, true);
 	CheckVelocitySelfCollision(b);
+	CheckCcd(b);
+	CheckCcdScene(b, false);
+	CheckCcdScene(b, true);
 	// Offset Geometric Contact's sets (#96): the same against the CPU's SelfCollision with 'ogc'
 	const std::vector<std::vector<int>> ogc_hash = CheckSelfCollision(b, false, true), ogc_bvh = CheckSelfCollision(b, true, true);
 	differ = 0;

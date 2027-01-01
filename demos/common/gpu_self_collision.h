@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 1 January 2027
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
@@ -19,6 +19,10 @@
 //     'iterations' pushes apart (self_push.frag: ApplyGathered, the
 //     obstacles kept after each) and the friction between the layers
 //     (self_friction.frag: ApplyGatheredFriction), both from those codes
+//   - with CCD on, the displacement bounds off and the proximity tests (#92):
+//     'ccd_passes' passes of continuous collision detection after either
+//     mode's self-collision (Ccd(): shaders/collision/self_ccd.frag,
+//     collision/ccd.glsl; SelfCollision::Resolve's passes in Jacobi form)
 // A contact is a vertex closer than the thickness to a triangle not its own,
 // or an edge to an edge (shaders/collision/proximity.glsl, proximity.cpp's
 // tests), the side from the substep's start (the previous positions). A
@@ -120,6 +124,16 @@ struct GpuSelfCollision {
 	float max_speed = 10.0f;		// the displacement limit (m/s; self_limit.frag, the last sweep of self_velocity.frag)
 	int substep_count = 0;
 	float cell = 1, margin = 0;
+	// continuous collision detection (#92; ClothMethod::collision.ccd): with
+	// the displacement bounds off, 'ccd_passes' passes of self_ccd.frag after
+	// each substep's self-collision (the CPU's Resolve: the broad phase of the
+	// paths from the substep's start again, each pair tested along its path,
+	// pushed apart), each particle moved at most half the spacing a pass
+	// (CollisionPass's max_correction); programs for the position-based and
+	// force-based (VELOCITY) methods, each broad phase, made when first used
+	bool ccd = false;
+	int ccd_passes = 2;
+	GLuint ccd_program[2][2] = {};
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
 
 	// for 'gpu' (created), its grids 'columns' x 'rows', particles 'spacing' apart
@@ -158,6 +172,9 @@ struct GpuSelfCollision {
 			glDeleteFramebuffers(1, &t->framebuffer);
 		}
 		for (GLuint p : { copy, ahead, limit, limit_velocity, bound_program[0] }) glDeleteProgram(p);
+		for (auto& c : ccd_program)
+			for (GLuint p : c)
+				if (p) glDeleteProgram(p);
 		for (auto& v : variant)
 			for (GLuint p : v)
 				if (p) glDeleteProgram(p);
@@ -535,6 +552,7 @@ struct GpuSelfCollision {
 			std::swap(gpu.cur, gpu.spare);
 		}
 		passes += 3 + iterations + (friction > 0 ? 1 : 0);
+		Ccd(gpu, gpu.prev.texture, h, &o, nullptr, nullptr);		// with the bounds off
 		gpu_stages::Get().Enter(gpu_stages::kSolver);
 		if (bounds) {		// the pushes kept within the bounds too, then the next substep's
 			Limit(gpu, h);
@@ -605,6 +623,61 @@ struct GpuSelfCollision {
 			std::swap(*v, *v_spare);
 		}
 		passes += sweeps;
+		// with the bounds off, CCD on the paths from the substep's start (Verlet:
+		// the positions alone, its velocities are x - prev)
+		Ccd(gpu, from.texture, h, nullptr, verlet ? nullptr : vel, verlet ? nullptr : vel_spare);
+	}
+
+	// CCD (#92) on gpu.cur, the paths from 'start' (the substep's start, h
+	// before): 'ccd_passes' times the broad phase of the paths built again and
+	// self_ccd.frag, the obstacles 'o' kept (the position-based methods; none
+	// for the force-based, whose integration keeps them), the velocities 'vel'
+	// given the moves (vel_spare their spare; null: positions alone). Only
+	// with the displacement bounds off, and the proximity tests' contact model:
+	// the bounds keep the cloth from passing through itself already.
+	void Ccd(GpuCloth& gpu, GLuint start, float h, const gpu_obstacles::Obstacles* o, Target* vel, Target* vel_spare) {
+		if (!ccd || bounds || ogc || ccd_passes <= 0) return;
+		const gpu_stages::Scope stage(gpu_stages::kCcd);
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		const int velocity = vel ? 1 : 0, b = broad_phase != 0 ? 1 : 0;
+		GLuint& program = ccd_program[velocity][b];
+		if (!program) {
+			std::string source = gpu_cloth::WithDefine(gpu_shaders::kCollisionSelfCcd, "CCD");
+			if (velocity) source = gpu_cloth::WithDefine(source.c_str(), "VELOCITY");
+			if (b) { BvhPrograms(gpu); source = gpu_cloth::WithDefine(source.c_str(), "BVH"); }
+			program = Program(kPassVertex, source.c_str());
+		}
+		const float most = 0.5f * spacing;
+		for (int pass = 0; pass < ccd_passes; pass++) {
+			// boxes from the start to here, grown by the thickness; the cells as
+			// wide as the widest: the path at most max_speed h, and what the
+			// pushes and the passes before moved (at most 'most' each)
+			margin = Thickness();
+			cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * h + float(1 + pass) * most);
+			gpu.Forget();
+			passes += BuildBroadPhase(start, gpu.cur.texture);
+			gpu.Forget();		// the broad phase used OpenGL outside the GpuCloth's passes
+			gpu.Use(program);
+			UseBroadPhase(program, 4, 1, 0);		// gather_tex on unit 0, start_tex on 1
+			BindLists(gpu, program);				// (unused: a sampler array on no unit of its own)
+			glUniform2i(loc(program, "grid"), columns, rows);
+			glUniform1f(loc(program, "thickness"), Thickness());
+			glUniform1f(loc(program, "reach"), Thickness());
+			glUniform1i(loc(program, "evaluate_now"), 0);
+			glUniform1f(loc(program, "max_correction"), most);
+			if (velocity) { glUniform1f(loc(program, "h"), h); glUniform1i(loc(program, "verlet"), 0); }
+			if (o) o->Set(program, loc);
+			gpu.Forget();		// the broad phase's textures were bound outside the GpuCloth's passes
+			if (velocity) {
+				gpu.PassN(program, { &gpu.spare, vel_spare },
+				          { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture }, { "v_tex", vel->texture } });
+				std::swap(*vel, *vel_spare);
+			} else {
+				gpu.Pass(program, gpu.spare, { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture } });
+			}
+			std::swap(gpu.cur, gpu.spare);
+			passes++;
+		}
 	}
 
 private:

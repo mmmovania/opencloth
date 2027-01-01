@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Last modified: 29 December 2026 -->
+<!-- Last modified: 1 January 2027 -->
 <!-- web/test_gpu_blocks.html: checks the WebGL2 building blocks of 0.6 (#74,
      app/gpu_blocks.js) against the CPU, as demos/gpu_checks does in OpenGL 3.3:
      scatter-add (by blending, and by sorting and gathering), the bitonic sort
      and its lower bounds, the spatial hash and the self-collision's push apart
-     and friction (#76), and the funnel of contact scene 4 as a distance
+     and friction (#76), continuous collision detection in float (#92), and the funnel of contact scene 4 as a distance
      field in a 3D texture. Open it from a web server (modules do not load from
      file://); tools/check_gpu_web.sh runs it in a headless browser. The page's
      title ends in PASS or FAIL. -->
@@ -78,9 +78,9 @@ class CodeLists {
 		this.gl.deleteFramebuffer(this.copyFb);
 	}
 }
-import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_IMPLICIT, DEBUG_OGC_TOPOLOGY } from './app/gpu_shaders.js';
+import { DEBUG_CHECK_FIELD, DEBUG_CHECK_HASH, COLLISION_SELF_GATHER, COLLISION_SELF_PUSH, COLLISION_SELF_FRICTION, COLLISION_SELF_VELOCITY, COLLISION_SELF_BOUND, DEBUG_OGC_ENERGY, DEBUG_OGC_CONSTRAINT, DEBUG_OGC_PROJECTION, DEBUG_OGC_IMPLICIT, DEBUG_OGC_TOPOLOGY, DEBUG_CHECK_CCD } from './app/gpu_shaders.js';
 import { makeContactScene } from './app/contact_scenes.js';
-import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, closestPointOnTriangle, closestOnSegments, OGC_STANDOFF, OGC_EXPLICIT_CAP, OGC_EXPLICIT_DAMPING } from './app/collision.js';
+import { MeshCollider, SdfCollider, SelfCollision, CollisionPass, OgcContactEnergy, vertexTriangleCcd, edgeEdgeCcd, closestPointOnTriangle, closestOnSegments, OGC_STANDOFF, OGC_EXPLICIT_CAP, OGC_EXPLICIT_DAMPING } from './app/collision.js';
 
 const out = document.getElementById('out');
 let failures = 0;
@@ -769,6 +769,66 @@ function checkOgcEnergy(gl, b, constraints = false, projections = false, implici
 // collision/ogc.glsl's grid topology by arithmetic (#91) through
 // debug/ogc_topology.frag at every particle and edge of scene 5, against
 // collision.js's ogcTopology from the CPU's mesh (as gpu_checks)
+// continuous collision detection in float (#92, collision/ccd.glsl, as
+// demos/gpu_checks' CheckCcd): random vertex-triangle and edge-edge
+// motions, a quarter set up to pass through each other and a quarter nearly
+// coplanar, against collision.js vertexTriangleCcd and edgeEdgeCcd (double):
+// the GPU finds every pair the CPU finds, on the same side
+function checkCcd(gl, b) {
+	const cols = 64, rows = 64, n = cols * rows, edgeRows = rows / 2, thickness = 0.005, rnd = random(92), u = () => 2 * rnd() - 1;
+	const pts = new Float32Array(4 * 8 * n), cases = [];
+	for (let k = 0; k < n; k++) {
+		const kind = k % 4, edges = Math.floor(k / cols) >= edgeRows, c = new Float64Array(24);
+		const moving = (j) => j === 0 || (edges && j === 1);		// the point (edge) set up to pass through
+		for (let j = 0; j < 4; j++) for (let a = 0; a < 3; a++) c[3 * j + a] = 0.05 * u() + (a === 1 ? 1.0 : 0.3);
+		if (kind === 2) { const lift = 0.02 + 0.01 * u(); for (let j = 0; j < 4; j++) c[3 * j + 1] = 1.0 + 0.002 * u() + (moving(j) ? lift : 0); }
+		if (kind === 3) for (let j = 0; j < 4; j++) c[3 * j + 1] = 1.0 + 0.5 * thickness * u();
+		for (let j = 0; j < 4; j++)
+			for (let a = 0; a < 3; a++) {
+				let d = 0.03 * u();
+				if (kind === 2 && a === 1) d = moving(j) ? -0.045 + 0.005 * u() : 0.002 * u();
+				if (kind === 3 && a === 1) d = 0.5 * thickness * u();
+				c[12 + 3 * j + a] = c[3 * j + a] + d;
+			}
+		const col = k % cols, row = Math.floor(k / cols);
+		for (let j = 0; j < 8; j++) for (let a = 0; a < 3; a++) pts[4 * (row * 8 * cols + 8 * col + j) + a] = c[3 * j + a];
+		cases.push(c);
+	}
+	const points = new Texture(gl, 8 * cols, rows, 4, pts), result = new Texture(gl, cols, rows, 4), normal = new Texture(gl, cols, rows, 4);
+	const prog = program(gl, GLSL_PASS_VERTEX, GLSL_HEADER + DEBUG_CHECK_CCD);
+	gl.useProgram(prog);
+	bind(gl, prog, 'points', 0, points.texture);
+	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
+	gl.uniform1i(gl.getUniformLocation(prog, 'edge_rows'), edgeRows);
+	const fb = gl.createFramebuffer();
+	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, result.texture, 0);
+	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, normal.texture, 0);
+	gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+	b.pass(prog, { framebuffer: fb, w: cols, h: rows });
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	const got = result.read(), gn = normal.read();
+	const hits = [0, 0], missed = [0, 0], extra = [0, 0];
+	let flipped = 0;
+	cases.forEach((c, k) => {
+		const X0 = { x: [c[0], c[3], c[6], c[9]], y: [c[1], c[4], c[7], c[10]], z: [c[2], c[5], c[8], c[11]] };
+		const X1 = { x: [c[12], c[15], c[18], c[21]], y: [c[13], c[16], c[19], c[22]], z: [c[14], c[17], c[20], c[23]] };
+		const e = Math.floor(k / cols) >= edgeRows ? 1 : 0;
+		const contact = e ? edgeEdgeCcd(0, 1, 2, 3, X0, X1, thickness, true) : vertexTriangleCcd(0, 1, 2, 3, X0, X1, thickness, true);
+		const gpu = got[4 * k] > 0.5;
+		if (contact) hits[e]++;
+		if (contact && !gpu) missed[e]++;
+		if (gpu && !contact) extra[e]++;
+		if (contact && gpu && contact.n[0] * gn[4 * k] + contact.n[1] * gn[4 * k + 1] + contact.n[2] * gn[4 * k + 2] < 0) flipped++;
+	});
+	log(`CCD in float (#92): ${n - edgeRows * cols} vertex-triangle and ${edgeRows * cols} edge-edge cases, the CPU finds ${hits[0]} and ${hits[1]}; ` +
+		`the GPU misses ${missed[0]} and ${missed[1]}, finds ${extra[0]} and ${extra[1]} more (near grazing), ${flipped} on the other side`,
+		missed[0] === 0 && missed[1] === 0 && flipped === 0 && hits[0] > n / 32 && hits[1] > n / 32 && extra[0] + extra[1] < n / 50);
+	gl.deleteFramebuffer(fb);
+	gl.deleteProgram(prog);
+	for (const t of [points, result, normal]) t.release();
+}
+
 function checkOgcTopology(gl, b) {
 	const scene = makeContactScene(5), n = scene.cloth.particles.n, cols = scene.columns, rows = scene.rows, w = cols, h = n / w;
 	const cpu = new SelfCollision();
@@ -878,6 +938,7 @@ try {
 	checkBounds(gl, b, false);
 	checkBounds(gl, b, true);
 	checkVelocitySelfCollision(gl, b);
+	checkCcd(gl, b);
 	const ogcHash = checkSelfCollision(gl, b, false, true), ogcBvh = checkSelfCollision(gl, b, true, true);
 	const ogcDiffer = ogcHash.filter((c, k) => c !== ogcBvh[k]).length;
 	log(`Offset Geometric Contact's sets: the linear BVH finds the box hash's for every particle (${ogcDiffer} differ)`, ogcDiffer === 0);
