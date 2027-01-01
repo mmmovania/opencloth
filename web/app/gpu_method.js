@@ -90,6 +90,15 @@ const contactModelUI = (folder, energy = false) => {		// energy: VBD's and AVBD'
 };
 // the setting in a GPU method's panel
 const broadPhaseUI = (folder) => folder.add(ClothMethod.collision, 'gpuBroadPhase', { 'box hash': 0, 'linear BVH (Karras 2012)': 1 }).name('broad phase');
+// the displacement bounds (#95) and CCD (#92) in both modes' settings: CCD
+// and its resolve passes (the CPU methods' settings) act with the bounds off
+// and the proximity tests
+const boundsUI = (folder) => {
+	const c = ClothMethod.collision;
+	folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
+	folder.add(c, 'ccd').name('CCD with the bounds off (#92)');
+	folder.add(c, 'passes', 1, 20, 1).name('CCD passes');
+};
 // shaders/collision/self_contacts.glsl's contact lists here: a pass draws 4
 // outputs (WebGL2 promises 4), each particle's number of contacts then up
 // to 15 codes, and the second search (SECOND_LIST, #91) the next 16; both
@@ -675,6 +684,7 @@ const gpuMethod = (Reference) => class extends Reference {
 			contactModelUI(folder, !!this.implicitContacts);		// GPU Implicit Euler, Corotated FEM, Meshless Cloth: OGC's energy in the step (#96)
 			folder.add(c, 'regather', 1, 32, 1).name('gather again every (substeps)');
 			broadPhaseUI(folder);
+			boundsUI(folder);
 		}
 		folder.add(this.gpu, 'time').name('GPU time per step (ms)').listen().disable();
 	}
@@ -815,7 +825,7 @@ const positionSelf = (Base) => class extends Base {
 		folder.add(c, 'selfFriction', 0, 1, 0.01).name('friction between layers');
 		contactModelUI(folder, !!this.takesContactEnergy);		// GPU VBD, AVBD (OGC's energy) and PD (projective terms): their stiffness
 		broadPhaseUI(folder);
-		folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');		// off: with the Collision folder's CCD and the proximity tests, CCD after each substep (#92)
+		boundsUI(folder);
 	}
 	// the box hash's pairs (twice, for the sort; 48 a particle) and each
 	// key's first, the positions where the pairs are gathered and the

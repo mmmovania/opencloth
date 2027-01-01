@@ -236,6 +236,17 @@ protected:
 			                  "(Offset Geometric Contact, Chen et al. 2025): in a substep for the position-based methods,\n"
 			                  "between gatherings for the force-based ones; the cloth cannot pass through itself.\n"
 			                  "Off: every particle at most 10 m/s, and with CCD on (and the proximity tests) CCD after each substep (#92).");
+		// CCD (#92) and its resolve passes, the CPU methods' settings: with the bounds off and the proximity tests
+		ImGui::Checkbox("CCD with the bounds off (#92)", &collision.ccd);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Continuous collision detection after each substep's self-collision: the paths from the substep's\n"
+			                  "start tested, the pairs that meet on the way pushed apart ('CCD passes' times). Acts only with the\n"
+			                  "displacement bounds off and the proximity tests (the bounds already keep the cloth from passing\n"
+			                  "through itself). The contact scenes turn it on.");
+		if (collision.ccd) {
+			ImGui::SliderInt("CCD passes", &collision.passes, 1, 20);
+			if (collision.gpu_bounds || collision.ogc) ImGui::TextDisabled("(not running: the bounds are on or the contact model is OGC's)");
+		}
 	}
 	// the GPU self-collision's broad phase (#40), in both modes' settings
 	static void BroadPhaseUI() {
@@ -283,7 +294,7 @@ protected:
 			BoundsUI();
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
 			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep, the last");
-			ImGui::TextDisabled("keeping speeds to %.0f m/s (in place of CCD): %d passes", double(vself_.max_speed), vself_.passes);
+			ImGui::TextDisabled("keeping speeds to %.0f m/s (then CCD, #92): %d passes", double(vself_.max_speed), vself_.passes);
 			ImGui::TextDisabled("a frame.");
 		}
 	}
@@ -521,8 +532,8 @@ protected:
 			BroadPhaseUI();
 			BoundsUI();
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
-			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (in", double(self_.max_speed));
-			ImGui::TextDisabled("place of CCD); the hash of the substep's paths");
+			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (then", double(self_.max_speed));
+			ImGui::TextDisabled("CCD, #92); the hash of the substep's paths");
 			ImGui::TextDisabled("(%.0f cm cells): %d passes a frame.", double(self_.cell) * 100, self_.passes);
 		}
 	}
