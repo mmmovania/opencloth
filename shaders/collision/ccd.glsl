@@ -17,8 +17,13 @@
 // Each test returns the contact as proximity.glsl's do: the weights w of the
 // four points, the unit normal n turned to the side the pair started on, and
 // 'distance', the separation n . sum w[k] x1[k] at the end. Includes
-// collision/proximity.glsl first (a pair already within the thickness at the
-// end is a contact, as the CPU's Detect with 'proximity').
+// collision/proximity.glsl first (with ccd_proximity, a pair already within
+// the thickness at the end is a contact, as the CPU's Detect with
+// 'proximity').
+
+// ccd_proximity 0 (the impact zones and the fail-safe, #93): only the pairs
+// that pass through each other on the way, not those that merely end close
+uniform int ccd_proximity;
 
 // the roots in [0, 1] of c3 t^3 + c2 t^2 + c1 t + c0, in increasing order
 // (three samples, 0, 0.5 and 1, when all the coefficients vanish)
@@ -98,7 +103,7 @@ bool vertex_triangle_ccd(vec3 p0, vec3 a0, vec3 b0, vec3 c0, vec3 p1, vec3 a1, v
 	vec3 m = cross(b0 - a0, c0 - a0);
 	vec2 tri = join2(join2(span2(m, a0, a1), span2(m, b0, b1)), span2(m, c0, c1));
 	if (separated(length(m), span2(m, p0, p1), tri, thickness)) return false;
-	if (vertex_triangle(p1, a1, b1, c1, p0, a0, b0, c0, thickness, w, n, distance)) return true;
+	if (ccd_proximity != 0 && vertex_triangle(p1, a1, b1, c1, p0, a0, b0, c0, thickness, w, n, distance)) return true;
 	float roots[3];
 	int count = cubic_roots(coplanarity_cubic(a0, a1 - a0, b0, b1 - b0, c0, c1 - c0, p0, p1 - p0), roots);
 	for (int k = 0; k < count; k++) {
@@ -142,7 +147,7 @@ bool edge_edge_ccd(vec3 p10, vec3 p20, vec3 q10, vec3 q20, vec3 p11, vec3 p21, v
 	p10 -= o; p20 -= o; q10 -= o; q20 -= o; p11 -= o; p21 -= o; q11 -= o; q21 -= o;
 	vec3 m = cross(p20 - p10, q20 - q10);
 	if (separated(length(m), join2(span2(m, p10, p11), span2(m, p20, p21)), join2(span2(m, q10, q11), span2(m, q20, q21)), thickness)) return false;
-	if (edge_edge(p11, p21, q11, q21, p10, p20, q10, q20, thickness, w, n, distance)) return true;
+	if (ccd_proximity != 0 && edge_edge(p11, p21, q11, q21, p10, p20, q10, q20, thickness, w, n, distance)) return true;
 	float roots[3];
 	int count = cubic_roots(coplanarity_cubic(p10, p11 - p10, p20, p21 - p20, q10, q11 - q10, q20, q21 - q20), roots);
 	for (int k = 0; k < count; k++) {

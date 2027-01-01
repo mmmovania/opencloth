@@ -221,6 +221,7 @@ protected:
 		vself_.ogc = collision.ogc;
 		vself_.ccd = collision.ccd;			// (#92: with the bounds off and the proximity tests)
 		vself_.ccd_passes = collision.passes;
+		vself_.impact_zones = collision.impact_zones;	// (#93, after the CCD passes)
 		const float h = float(dt / substeps), frame = float(dt);
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
@@ -245,6 +246,11 @@ protected:
 			                  "through itself). The contact scenes turn it on.");
 		if (collision.ccd) {
 			ImGui::SliderInt("CCD passes", &collision.passes, 1, 20);
+			ImGui::Checkbox("impact zones (#93)", &collision.impact_zones);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("After the CCD passes, the particles of pairs still passing through each other join rigid zones\n"
+				                  "(Provot 1997, Bridson et al. 2002), each moved rigidly (2 rounds); then whatever still crosses goes\n"
+				                  "back to where it started (the fail-safe, 2 rounds; with zones off, the fail-safe alone).");
 			if (collision.gpu_bounds || collision.ogc) ImGui::TextDisabled("(not running: the bounds are on or the contact model is OGC's)");
 		}
 	}
@@ -491,6 +497,7 @@ protected:
 		self_.ogc = collision.ogc;
 		self_.ccd = collision.ccd;			// (#92: with the bounds off and the proximity tests)
 		self_.ccd_passes = collision.passes;
+		self_.impact_zones = collision.impact_zones;	// (#93, after the CCD passes)
 		const float hf = float(h);
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };

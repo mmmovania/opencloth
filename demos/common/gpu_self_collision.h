@@ -23,6 +23,9 @@
 //     'ccd_passes' passes of continuous collision detection after either
 //     mode's self-collision (Ccd(): shaders/collision/self_ccd.frag,
 //     collision/ccd.glsl; SelfCollision::Resolve's passes in Jacobi form)
+//     and, with the impact zones on (#93), the rigid impact zones and the
+//     last fail-safe (Zones(): zone_label.frag, zone_sum.vert, zone_move.frag,
+//     zone_failsafe.frag; Resolve's steps 2 and 3)
 // A contact is a vertex closer than the thickness to a triangle not its own,
 // or an edge to an edge (shaders/collision/proximity.glsl, proximity.cpp's
 // tests), the side from the substep's start (the previous positions). A
@@ -134,6 +137,21 @@ struct GpuSelfCollision {
 	bool ccd = false;
 	int ccd_passes = 2;
 	GLuint ccd_program[2][2] = {};
+	// the rigid impact zones and the last fail-safe after the CCD passes (#93;
+	// ClothMethod::collision.impact_zones), as SelfCollision::Resolve's steps 2
+	// and 3: 'zone_rounds' rounds of the search for the pairs still passing
+	// through each other (self_gather.frag with CCD, ccd_proximity 0), the
+	// zones' labels ('label_passes' of zone_label.frag), their sums (points
+	// drawn into their roots' texels with blending: zone_sum.vert) and the
+	// rigid motion (zone_move.frag); then 'failsafe_rounds' searches, each
+	// putting back to its start every free particle still crossing
+	// (zone_failsafe.frag). Fixed numbers of rounds (the CPU's go on until
+	// nothing crosses: a read back would stall the GPU). Made when first used.
+	bool impact_zones = true;
+	int zone_rounds = 2, label_passes = 8, failsafe_rounds = 2;		// (each round a broad phase, a search and its passes: every substep, so kept few)
+	Target labels[2], sums[5];
+	GLuint zone_fb = 0, zone_sum = 0;
+	GLuint zone_gather[2][2] = {}, zone_label[2] = {}, zone_move[2] = {}, zone_failsafe[2][2] = {};
 	int passes = 0;					// the last frame's: the copies, the hash, the pushes and the friction
 
 	// for 'gpu' (created), its grids 'columns' x 'rows', particles 'spacing' apart
@@ -175,6 +193,16 @@ struct GpuSelfCollision {
 		for (auto& c : ccd_program)
 			for (GLuint p : c)
 				if (p) glDeleteProgram(p);
+		for (GLuint p : { zone_sum, zone_label[0], zone_label[1], zone_move[0], zone_move[1], zone_gather[0][0], zone_gather[0][1], zone_gather[1][0],
+		                  zone_gather[1][1], zone_failsafe[0][0], zone_failsafe[0][1], zone_failsafe[1][0], zone_failsafe[1][1] })
+			if (p) glDeleteProgram(p);
+		if (zone_fb) {
+			glDeleteFramebuffers(1, &zone_fb);
+			for (Target* t : { &labels[0], &labels[1], &sums[0], &sums[1], &sums[2], &sums[3], &sums[4] }) {
+				glDeleteTextures(1, &t->texture);
+				glDeleteFramebuffers(1, &t->framebuffer);
+			}
+		}
 		for (auto& v : variant)
 			for (GLuint p : v)
 				if (p) glDeleteProgram(p);
@@ -636,7 +664,7 @@ struct GpuSelfCollision {
 	// with the displacement bounds off, and the proximity tests' contact model:
 	// the bounds keep the cloth from passing through itself already.
 	void Ccd(GpuCloth& gpu, GLuint start, float h, const gpu_obstacles::Obstacles* o, Target* vel, Target* vel_spare) {
-		if (!ccd || bounds || ogc || ccd_passes <= 0) return;
+		if (!ccd || bounds || ogc) return;
 		const gpu_stages::Scope stage(gpu_stages::kCcd);
 		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
 		const int velocity = vel ? 1 : 0, b = broad_phase != 0 ? 1 : 0;
@@ -665,7 +693,9 @@ struct GpuSelfCollision {
 			glUniform1f(loc(program, "reach"), Thickness());
 			glUniform1i(loc(program, "evaluate_now"), 0);
 			glUniform1f(loc(program, "max_correction"), most);
+			glUniform1i(loc(program, "ccd_proximity"), 1);
 			if (velocity) { glUniform1f(loc(program, "h"), h); glUniform1i(loc(program, "verlet"), 0); }
+			glUniform1i(loc(program, "field_tex"), gpu_obstacles::kFieldUnit);		// a 3D sampler on a unit of its own, though unused without obstacles
 			if (o) o->Set(program, loc);
 			gpu.Forget();		// the broad phase's textures were bound outside the GpuCloth's passes
 			if (velocity) {
@@ -674,6 +704,144 @@ struct GpuSelfCollision {
 				std::swap(*vel, *vel_spare);
 			} else {
 				gpu.Pass(program, gpu.spare, { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture } });
+			}
+			std::swap(gpu.cur, gpu.spare);
+			passes++;
+		}
+		Zones(gpu, start, h, vel, vel_spare);
+	}
+
+	// the rigid impact zones and the fail-safe (#93) after the CCD passes, on
+	// gpu.cur from 'start' (as Ccd's arguments; the obstacles are not kept:
+	// a zone's motion is its members', which were outside them)
+	void Zones(GpuCloth& gpu, GLuint start, float h, Target* vel, Target* vel_spare) {
+		const int velocity = vel ? 1 : 0, b = broad_phase != 0 ? 1 : 0;
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		auto made = [&](GLuint& program, const char* source, std::initializer_list<const char*> defines) {
+			if (program) return program;
+			std::string text = source;
+			for (const char* d : defines) text = gpu_cloth::WithDefine(text.c_str(), d);
+			if (b) text = gpu_cloth::WithDefine(text.c_str(), "BVH");
+			return program = Program(kPassVertex, text.c_str());
+		};
+		const GLuint search_c = made(zone_gather[b][0], gpu_shaders::kCollisionSelfGather, { "CCD" });
+		const GLuint more_c = made(zone_gather[b][1], gpu_shaders::kCollisionSelfGather, { "CCD", "SECOND_LIST" });
+		const GLuint label = made(zone_label[b], gpu_shaders::kCollisionZoneLabel, { "CCD" });
+		const GLuint fail = velocity ? made(zone_failsafe[b][1], gpu_shaders::kCollisionZoneFailsafe, { "CCD", "VELOCITY" })
+		                             : made(zone_failsafe[b][0], gpu_shaders::kCollisionZoneFailsafe, { "CCD" });
+		if (!zone_move[velocity]) {
+			zone_move[velocity] = Program(kPassVertex, velocity ? gpu_cloth::WithDefine(gpu_shaders::kCollisionZoneMove, "VELOCITY").c_str()
+			                                                    : gpu_shaders::kCollisionZoneMove);
+		}
+		if (!zone_sum) zone_sum = Program(gpu_shaders::kCollisionZoneSumVertex, gpu_shaders::kCollisionZoneSumFragment);
+		if (!zone_fb) {
+			glGenFramebuffers(1, &zone_fb);
+			for (Target* t : { &labels[0], &labels[1], &sums[0], &sums[1], &sums[2], &sums[3], &sums[4] }) t->Create(gpu.width, gpu.height, nullptr);
+		}
+		// the search for the pairs passing through each other on their paths
+		// from 'start' to gpu.cur: into the lists, the later passes' (the
+		// cells as Ccd's last pass's, the zones' motion within the paths)
+		const float most = 0.5f * spacing;
+		auto search_crossings = [&]() {
+			margin = Thickness();
+			cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * (margin + max_speed * h + float(1 + ccd_passes) * most);
+			gpu.Forget();
+			passes += BuildBroadPhase(start, gpu.cur.texture);
+			gpu.Forget();
+			for (GLuint p : { search_c, more_c, label, fail }) {
+				gpu.Use(p);
+				UseBroadPhase(p, 4, 1, 0);		// gather_tex on unit 0, start_tex on 1
+				glUniform2i(loc(p, "grid"), columns, rows);
+				glUniform1f(loc(p, "thickness"), Thickness());
+				glUniform1f(loc(p, "reach"), Thickness());
+				glUniform1i(loc(p, "evaluate_now"), 0);
+				glUniform1i(loc(p, "ccd_proximity"), 0);
+			}
+			gpu.Forget();
+			gpu.PassTo(lists_fb, kListLayers, search_c, { { "gather_tex", gpu.cur.texture }, { "start_tex", start } });
+			SearchMore(gpu, gpu.cur.texture, start, Thickness(), more_c);
+			for (GLuint p : { label, fail }) {
+				gpu.Use(p);
+				BindLists(gpu, p);
+			}
+			gpu.Forget();
+			passes += 2;
+		};
+		int l = 0;
+		if (impact_zones && zone_rounds > 0) {
+			gpu.Use(label);
+			glUniform1i(loc(label, "init"), 1);
+			BindLists(gpu, label);		// (the lists' sampler array on its own unit before the first draw, though unused here)
+			gpu.Pass(label, labels[0], { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "label_tex", labels[1].texture } });
+			passes++;
+			for (int round = 0; round < zone_rounds; round++) {
+				search_crossings();
+				gpu.Use(label);
+				glUniform1i(loc(label, "init"), 0);
+				for (int k = 0; k < label_passes; k++) {
+					gpu.Pass(label, labels[1 - l], { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "label_tex", labels[l].texture } });
+					l = 1 - l;
+				}
+				// the sums: each particle a point into its zone's texel, added
+				glBindFramebuffer(GL_FRAMEBUFFER, zone_fb);
+				glViewport(0, 0, gpu.width, gpu.height);
+				glUseProgram(zone_sum);
+				gpu_blocks::Bind(zone_sum, "label_tex", 0, labels[l].texture);
+				gpu_blocks::Bind(zone_sum, "x_tex", 1, gpu.cur.texture);
+				gpu_blocks::Bind(zone_sum, "start_tex", 2, start);
+				gpu_blocks::Bind(zone_sum, "pin_tex", 3, gpu.pins.texture);
+				glEnable(GL_BLEND);
+				glBlendFunc(GL_ONE, GL_ONE);
+				glBlendEquation(GL_FUNC_ADD);
+				glBindVertexArray(blocks.vao);
+				static const GLenum three[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+				for (int part = 0; part < 2; part++) {
+					const int count = part == 0 ? 3 : 2;
+					for (int k = 0; k < 3; k++)
+						glFramebufferTexture2D(GL_FRAMEBUFFER, GLenum(GL_COLOR_ATTACHMENT0 + k), GL_TEXTURE_2D,
+						                       k < count ? sums[part * 3 + k].texture : 0, 0);
+					glDrawBuffers(count, three);
+					glClearColor(0, 0, 0, 0);
+					glClear(GL_COLOR_BUFFER_BIT);
+					glUniform1i(glGetUniformLocation(zone_sum, "part"), part);
+					glDrawArrays(GL_POINTS, 0, gpu.width * gpu.height);
+				}
+				glDisable(GL_BLEND);
+				glDrawBuffers(1, three);
+				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				gpu.Forget();		// drawn outside the GpuCloth's passes
+				// each zone moved rigidly
+				const GLuint move = zone_move[velocity];
+				gpu.Use(move);
+				if (velocity) { glUniform1f(loc(move, "h"), h); glUniform1i(loc(move, "verlet"), 0); }
+				if (velocity) {
+					gpu.PassN(move, { &gpu.spare, vel_spare },
+					          { { "x_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture }, { "label_tex", labels[l].texture },
+					            { "sum0_tex", sums[0].texture }, { "sum1_tex", sums[1].texture }, { "sum2_tex", sums[2].texture },
+					            { "sum3_tex", sums[3].texture }, { "sum4_tex", sums[4].texture }, { "v_tex", vel->texture } });
+					std::swap(*vel, *vel_spare);
+				} else {
+					gpu.Pass(move, gpu.spare,
+					         { { "x_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture }, { "label_tex", labels[l].texture },
+					           { "sum0_tex", sums[0].texture }, { "sum1_tex", sums[1].texture }, { "sum2_tex", sums[2].texture },
+					           { "sum3_tex", sums[3].texture }, { "sum4_tex", sums[4].texture } });
+				}
+				std::swap(gpu.cur, gpu.spare);
+				passes += label_passes + 3;
+			}
+		}
+		// the fail-safe: a free particle still crossing back to its start
+		for (int round = 0; round < failsafe_rounds; round++) {
+			search_crossings();
+			gpu.Use(fail);
+			if (velocity) { glUniform1f(loc(fail, "h"), h); glUniform1i(loc(fail, "verlet"), 0); }
+			gpu.Forget();
+			if (velocity) {
+				gpu.PassN(fail, { &gpu.spare, vel_spare }, { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture },
+				                                           { "v_tex", vel->texture } });
+				std::swap(*vel, *vel_spare);
+			} else {
+				gpu.Pass(fail, gpu.spare, { { "gather_tex", gpu.cur.texture }, { "start_tex", start }, { "pin_tex", gpu.pins.texture } });
 			}
 			std::swap(gpu.cur, gpu.spare);
 			passes++;

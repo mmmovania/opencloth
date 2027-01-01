@@ -17,7 +17,9 @@
 //   4c. continuous collision detection in float (#92, collision/ccd.glsl):
 //      random and set-up vertex-triangle and edge-edge motions against
 //      VertexTriangleCcd and EdgeEdgeCcd on the CPU; 4d. its passes
-//      (self_ccd.frag) in scene 5's layers, the crossings before and after
+//      (self_ccd.frag) in scene 5's layers, the crossings before and after;
+//      4e. the rigid impact zones and the fail-safe (#93) after them, on a
+//      motion through a layer that CCD alone cannot undo, against the CPU
 //   4b. the force-based methods' self-collision on the velocities (#76,
 //      self_ahead.frag, self_gather.frag, self_velocity.frag): the layers
 //      moving towards each other, the pairs gathered ahead and 4 sweeps,
@@ -32,6 +34,7 @@
 #include <GLFW/glfw3.h>
 
 #include "../common/gpu_blocks.h"
+#include "../common/gpu_self_collision.h"
 #include "opencloth/contact_scenes.h"
 #include "opencloth/ccd.h"
 #include "opencloth/collision_pass.h"
@@ -555,6 +558,7 @@ void CheckCcd(gpu_blocks::Blocks& b) {
 	gpu_blocks::Bind(q, "points", 0, points.texture);
 	glUniform1f(glGetUniformLocation(q, "thickness"), thickness);
 	glUniform1i(glGetUniformLocation(q, "edge_rows"), edge_rows);
+	glUniform1i(glGetUniformLocation(q, "ccd_proximity"), 1);
 	static const GLenum two[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
 	glBindFramebuffer(GL_FRAMEBUFFER, result.framebuffer);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, normal.texture, 0);
@@ -657,6 +661,7 @@ void CheckCcdScene(gpu_blocks::Blocks& b, bool bvh) {
 		glUniform1f(glGetUniformLocation(program, "thickness"), thickness);
 		glUniform1f(glGetUniformLocation(program, "reach"), thickness);
 		glUniform1f(glGetUniformLocation(program, "max_correction"), max_correction);
+		glUniform1i(glGetUniformLocation(program, "ccd_proximity"), 1);
 		glUniform1i(glGetUniformLocation(program, "field_tex"), gpu_obstacles::kFieldUnit);
 		lists.Bind(program);
 		gpu_blocks::Pass(program, b.vao, now[1 - cur]);
@@ -672,6 +677,128 @@ void CheckCcdScene(gpu_blocks::Blocks& b, bool bvh) {
 	lists.Release();
 	if (bvh) tree.Release(); else hash.Release();
 	for (Texture* t : { &start, &now[0], &now[1], &pt }) t->Release();
+}
+
+// 4e. the rigid impact zones and the fail-safe (#93, gpu_self_collision.h
+// Ccd and Zones): scene 5's middle layer's far half moved 8 cm down in one
+// substep, through the bottom layer 6 cm below, so that it ends through it,
+// the others a little; the CCD passes,
+// the zones and the fail-safe of GpuSelfCollision on a GpuCloth, against the
+// crossings at the end before, and against the CPU's SelfCollision::Resolve
+// on the same motion; every zone of the GPU's (its labels read back) moved
+// rigidly (the distances between its members as at the start)
+void CheckZones(bool bvh) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size());
+	const float thickness = 0.01f, spacing = 0.1f, h = 0.01f;		// max_speed h = 10 cm: the paths within the cells
+	gpu_cloth::GpuCloth gpu;
+	gpu.Create(scene.cloth, scene.columns, scene.rows);
+	const std::size_t texels = std::size_t(gpu.width) * std::size_t(gpu.height);
+	std::mt19937 rng(94);
+	std::uniform_real_distribution<float> u(-1, 1);
+	std::vector<float> x0(4 * texels, 0.0f), x1(4 * texels, 0.0f);
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		const int layer = k / (scene.columns * scene.rows);
+		x0[q] = float(p.x[std::size_t(k)]); x0[q + 1] = float(p.y[std::size_t(k)]); x0[q + 2] = float(p.z[std::size_t(k)]);
+		x1[q] = x0[q] + 0.003f * u(rng);
+		// the middle layer's far half 8 cm down, its near half staying: it ends
+		// through the bottom layer along a line across it
+		const int column = k % scene.columns;
+		const float ramp = std::min(std::max(float(column - scene.columns / 2) / 3.0f, 0.0f), 1.0f);
+		x1[q + 1] = x0[q + 1] + (layer == 1 ? -0.08f * ramp + 0.003f * u(rng) : 0.003f * u(rng));
+		x1[q + 2] = x0[q + 2] + 0.003f * u(rng);
+	}
+	for (gpu_cloth::Target* t : { &gpu.prev, &gpu.cur }) {
+		glBindTexture(GL_TEXTURE_2D, t->texture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, t == &gpu.prev ? x0.data() : x1.data());
+	}
+	gpu.Forget();
+	const CollisionMesh mesh = MakeCollisionMesh(scene.cloth);
+	auto crossings = [&](const float* x) {
+		std::vector<Real> cx(static_cast<std::size_t>(n)), cy(static_cast<std::size_t>(n)), cz(static_cast<std::size_t>(n));
+		for (int k = 0; k < n; k++) { cx[std::size_t(k)] = x[4 * k]; cy[std::size_t(k)] = x[4 * k + 1]; cz[std::size_t(k)] = x[4 * k + 2]; }
+		return CountIntersections(mesh, Points{ cx.data(), cy.data(), cz.data() });
+	};
+	auto read = [&](const gpu_cloth::Target& t) {
+		std::vector<float> out(4 * texels);
+		glBindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
+		glReadPixels(0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, out.data());
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		gpu.Forget();
+		return out;
+	};
+	const std::size_t before = crossings(x1.data());
+	// the GPU: CCD only, then with the zones and the fail-safe (one
+	// GpuSelfCollision: the GpuCloth keeps its programs' uniforms, which a
+	// program made again under the same number would not have)
+	gpu_cloth::GpuSelfCollision self;
+	self.Create(gpu, scene.columns, scene.rows, spacing);
+	self.thickness = thickness;
+	self.broad_phase = bvh ? 1 : 0;
+	self.bounds = self.ogc = false;
+	self.ccd = true;
+	self.SelectBroadPhase(gpu);
+	auto run = [&](bool zones, std::vector<float>& labels) {
+		glBindTexture(GL_TEXTURE_2D, gpu.cur.texture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, x1.data());
+		gpu.Forget();
+		self.impact_zones = zones;
+		self.failsafe_rounds = zones ? 2 : 0;
+		self.bvh_built = false;
+		const auto t0 = std::chrono::steady_clock::now();
+		self.Ccd(gpu, gpu.prev.texture, h, nullptr, nullptr, nullptr);
+		glFinish();
+		const double ms = Ms(t0);
+		if (zones) labels = read(self.labels[self.label_passes * self.zone_rounds % 2]);
+		return ms;
+	};
+	std::vector<float> labels;
+	self.ccd_passes = 2;
+	run(false, labels);
+	const std::vector<float> ccd_x = read(gpu.cur);
+	const std::size_t after_ccd = crossings(ccd_x.data());
+	self.ccd_passes = 0;		// the zones and the fail-safe alone, as the CPU's with no resolve passes
+	const double ms = run(true, labels);
+	const std::vector<float> got = read(gpu.cur);
+	const std::size_t after = crossings(got.data());
+	// the zones: rigid (each member's distance to its root as at the start)
+	std::size_t zone_particles = 0, moved = 0;
+	double worst = 0;
+	for (int k = 0; k < n; k++) {
+		const int root = int(labels[4 * std::size_t(k)]);
+		if (root == k || root < 0 || root >= n) continue;
+		zone_particles++;
+		const Vec3 a0(x0[4 * k], x0[4 * k + 1], x0[4 * k + 2]), b0(x0[4 * root], x0[4 * root + 1], x0[4 * root + 2]);
+		const Vec3 a(got[4 * k], got[4 * k + 1], got[4 * k + 2]), b(got[4 * root], got[4 * root + 1], got[4 * root + 2]);
+		worst = std::max(worst, double(std::fabs(Length(a - b) - Length(a0 - b0))));
+		if (Length(a - a0) > Real(1e-6)) moved++;
+	}
+	// the CPU on the same motion
+	SelfCollision cpu;
+	cpu.Init(scene.cloth);
+	cpu.thickness = Real(thickness);
+	cpu.max_correction = Real(0.5) * Real(spacing);
+	cpu.passes = 0;
+	std::vector<Real> sx(static_cast<std::size_t>(n)), sy(static_cast<std::size_t>(n)), sz(static_cast<std::size_t>(n)), x(static_cast<std::size_t>(n)),
+		y(static_cast<std::size_t>(n)), z(static_cast<std::size_t>(n)), inv_mass(static_cast<std::size_t>(n));
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k), i = std::size_t(k);
+		sx[i] = x0[q]; sy[i] = x0[q + 1]; sz[i] = x0[q + 2];
+		x[i] = x1[q]; y[i] = x1[q + 1]; z[i] = x1[q + 2];
+		inv_mass[i] = p.inv_mass[i];
+	}
+	const SelfCollisionStats stats = cpu.Resolve(Points{ sx.data(), sy.data(), sz.data() }, x.data(), y.data(), z.data(), inv_mass.data());
+	const std::size_t cpu_after = CountIntersections(mesh, Points{ x.data(), y.data(), z.data() });
+	char line[400];
+	std::snprintf(line, sizeof(line), "impact zones and fail-safe (#93, %s): %zu crossings at the end of the substep, %zu after 2 CCD passes; with none, %zu after the zones "
+	              "and the fail-safe (%.1f ms); %zu particles in zones, rigid to %.2g m; the CPU's Resolve: %zu zones of %zu particles, %zu put back, %zu crossings",
+	              bvh ? "the linear BVH" : "the box hash", before, after_ccd, after, ms, zone_particles, worst, stats.zones, stats.zone_particles, stats.frozen, cpu_after);
+	Check(before > 50 && after_ccd == 0 && after == 0 && zone_particles > 0 && worst < 1e-4 && glGetError() == GL_NO_ERROR, line);
+	self.Release();
+	gpu.Release();
 }
 
 // 4b. the force-based methods' self-collision (#76, velocity mode):
@@ -1633,6 +1760,8 @@ int main(int argc, char** argv) {
 	CheckCcd(b);
 	CheckCcdScene(b, false);
 	CheckCcdScene(b, true);
+	CheckZones(false);
+	CheckZones(true);
 	// Offset Geometric Contact's sets (#96): the same against the CPU's SelfCollision with 'ogc'
 	const std::vector<std::vector<int>> ogc_hash = CheckSelfCollision(b, false, true), ogc_bvh = CheckSelfCollision(b, true, true);
 	differ = 0;

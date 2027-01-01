@@ -800,6 +800,7 @@ function checkCcd(gl, b) {
 	bind(gl, prog, 'points', 0, points.texture);
 	gl.uniform1f(gl.getUniformLocation(prog, 'thickness'), thickness);
 	gl.uniform1i(gl.getUniformLocation(prog, 'edge_rows'), edgeRows);
+	gl.uniform1i(gl.getUniformLocation(prog, 'ccd_proximity'), 1);
 	const fb = gl.createFramebuffer();
 	gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
 	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, result.texture, 0);

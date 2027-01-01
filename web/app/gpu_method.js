@@ -98,6 +98,7 @@ const boundsUI = (folder) => {
 	folder.add(c, 'gpuBounds').name('displacement bounds (OGC, #95)');
 	folder.add(c, 'ccd').name('CCD with the bounds off (#92)');
 	folder.add(c, 'passes', 1, 20, 1).name('CCD passes');
+	folder.add(c, 'impactZones').name('impact zones (#93)');
 };
 // shaders/collision/self_contacts.glsl's contact lists here: a pass draws 4
 // outputs (WebGL2 promises 4), each particle's number of contacts then up
@@ -747,21 +748,129 @@ function boundRadius(before, scale, floorMove) {
 // the spacing a pass. 'velocity': the force-based methods' state (x, v), the
 // moves added to v (Verlet's (x, prev): kept)
 const CCD = '#define CCD\n', VELOCITY = '#define VELOCITY\n';
-const ccdOn = () => { const c = ClothMethod.collision; return c.self && c.ccd && !c.gpuBounds && !c.ogc && c.passes > 0; };
+const ccdOn = () => { const c = ClothMethod.collision; return c.self && c.ccd && !c.gpuBounds && !c.ogc; };
 function ccdPass(m, velocity) {
 	const key = (useBvh() ? 1 : 0) + (velocity ? 2 : 0);
 	m.ccdPasses = m.ccdPasses || {};
 	if (!m.ccdPasses[key]) {
 		const u = (value) => ({ value });
 		m.ccdPasses[key] = m.pass(LIST_TEXTURES + CCD + (key & 1 ? BVH : '') + (velocity ? VELOCITY : '') + S.COLLISION_SELF_CCD,
-			{ ...selfUniforms(), max_correction: u(0.05), v_tex: u(null), h: u(0), verlet: u(0) });
+			{ ...selfUniforms(), max_correction: u(0.05), v_tex: u(null), h: u(0), verlet: u(0), ccd_proximity: u(1) });
 	}
 	return m.ccdPasses[key];
 }
+// the rigid impact zones and the fail-safe after the CCD passes (#93;
+// gpu_self_collision.h's Zones), with collision.impactZones: zoneRounds
+// rounds of the search for the pairs still passing through each other
+// (self_gather.frag with CCD, ccd_proximity 0), the zones' labels
+// (labelPasses of zone_label.frag), their sums (points drawn into their
+// roots' texels with additive blending: zone_sum.vert, which needs
+// EXT_float_blend; without it, the fail-safe alone) and the rigid motion
+// (zone_move.frag); then failsafeRounds searches, each putting back to its
+// start every free particle still crossing (zone_failsafe.frag)
+const ZONES = { zoneRounds: 2, labelPasses: 8, failsafeRounds: 2 };		// (each round a broad phase, a search and its passes, every substep)
+function zonePasses(m, velocity) {
+	const key = (useBvh() ? 1 : 0) + (velocity ? 2 : 0), b = key & 1 ? BVH : '';
+	m.zonePassSets = m.zonePassSets || {};
+	if (!m.zonePassSets[key]) {
+		const u = (value) => ({ value }), V = velocity ? VELOCITY : '';
+		const zone = () => ({ ...selfUniforms(), ccd_proximity: u(0) });
+		m.zonePassSets[key] = {
+			search: m.pass(LIST_TEXTURES + CCD + b + S.COLLISION_SELF_GATHER, zone()),
+			more: m.pass(LIST_TEXTURES + SECOND_LIST + CCD + b + S.COLLISION_SELF_GATHER, zone()),
+			label: m.pass(LIST_TEXTURES + CCD + b + S.COLLISION_ZONE_LABEL, { ...zone(), label_tex: u(null), init: u(0) }),
+			move: m.pass(V + S.COLLISION_ZONE_MOVE, { x_tex: u(null), start_tex: u(null), pin_tex: u(null), label_tex: u(null), sum0_tex: u(null),
+				sum1_tex: u(null), sum2_tex: u(null), sum3_tex: u(null), sum4_tex: u(null), v_tex: u(null), h: u(0), verlet: u(0) }),
+			failsafe: m.pass(LIST_TEXTURES + CCD + b + V + S.COLLISION_ZONE_FAILSAFE, { ...zone(), v_tex: u(null), h: u(0), verlet: u(0) }),
+		};
+	}
+	return m.zonePassSets[key];
+}
+// the labels, the sums and the points that draw them, made once for m
+function zoneState(m) {
+	if (m.zones) return m.zones;
+	const u = (value) => ({ value }), n = m.width * m.height;
+	const canBlend = !!m.renderer.getContext().getExtension('EXT_float_blend');
+	const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: 'precision highp sampler2D;\n' + S.COLLISION_ZONE_SUM_VERTEX,
+		fragmentShader: S.COLLISION_ZONE_SUM_FRAGMENT, uniforms: { label_tex: u(null), x_tex: u(null), start_tex: u(null), pin_tex: u(null), part: u(0) },
+		depthTest: false, depthWrite: false, transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+		blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor });
+	const geometry = new THREE.BufferGeometry();
+	geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * n), 3));		// (three.js wants one; the shader uses gl_VertexID)
+	const points = new THREE.Points(geometry, material);
+	points.frustumCulled = false;
+	const scene = new THREE.Scene();
+	scene.add(points);
+	m.zones = { canBlend, labels: [m.target(), m.target()], sums: [m.target(3), m.target(3)], scene, material };
+	m.targets.push(...m.zones.labels, ...m.zones.sums);
+	return m.zones;
+}
+function selfZones(m, { start, h, spacing, thickness, maxSpeed, velocity, verlet, lists, x, v, out, swap }) {
+	const c = ClothMethod.collision, P = zonePasses(m, velocity), Z = zoneState(m), most = 0.5 * spacing;
+	let passes = 0;
+	// the search for the pairs passing through each other on their paths from start to x() into the lists
+	const searchCrossings = () => {
+		const cell = 1.5 * Math.SQRT2 * spacing + 2 * (thickness + maxSpeed * h + (1 + c.passes) * most);
+		const built = m.buildBroadPhase(start, x(), thickness, cell, 0.5 * spacing, true);
+		for (const pass of [P.search, P.label, P.failsafe])
+			Object.assign(pass.uniforms, built.uniforms, { gather_tex: { value: x() }, start_tex: { value: start }, pin_tex: { value: m.pinTexture },
+				thickness: { value: thickness }, reach: { value: thickness }, evaluate_now: { value: 0 }, grid: { value: [m.width, m.rows] } });
+		m.searchLists(lists, P.search, P.more);
+		P.label.uniforms.lists.value = P.failsafe.uniforms.lists.value = lists.array;
+		passes += built.passes + 2;
+	};
+	if (c.impactZones && Z.canBlend) {
+		const L = P.label.uniforms, M = P.move.uniforms, r = m.renderer;
+		let l = 0;
+		Object.assign(L, { gather_tex: { value: x() }, start_tex: { value: start }, label_tex: { value: Z.labels[1].texture }, lists: { value: lists.array } });
+		L.init.value = 1;
+		m.run(P.label, Z.labels[0]);
+		L.init.value = 0;
+		for (let round = 0; round < ZONES.zoneRounds; round++) {
+			searchCrossings();
+			for (let k = 0; k < ZONES.labelPasses; k++) {
+				L.label_tex.value = Z.labels[l].texture;
+				m.run(P.label, Z.labels[1 - l]);
+				l = 1 - l;
+			}
+			// the sums: each particle a point into its zone's texel, added by blending
+			const U = Z.material.uniforms, before = r.getRenderTarget(), colour = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
+			Object.assign(U, { label_tex: { value: Z.labels[l].texture }, x_tex: { value: x() }, start_tex: { value: start }, pin_tex: { value: m.pinTexture } });
+			r.setClearColor(0x000000, 0);
+			for (let part = 0; part < 2; part++) {
+				U.part.value = part;
+				r.setRenderTarget(Z.sums[part]);
+				r.clear(true, false, false);
+				r.render(Z.scene, m.quadCamera);
+			}
+			r.setClearColor(colour, alpha);
+			r.setRenderTarget(before);
+			// each zone moved rigidly
+			Object.assign(M, { x_tex: { value: x() }, start_tex: { value: start }, pin_tex: { value: m.pinTexture }, label_tex: { value: Z.labels[l].texture } });
+			[M.sum0_tex.value, M.sum1_tex.value, M.sum2_tex.value] = Z.sums[0].textures;
+			[M.sum3_tex.value, M.sum4_tex.value] = Z.sums[1].textures;
+			if (velocity) { M.v_tex.value = v(); M.h.value = h; M.verlet.value = verlet ? 1 : 0; }
+			m.run(P.move, out());
+			swap();
+			passes += ZONES.labelPasses + 3;
+		}
+	}
+	// the fail-safe: a free particle still crossing back to its start
+	for (let round = 0; round < ZONES.failsafeRounds; round++) {
+		searchCrossings();
+		const F = P.failsafe.uniforms;
+		if (velocity) { F.v_tex.value = v(); F.h.value = h; F.verlet.value = verlet ? 1 : 0; }
+		m.run(P.failsafe, out());
+		swap();
+		passes++;
+	}
+	return passes;
+}
 // on m: x() the positions' texture now (v() the velocities', velocity mode),
 // out() the target written, swap() after each pass; start the substep's
-// start; returns the passes run
-function selfCcd(m, { start, h, spacing, thickness, maxSpeed, o, velocity = false, verlet = false, x, v, out, swap }) {
+// start; lists: the contact lists the zones' searches use; returns the
+// passes run
+function selfCcd(m, { start, h, spacing, thickness, maxSpeed, o, velocity = false, verlet = false, lists, x, v, out, swap }) {
 	const P = ccdPass(m, velocity), U = P.uniforms, most = 0.5 * spacing;
 	let passes = 0;
 	for (let pass = 0; pass < ClothMethod.collision.passes; pass++) {
@@ -777,7 +886,7 @@ function selfCcd(m, { start, h, spacing, thickness, maxSpeed, o, velocity = fals
 		swap();
 		passes += built.passes + 1;
 	}
-	return passes;
+	return passes + selfZones(m, { start, h, spacing, thickness, maxSpeed, velocity, verlet, lists, x, v, out, swap });
 }
 
 // ---------------------------------------------------------------- the self-collision on the positions
@@ -963,7 +1072,7 @@ const positionSelf = (Base) => class extends Base {
 		}
 		this.selfPasses += 5 + passes + c.iterations + (c.selfFriction > 0 ? 1 : 0);
 		if (ccdOn())		// CCD (#92), with the bounds off
-			this.selfPasses += selfCcd(this, { start: this.prev.texture, h, spacing: this.selfSpacing, thickness: t, maxSpeed: this.selfMaxSpeed, o,
+			this.selfPasses += selfCcd(this, { start: this.prev.texture, h, spacing: this.selfSpacing, thickness: t, maxSpeed: this.selfMaxSpeed, o, lists: this.lists,
 				x: () => this.cur.texture, out: () => this.spare, swap: () => { [this.cur, this.spare] = [this.spare, this.cur]; } });
 		if (c.gpuBounds) {		// the pushes kept within the bounds too, then the next substep's
 			this.selfLimit(h);
@@ -1399,7 +1508,7 @@ class VelocitySelf {
 		this.passCount += this.sweeps;
 		if (ccdOn())		// CCD (#92), with the bounds off: the paths from the substep's start
 			this.passCount += selfCcd(m, { start: this.from.texture, h: this.h, spacing: this.spacing, thickness: this.thickness(), maxSpeed: this.maxSpeed,
-				velocity: true, verlet: this.verlet, x: () => m.state.textures[0], v: () => m.state.textures[1], out: () => m.spare,
+				velocity: true, verlet: this.verlet, lists: this.lists, x: () => m.state.textures[0], v: () => m.state.textures[1], out: () => m.spare,
 				swap: () => { [m.state, m.spare] = [m.spare, m.state]; } });
 	}
 }
