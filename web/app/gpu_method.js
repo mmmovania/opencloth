@@ -1,4 +1,4 @@
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // gpu_method.js: cloth simulated in fragment shaders, two methods on the
 // same plumbing (gpuMethod below: the textures, drawing, picking, the timer):
 //  - GpuPbd, "GPU PBD (GLSL)": after Simon Green, "Stupid OpenGL Shader
@@ -99,6 +99,7 @@ const boundsUI = (folder) => {
 	folder.add(c, 'ccd').name('CCD with the bounds off (#92)');
 	folder.add(c, 'passes', 1, 20, 1).name('CCD passes');
 	folder.add(c, 'impactZones').name('impact zones (#93)');
+	folder.add(c, 'untangle').name('untangle (#94)');
 };
 // shaders/collision/self_contacts.glsl's contact lists here: a pass draws 4
 // outputs (WebGL2 promises 4), each particle's number of contacts then up
@@ -557,6 +558,7 @@ const gpuMethod = (Reference) => class extends Reference {
 		this.followRates?.();		// the springs' rates at the positions read back every few steps
 		this.syncSolver();
 		const query = this.beginTimer();
+		checkTangled(this, dt / Math.max(1, this.substeps || 1));		// (#94: untangled instead of collided while tangled)
 		this.gpuStep(dt);
 		this.computeNormals();
 		this.endTimer(query);
@@ -737,6 +739,71 @@ function boundUniforms() {
 }
 function boundRadius(before, scale, floorMove) {
 	return { motion_tex: { value: before }, adaptive: { value: 1 }, motion_scale: { value: scale }, floor_move: { value: floorMove } };
+}
+
+// untangling (#94; gpu_self_collision.h Tangled and Untangle), with
+// collision.untangle: every UNTANGLE.every steps (every step while tangled)
+// checkTangled counts the edge-triangle crossings where the particles are
+// (untangle.frag with COUNT, read back); while any, the step's
+// self-collision is replaced by UNTANGLE.rounds passes a substep of
+// intersection contour minimization (untangleRounds: the broad phase where
+// the particles are, untangle.frag), each crossing moving its edge and
+// triangle apart by UNTANGLE.step times the spacing a pass, and OGC's
+// contacts in the solvers are left out (this.untangling)
+const UNTANGLE = { rounds: 4, every: 10, step: 0.1 }, UNTANGLE_DEFINE = '#define UNTANGLE\n', COUNT = '#define COUNT\n';
+function untanglePass(m, count, velocity) {
+	const key = (useBvh() ? 1 : 0) + (count ? 2 : 0) + (velocity ? 4 : 0);
+	m.untanglePasses = m.untanglePasses || {};
+	if (!m.untanglePasses[key]) {
+		const u = (value) => ({ value });
+		m.untanglePasses[key] = m.pass(LIST_TEXTURES + UNTANGLE_DEFINE + (count ? COUNT : '') + (velocity ? VELOCITY : '') + (key & 1 ? BVH : '') +
+			S.COLLISION_UNTANGLE, { ...selfUniforms(), pin_tex: u(null), step: u(0), v_tex: u(null), h: u(0), verlet: u(0) });
+	}
+	return m.untanglePasses[key];
+}
+// the method's self-collision's spacing and thickness, or null without one
+function untangleSizes(m) {
+	if (m.vself) return m.vself.lists ? { spacing: m.vself.spacing, thickness: m.vself.thickness() } : null;
+	return m.lists && m.selfSpacing ? { spacing: m.selfSpacing, thickness: m.selfThickness() } : null;
+}
+// the broad phase of the boxes where the particles are (texture x) and pass P ready
+function untangleSearch(m, P, x, h, sizes) {
+	const { spacing, thickness } = sizes, cell = 1.5 * Math.SQRT2 * spacing + 2 * thickness;
+	const built = m.buildBroadPhase(x, x, thickness, cell, 0.5 * spacing, false);
+	Object.assign(P.uniforms, built.uniforms, { gather_tex: { value: x }, start_tex: { value: x }, pin_tex: { value: m.pinTexture },
+		thickness: { value: thickness }, reach: { value: thickness }, evaluate_now: { value: 0 }, grid: { value: [m.width, m.rows] } });
+	P.uniforms.step.value = UNTANGLE.step * spacing;
+	P.uniforms.h.value = h;
+	return built.passes;
+}
+function checkTangled(m, h) {
+	const c = ClothMethod.collision, sizes = untangleSizes(m);
+	if (!c.self || !c.untangle || !sizes) return (m.untangling = false);
+	m.untangleFrames = (m.untangleFrames || 0) + 1;
+	if (!m.untangling && (m.untangleFrames - 1) % UNTANGLE.every !== 0) return false;
+	const P = untanglePass(m, true, false), x = m.positionTexture();
+	untangleSearch(m, P, x, h, sizes);
+	if (!m.untangleTarget) { m.untangleTarget = m.target(); m.targets.push(m.untangleTarget); }
+	m.run(P, m.untangleTarget);
+	const out = new Float32Array(4 * m.width * m.height);
+	m.renderer.readRenderTargetPixels(m.untangleTarget, 0, 0, m.width, m.height, out);
+	let sum = 0;
+	for (let k = 3; k < out.length; k += 4) sum += out[k];
+	m.untangleCrossings = Math.round(sum / 5);		// each crossing counted by its edge's 2 particles and its triangle's 3
+	return (m.untangling = m.untangleCrossings > 0);
+}
+// a substep of untangling: x() the positions now (v() the velocities), out()
+// the target written, swap() after each pass; returns the passes run
+function untangleRounds(m, { h, velocity = false, verlet = false, x, v, out, swap }) {
+	const sizes = untangleSizes(m), P = untanglePass(m, false, velocity);
+	let passes = 0;
+	for (let round = 0; round < UNTANGLE.rounds; round++) {
+		passes += untangleSearch(m, P, x(), h, sizes) + 1;
+		if (velocity) { P.uniforms.v_tex.value = v(); P.uniforms.verlet.value = verlet ? 1 : 0; }
+		m.run(P, out());
+		swap();
+	}
+	return passes;
 }
 
 // continuous collision detection (#92; gpu_self_collision.h's Ccd): with
@@ -957,6 +1024,7 @@ const positionSelf = (Base) => class extends Base {
 		this.selfBuilt = false;		// the BVH: built at the first substep, refitted after
 		this.selfMaxSpeed = 10;		// the displacement limit (m/s; gpu_self_collision.h max_speed)
 		this.selfPasses = 0;
+		if (this.untangling) return;		// (#94: no bounds while untangling)
 		if (ClothMethod.collision.gpuBounds) this.selfBounds(this.positionTexture(), this.prev ? this.prev.texture : this.positionTexture());
 	}
 	// each particle's displacement bound for the next substep, at the
@@ -1044,6 +1112,11 @@ const positionSelf = (Base) => class extends Base {
 	// obstacles 'o' kept after each, then the friction between the layers
 	// (CollisionPass.apply, step 2)
 	selfSubstep(o) {
+		if (this.untangling) {		// (#94) untangled instead
+			this.selfPasses += untangleRounds(this, { h: this.selfH, x: () => this.cur.texture, out: () => this.spare,
+				swap: () => { [this.cur, this.spare] = [this.spare, this.cur]; } });
+			return;
+		}
 		const P = { ...this.passes, ...this.selfSearchSet() }, c = ClothMethod.collision, h = this.selfH;
 		this.selfLimit(h);
 		P.copy.uniforms.src.value = this.cur.texture;
@@ -1124,7 +1197,7 @@ export class GpuPbd extends positionSelf(gpuMethod(GpuVerletReference)) {
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag);
 		// with OGC's contact model the self-contacts as hard constraints in the passes (#96): the SELF_CONTACTS pass
-		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc && !this.untangling;
 		const PC = inSolver ? this.passes.constraintsSelf : this.passes.constraints;
 		const I = this.passes.integrate.uniforms, C = PC.uniforms, F = this.passes.friction.uniforms;
 		// in a contact scene the cloth is softer (shear and bending scaled as
@@ -1243,7 +1316,7 @@ export class GpuMassSpring extends gpuMethod(GpuSpringReference) {
 	gpuStep(dt) {
 		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.dragTexel(drag);
 		// with OGC's contact model the self-contacts as forces in the pass (#96): the SELF_CONTACTS pass, no sweeps
-		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists;
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling && !!this.vself.lists;
 		const PV = inSolver ? this.passes.springsSelf : this.passes.springs, V = PV.uniforms, L = this.passes.strain.uniforms;
 		V.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		V.grid.value = L.grid.value = [this.width, this.rows];
@@ -1350,6 +1423,7 @@ class VelocitySelf {
 	// substeps to the next), not the whole frame, so the cells stay small
 	frame(dt, h, verlet) {
 		Object.assign(this, { dt, h, verlet, count: 0, passCount: 0, built: false, boundBuilt: false });
+		if (this.m.untangling) return;		// (#94: untangled instead, in end())
 		this.gather(ClothMethod.collision.regather > 0 ? 2 * this.every() * h : dt);
 	}
 	// the substeps between gathers: collision.regather, at least eight times a frame
@@ -1473,6 +1547,7 @@ class VelocitySelf {
 	}
 	// at a substep's start: its positions, and the pairs gathered again when it is time
 	begin() {
+		if (this.m.untangling) return;
 		const m = this.m, c = ClothMethod.collision;
 		this.passes.copy.uniforms.src.value = m.state.textures[0];
 		m.run(this.passes.copy, this.from);
@@ -1483,6 +1558,12 @@ class VelocitySelf {
 	// after a substep: the sweeps on the state (x, v); Verlet's in the work
 	// targets, the last back into the state with its previous positions
 	end() {
+		if (this.m.untangling) {		// (#94) untangled instead of the sweeps
+			const m = this.m;
+			this.passCount += untangleRounds(m, { h: this.h, velocity: true, verlet: this.verlet, x: () => m.state.textures[0], v: () => m.state.textures[1],
+				out: () => m.spare, swap: () => { [m.state, m.spare] = [m.spare, m.state]; } });
+			return;
+		}
 		const m = this.m, sweep = this.searchSet().sweep, U = sweep.uniforms;
 		U.h.value = this.h;
 		U.friction.value = ClothMethod.collision.selfFriction;
@@ -1575,7 +1656,7 @@ const gpuExplicit = (Reference) => class extends gpuMethod(Reference) {
 		const j = this.solver, drag = this.dragState(), substeps = this.effectiveSubsteps(), h = dt / substeps, texel = this.dragTexel(drag);
 		const staged = j.integrator === 'midpoint' || j.integrator === 'rk4', rk4 = j.integrator === 'rk4', P = this.passes;
 		// with OGC's contact model the self-contacts as forces in the passes (#96): the SELF_CONTACTS passes, no sweeps
-		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists;
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling && !!this.vself.lists;
 		const PS = staged ? (inSolver ? P.stageSelf : P.stage) : (inSolver ? P.stepSelf : P.step), V = PS.uniforms, L = P.strain.uniforms;
 		V.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		V.grid.value = L.grid.value = [this.width, this.rows];
@@ -1829,7 +1910,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 		if (this.softBody()) { this.bodyStep(dt); return; }
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		// with OGC's contact model the self-contacts in the implicit step (#96): the SELF_CONTACTS passes, no sweeps
-		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists;
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling && !!this.vself.lists;
 		const PB = inSolver ? P.bSelf : P.b, PM = inSolver ? P.multiplySelf : P.multiply;
 		for (const U of [PB.uniforms, PM.uniforms]) {
 			U.grid.value = [this.width, this.rows];
@@ -2003,7 +2084,7 @@ export class GpuImplicit extends gpuMethod(GpuImplicitReference) {
 	// in the step with OGC's contact model (#96; then no sweeps)
 	matrixFreeStep(dt, c) {
 		const drag = this.dragState(), h = dt / c.substeps, texel = this.dragTexel(drag), P = this.passes;
-		const inSolver = !!(c.self && c.BSelf && ClothMethod.collision.self && ClothMethod.collision.ogc && this.vself && this.vself.lists);
+		const inSolver = !!(c.self && c.BSelf && ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling && this.vself && this.vself.lists);
 		const PB = inSolver ? c.BSelf : c.B, PM = inSolver ? c.MSelf : c.M;
 		const B = PB.uniforms, M = PM.uniforms;
 		for (const U of [B, M]) {
@@ -2173,7 +2254,7 @@ export class GpuImex extends gpuMethod(GpuImexReference) {
 		const j = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		const F = P.forces.uniforms, D = P.damping.uniforms, M = P.multiply.uniforms, L = P.strain.uniforms;
 		// with OGC's contact model the self-contacts in the step (#96): the SELF_CONTACTS integration, no sweeps
-		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !!this.vself.lists, PI = inSolver ? P.integrateSelf : P.integrate, I = PI.uniforms;
+		const inSolver = ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling && !!this.vself.lists, PI = inSolver ? P.integrateSelf : P.integrate, I = PI.uniforms;
 		const kdf = j.implicitDamping ? 0 : 1;		// with implicit damping, not in f
 		F.pin_tex.value = D.pin_tex.value = M.pin_tex.value = I.pin_tex.value = L.pin_tex.value = this.pinTexture;
 		F.grid.value = D.grid.value = M.grid.value = L.grid.value = [this.width, this.rows];
@@ -2388,7 +2469,7 @@ export class GpuXpbd extends positionSelf(gpuMethod(GpuXpbdReference)) {
 		I.held_tex.value = this.heldTexture;
 		const on = j.ks.map((k) => (k > 0 ? 1 : 0));
 		// with OGC's contact model the self-contacts as constraints in the iterations (#96): the SELF_CONTACTS passes
-		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc && !this.untangling;
 		const PG = inSolver ? P.groupSelf : P.group, PJ = inSolver ? P.jacobiSelf : P.jacobi;
 		const solver = j.jacobi ? PJ.uniforms : PG.uniforms;
 		solver.pin_tex.value = this.pinTexture;
@@ -2582,7 +2663,7 @@ export class GpuSbd extends positionSelf(gpuMethod(GpuSbdReference)) {
 	gpuStep(dt) {
 		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		// with OGC's contact model the self-contacts as hard constraints at each iteration's end (#96): the SELF_CONTACTS passes
-		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc;
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc && !this.untangling;
 		const PB = inSolver ? P.bendingSelf : P.bending, PJ = inSolver ? P.jacobiSelf : P.jacobi;
 		const I = P.integrate.uniforms, F = P.friction.uniforms;
 		const o = this.sceneObstacles(dt);
@@ -2765,7 +2846,7 @@ export class GpuPd extends positionSelf(gpuMethod(GpuPdReference)) {
 	gpuStep(dt) {
 		const g = this.solver, drag = this.dragState(), h = dt / this.substeps, texel = this.dragTexel(drag), P = this.passes;
 		// with OGC's contact model the self-contacts as projective terms in the iterations (#96): the SELF_CONTACTS pass
-		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc, PI = inSolver ? P.iterateSelf : P.iterate;
+		const self = ClothMethod.collision.self, inSolver = self && ClothMethod.collision.ogc && !this.untangling, PI = inSolver ? P.iterateSelf : P.iterate;
 		const I = P.integrate.uniforms, T = PI.uniforms, F = P.friction.uniforms;
 		const o = this.sceneObstacles(dt);
 		I.gravity.value.fromArray(g.gravity);
@@ -3026,7 +3107,7 @@ export class GpuVbd extends positionSelf(gpuMethod(GpuVbdReference)) {
 		if (ClothMethod.collision.self) this.selfBegin(h);
 		// the self-contacts as OGC's energy in the solve, with that contact model (#96): the colours' passes
 		// with SELF_CONTACTS (made the first time; their uniforms the plain ones', each step)
-		const energy = ClothMethod.collision.self && ClothMethod.collision.ogc;
+		const energy = ClothMethod.collision.self && ClothMethod.collision.ogc && !this.untangling;
 		if (energy) {
 			if (!P.solveSelf) P.solveSelf = this.pass(LIST_TEXTURES + '#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.solveUniforms());
 			if (aug && !P.solveAvbdSelf) P.solveAvbdSelf = this.pass(LIST_TEXTURES + '#define AVBD\n#define SELF_CONTACTS\n' + S.VBD_SOLVE, this.avbdUniforms());

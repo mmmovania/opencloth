@@ -1,4 +1,4 @@
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -222,7 +222,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the

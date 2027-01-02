@@ -1642,6 +1642,79 @@ bool held_at(ivec2 c, inout vec3 x) {
 }
 )glsl";
 
+// shaders/collision/icm.glsl
+const char* const kCollisionIcm =
+R"glsl(// Last modified: 2 January 2027
+// shaders/collision/icm.glsl: Volino and Magnenat-Thalmann's intersection
+// contour minimization (SIGGRAPH 2006; #94), the untangling of a cloth that
+// is through itself, one edge-triangle crossing at a time. Where edge E
+// (x0 -> x1) crosses triangle A (normal n) at P, the intersection contour
+// (the polyline where the cloth meets itself) goes on from P along the
+// crossings of A with the edge's one or two faces B_i, to their other
+// crossing points Q_i; R_i the unit vector from P to Q_i. Moving the edge by
+// d relative to A moves P by d - E (n.d) / (n.E) (with the edge, then along
+// it, back onto A's plane), which changes the contour's length by
+// -sum R_i . dP: the direction that shortens it fastest is
+//     G = sum_i (R_i - n (E . R_i) / (n . E)),
+// along which the edge goes relative to the triangle. A contour with no
+// segment here (the crossing at the cloth's border) gets the way off the
+// edge's nearer end instead: the intersection slides along E towards it.
+// Includes nothing; the includer has the positions.
+
+// segment p -> q through triangle (a, b, c) (the test CountIntersections
+// uses: core/src/mesh_collider.cpp's SegmentTriangle); t: where along it
+bool segment_triangle(vec3 p, vec3 q, vec3 a, vec3 b, vec3 c, out float t) {
+	t = 0.0;
+	vec3 d = q - p, e1 = b - a, e2 = c - a, h = cross(d, e2);
+	float det = dot(e1, h);
+	if (abs(det) < 1e-12 * dot(d, d) * (dot(e1, e1) + dot(e2, e2)) + 1e-30) return false;		// parallel to the triangle (relative: float)
+	float f = 1.0 / det;
+	vec3 s = p - a;
+	float u = f * dot(s, h);
+	if (u < 0.0 || u > 1.0) return false;
+	vec3 qv = cross(s, e1);
+	float v = f * dot(d, qv);
+	if (v < 0.0 || u + v > 1.0) return false;
+	t = f * dot(e2, qv);
+	return t >= 0.0 && t <= 1.0;
+}
+
+// where triangles B (b0, b1, b2) and A (a0, a1, a2) cross, other than at P:
+// of the edges of each through the other, the point farthest from P
+bool other_crossing(vec3 p, vec3 b0, vec3 b1, vec3 b2, vec3 a0, vec3 a1, vec3 a2, out vec3 q) {
+	q = p;
+	float far = 0.0, t;
+	vec3 s[6], e[6];
+	s[0] = b0; e[0] = b1; s[1] = b1; e[1] = b2; s[2] = b2; e[2] = b0;
+	s[3] = a0; e[3] = a1; s[4] = a1; e[4] = a2; s[5] = a2; e[5] = a0;
+	for (int k = 0; k < 6; k++) {
+		bool hit = k < 3 ? segment_triangle(s[k], e[k], a0, a1, a2, t) : segment_triangle(s[k], e[k], b0, b1, b2, t);
+		if (!hit) continue;
+		vec3 x = mix(s[k], e[k], t);
+		float d = length(x - p);
+		if (d > far) { far = d; q = x; }
+	}
+	return far > 1e-6 * (length(b1 - b0) + length(a1 - a0));
+}
+
+// the direction G for edge x0 -> x1 through triangle (a, b, c) at t along
+// it, the edge's faces' third corners o[0], o[1] ('faces' of them)
+vec3 icm_direction(vec3 x0, vec3 x1, int faces, vec3 o0, vec3 o1, vec3 a, vec3 b, vec3 c, float t) {
+	vec3 p = mix(x0, x1, t), e = x1 - x0, n = cross(b - a, c - a), g = vec3(0.0);
+	float ne = dot(n, e);
+	if (abs(ne) < 1e-30) return vec3(0.0);
+	for (int i = 0; i < 2; i++) {
+		if (i >= faces) break;
+		vec3 q;
+		if (!other_crossing(p, x0, x1, i == 0 ? o0 : o1, a, b, c, q)) continue;
+		vec3 r = normalize(q - p);
+		g += r - n * (dot(e, r) / ne);
+	}
+	if (dot(g, g) < 1e-12) g = (t < 0.5 ? 1.0 : -1.0) * sign(ne) * normalize(n);		// off the nearer end
+	return g;
+}
+)glsl";
+
 // shaders/collision/obstacles.glsl
 const char* const kCollisionObstacles =
 R"glsl(// Last modified: 23 December 2026
@@ -1971,7 +2044,7 @@ R"glsl(// Last modified: 29 December 2026
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -2826,13 +2899,99 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+)glsl"
+R"glsl(void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
-)glsl"
-R"glsl(// inside it), a stack of nodes still to look into; at each leaf whose box
+// inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
@@ -2943,7 +3102,8 @@ void contacts(int p) {
 					edge_of(id, eb);
 					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
-					for (int a = 0; a < own_edges; a++) {
+)glsl"
+R"glsl(					for (int a = 0; a < own_edges; a++) {
 						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
 						edge_role(p, id, eb, a);
 					}
@@ -3016,8 +3176,7 @@ uniform int bounded;
 // x kept within texel c's bound from the substep's start
 vec3 ogc_bounded(ivec2 c, vec3 x) {
 	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
-)glsl"
-R"glsl(	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
+	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
 	return l > most ? from + (most / l) * d : x;
 }
 float ogc_inverse_mass(int k) {
@@ -3080,7 +3239,7 @@ R"glsl(// Last modified: 29 December 2026
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -3935,7 +4094,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+)glsl"
+R"glsl(				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -3968,8 +4214,7 @@ void contacts(int p) {
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
-)glsl"
-R"glsl(	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	int stack[kBvhStack];
 	int top = 0;
 	if (bvh_count == 1) {
@@ -4086,7 +4331,8 @@ void gathered_contacts(int p) {
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
-}
+)glsl"
+R"glsl(}
 // g' and g'' at d (at least r / 1000, a touching pair's)
 void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
 	float tau = 0.5 * r;
@@ -4158,7 +4404,7 @@ R"glsl(// Last modified: 29 December 2026
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -5013,13 +5259,99 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+)glsl"
+R"glsl(void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
-)glsl"
-R"glsl(// inside it), a stack of nodes still to look into; at each leaf whose box
+// inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
@@ -5130,7 +5462,8 @@ void contacts(int p) {
 					edge_of(id, eb);
 					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
-					for (int a = 0; a < own_edges; a++) {
+)glsl"
+R"glsl(					for (int a = 0; a < own_edges; a++) {
 						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
 						edge_role(p, id, eb, a);
 					}
@@ -5211,8 +5544,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_count++;
 }
 // particle p's contacts' forces and Hessian blocks; how many
-)glsl"
-R"glsl(int ogc_energy(int p, out vec3 f, out mat3 H) {
+int ogc_energy(int p, out vec3 f, out mat3 H) {
 	ogc_f = vec3(0.0);
 	ogc_H = mat3(0.0);
 	ogc_count = 0;
@@ -5282,7 +5614,7 @@ R"glsl(// Last modified: 29 December 2026
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -6138,7 +6470,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -6225,7 +6643,8 @@ void contacts(int p) {
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
-					for (int s = run.x; s < run.y; s++) {
+)glsl"
+R"glsl(					for (int s = run.x; s < run.y; s++) {
 						int v = hash_particle(s), id = v / 8;
 						ivec3 t;
 						triangle_of(id, t);
@@ -6311,8 +6730,7 @@ void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
 // the pair's sliding since the start (its particles' moves, weighted), its normal part left out
 vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
 	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
-)glsl"
-R"glsl(	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
+	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
 	return rel - dot(rel, n) * n;
 }
 #ifdef OGC_FORCE
@@ -6443,7 +6861,7 @@ R"glsl(// Last modified: 29 December 2026
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -7298,13 +7716,99 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+)glsl"
+R"glsl(void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
-)glsl"
-R"glsl(// inside it), a stack of nodes still to look into; at each leaf whose box
+// inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
@@ -7415,7 +7919,8 @@ void contacts(int p) {
 					edge_of(id, eb);
 					Box b = edge_box(eb);
 					if (!box_entry(b, v % 8, cell)) continue;
-					for (int a = 0; a < own_edges; a++) {
+)glsl"
+R"glsl(					for (int a = 0; a < own_edges; a++) {
 						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
 						edge_role(p, id, eb, a);
 					}
@@ -7488,8 +7993,7 @@ uniform int bounded;
 // x kept within texel c's bound from the substep's start
 vec3 ogc_bounded(ivec2 c, vec3 x) {
 	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
-)glsl"
-R"glsl(	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
+	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
 	return l > most ? from + (most / l) * d : x;
 }
 mat3 ogc_A;
@@ -7846,7 +8350,7 @@ R"glsl(#version 330 core
 // (about 6e-8 m near 1 m), and rounding alone passes them through.
 float own_grow = 0.0;
 #define OWN_BOX(b) grown(b, own_grow)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -8701,12 +9205,98 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+)glsl"
+R"glsl(// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
-)glsl"
-R"glsl(// tree with the box round p's own triangles (its own box and its edges' are
+// tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
@@ -8812,7 +9402,8 @@ void contacts(int p) {
 				}
 				// 3. its edges against the edges
 				run = box_run(cell, 2);
-				for (int s = run.x; s < run.y; s++) {
+)glsl"
+R"glsl(				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
@@ -9031,7 +9622,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (touch) n = normalize(n);
 	return touch;
 }
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -9887,14 +10478,101 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
-// against p's triangles whose boxes overlap its own, a triangle against p,
+)glsl"
+R"glsl(// against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
@@ -9965,8 +10643,7 @@ void contacts(int p) {
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
 	// than the cell allows (an unstable step) loses its contacts beyond, and
-)glsl"
-R"glsl(	// the pass cannot loop over millions of cells (a hang, a lost device)
+	// the pass cannot loop over millions of cells (a hang, a lost device)
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
@@ -10083,7 +10760,7 @@ void main() {
 
 // shaders/collision/self_contacts.glsl
 const char* const kCollisionSelfContacts =
-R"glsl(// Last modified: 1 January 2027
+R"glsl(// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -10938,7 +11615,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+)glsl"
+R"glsl(				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -11002,8 +11766,7 @@ void contacts(int p) {
 // the search: every contact particle p is in, through the box hash. One
 // scan of the cells its own triangles' boxes overlap (its own box and its
 // edges' are inside them): there, (1) p, the vertex, against the
-)glsl"
-R"glsl(// triangles whose boxes overlap its own, (2) its triangles against the
+// triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
 // whose boxes overlap theirs; each pair in one cell (box_pair)
 const int kMaxCells = 4;
@@ -11107,7 +11870,7 @@ R"glsl(#version 330 core
 // proportion to w[k] / m[k]; the particle takes the mean.
 uniform sampler2D x_tex, pin_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float friction;
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -11962,7 +12725,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+)glsl"
+R"glsl(	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -12007,8 +12857,7 @@ void contacts(int p) {
 	// at most every internal node once (a tree read before it was built, as
 	// when the programs are first drawn to compile them, could send the walk
 	// round in a loop for ever: a hang, a lost device)
-)glsl"
-R"glsl(	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
 		ivec4 node = bvh_node(stack[--top]);
 		for (int k = 0; k < 2; k++) {
 			int child = k == 0 ? node.x : node.y;
@@ -12122,7 +12971,8 @@ float inv_mass(int k) {
 	return pm.r > 0.5 || pm.g <= 0.0 ? 0.0 : 1.0 / pm.g;
 }
 vec3 position(int k) { int w = textureSize(x_tex, 0).x; return texelFetch(x_tex, ivec2(k % w, k / w), 0).xyz; }
-vec3 moved(int k) { int w = textureSize(x_tex, 0).x; ivec2 t = ivec2(k % w, k / w); return texelFetch(x_tex, t, 0).xyz - texelFetch(start_tex, t, 0).xyz; }
+)glsl"
+R"glsl(vec3 moved(int k) { int w = textureSize(x_tex, 0).x; ivec2 t = ivec2(k % w, k / w); return texelFetch(x_tex, t, 0).xyz - texelFetch(start_tex, t, 0).xyz; }
 
 vec3 sum = vec3(0.0);
 float count = 0.0, own_inv_mass = 0.0;
@@ -12172,7 +13022,7 @@ R"glsl(#version 330 core
 // 4 LIST_LAYERS codes, for the array's layers LIST_LAYERS on; the others
 // write nothing but zeros, at once. A particle with more still searches
 // again in the passes after.
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -13027,7 +13877,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+)glsl"
+R"glsl(	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -13072,8 +14009,7 @@ void contacts(int p) {
 	// at most every internal node once (a tree read before it was built, as
 	// when the programs are first drawn to compile them, could send the walk
 	// round in a loop for ever: a hang, a lost device)
-)glsl"
-R"glsl(	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
 		ivec4 node = bvh_node(stack[--top]);
 		for (int k = 0; k < 2; k++) {
 			int child = k == 0 ? node.x : node.y;
@@ -13194,7 +14130,8 @@ int found = 0;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 #ifdef SECOND_LIST
 	int j = found - kListCodes;
-	if (j >= 0 && j < kMoreCodes) codes[j] = float(contact_code);
+)glsl"
+R"glsl(	if (j >= 0 && j < kMoreCodes) codes[j] = float(contact_code);
 #else
 	if (found < kListCodes) codes[found + 1] = float(contact_code);
 #endif
@@ -13412,7 +14349,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	if (touch) n = normalize(n);
 	return touch;
 }
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -14268,7 +15205,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -14288,7 +15311,8 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
 	} else if (q < 3 * n) {
 		ivec3 t;
-		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
+)glsl"
+R"glsl(		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
 	} else {
 		ivec2 eb;
 		if (!edge_of(q - 3 * n, eb)) return;
@@ -14364,8 +15388,7 @@ void contacts(int p) {
 						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
 						vertex_role(p, id, t);
 					}
-)glsl"
-R"glsl(				}
+				}
 				// 2. its triangles against the vertices
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
@@ -14493,7 +15516,7 @@ R"glsl(#version 330 core
 uniform sampler2D v_tex, prev_tex, pin_tex, bound_tex;	// pin_tex: r 1 pinned, g the mass
 uniform float h, friction, separation_time, max_speed;
 uniform int verlet_first, verlet_last, limit, bounded;
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -15348,15 +16371,1289 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+)glsl"
+R"glsl(	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
+// against p's triangles whose boxes overlap its own, a triangle against p,
+// the vertex, if their boxes overlap, an edge against p's edges whose boxes
+// overlap its own. Each leaf is reached once, so each pair once, with no
+// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
+// deeper than any Morton code gives) skips the subtree.
+const int kBvhStack = 64;
+void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q < n) {
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
+	} else if (q < 3 * n) {
+		ivec3 t;
+		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
+	} else {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!shares(own_edge[a], eb) && overlaps(be[a], b)) edge_role(p, q - 3 * n, eb, a);
+	}
+}
+void contacts(int p) {
+	searching = true;
+	own_primitives(p);
+	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(0), b, bp, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	// at most every internal node once (a tree read before it was built, as
+	// when the programs are first drawn to compile them, could send the walk
+	// round in a loop for ever: a hang, a lost device)
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(s), b, bp, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+	searching = false;
+}
+#else
+// the search: every contact particle p is in, through the box hash. One
+// scan of the cells its own triangles' boxes overlap (its own box and its
+// edges' are inside them): there, (1) p, the vertex, against the
+// triangles whose boxes overlap its own, (2) its triangles against the
+// vertices whose boxes overlap theirs, (3) its edges against the edges
+// whose boxes overlap theirs; each pair in one cell (box_pair)
+const int kMaxCells = 4;
+void contacts(int p) {
+	searching = true;
+	own_primitives(p);
+	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
+	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
+	// at most kMaxCells a side: the cell is as wide as the widest box, so the
+	// ring of a particle's triangles spans 3 at most; a particle far faster
+	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// the pass cannot loop over millions of cells (a hang, a lost device)
+	hi = min(hi, lo + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
+					ivec2 run = box_run(cell, 1);
+					for (int s = run.x; s < run.y; s++) {
+						int v = hash_particle(s), id = v / 8;
+						ivec3 t;
+						triangle_of(id, t);
+						if (in3(t, p)) continue;
+						Box b = triangle_box(t);
+						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
+						vertex_role(p, id, t);
+					}
+				}
+				// 2. its triangles against the vertices
+				ivec2 run = box_run(cell, 0);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), r = v / 8;
+					Box b = particle_box(r);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++) {
+						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
+						triangle_role(p, r, m);
+					}
+				}
+				// 3. its edges against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++) {
 )glsl"
-R"glsl(// against p's triangles whose boxes overlap its own, a triangle against p,
+R"glsl(						if (shares(own_edge[a], eb) || !box_pair(be[a], b, cell)) continue;
+						edge_role(p, id, eb, a);
+					}
+				}
+			}
+	searching = false;
+}
+#endif
+
+// the contacts self_gather.frag kept for particle p (its texel in the
+// layers of 'lists': the number, then the codes; past kListCodes the second
+// search's, from layer LIST_LAYERS), each tested again as the search did;
+// more than both hold: the search again
+void gathered_contacts(int p) {
+	int w = list_width();
+	ivec2 c = ivec2(p % w, p / w);
+	vec4 layer = list_layer(c, 0);
+	int count = int(layer.x);
+#ifdef CONTACT_ENERGY
+	count = min(count, kListCodes + kMoreCodes);
+#else
+	if (count > kListCodes + kMoreCodes) { contacts(p); return; }
+#endif
+	own_primitives(p);
+	for (int k = 1; k <= count; k++) {
+		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
+		int m = k % 4;
+		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
+		int role = code % 4, own = (code / 4) % 8, other = code / 32;
+		if (role == 1) { ivec3 t; triangle_of(other, t); vt(p, t, other, p); }
+		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
+		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
+	}
+}
+layout(location = 0) out vec4 x_out;
+layout(location = 1) out vec4 v_out;
+
+float inv_mass(int k) {
+	int w = textureSize(pin_tex, 0).x;
+	vec2 pm = texelFetch(pin_tex, ivec2(k % w, k / w), 0).rg;
+	return pm.r > 0.5 || pm.g <= 0.0 ? 0.0 : 1.0 / pm.g;
+}
+vec3 velocity(int k) {
+	return verlet_first != 0 ? (particle(now_tex, k) - particle(prev_tex, k)) / h : particle(v_tex, k);
+}
+
+vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
+float hits = 0.0, own_inv_mass = 0.0;
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+	float end = distance;
+	if (end >= thickness) return;
+	// where it was along the normal at the substep's start, its relative velocity
+	vec3 rel0 = w.x * particle(from_tex, i.x) + w.y * particle(from_tex, i.y) + w.z * particle(from_tex, i.z) + w.w * particle(from_tex, i.w);
+	vec3 u = w.x * velocity(i.x) + w.y * velocity(i.y) + w.z * velocity(i.z) + w.w * velocity(i.w);
+	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
+	if (denom <= 1e-12) return;
+	float start = dot(n, rel0), un = dot(n, u);
+	float goal = start >= thickness ? thickness : start + (thickness - start) * min(1.0, h / separation_time);
+	if (end >= goal) return;
+	float dun = max(0.0, (goal - start) / h - un);
+	vec3 dv = dun * n;
+	vec3 slide = u - un * n;
+	float s = length(slide), most = friction * dun;
+	if (s > 0.0 && most > 0.0) dv -= (s <= most ? 1.0 : most / s) * slide;
+	float k = share * own_inv_mass;
+	if (k == 0.0) return;
+	dv_sum += k * (dv / denom);
+	dx_sum += k * ((goal - end) / denom) * n;
+	hits += 1.0;
+}
+
+void main() {
+	ivec2 c = ivec2(gl_FragCoord.xy);
+	int p = c.y * textureSize(now_tex, 0).x + c.x;
+	vec4 here = texelFetch(now_tex, c, 0);
+	vec3 x = here.xyz, v = velocity(p);
+	own_inv_mass = inv_mass(p);
+	if (own_inv_mass > 0.0) {
+		gathered_contacts(p);
+		if (hits > 0.0) {
+			v += dv_sum / hits;
+			x += dx_sum / hits;
+		}
+		if (limit != 0) {
+			vec3 from = particle(from_tex, p), d = x - from;
+			float l = length(d), most = max_speed * h, s = length(v);
+			if (l > most) x = from + (most / l) * d;
+			if (bounded != 0) {
+				vec3 at = particle(start_tex, p), e = x - at;
+				float le = length(e), b = texelFetch(bound_tex, c, 0).r;
+				if (le > b) {
+					x = at + (b / le) * e;
+					v = (x - from) / h;
+					s = length(v);
+				}
+			}
+			if (s > max_speed) v *= max_speed / s;
+		}
+	}
+	x_out = vec4(x, here.w);
+	v_out = verlet_last != 0 ? texelFetch(prev_tex, c, 0) : vec4(v, 0.0);
+}
+)glsl";
+
+// shaders/collision/untangle.frag
+const char* const kCollisionUntangle =
+R"glsl(#version 330 core
+// Last modified: 2 January 2027
+// shaders/collision/untangle.frag: one pass of the GPU's untangling (#94):
+// each particle finds the edge-triangle crossings it is in (self_contacts.glsl
+// with UNTANGLE: its edges against the triangles, its triangles against the
+// edges, through the broad phase of where the particles are now; the test
+// CountIntersections uses) and each asks for a relative move of 'step' along
+// intersection contour minimization's direction (collision/icm.glsl): the
+// edge's particles along G, the triangle's against it, shared between the two
+// sides by their inverse masses. The particle takes the mean of what its
+// crossings ask (Jacobi); a pinned one stays. Output: the position, and in w
+// the number of crossings the particle is in (the caller reads them back to
+// know whether the cloth is tangled). With COUNT the positions are kept (the
+// check alone). With VELOCITY (the force-based methods) the second output is
+// the velocity with the move added (v + dx / h; 'verlet': kept).
+uniform sampler2D pin_tex;
+uniform float step;
+#ifdef VELOCITY
+uniform sampler2D v_tex;
+uniform float h;
+uniform int verlet;
+#endif
+// Last modified: 2 January 2027
+// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
+// opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
+// Gather), for one particle at a time: a fragment writes only its own
+// particle, so it finds every contact it is in and adds up its share.
+//
+// The cloth: grids of grid.x x grid.y particles one after another
+// (common/grid.glsl), each quad split along alternating diagonals as
+// MakeGrid's; its edges those of the triangles (MakeCollisionMesh: the
+// quads' sides and one diagonal each). A contact (proximity.glsl, on the
+// positions where the pairs are gathered, gather_tex; turned to the side
+// the pair was on at the step's start, start_tex) is a vertex closer than
+// 'reach' to a triangle not its own, or an edge to an edge sharing no
+// particle; the edges of a pair in the order of their particles. The
+// particle meets them in three roles: as the vertex (the triangles whose
+// boxes overlap its own), as a triangle's corner (the vertices whose boxes
+// overlap its triangles') and as an edge's end (the edges whose boxes overlap
+// its edges'), the others found through the box hash (collision/box_hash.glsl,
+// opencloth::HashBroadPhase's broad phase) or, with BVH defined, the linear
+// BVH (collision/bvh.glsl, #40; opencloth::BvhBroadPhase's), each pair once.
+//
+// The search (contacts) runs once a substep, in self_gather.frag, which
+// keeps each particle's contacts as codes (contact_code: the role, which of
+// its own triangles or edges, the other primitive) in the LIST_LAYERS
+// layers of a texture array (4 values a layer: the number, then up to
+// 4 LIST_LAYERS - 1 codes: 31 with 8 layers, 15 in the web app's 4; a
+// second search the next 4 LIST_LAYERS, for those with more: 63 and 31 in
+// all); the passes after it (the pushes apart, the
+// friction, the velocity sweeps) take them from there (gathered_contacts),
+// each contact's proximity computed again from the same positions, so the
+// same as the search found, in the same order: as the CPU gathers once and
+// applies the gathered pairs. A particle with more searches again.
+//
+// The including shader defines (after including this)
+//   void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// called for each contact the particle is in: i the four particles, w their
+// weights, n the normal, distance the separation where gathered, share the
+// particle's own weight (w at its place).
+// A contact is a pair within 'reach' at gather_tex (the side from
+// start_tex): the thickness for the position-based self-collision; twice it
+// for the force-based methods' (gathered ahead, collision/self_velocity.frag).
+// With evaluate_now (the force-based methods' sweeps) use() gets the pair
+// where it is now instead (now_tex, the side from from_tex, any distance):
+// the search found it, the gathered codes name it.
+// (CONTACT_ENERGY, collision/ogc_energy.glsl: the includer's own textures
+// under these names, the search left out: the lists alone)
+#ifndef CONTACT_ENERGY
+uniform sampler2D gather_tex, start_tex;
+uniform sampler2D now_tex, from_tex;
+#endif
+// self_gather.frag's codes: the 2 LIST_LAYERS layers of a texture array,
+// the search's first LIST_LAYERS (the number of contacts, then the first
+// kListCodes codes), then (#91) the second search's (SECOND_LIST: the next
+// kMoreCodes, for a particle with more). LIST_LAYERS: the outputs of a pass,
+// 8 (63 codes in all); the web app's 4 (31), as WebGL2 promises only 4
+// (its passes draw into textures, copied into the array's layers).
+#ifndef LIST_LAYERS
+#define LIST_LAYERS 8
+#endif
+uniform highp sampler2DArray lists;
+vec4 list_layer(ivec2 c, int k) { return texelFetch(lists, ivec3(c, k), 0); }
+int list_width() { return textureSize(lists, 0).x; }
+const int kListCodes = 4 * LIST_LAYERS - 1, kMoreCodes = 4 * LIST_LAYERS;
+uniform float thickness, reach;
+uniform int evaluate_now;
+bool searching = false;	// in contacts(): a pair is a contact if within reach where gathered
+int contact_code = 0;	// the contact vt() or ee() is testing: (other * 8 + own) * 4 + role
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share);
+// Last modified: 24 December 2026
+// shaders/collision/cloth_mesh.glsl: the GPU cloth's collision mesh (#76),
+// as MakeGrid and MakeCollisionMesh make it on the CPU: grids of
+// grid.x x grid.y particles one after another (common/grid.glsl), each quad
+// split along alternating diagonals, the edges those of the triangles (the
+// quads' sides and one diagonal each). Included by the self-collision's
+// shaders (self_contacts.glsl) and the box hash (box_keys.frag).
+// Last modified: 24 December 2026
+// shaders/common/grid.glsl: how the GPU cloth lies in its textures, included
+// by the passes that read a particle's neighbours. Particle j * columns + i is
+// at texel (i, j); 'grid' is (columns, rows of one layer), and a cloth of
+// several grids (the three layers of contact scene 5) has them one above the
+// other, so that texel rows from layer * grid.y on are that layer's.
+uniform ivec2 grid;
+// a particle's springs or constraints on the grid: (di, dj, kind), kind 0
+// structural (the first 4), 1 shear (the next 4), 2 bending (the last 4); the
+// strain limits take the first 8
+const ivec3 kNeighbours[12] = ivec3[12](
+	ivec3(1, 0, 0), ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
+	ivec3(1, -1, 1), ivec3(-1, -1, 1), ivec3(-1, 1, 1), ivec3(1, 1, 1),
+	ivec3(2, 0, 2), ivec3(0, -2, 2), ivec3(-2, 0, 2), ivec3(0, 2, 2));
+// the texel rows of c's layer: (first, last + 1), found once per fragment
+// (integer division is slow on GPUs; the neighbours' tests below have none)
+ivec2 layer_rows(ivec2 c) { int first = (c.y / grid.y) * grid.y; return ivec2(first, first + grid.y); }
+// whether texel n is not a neighbour on the grid of a texel whose layer's
+// rows are 'rows': off its sides, or in another layer
+bool off_layer(ivec2 rows, ivec2 n) { return n.x < 0 || n.x >= grid.x || n.y < rows.x || n.y >= rows.y; }
+// texel n moved onto the layer of rows 'rows' (for one-sided differences at the border)
+ivec2 on_layer(ivec2 rows, ivec2 n) { return ivec2(clamp(n.x, 0, grid.x - 1), clamp(n.y, rows.x, rows.y - 1)); }
+// particle k's xyz in a texture with a texel a particle
+vec3 particle(sampler2D t, int k) { int w = textureSize(t, 0).x; return texelFetch(t, ivec2(k % w, k / w), 0).xyz; }
+
+// the two triangles of the quad whose first corner is k (false: k on its
+// grid's last column or row), the corners in MakeGrid's order
+bool quad(int k, out ivec3 t0, out ivec3 t1) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	t0 = t1 = ivec3(0);
+	if (i + 1 >= grid.x || local + 1 >= grid.y) return false;
+	int i0 = k, i1 = k + 1, i2 = k + grid.x, i3 = i2 + 1;
+)glsl"
+R"glsl(	if ((i + local) % 2 != 0) { t0 = ivec3(i0, i2, i1); t1 = ivec3(i1, i2, i3); }
+	else { t0 = ivec3(i0, i2, i3); t1 = ivec3(i0, i3, i1); }
+	return true;
+}
+// the edges particle k owns (each edge by its first particle): along its
+// row, along its column, its quad's diagonal; (-1, -1) where there is none
+void owned_edges(int k, out ivec2 e[3]) {
+	int i = k % grid.x, local = (k / grid.x) % grid.y;
+	bool right = i + 1 < grid.x, up = local + 1 < grid.y;
+	e[0] = right ? ivec2(k, k + 1) : ivec2(-1);
+	e[1] = up ? ivec2(k, k + grid.x) : ivec2(-1);
+	e[2] = !(right && up) ? ivec2(-1) : (i + local) % 2 != 0 ? ivec2(k + 1, k + grid.x) : ivec2(k, k + grid.x + 1);
+}
+// triangle number t (the quad of particle t / 2, its triangle t % 2) and edge
+// number e (particle e / 3's owned edge e % 3): the box hash's primitives
+bool triangle_of(int t, out ivec3 tri) { ivec3 t0, t1; bool ok = quad(t / 2, t0, t1); tri = t % 2 == 0 ? t0 : t1; return ok; }
+bool edge_of(int e, out ivec2 edge) { ivec2 es[3]; owned_edges(e / 3, es); int m = e % 3; edge = m == 0 ? es[0] : m == 1 ? es[1] : es[2]; return edge.x >= 0; }
+bool in3(ivec3 t, int k) { return t.x == k || t.y == k || t.z == k; }
+bool shares(ivec2 a, ivec2 b) { return a.x == b.x || a.x == b.y || a.y == b.x || a.y == b.y; }
+#ifndef CONTACT_ENERGY
+// the boxes span where the pairs start and where they are gathered: the
+// same textures (16 samplers at most in a WebGL2 fragment shader)
+#define BOX_TEXTURES
+#define box_a start_tex
+#define box_b gather_tex
+// Last modified: 29 December 2026
+// shaders/collision/boxes.glsl: the self-collision's bounding boxes (#76),
+// as opencloth::ParticleBoxes and BroadPhase::PrimitiveBoxes make them on
+// the CPU: a particle's box spans its positions in box_a and box_b (the
+// step's start and end; the same texture for a box about one position),
+// grown by box_margin; a triangle's or an edge's box joins its particles'.
+// The primitives, numbered as both broad phases number them: the vertices
+// first (q < n), then the triangles (2 a particle: n <= q < 3n), then the
+// edges (3 a particle: 3n <= q < 6n), n the particles (primitive_box).
+// The includer includes collision/cloth_mesh.glsl first.
+// (BOX_TEXTURES: box_a and box_b name two of the includer's own textures,
+// one sampler fewer each; self_contacts.glsl's start_tex and gather_tex)
+#ifndef BOX_TEXTURES
+uniform sampler2D box_a, box_b;
+#endif
+uniform float box_margin;
+struct Box { vec3 lo, hi; };
+Box particle_box(int k) {
+	vec3 a = particle(box_a, k), b = particle(box_b, k);
+	return Box(min(a, b) - box_margin, max(a, b) + box_margin);
+}
+Box join(Box a, Box b) { return Box(min(a.lo, b.lo), max(a.hi, b.hi)); }
+Box grown(Box b, float g) { return Box(b.lo - g, b.hi + g); }
+Box triangle_box(ivec3 t) { return join(join(particle_box(t.x), particle_box(t.y)), particle_box(t.z)); }
+Box edge_box(ivec2 e) { return join(particle_box(e.x), particle_box(e.y)); }
+// Box::Overlaps
+bool overlaps(Box a, Box b) { return all(lessThanEqual(a.lo, b.hi)) && all(lessThanEqual(b.lo, a.hi)); }
+// primitive q's kind (0 vertex, 1 triangle, 2 edge), its number among its
+// kind and its box; false for a triangle or an edge the grid has not (a
+// grid's last column or row), or q >= 6 n
+bool primitive_box(int q, int n, out int kind, out int prim, out Box b) {
+	kind = 0;
+	prim = q;
+	b = Box(vec3(0.0), vec3(0.0));
+	if (q < n) {
+		b = particle_box(q);
+		return true;
+	}
+	if (q < 3 * n) {
+		kind = 1; prim = q - n;
+		ivec3 t;
+		bool ok = triangle_of(prim, t);
+		if (ok) b = triangle_box(t);
+		return ok;
+	}
+	if (q < 6 * n) {
+		kind = 2; prim = q - 3 * n;
+		ivec2 edge;
+		bool ok = edge_of(prim, edge);
+		if (ok) b = edge_box(edge);
+		return ok;
+	}
+	return false;
+}
+#ifdef BVH
+// Last modified: 28 December 2026
+// shaders/collision/bvh.glsl: the self-collision's other broad phase (#40),
+// a linear BVH over the cloth's primitives (collision/boxes.glsl's
+// numbering: the vertices, the triangles, the edges, 6 a particle), built on
+// the GPU after Karras ("Maximizing parallelism in the construction of BVHs,
+// octrees, and k-d trees", HPG 2012):
+//   - bvh_pairs: (Morton code of the box's centre, primitive) sorted by code
+//     (bvh_keys.frag, the bitonic sort): leaf s is the s-th; bvh_count of
+//     them (6 n);
+//   - bvh_nodes: internal node i (of bvh_count - 1, the root 0) as (left,
+//     right, first, last): its children (an internal node's number, or
+//     -1 - s for leaf s) and the leaves it spans (bvh_nodes.frag);
+//   - bvh_table: the boxes of the sorted leaves, and of every run of 2^k of
+//     them from each leaf (a sparse table, bvh_table.frag): entry (k, s) at
+//     k bvh_count + s, two texels (lo, hi);
+//   - bvh_boxes: internal node i's box, texels 2 i and 2 i + 1: the union of
+//     the two runs of 2^k leaves that cover its span (bvh_boxes.frag).
+// The codes are 30-bit Morton codes of the centre in cells of bvh_quantum,
+// kept in a float's bits (uintBitsToFloat(code + 2^23): normal positive
+// floats, in the order of the codes, so the bitonic sort of float keys
+// sorts them); a code equal to another is told apart by the leaves'
+// numbers, as Karras does.
+uniform sampler2D bvh_pairs, bvh_nodes, bvh_table, bvh_boxes;
+uniform int bvh_count;
+
+ivec2 bvh_texel(sampler2D t, int k) { int w = textureSize(t, 0).x; return ivec2(k % w, k / w); }
+uint bvh_code(int s) { return floatBitsToUint(texelFetch(bvh_pairs, bvh_texel(bvh_pairs, s), 0).r); }
+int bvh_primitive(int s) { return int(texelFetch(bvh_pairs, bvh_texel(bvh_pairs, s), 0).g); }
+ivec4 bvh_node(int i) { return ivec4(texelFetch(bvh_nodes, bvh_texel(bvh_nodes, i), 0)); }
+// two texels from texel 2 k: a box
+Box bvh_box_at(sampler2D t, int k) {
+	return Box(texelFetch(t, bvh_texel(t, 2 * k), 0).xyz, texelFetch(t, bvh_texel(t, 2 * k + 1), 0).xyz);
+}
+Box bvh_entry(int level, int s) { return bvh_box_at(bvh_table, level * bvh_count + s); }
+Box bvh_leaf(int s) { return bvh_entry(0, s); }
+Box bvh_node_box(int i) { return bvh_box_at(bvh_boxes, i); }
+// the empty box: overlaps nothing, joins as nothing
+Box bvh_empty() { return Box(vec3(1e30), vec3(-1e30)); }
+// the leading zeros of a 32-bit word (findMSB is GLSL 4 and ES 3.1)
+int bvh_clz(uint x) {
+	if (x == 0u) return 32;
+	int n = 0;
+	if ((x & 0xFFFF0000u) == 0u) { n += 16; x <<= 16; }
+	if ((x & 0xFF000000u) == 0u) { n += 8; x <<= 8; }
+	if ((x & 0xF0000000u) == 0u) { n += 4; x <<= 4; }
+	if ((x & 0xC0000000u) == 0u) { n += 2; x <<= 2; }
+	if ((x & 0x80000000u) == 0u) { n += 1; }
+	return n;
+}
+// floor(log2(x)) for x >= 1
+int bvh_log2(int x) { return 31 - bvh_clz(uint(x)); }
+#else
+// Last modified: 24 December 2026
+// shaders/collision/box_hash.glsl: the self-collision's broad phase on the
+// GPU (#76), opencloth::HashBroadPhase's: each primitive (the vertices, the
+// triangles and the edges, kinds 0, 1 and 2) entered into every cell of
+// side hash_cell its box overlaps (collision/boxes.glsl; at most 2 x 2 x 2:
+// the cell is as wide as the widest box), as a pair (key, value) with key
+// slot * 3 + kind (slot: collision/hash.glsl's hash of the cell) and value
+// primitive * 8 + corner (which of the 8 cells from its box's lowest), sorted
+// by key, each key's first in hash_starts (box_keys.frag, the bitonic sort,
+// LowerBound). A query visits the cells its box overlaps and, in each, the
+// primitives of a kind entered there (box_run): those entered from another
+// cell of the same slot are skipped (box_entry), and a pair of boxes that
+// share several cells is taken only in the cell of the lowest corner of
+// their overlap (box_pair), so each pair once, as the CPU's stamps do.
+// Last modified: 23 December 2026
+// shaders/collision/hash.glsl: the GPU spatial hash (#76), with the hash of
+// the CPU's opencloth::SpatialHash (broad_phase.h): space in cubic cells of
+// side 'hash_cell', each cell hashed to one of 'hash_size' slots.
+// hash_keys.frag writes each particle's (slot, particle) pair, the bitonic
+)glsl"
+R"glsl(// sort orders the pairs by slot, and LowerBound gives each slot's first pair
+// (hash_starts): slot s's particles are the sorted pairs hash_start(s) to
+// hash_start(s + 1) - 1. A slot can hold particles of several cells (the
+// hash's collisions): a query keeps only those whose own cell is the one it
+// looks in.
+uniform float hash_cell;
+uniform int hash_size;
+uniform sampler2D hash_pairs, hash_starts;	// the sorted (slot, particle) pairs; each slot's first
+uniform sampler2D hash_x;					// the positions it was built from (for a query: a particle's cell)
+
+ivec3 hash_cell_of(vec3 p) { return ivec3(floor(p / hash_cell)); }
+int hash_slot(ivec3 c) {
+	uint h = (uint(c.x) * 92837111u) ^ (uint(c.y) * 689287499u) ^ (uint(c.z) * 283923481u);
+	return int(h % uint(hash_size));
+}
+int hash_start(int slot) {
+	int w = textureSize(hash_starts, 0).x;
+	return int(texelFetch(hash_starts, ivec2(slot % w, slot / w), 0).r);
+}
+int hash_particle(int k) {		// the particle of sorted pair k
+	int w = textureSize(hash_pairs, 0).x;
+	return int(texelFetch(hash_pairs, ivec2(k % w, k / w), 0).g);
+}
+int box_key(ivec3 cell, int kind) { return hash_slot(cell) * 3 + kind; }
+ivec3 box_corner(int corner) { return ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1); }
+// sorted entries first to last + 1 of the primitives of 'kind' in 'cell''s slot
+ivec2 box_run(ivec3 cell, int kind) { int key = box_key(cell, kind); return ivec2(hash_start(key), hash_start(key + 1)); }
+// whether the entry (corner) of a primitive with box b was entered from 'cell'
+bool box_entry(Box b, int corner, ivec3 cell) { return hash_cell_of(b.lo) + box_corner(corner) == cell; }
+// whether boxes a and b overlap and 'cell' is where the pair is taken
+bool box_pair(Box a, Box b, ivec3 cell) { return overlaps(a, b) && hash_cell_of(max(a.lo, b.lo)) == cell; }
+#endif
+#endif
+// Last modified: 23 December 2026
+// shaders/collision/proximity.glsl: the narrow phase of self-collision,
+// line for line opencloth's core/src/proximity.cpp (#27; Ericson,
+// "Real-Time Collision Detection", 2005, sections 5.1.5 and 5.1.9), so that
+// the GPU finds the same contacts as the CPU. A contact's weights w and unit
+// normal n give its separation n . sum w[k] x[k] (the normal pointing from
+// the triangle to the vertex, from the first edge to the second); the
+// positions come as arguments (x now, s at the step's start, for the side).
+
+// the barycentric weights (u, v, t) of the point of triangle (a, b, c) closest to p
+vec3 closest_on_triangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+	vec3 ab = b - a, ac = c - a, ap = p - a;
+	float d1 = dot(ab, ap), d2 = dot(ac, ap);
+	if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+	vec3 bp = p - b;
+	float d3 = dot(ab, bp), d4 = dot(ac, bp);
+	if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+	float vc = d1 * d4 - d3 * d2;
+	if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { float v = d1 / (d1 - d3); return vec3(1.0 - v, v, 0.0); }
+	vec3 cp = p - c;
+	float d5 = dot(ab, cp), d6 = dot(ac, cp);
+	if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+	float vb = d5 * d2 - d1 * d6;
+	if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { float w = d2 / (d2 - d6); return vec3(1.0 - w, 0.0, w); }
+	float va = d3 * d6 - d5 * d4;
+	if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		return vec3(0.0, 1.0 - w, w);
+	}
+	float denom = 1.0 / (va + vb + vc);
+	float v = vb * denom, w = vc * denom;
+	return vec3(1.0 - v - w, v, w);
+}
+
+float clamp01(float v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
+// the parameters (s, t) of the closest points p1 + s (p2 - p1), q1 + t (q2 - q1) of two segments
+vec2 closest_on_segments(vec3 p1, vec3 p2, vec3 q1, vec3 q2) {
+	vec3 d1 = p2 - p1, d2 = q2 - q1, r = p1 - q1;
+	float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+	const float tiny = 1e-20;
+	if (a <= tiny && e <= tiny) return vec2(0.0);
+	if (a <= tiny) return vec2(0.0, clamp01(f / e));
+	float c = dot(d1, r);
+	if (e <= tiny) return vec2(clamp01(-c / a), 0.0);
+	float b = dot(d1, d2), denom = a * e - b * b;
+	float s = denom > tiny ? clamp01((b * f - c * e) / denom) : 0.0;
+	float t = (b * s + f) / e;
+	if (t < 0.0) { t = 0.0; s = clamp01(-c / a); }
+	else if (t > 1.0) { t = 1.0; s = clamp01((b - c) / a); }
+	return vec2(s, t);
+}
+
+// the normal from a direction between the sides, or 'fallback' when they
+// (nearly) touch and the direction is rounding; turned to the side the pair
+// started on: s0 = sum w[k] start[k]
+vec3 orient(vec3 direction, vec3 fallback, float thickness, vec3 s0) {
+	float len = length(direction);
+	vec3 n = len > 1e-3 * thickness ? direction / len : fallback;
+	float fl = length(n);
+	n = fl < 1e-12 ? vec3(0.0, 1.0, 0.0) : n / fl;
+	return dot(n, s0) < 0.0 ? -n : n;
+}
+
+// vertex p against triangle (a, b, c): true if closer than 'thickness'; the
+// weights of (p, a, b, c), the normal and the separation
+bool vertex_triangle(vec3 p, vec3 a, vec3 b, vec3 c, vec3 sp, vec3 sa, vec3 sb, vec3 sc, float thickness,
+                     out vec4 w, out vec3 n, out float distance) {
+	vec3 bc = closest_on_triangle(p, a, b, c);
+	vec3 q = bc.x * a + bc.y * b + bc.z * c;
+	w = vec4(1.0, -bc);
+	n = vec3(0.0);
+	distance = length(p - q);
+	if (!(distance < thickness)) return false;
+	n = orient(p - q, cross(b - a, c - a), thickness, w.x * sp + w.y * sa + w.z * sb + w.w * sc);
+	distance = dot(n, p - q);
+	return true;
+}
+
+// edge (p1, p2) against edge (q1, q2): true if closer than 'thickness'
+bool edge_edge(vec3 p1, vec3 p2, vec3 q1, vec3 q2, vec3 s1, vec3 s2, vec3 r1, vec3 r2, float thickness,
+               out vec4 w, out vec3 n, out float distance) {
+	vec2 st = closest_on_segments(p1, p2, q1, q2);
+	vec3 P = p1 + st.x * (p2 - p1), Q = q1 + st.y * (q2 - q1);
+	w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+	n = vec3(0.0);
+	distance = length(Q - P);
+	if (!(distance < thickness)) return false;
+	n = orient(Q - P, cross(p2 - p1, q2 - q1), thickness, w.x * s1 + w.y * s2 + w.z * r1 + w.w * r2);
+	distance = dot(n, Q - P);
+	return true;
+}
+// with CCD defined (#92, collision/self_ccd.frag): a contact is a pair that
+// meets on its way from start_tex to gather_tex (collision/ccd.glsl), or
+// ends there closer than the thickness
+#ifdef CCD
+// Last modified: 1 January 2027
+// shaders/collision/ccd.glsl: continuous collision detection of the cloth
+// with itself (#92), line for line opencloth's core/src/ccd.cpp
+// (VertexTriangleCcd, EdgeEdgeCcd, CubicRoots; Provot 1997, Bridson, Fedkiw
+// and Anderson 2002): each point moves on a straight line from its start
+// (x0) to its end (x1) over the substep; a vertex and a triangle, or two
+// edges, meet when the four points are coplanar (a cubic in t) and close
+// there. In float (no doubles in GLSL 3.3 or WebGL2), so:
+//   - the points are taken relative to the pair's first (a translation
+//     changes nothing, and the numbers stay small);
+//   - "close at a root" is within 1e-5 m + 5 % of the thickness (the CPU's
+//     1e-6 m + 0.1 %, rounding in double): a few more hits, never fewer; a
+//     hit only pushes a pair that ends closer than the thickness along its
+//     normal (collision/self_ccd.frag), so an extra one costs nothing;
+//   - the roots are bracketed on the pieces where the cubic is monotonic and
+//     bisected 30 times (2^-30 of the substep).
+// Each test returns the contact as proximity.glsl's do: the weights w of the
+// four points, the unit normal n turned to the side the pair started on, and
+// 'distance', the separation n . sum w[k] x1[k] at the end. Includes
+// collision/proximity.glsl first (with ccd_proximity, a pair already within
+// the thickness at the end is a contact, as the CPU's Detect with
+// 'proximity').
+
+// ccd_proximity 0 (the impact zones and the fail-safe, #93): only the pairs
+// that pass through each other on the way, not those that merely end close
+uniform int ccd_proximity;
+
+// the roots in [0, 1] of c3 t^3 + c2 t^2 + c1 t + c0, in increasing order
+// (three samples, 0, 0.5 and 1, when all the coefficients vanish)
+)glsl"
+R"glsl(float cubic_at(vec4 c, float t) { return ((c.w * t + c.z) * t + c.y) * t + c.x; }
+int cubic_roots(vec4 coef, out float roots[3]) {		// coef: c0, c1, c2, c3
+	roots[0] = 0.0; roots[1] = 0.5; roots[2] = 1.0;
+	float scale = max(max(abs(coef.x), abs(coef.y)), max(abs(coef.z), abs(coef.w)));
+	if (scale < 1e-30) return 3;		// the four points stay coplanar: tested a few times instead
+	vec4 c = coef / scale;
+	// on [0, 1] the cubic lies in the convex hull of its Bernstein
+	// coefficients: all of one sign, no root (most pairs end here)
+	float b0 = c.x, b1 = c.x + c.y / 3.0, b2 = c.x + (2.0 * c.y + c.z) / 3.0, b3 = c.x + c.y + c.z + c.w;
+	if ((b0 > 0.0 && b1 > 0.0 && b2 > 0.0 && b3 > 0.0) || (b0 < 0.0 && b1 < 0.0 && b2 < 0.0 && b3 < 0.0)) return 0;
+	// [0, 1] split at the extrema, so that each piece is monotonic
+	float ts[4];
+	ts[0] = 0.0; ts[1] = 1.0; ts[2] = 1.0; ts[3] = 1.0;
+	int nt = 1;
+	float A = 3.0 * c.w, B = 2.0 * c.z, C = c.y;
+	if (abs(A) > 1e-6) {
+		float disc = B * B - 4.0 * A * C;
+		if (disc >= 0.0) {
+			float s = sqrt(disc), r1 = (-B - s) / (2.0 * A), r2 = (-B + s) / (2.0 * A);
+			if (r1 > r2) { float r = r1; r1 = r2; r2 = r; }
+			if (r1 > 0.0 && r1 < 1.0) ts[nt++] = r1;
+			if (r2 > 0.0 && r2 < 1.0) ts[nt++] = r2;
+		}
+	} else if (abs(B) > 1e-6) {
+		float r = -C / B;
+		if (r > 0.0 && r < 1.0) ts[nt++] = r;
+	}
+	ts[nt++] = 1.0;
+	int count = 0;
+	for (int k = 0; k + 1 < nt; k++) {
+		float lo = ts[k], hi = ts[k + 1], flo = cubic_at(c, lo), fhi = cubic_at(c, hi);
+		if (flo == 0.0) {
+			if (count == 0 || roots[count - 1] != lo) roots[count++] = lo;
+			continue;
+		}
+		if (flo * fhi > 0.0) continue;
+		for (int it = 0; it < 30; it++) {		// bisection
+			float mid = 0.5 * (lo + hi), fm = cubic_at(c, mid);
+			if (flo * fm <= 0.0) hi = mid;
+			else { lo = mid; flo = fm; }
+		}
+		roots[count++] = 0.5 * (lo + hi);
+	}
+	return count;
+}
+
+// the coefficients (c0, c1, c2, c3) of dot(cross(b - a, c - a), d - a) as a
+// cubic in t, each point moving from its x0 by its motion v over the substep
+vec4 coplanarity_cubic(vec3 a0, vec3 va, vec3 b0, vec3 vb, vec3 c0, vec3 vc, vec3 d0, vec3 vd) {
+	vec3 B0 = b0 - a0, Bv = vb - va, C0 = c0 - a0, Cv = vc - va, D0 = d0 - a0, Dv = vd - va;
+	vec3 X0 = cross(B0, C0), X1 = cross(B0, Cv) + cross(Bv, C0), X2 = cross(Bv, Cv);
+	return vec4(dot(X0, D0), dot(X1, D0) + dot(X0, Dv), dot(X2, D0) + dot(X1, Dv), dot(X2, Dv));
+}
+
+// along axis m, the first points (their starts and ends) more than 'gap'
+// from the second: every point moves on a straight line, so the two never
+// come closer than 'gap' (the CPU's Separated); the caller gives each set's
+// range of m . x
+bool separated(float len, vec2 a, vec2 b, float gap) {
+	return len >= 1e-30 && (b.x - a.y > gap * len || a.x - b.y > gap * len);
+}
+vec2 span2(vec3 m, vec3 p, vec3 q) { float s = dot(m, p), t = dot(m, q); return vec2(min(s, t), max(s, t)); }
+vec2 join2(vec2 a, vec2 b) { return vec2(min(a.x, b.x), max(a.y, b.y)); }
+
+float ccd_touch(float thickness) { return 1e-5 + 0.05 * thickness; }
+
+// vertex p and triangle (a, b, c) moving from x0 to x1: true if the vertex
+// passes through the triangle, or ends closer than 'thickness'
+bool vertex_triangle_ccd(vec3 p0, vec3 a0, vec3 b0, vec3 c0, vec3 p1, vec3 a1, vec3 b1, vec3 c1, float thickness,
+                         out vec4 w, out vec3 n, out float distance) {
+	w = vec4(0.0); n = vec3(0.0); distance = 0.0;
+	vec3 o = a0;		// relative to the triangle's first corner at the start
+	p0 -= o; a0 -= o; b0 -= o; c0 -= o; p1 -= o; a1 -= o; b1 -= o; c1 -= o;
+	vec3 m = cross(b0 - a0, c0 - a0);
+	vec2 tri = join2(join2(span2(m, a0, a1), span2(m, b0, b1)), span2(m, c0, c1));
+	if (separated(length(m), span2(m, p0, p1), tri, thickness)) return false;
+	if (ccd_proximity != 0 && vertex_triangle(p1, a1, b1, c1, p0, a0, b0, c0, thickness, w, n, distance)) return true;
+	float roots[3];
+	int count = cubic_roots(coplanarity_cubic(a0, a1 - a0, b0, b1 - b0, c0, c1 - c0, p0, p1 - p0), roots);
+	for (int k = 0; k < count; k++) {
+		float t = roots[k];
+		vec3 pt = mix(p0, p1, t), at = mix(a0, a1, t), bt = mix(b0, b1, t), ct = mix(c0, c1, t);
+		vec3 bc = closest_on_triangle(pt, at, bt, ct);
+		if (length(pt - (bc.x * at + bc.y * bt + bc.z * ct)) < ccd_touch(thickness)) {
+			w = vec4(1.0, -bc);
+			n = orient(vec3(0.0), cross(bt - at, ct - at), thickness, w.x * p0 + w.y * a0 + w.z * b0 + w.w * c0);		// touching: the triangle's normal
+			distance = dot(n, w.x * p1 + w.y * a1 + w.z * b1 + w.w * c1);
+			return true;
+		}
+	}
+	// the backup for nearly coplanar motion: the vertex changed sides while
+	// close to the triangle and over it
+	vec3 n0 = cross(b0 - a0, c0 - a0), n1 = cross(b1 - a1, c1 - a1);
+	float l0 = length(n0), l1 = length(n1);
+	if (l0 > 1e-20 && l1 > 1e-20) {
+		float s0 = dot(n0 / l0, p0 - a0), s1 = dot(n1 / l1, p1 - a1);
+		if (s0 * s1 <= 0.0 && abs(s0) < thickness && abs(s1) < thickness) {
+			vec3 bc0 = closest_on_triangle(p0, a0, b0, c0), bc1 = closest_on_triangle(p1, a1, b1, c1);
+			bool over0 = length(p0 - (bc0.x * a0 + bc0.y * b0 + bc0.z * c0)) < abs(s0) + ccd_touch(thickness);
+			bool over1 = length(p1 - (bc1.x * a1 + bc1.y * b1 + bc1.z * c1)) < abs(s1) + ccd_touch(thickness);
+			if (over0 || over1) {
+				w = vec4(1.0, -(over1 ? bc1 : bc0));
+				n = orient(vec3(0.0), n1, thickness, w.x * p0 + w.y * a0 + w.z * b0 + w.w * c0);
+				distance = dot(n, w.x * p1 + w.y * a1 + w.z * b1 + w.w * c1);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// edge (p1, p2) and edge (q1, q2): the same; the normal points from the
+// first edge to the second at the start
+bool edge_edge_ccd(vec3 p10, vec3 p20, vec3 q10, vec3 q20, vec3 p11, vec3 p21, vec3 q11, vec3 q21, float thickness,
+                   out vec4 w, out vec3 n, out float distance) {
+	w = vec4(0.0); n = vec3(0.0); distance = 0.0;
+	vec3 o = p10;		// relative to the first edge's first end at the start
+	p10 -= o; p20 -= o; q10 -= o; q20 -= o; p11 -= o; p21 -= o; q11 -= o; q21 -= o;
+	vec3 m = cross(p20 - p10, q20 - q10);
+	if (separated(length(m), join2(span2(m, p10, p11), span2(m, p20, p21)), join2(span2(m, q10, q11), span2(m, q20, q21)), thickness)) return false;
+	if (ccd_proximity != 0 && edge_edge(p11, p21, q11, q21, p10, p20, q10, q20, thickness, w, n, distance)) return true;
+	float roots[3];
+	int count = cubic_roots(coplanarity_cubic(p10, p11 - p10, p20, p21 - p20, q10, q11 - q10, q20, q21 - q20), roots);
+	for (int k = 0; k < count; k++) {
+		float tt = roots[k];
+		vec3 p1t = mix(p10, p11, tt), p2t = mix(p20, p21, tt), q1t = mix(q10, q11, tt), q2t = mix(q20, q21, tt);
+		vec2 st = closest_on_segments(p1t, p2t, q1t, q2t);
+		if (length(mix(q1t, q2t, st.y) - mix(p1t, p2t, st.x)) < ccd_touch(thickness)) {
+			w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+			n = orient(vec3(0.0), cross(p2t - p1t, q2t - q1t), thickness, w.x * p10 + w.y * p20 + w.z * q10 + w.w * q20);
+			distance = dot(n, w.x * p11 + w.y * p21 + w.z * q11 + w.w * q21);
+			return true;
+		}
+	}
+	// the backup: the side of edge q that edge p is on changed while the
+	// closest points were close and inside both edges (nearly parallel edges
+	// have no side; a vertex-triangle test sees them pass anyway)
+	vec3 m0 = cross(p20 - p10, q20 - q10), m1 = cross(p21 - p11, q21 - q11);
+	float k0 = length(m0), k1 = length(m1);
+	float parallel0 = 0.05 * length(p20 - p10) * length(q20 - q10), parallel1 = 0.05 * length(p21 - p11) * length(q21 - q11);
+	if (k0 > 1e-20 && k1 > 1e-20 && k0 > parallel0 && k1 > parallel1) {
+		float s0 = dot(m0 / k0, q10 - p10), s1 = dot(m1 / k1, q11 - p11);
+		if (s0 * s1 <= 0.0 && abs(s0) < thickness && abs(s1) < thickness) {
+			vec2 e0 = closest_on_segments(p10, p20, q10, q20), e1 = closest_on_segments(p11, p21, q11, q21);
+			bool inner0 = e0.x > 0.0 && e0.x < 1.0 && e0.y > 0.0 && e0.y < 1.0;
+			bool inner1 = e1.x > 0.0 && e1.x < 1.0 && e1.y > 0.0 && e1.y < 1.0;
+			if (inner0 || inner1) {
+				vec2 st = inner1 ? e1 : e0;
+				w = vec4(-(1.0 - st.x), -st.x, 1.0 - st.y, st.y);
+)glsl"
+R"glsl(				n = orient(vec3(0.0), m1, thickness, w.x * p10 + w.y * p20 + w.z * q10 + w.w * q20);
+				distance = dot(n, w.x * p11 + w.y * p21 + w.z * q11 + w.w * q21);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+#endif
+// the particle's own boxes as the search takes them: as they are, or as
+// the includer defines OWN_BOX (self_bound.frag: grown by a query radius
+// of the particle's own)
+#ifndef OWN_BOX
+#define OWN_BOX(b) (b)
+#endif
+// with OGC defined, Offset Geometric Contact's contact sets (#96,
+// collision/ogc.glsl): a vertex only with the piece of a triangle whose
+// block holds it, taken from the piece's owner triangle; two edges only by
+// their insides; a particle with no weight in a contact not in it. The
+// sweeps take a vertex's contact again on the same piece (ogc_evaluate),
+// the piece found again where the pair was gathered.
+#ifdef OGC
+// Last modified: 29 December 2026
+// shaders/collision/ogc.glsl: Offset Geometric Contact's contact sets (#96;
+// Chen, Hsu, Liu, Macklin, Yang and Yuksel, SIGGRAPH 2025), as
+// opencloth/ogc.h has them on the CPU, for the GPU cloth's grids
+// (cloth_mesh.glsl): a vertex in contact with the piece of a triangle
+// closest to it (a corner, an edge or the inside) only if it is inside the
+// piece's block (Eqs. 8 to 10), and only from the piece's owner, the lowest
+// numbered triangle it is in (triangle_of's numbering: quad k's 2k and
+// 2k + 1), so that each particle of a pair tells on its own, with no other
+// fragment, which triangle's contact it is. Included by self_contacts.glsl
+// with OGC defined, after proximity.glsl; the positions those the pairs are
+// gathered at (gather_tex).
+
+// The grid's topology by arithmetic (#91; no triangle walk, no lists): quad
+// (i, j) (its first corner k = particle (i, j), j within its grid) has the
+// diagonal (i, j)-(i+1, j+1) when i + j is even, (i+1, j)-(i, j+1) when odd
+// (cloth_mesh.glsl's quad()), its triangles numbered 2k and 2k + 1. So a
+// corner with i + j even has all 8 neighbours (the 4 sides', the 4 quads'
+// diagonals, where the quads are), one with i + j odd the 4 sides' only.
+ivec2 grid_place(int u) { return ivec2(u % grid.x, (u / grid.x) % grid.y); }
+bool has_quad(int i, int j) { return i >= 0 && j >= 0 && i + 1 < grid.x && j + 1 < grid.y; }
+// the lowest numbered triangle corner u is in: of the quads round it, the
+// lowest numbered one's first triangle with u
+int vertex_owner(int u) {
+	ivec2 g = grid_place(u);
+	int odd = (g.x + g.y) % 2;
+	if (has_quad(g.x - 1, g.y - 1)) return 2 * (u - grid.x - 1) + odd;		// u its last corner: t0 holds it when even, t1 when odd
+	if (has_quad(g.x, g.y - 1)) return 2 * (u - grid.x);					// u its third corner: t0 either way
+	if (has_quad(g.x - 1, g.y)) return 2 * (u - 1) + odd;					// u its second corner
+	return 2 * u;															// u its first corner
+}
+// corner u's neighbour m (0 to 7: the sides' 4, then the quads' diagonals);
+// false if it has none
+bool vertex_neighbour(int u, int m, out int v) {
+	ivec2 g = grid_place(u);
+	v = -1;
+	if (m == 0 && g.x > 0) v = u - 1;
+	else if (m == 1 && g.x + 1 < grid.x) v = u + 1;
+	else if (m == 2 && g.y > 0) v = u - grid.x;
+	else if (m == 3 && g.y + 1 < grid.y) v = u + grid.x;
+	else if (m >= 4 && (g.x + g.y) % 2 == 0) {
+		if (m == 4 && has_quad(g.x, g.y)) v = u + grid.x + 1;
+		else if (m == 5 && has_quad(g.x - 1, g.y)) v = u + grid.x - 1;
+		else if (m == 6 && has_quad(g.x, g.y - 1)) v = u - grid.x + 1;
+		else if (m == 7 && has_quad(g.x - 1, g.y - 1)) v = u - grid.x - 1;
+	}
+	return v >= 0;
+}
+// whether x is in corner u's block (Eq. 8): (x - x_u) . (x_u - x_u') >= 0
+// for every neighbour u' (stops at the first that fails)
+bool in_vertex_block(int u, vec3 x) {
+	vec3 xu = particle(gather_tex, u), d = x - xu;
+	for (int m = 0; m < 8; m++) {
+		int v;
+		if (vertex_neighbour(u, m, v) && dot(d, xu - particle(gather_tex, v)) < 0.0) return false;
+	}
+	return true;
+}
+// edge (a, b)'s owner (its lowest numbered triangle) and the far corner of
+// each of its triangles (-1: none), by its kind: along a row, along a
+// column, or a quad's diagonal
+void edge_triangles(int a, int b, out int owner, out int far0, out int far1) {
+	int lo = min(a, b), hi = max(a, b);
+	ivec2 g = grid_place(lo);
+	int odd = (g.x + g.y) % 2;
+	far0 = far1 = -1;
+	owner = 1 << 30;
+	if (hi - lo == 1) {						// along a row: the quads below and above
+		if (has_quad(g.x, g.y - 1)) { int k = lo - grid.x; owner = 2 * k + 1 - odd; far0 = odd == 0 ? k + 1 : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo + 1 - odd); far1 = odd != 0 ? lo + grid.x : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x) {			// along a column: the quads left and right
+		if (has_quad(g.x - 1, g.y)) { int k = lo - 1; owner = 2 * k + 1; far0 = odd == 0 ? k + grid.x : k; }
+		if (has_quad(g.x, g.y)) { owner = min(owner, 2 * lo); far1 = odd != 0 ? lo + 1 : lo + grid.x + 1; }
+	} else if (hi - lo == grid.x + 1) {		// quad lo's diagonal (i + j even)
+		owner = 2 * lo; far0 = lo + grid.x; far1 = lo + 1;
+	} else {								// quad lo - 1's diagonal (i + j odd)
+		int k = lo - 1;
+		owner = 2 * k; far0 = k; far1 = k + grid.x + 1;
+	}
+}
+// whether x is in edge (a, b)'s block (Eq. 9; its foot inside the edge
+// given): (x - foot) . (foot - x_o) >= 0 for the far corner o of each of
+// its triangles
+bool in_edge_block(vec3 x, vec3 foot, int far0, int far1) {
+	if (far0 >= 0 && dot(x - foot, foot - particle(gather_tex, far0)) < 0.0) return false;
+	if (far1 >= 0 && dot(x - foot, foot - particle(gather_tex, far1)) < 0.0) return false;
+	return true;
+}
+// vertex v against triangle t (number tid), found within reach at gather_tex
+// with the weights w (vertex_triangle's: 1, then minus the corners'):
+// whether OGC has the contact (opencloth::OgcVertexTriangle)
+bool ogc_vertex_triangle(int v, ivec3 t, int tid, vec4 w) {
+	int piece[3];
+	int count = 0;
+	if (w.y != 0.0) piece[count++] = t.x;
+	if (w.z != 0.0) piece[count++] = t.y;
+	if (w.w != 0.0) piece[count++] = t.z;
+	// the owner first (arithmetic), then the block (texture reads)
+	if (count == 1) return vertex_owner(piece[0]) == tid && in_vertex_block(piece[0], particle(gather_tex, v));
+	if (count == 2) {
+		int owner, far0, far1;
+		edge_triangles(piece[0], piece[1], owner, far0, far1);
+		if (owner != tid) return false;
+		vec3 foot = -(w.y * particle(gather_tex, t.x) + w.z * particle(gather_tex, t.y) + w.w * particle(gather_tex, t.z));
+		return in_edge_block(particle(gather_tex, v), foot, far0, far1);
+	}
+	return true;		// the inside: its own block
+}
+// the contact (vertex v, triangle t, the piece in w0's corners, its normal
+// there n0) where it is now (now_tex; the side from from_tex if they touch),
+// on the same piece (opencloth::OgcEvaluate)
+void ogc_evaluate(int v, ivec3 t, vec4 w0, vec3 n0, out vec4 w, out vec3 n, out float distance) {
+	vec3 xp = particle(now_tex, v), a = particle(now_tex, t.x), b = particle(now_tex, t.y), c = particle(now_tex, t.z);
+	int count = (w0.y != 0.0 ? 1 : 0) + (w0.z != 0.0 ? 1 : 0) + (w0.w != 0.0 ? 1 : 0);
+	if (count == 3) {
+		vertex_triangle(xp, a, b, c, particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+		                1e30, w, n, distance);
+		return;
+	}
+	// a corner or an edge: its first corner (in t's order) and the second, as
+	// masks over t's corners (no arrays: they would be indexed at run time)
+	vec3 m0 = w0.y != 0.0 ? vec3(1.0, 0.0, 0.0) : w0.z != 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+	vec3 m1 = count == 2 ? (m0.x != 0.0 && w0.z != 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0)) : m0;
+	vec3 p0 = m0.x * a + m0.y * b + m0.z * c, q = p0;
+	float s = 0.0;
+	if (count == 2) {
+		vec3 ab = m1.x * a + m1.y * b + m1.z * c - p0;
+		float len2 = dot(ab, ab);
+		s = len2 > 1e-20 ? clamp(dot(xp - p0, ab) / len2, 0.0, 1.0) : 0.0;
+		q = p0 + s * ab;
+	}
+	vec3 wc = count == 2 ? -(1.0 - s) * m0 - s * m1 : -m0;
+	w = vec4(1.0, wc);
+	vec3 d = xp - q;
+	float len = length(d);
+	n = len > 1e-12 ? d / len : n0;
+	if (len <= 1e-12) {
+)glsl"
+R"glsl(		vec3 s0 = particle(from_tex, v) + wc.x * particle(from_tex, t.x) + wc.y * particle(from_tex, t.y) + wc.z * particle(from_tex, t.z);
+		if (dot(n, s0) < 0.0) n = -n;
+	}
+	distance = dot(n, d);
+}
+#endif
+
+// vertex v against triangle t (number tid), for particle p
+void vt(int v, ivec3 t, int tid, int p) {
+	vec4 w;
+	vec3 n;
+	float distance;
+#ifdef CCD
+	if (!vertex_triangle_ccd(particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                         particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                         thickness, w, n, distance)) return;
+	ivec4 ci = ivec4(v, t);
+	use(ci, w, n, distance, p == ci.x ? w.x : p == ci.y ? w.y : p == ci.z ? w.z : w.w);
+	return;
+#endif
+#ifdef OGC
+	bool at_gather = searching || evaluate_now == 0;
+	if (!vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                     at_gather ? reach : 1e30, w, n, distance)) return;
+	if (at_gather && !ogc_vertex_triangle(v, t, tid, w)) return;
+	if (evaluate_now != 0) { vec4 w0 = w; vec3 n0 = n; ogc_evaluate(v, t, w0, n0, w, n, distance); }
+	ivec4 i = ivec4(v, t);
+	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
+	if (share != 0.0) use(i, w, n, distance, share);
+#else
+	if ((searching || evaluate_now == 0) &&
+	    !vertex_triangle(particle(gather_tex, v), particle(gather_tex, t.x), particle(gather_tex, t.y), particle(gather_tex, t.z),
+	                     particle(start_tex, v), particle(start_tex, t.x), particle(start_tex, t.y), particle(start_tex, t.z),
+	                     reach, w, n, distance)) return;
+	if (evaluate_now != 0 &&
+	    !vertex_triangle(particle(now_tex, v), particle(now_tex, t.x), particle(now_tex, t.y), particle(now_tex, t.z),
+	                     particle(from_tex, v), particle(from_tex, t.x), particle(from_tex, t.y), particle(from_tex, t.z),
+	                     1e30, w, n, distance)) return;
+	ivec4 i = ivec4(v, t);
+	use(i, w, n, distance, p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w);
+#endif
+}
+#ifdef OGC
+// OGC's two edges (opencloth::OgcEdgeEdge): both closest points w inside the
+// edges; with ogc_edge_slack > 0 (#91, the in-solver contacts' search: the
+// pairs that may become OGC's within the substep) also the lines' closest
+// points within the slack of both edges (along each), or nearly parallel edges
+uniform float ogc_edge_slack;
+bool ogc_edges(ivec2 a, ivec2 b, vec4 w) {
+	if (w.x != 0.0 && w.y != 0.0 && w.z != 0.0 && w.w != 0.0) return true;
+	if (!(ogc_edge_slack > 0.0)) return false;
+	vec3 p1 = particle(gather_tex, a.x), q1 = particle(gather_tex, b.x);
+	vec3 d1 = particle(gather_tex, a.y) - p1, d2 = particle(gather_tex, b.y) - q1, r0 = p1 - q1;
+	float a11 = dot(d1, d1), a22 = dot(d2, d2), a12 = dot(d1, d2), den = a11 * a22 - a12 * a12;
+	if (den <= 1e-6 * a11 * a22) return true;
+	float s = (a12 * dot(d2, r0) - a22 * dot(d1, r0)) / den, t = (a11 * dot(d2, r0) - a12 * dot(d1, r0)) / den;
+	float m1 = ogc_edge_slack / sqrt(a11), m2 = ogc_edge_slack / sqrt(a22);
+	return s >= -m1 && s <= 1.0 + m1 && t >= -m2 && t <= 1.0 + m2;
+}
+#endif
+void ee(ivec2 a, ivec2 b, int p) {
+	if (b.x < a.x || (b.x == a.x && b.y < a.y)) { ivec2 c = a; a = b; b = c; }		// in the order of their particles
+	vec4 w;
+	vec3 n;
+	float distance;
+#ifdef CCD
+	if (!edge_edge_ccd(particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
+	                   particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	                   thickness, w, n, distance)) return;
+	ivec4 ci = ivec4(a, b);
+	use(ci, w, n, distance, p == ci.x ? w.x : p == ci.y ? w.y : p == ci.z ? w.z : w.w);
+	return;
+#endif
+	if ((searching || evaluate_now == 0) &&
+	    !edge_edge(particle(gather_tex, a.x), particle(gather_tex, a.y), particle(gather_tex, b.x), particle(gather_tex, b.y),
+	               particle(start_tex, a.x), particle(start_tex, a.y), particle(start_tex, b.x), particle(start_tex, b.y),
+	               reach, w, n, distance)) return;
+#ifdef OGC
+	if ((searching || evaluate_now == 0) && !ogc_edges(a, b, w)) return;		// a closest point at an end
+#endif
+	if (evaluate_now != 0 &&
+	    !edge_edge(particle(now_tex, a.x), particle(now_tex, a.y), particle(now_tex, b.x), particle(now_tex, b.y),
+	               particle(from_tex, a.x), particle(from_tex, a.y), particle(from_tex, b.x), particle(from_tex, b.y),
+	               1e30, w, n, distance)) return;
+	ivec4 i = ivec4(a, b);
+	float share = p == i.x ? w.x : p == i.y ? w.y : p == i.z ? w.z : w.w;
+#ifdef OGC
+	if (share == 0.0) return;
+#endif
+	use(i, w, n, distance, share);
+}
+
+// particle p's own triangles and edges: those of the quads round it (whose
+// first corners are it and the three before it) that have it
+ivec3 own_tri[8];
+int own_tri_id[8];		// their numbers (triangle_of's)
+ivec2 own_edge[8];
+int own_triangles = 0, own_edges = 0;
+void own_primitives(int p) {
+	own_triangles = own_edges = 0;
+	ivec2 g = ivec2(p % grid.x, p / grid.x);
+	for (int dj = -1; dj <= 0; dj++)
+		for (int di = -1; di <= 0; di++) {
+			ivec2 o = g + ivec2(di, dj);
+			if (o.x < 0 || o.y < 0 || o.y / grid.y != g.y / grid.y) continue;
+			int k = o.y * grid.x + o.x;
+			ivec3 t0, t1;
+			if (quad(k, t0, t1)) {
+				if (in3(t0, p)) { own_tri_id[own_triangles] = 2 * k; own_tri[own_triangles++] = t0; }
+				if (in3(t1, p)) { own_tri_id[own_triangles] = 2 * k + 1; own_tri[own_triangles++] = t1; }
+			}
+			ivec2 e[3];
+			owned_edges(k, e);
+			for (int m = 0; m < 3; m++)
+				if (e[m].x == p || e[m].y == p) own_edge[own_edges++] = e[m];
+		}
+}
+
+// the three roles, for a pair the broad phase found: (1) p, the vertex,
+// against triangle 'id' (t); (2) p's own triangle m against vertex r; (3)
+// p's own edge a against edge 'id' (eb)
+void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p, t, id, p); }
+void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
+void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
+
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+)glsl"
+R"glsl(				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
+void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
+#elif defined(BVH)
+// the search through the BVH (#40, collision/bvh.glsl): one walk down the
+// tree with the box round p's own triangles (its own box and its edges' are
+// inside it), a stack of nodes still to look into; at each leaf whose box
+// overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
+// against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
@@ -15499,75 +17796,142 @@ void gathered_contacts(int p) {
 		else if (role == 2) vt(other, own_tri[own], own_tri_id[own], p);
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
+)glsl"
+R"glsl(}
+// Last modified: 2 January 2027
+// shaders/collision/icm.glsl: Volino and Magnenat-Thalmann's intersection
+// contour minimization (SIGGRAPH 2006; #94), the untangling of a cloth that
+// is through itself, one edge-triangle crossing at a time. Where edge E
+// (x0 -> x1) crosses triangle A (normal n) at P, the intersection contour
+// (the polyline where the cloth meets itself) goes on from P along the
+// crossings of A with the edge's one or two faces B_i, to their other
+// crossing points Q_i; R_i the unit vector from P to Q_i. Moving the edge by
+// d relative to A moves P by d - E (n.d) / (n.E) (with the edge, then along
+// it, back onto A's plane), which changes the contour's length by
+// -sum R_i . dP: the direction that shortens it fastest is
+//     G = sum_i (R_i - n (E . R_i) / (n . E)),
+// along which the edge goes relative to the triangle. A contour with no
+// segment here (the crossing at the cloth's border) gets the way off the
+// edge's nearer end instead: the intersection slides along E towards it.
+// Includes nothing; the includer has the positions.
+
+// segment p -> q through triangle (a, b, c) (the test CountIntersections
+// uses: core/src/mesh_collider.cpp's SegmentTriangle); t: where along it
+bool segment_triangle(vec3 p, vec3 q, vec3 a, vec3 b, vec3 c, out float t) {
+	t = 0.0;
+	vec3 d = q - p, e1 = b - a, e2 = c - a, h = cross(d, e2);
+	float det = dot(e1, h);
+	if (abs(det) < 1e-12 * dot(d, d) * (dot(e1, e1) + dot(e2, e2)) + 1e-30) return false;		// parallel to the triangle (relative: float)
+	float f = 1.0 / det;
+	vec3 s = p - a;
+	float u = f * dot(s, h);
+	if (u < 0.0 || u > 1.0) return false;
+	vec3 qv = cross(s, e1);
+	float v = f * dot(d, qv);
+	if (v < 0.0 || u + v > 1.0) return false;
+	t = f * dot(e2, qv);
+	return t >= 0.0 && t <= 1.0;
 }
-layout(location = 0) out vec4 x_out;
-layout(location = 1) out vec4 v_out;
+
+// where triangles B (b0, b1, b2) and A (a0, a1, a2) cross, other than at P:
+// of the edges of each through the other, the point farthest from P
+bool other_crossing(vec3 p, vec3 b0, vec3 b1, vec3 b2, vec3 a0, vec3 a1, vec3 a2, out vec3 q) {
+	q = p;
+	float far = 0.0, t;
+	vec3 s[6], e[6];
+	s[0] = b0; e[0] = b1; s[1] = b1; e[1] = b2; s[2] = b2; e[2] = b0;
+	s[3] = a0; e[3] = a1; s[4] = a1; e[4] = a2; s[5] = a2; e[5] = a0;
+	for (int k = 0; k < 6; k++) {
+		bool hit = k < 3 ? segment_triangle(s[k], e[k], a0, a1, a2, t) : segment_triangle(s[k], e[k], b0, b1, b2, t);
+		if (!hit) continue;
+		vec3 x = mix(s[k], e[k], t);
+		float d = length(x - p);
+		if (d > far) { far = d; q = x; }
+	}
+	return far > 1e-6 * (length(b1 - b0) + length(a1 - a0));
+}
+
+// the direction G for edge x0 -> x1 through triangle (a, b, c) at t along
+// it, the edge's faces' third corners o[0], o[1] ('faces' of them)
+vec3 icm_direction(vec3 x0, vec3 x1, int faces, vec3 o0, vec3 o1, vec3 a, vec3 b, vec3 c, float t) {
+	vec3 p = mix(x0, x1, t), e = x1 - x0, n = cross(b - a, c - a), g = vec3(0.0);
+	float ne = dot(n, e);
+	if (abs(ne) < 1e-30) return vec3(0.0);
+	for (int i = 0; i < 2; i++) {
+		if (i >= faces) break;
+		vec3 q;
+		if (!other_crossing(p, x0, x1, i == 0 ? o0 : o1, a, b, c, q)) continue;
+		vec3 r = normalize(q - p);
+		g += r - n * (dot(e, r) / ne);
+	}
+	if (dot(g, g) < 1e-12) g = (t < 0.5 ? 1.0 : -1.0) * sign(ne) * normalize(n);		// off the nearer end
+	return g;
+}
+layout(location = 0) out vec4 frag;
+#ifdef VELOCITY
+layout(location = 1) out vec4 frag_v;
+#endif
 
 float inv_mass(int k) {
 	int w = textureSize(pin_tex, 0).x;
 	vec2 pm = texelFetch(pin_tex, ivec2(k % w, k / w), 0).rg;
 	return pm.r > 0.5 || pm.g <= 0.0 ? 0.0 : 1.0 / pm.g;
 }
-vec3 velocity(int k) {
-	return verlet_first != 0 ? (particle(now_tex, k) - particle(prev_tex, k)) / h : particle(v_tex, k);
+// the third corners of edge e's one or two faces (the triangles holding both
+// its particles, in the quads round its first)
+int edge_faces(ivec2 e, out int o0, out int o1) {
+	int faces = 0;
+	o0 = o1 = e.x;
+	ivec2 g = ivec2(e.x % grid.x, e.x / grid.x);
+	for (int dj = -1; dj <= 0; dj++)
+		for (int di = -1; di <= 0; di++) {
+			ivec2 c = g + ivec2(di, dj);
+			if (c.x < 0 || c.y < 0 || c.y / grid.y != g.y / grid.y) continue;
+			ivec3 t[2];
+			if (!quad(c.y * grid.x + c.x, t[0], t[1])) continue;
+			for (int k = 0; k < 2; k++) {
+				if (!in3(t[k], e.x) || !in3(t[k], e.y)) continue;
+				int o = t[k].x != e.x && t[k].x != e.y ? t[k].x : t[k].y != e.x && t[k].y != e.y ? t[k].y : t[k].z;
+				if (faces == 0) o0 = o; else o1 = o;
+				faces++;
+			}
+		}
+	return min(faces, 2);
 }
 
-vec3 dv_sum = vec3(0.0), dx_sum = vec3(0.0);
-float hits = 0.0, own_inv_mass = 0.0;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
-	float end = distance;
-	if (end >= thickness) return;
-	// where it was along the normal at the substep's start, its relative velocity
-	vec3 rel0 = w.x * particle(from_tex, i.x) + w.y * particle(from_tex, i.y) + w.z * particle(from_tex, i.z) + w.w * particle(from_tex, i.w);
-	vec3 u = w.x * velocity(i.x) + w.y * velocity(i.y) + w.z * velocity(i.z) + w.w * velocity(i.w);
-	float denom = w.x * w.x * inv_mass(i.x) + w.y * w.y * inv_mass(i.y) + w.z * w.z * inv_mass(i.z) + w.w * w.w * inv_mass(i.w);
-	if (denom <= 1e-12) return;
-	float start = dot(n, rel0), un = dot(n, u);
-	float goal = start >= thickness ? thickness : start + (thickness - start) * min(1.0, h / separation_time);
-	if (end >= goal) return;
-	float dun = max(0.0, (goal - start) / h - un);
-	vec3 dv = dun * n;
-	vec3 slide = u - un * n;
-	float s = length(slide), most = friction * dun;
-	if (s > 0.0 && most > 0.0) dv -= (s <= most ? 1.0 : most / s) * slide;
-	float k = share * own_inv_mass;
-	if (k == 0.0) return;
-	dv_sum += k * (dv / denom);
-	dx_sum += k * ((goal - end) / denom) * n;
-	hits += 1.0;
+void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {}		// (the proximity contacts: not used here)
+vec3 sum = vec3(0.0);
+float count = 0.0;
+void crossing(ivec2 e, ivec3 tri, int p) {
+	vec3 x0 = particle(gather_tex, e.x), x1 = particle(gather_tex, e.y);
+	vec3 a = particle(gather_tex, tri.x), b = particle(gather_tex, tri.y), c = particle(gather_tex, tri.z);
+	float t;
+	if (!segment_triangle(x0, x1, a, b, c, t)) return;
+	count += 1.0;
+	int o0, o1, faces = edge_faces(e, o0, o1);
+	vec3 g = icm_direction(x0, x1, faces, particle(gather_tex, o0), particle(gather_tex, o1), a, b, c, t);
+	float len = length(g);
+	if (len < 1e-12) return;
+	float me = mix(inv_mass(e.x), inv_mass(e.y), t), mt = (inv_mass(tri.x) + inv_mass(tri.y) + inv_mass(tri.z)) / 3.0;
+	if (me + mt <= 0.0) return;
+	bool on_edge = p == e.x || p == e.y;
+	sum += (on_edge ? me : -mt) / (me + mt) * step * g / len;
 }
 
 void main() {
 	ivec2 c = ivec2(gl_FragCoord.xy);
-	int p = c.y * textureSize(now_tex, 0).x + c.x;
-	vec4 here = texelFetch(now_tex, c, 0);
-	vec3 x = here.xyz, v = velocity(p);
-	own_inv_mass = inv_mass(p);
-	if (own_inv_mass > 0.0) {
-		gathered_contacts(p);
-		if (hits > 0.0) {
-			v += dv_sum / hits;
-			x += dx_sum / hits;
-		}
-		if (limit != 0) {
-			vec3 from = particle(from_tex, p), d = x - from;
-			float l = length(d), most = max_speed * h, s = length(v);
-)glsl"
-R"glsl(			if (l > most) x = from + (most / l) * d;
-			if (bounded != 0) {
-				vec3 at = particle(start_tex, p), e = x - at;
-				float le = length(e), b = texelFetch(bound_tex, c, 0).r;
-				if (le > b) {
-					x = at + (b / le) * e;
-					v = (x - from) / h;
-					s = length(v);
-				}
-			}
-			if (s > max_speed) v *= max_speed / s;
-		}
-	}
-	x_out = vec4(x, here.w);
-	v_out = verlet_last != 0 ? texelFetch(prev_tex, c, 0) : vec4(v, 0.0);
+	vec4 here = texelFetch(gather_tex, c, 0);
+	int p = c.y * textureSize(gather_tex, 0).x + c.x;
+	contacts(p);
+	vec3 x = here.xyz;
+#ifndef COUNT
+	if (count > 0.0 && inv_mass(p) > 0.0) x += sum / count;
+#endif
+	frag = vec4(x, count);
+#ifdef VELOCITY
+	vec4 v = texelFetch(v_tex, c, 0);
+	frag_v = verlet != 0 ? v : vec4(v.xyz + (x - here.xyz) / h, v.w);
+#endif
 }
 )glsl";
 
@@ -15589,7 +17953,7 @@ uniform sampler2D v_tex;
 uniform float h;
 uniform int verlet;
 #endif
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -16444,7 +18808,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+)glsl"
+R"glsl(	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -16489,8 +18940,7 @@ void contacts(int p) {
 	// at most every internal node once (a tree read before it was built, as
 	// when the programs are first drawn to compile them, could send the walk
 	// round in a loop for ever: a hang, a lost device)
-)glsl"
-R"glsl(	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
 		ivec4 node = bvh_node(stack[--top]);
 		for (int k = 0; k < 2; k++) {
 			int child = k == 0 ? node.x : node.y;
@@ -16612,7 +19062,8 @@ void main() {
 	vec3 x = here.xyz;
 	if (!(pm.r > 0.5 || pm.g <= 0.0)) {
 		gathered_contacts(p);
-		if (crossing) x = texelFetch(start_tex, c, 0).xyz;
+)glsl"
+R"glsl(		if (crossing) x = texelFetch(start_tex, c, 0).xyz;
 	}
 	frag = vec4(x, here.w);
 #ifdef VELOCITY
@@ -16639,7 +19090,7 @@ R"glsl(#version 330 core
 // zone only grows, as the CPU's.
 uniform sampler2D label_tex;
 uniform int init;
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -17494,7 +19945,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+)glsl"
+R"glsl(	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -17537,8 +20075,7 @@ void contacts(int p) {
 		stack[top++] = 0;
 	}
 	// at most every internal node once (a tree read before it was built, as
-)glsl"
-R"glsl(	// when the programs are first drawn to compile them, could send the walk
+	// when the programs are first drawn to compile them, could send the walk
 	// round in a loop for ever: a hang, a lost device)
 	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
 		ivec4 node = bvh_node(stack[--top]);
@@ -17651,7 +20188,8 @@ layout(location = 0) out vec4 frag;
 float label_of(int k) { int w = textureSize(label_tex, 0).x; return texelFetch(label_tex, ivec2(k % w, k / w), 0).r; }
 float least = 0.0;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
-	least = min(least, min(min(label_of(i.x), label_of(i.y)), min(label_of(i.z), label_of(i.w))));
+)glsl"
+R"glsl(	least = min(least, min(min(label_of(i.x), label_of(i.y)), min(label_of(i.z), label_of(i.w))));
 }
 
 void main() {
@@ -18646,7 +21184,7 @@ uniform sampler2D x_tex, start_tex, pin_tex;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -19501,11 +22039,97 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+)glsl"
+R"glsl(// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
-)glsl"
-R"glsl(// the search through the BVH (#40, collision/bvh.glsl): one walk down the
+// the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
@@ -19610,7 +22234,8 @@ void contacts(int p) {
 						triangle_role(p, r, m);
 					}
 				}
-				// 3. its edges against the edges
+)glsl"
+R"glsl(				// 3. its edges against the edges
 				run = box_run(cell, 2);
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
@@ -19689,8 +22314,7 @@ uniform sampler2D bound_tex;
 uniform float max_move;
 uniform int bounded;
 // x kept within texel c's bound from the substep's start
-)glsl"
-R"glsl(vec3 ogc_bounded(ivec2 c, vec3 x) {
+vec3 ogc_bounded(ivec2 c, vec3 x) {
 	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
 	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
 	return l > most ? from + (most / l) * d : x;
@@ -19790,7 +22414,7 @@ uniform sampler2D x_tex, start_tex;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -20646,7 +23270,93 @@ void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt
 )glsl"
 R"glsl(void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -20747,7 +23457,8 @@ void contacts(int p) {
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), r = v / 8;
-					Box b = particle_box(r);
+)glsl"
+R"glsl(					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
@@ -20832,8 +23543,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	mat3 nn = outerProduct(n, n);
 	ogc_f -= (g1 * share) * n;
 	ogc_H += (g2 * share * share) * nn;
-)glsl"
-R"glsl(	if (ogc_friction > 0.0 && g1 < 0.0) {		// the friction, on the pair's sliding since the start
+	if (ogc_friction > 0.0 && g1 < 0.0) {		// the friction, on the pair's sliding since the start
 		vec3 u = ogc_sliding(i, w, n);
 		float ul = length(u), eps = ogc_eps;
 		float f1_over = ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps);
@@ -20950,7 +23660,7 @@ uniform float mass;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -21806,7 +24516,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -21877,7 +24673,8 @@ const int kMaxCells = 4;
 void contacts(int p) {
 	searching = true;
 	own_primitives(p);
-	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
+)glsl"
+R"glsl(	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
 	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
@@ -21957,8 +24754,7 @@ void gathered_contacts(int p) {
 		else { ivec2 eb; edge_of(other, eb); ee(own_edge[own], eb, p); }
 	}
 }
-)glsl"
-R"glsl(// g' and g'' at d (at least r / 1000, a touching pair's)
+// g' and g'' at d (at least r / 1000, a touching pair's)
 void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
 	float tau = 0.5 * r;
 	d = max(d, 0.001 * r);
@@ -22084,7 +24880,8 @@ void main() {
 	frag = vec4(f, float(count));
 	off_out = vec4(off, 0.0);
 	diagonal_out = vec4(D[0][0], D[1][1], D[2][2], 0.0);
-	cross_out = vec4(D[1][0], D[2][0], D[2][1], 0.0);
+)glsl"
+R"glsl(	cross_out = vec4(D[1][0], D[2][0], D[2][1], 0.0);
 #elif defined(FORCE)
 	int count;
 	vec3 f = ogc_force(p, mass, count);
@@ -22146,7 +24943,7 @@ uniform sampler2D x_tex, start_tex, y_tex, pin_tex;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -23002,7 +25799,93 @@ void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt
 )glsl"
 R"glsl(void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -23103,7 +25986,8 @@ void contacts(int p) {
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), r = v / 8;
-					Box b = particle_box(r);
+)glsl"
+R"glsl(					Box b = particle_box(r);
 					if (!box_entry(b, v % 8, cell)) continue;
 					for (int m = 0; m < own_triangles; m++) {
 						if (in3(own_tri[m], r) || !box_pair(bt[m], b, cell)) continue;
@@ -23183,8 +26067,7 @@ vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
 // OGC displacement bound from the substep's start (#95, #96), for the solvers
 // that take OGC's contacts inside their iterations (XPBD's constraints,
 // collision/ogc_constraint.glsl; PD's projective terms, collision/
-)glsl"
-R"glsl(// ogc_projection.glsl): bound_tex's r (collision/self_bound.frag), at most
+// ogc_projection.glsl): bound_tex's r (collision/self_bound.frag), at most
 // max_move, as collision/self_limit.frag. The includer declares start_tex.
 uniform sampler2D bound_tex;
 uniform float max_move;
@@ -24097,7 +26980,7 @@ R"glsl(// OGC_VELOCITY(k) for particle k's velocity (Verlet's, from the position
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -24931,7 +27814,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+)glsl"
+R"glsl(						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -25003,8 +27973,7 @@ void contacts(int p) {
 	searching = true;
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
-)glsl"
-R"glsl(	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
@@ -25121,7 +28090,8 @@ int ogc_count, ogc_p;
 void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float g1, g2;
-	ogc_derivatives(distance, ogc_k, thickness, g1, g2);
+)glsl"
+R"glsl(	ogc_derivatives(distance, ogc_k, thickness, g1, g2);
 #ifdef OGC_FORCE
 	float s2 = share * share, cap = ogc_cap * ogc_mass / (h * h * s2);
 	float lambda = min(-g1, cap * (thickness - distance));		// a force the step can take
@@ -25202,8 +28172,7 @@ vec3 ogc_force(int p, float m, out int count) {
 // and the others the other way, at held_twist rad/s, coming closer along it
 // at held_squeeze m/s. held_tex: where each held particle started (w 1;
 // w 0: not held); held_time: the scene's time.
-)glsl"
-R"glsl(uniform sampler2D held_tex;
+uniform sampler2D held_tex;
 uniform vec3 held_axis_point, held_axis;
 uniform float held_twist, held_squeeze, held_time;
 vec3 turn(vec3 v, vec3 a, float angle) {
@@ -25289,7 +28258,8 @@ vec3 field_gradient(vec3 p) {
 	              field(p + vec3(0, h, 0)) - field(p - vec3(0, h, 0)),
 	              field(p + vec3(0, 0, h)) - field(p - vec3(0, 0, h)));
 	float l = length(g);
-	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+)glsl"
+R"glsl(	return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
 }
 // the sphere's surface velocity at x: (0, spin, 0) x (x - centre)
 vec3 sphere_velocity(vec3 x) { vec3 r = x - sphere_centre; return sphere_spin * vec3(r.z, 0.0, -r.x); }
@@ -25386,8 +28356,7 @@ void main() {
 #endif
 		kv = f / pin.g;
 	}
-)glsl"
-R"glsl(	vec3 bx, bv;		// base: the running sum, or the state at the start
+	vec3 bx, bv;		// base: the running sum, or the state at the start
 	if (read_sum != 0) {
 		bx = texelFetch(sx_tex, c, 0).xyz;
 		bv = texelFetch(sv_tex, c, 0).xyz;
@@ -25570,7 +28539,7 @@ R"glsl(// x_tex (the positions now) and start_tex (x_t) and the uniforms grid,
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -26404,7 +29373,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -26416,7 +29471,8 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // overlap its own. Each leaf is reached once, so each pair once, with no
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
-const int kBvhStack = 64;
+)glsl"
+R"glsl(const int kBvhStack = 64;
 void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 	int n = bvh_count / 6;
 	if (q < n) {
@@ -26489,8 +29545,7 @@ void contacts(int p) {
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
-)glsl"
-R"glsl(				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
+				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
 					for (int s = run.x; s < run.y; s++) {
 						int v = hash_particle(s), id = v / 8;
@@ -26610,7 +29665,8 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	}
 	ogc_sum += f;
 #elif defined(OGC_PRODUCT) || defined(OGC_LOCAL)
-	mat3 nn = outerProduct(n, n), m = g2 * nn;
+)glsl"
+R"glsl(	mat3 nn = outerProduct(n, n), m = g2 * nn;
 	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
 		vec3 rel = w.x * particle(v_tex, i.x) + w.y * particle(v_tex, i.y) + w.z * particle(v_tex, i.z) + w.w * particle(v_tex, i.w);
 		vec3 u = h * (rel - dot(rel, n) * n);
@@ -26695,8 +29751,7 @@ bool held_at(ivec2 c, inout vec3 x) {
 }
 // Last modified: 24 December 2026
 // shaders/collision/respond.glsl: a moved particle and the obstacles
-)glsl"
-R"glsl(// (collision/obstacles.glsl), for the methods that keep a velocity (Implicit
+// (collision/obstacles.glsl), for the methods that keep a velocity (Implicit
 // Euler, explicit and semi-implicit Euler): pushed out; the velocity into the
 // surface stops, and along it Coulomb's law relative to the surface (the
 // contact scenes: at most mu times the push, as an impulse) or the 0.1 demos'
@@ -26788,7 +29843,8 @@ vec3 push_out(vec3 x, out vec3 surface, out float mu) {
 	if (field_on != 0) {
 		float d = field(x);
 		if (d < offset) {
-			x += (offset - d) * field_gradient(x);
+)glsl"
+R"glsl(			x += (offset - d) * field_gradient(x);
 			mu = friction;
 		}
 	}
@@ -27559,7 +30615,7 @@ uniform int correct;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -28415,7 +31471,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -28487,7 +31629,8 @@ void contacts(int p) {
 	searching = true;
 	own_primitives(p);
 	Box bp = OWN_BOX(particle_box(p)), ring = bp, bt[8], be[8];
-	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
+)glsl"
+R"glsl(	for (int m = 0; m < own_triangles; m++) { bt[m] = OWN_BOX(triangle_box(own_tri[m])); ring = join(ring, bt[m]); }
 	for (int a = 0; a < own_edges; a++) be[a] = OWN_BOX(edge_box(own_edge[a]));
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
@@ -28567,8 +31710,7 @@ void gathered_contacts(int p) {
 	}
 }
 // g' and g'' at d (at least r / 1000, a touching pair's)
-)glsl"
-R"glsl(void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
+void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
 	float tau = 0.5 * r;
 	d = max(d, 0.001 * r);
 	if (d >= tau) {
@@ -28684,7 +31826,8 @@ vec3 ogc_force(int p, float m, out int count) {
 // and solved forwards and back: no determinant, which in float can lose
 // its digits on large, unevenly scaled blocks such as IMEX's self-contacts'
 // (m I + h^2 D: the lagged friction and the barrier's curvature). It was
-// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
+)glsl"
+R"glsl(// written for #98 (GPU IMEX's cloth stalling on NVIDIA's GPUs) but did not
 // fix that: on an RTX 5090 inverse() solves these blocks as accurately
 // (demos/gpu_checks). 'fallback' when A is not positive definite or the
 // result is not finite. Included by GPU
@@ -28751,8 +31894,7 @@ bool held_at(ivec2 c, inout vec3 x) {
 // surface stops, and along it Coulomb's law relative to the surface (the
 // contact scenes: at most mu times the push, as an impulse) or the 0.1 demos'
 // model (kept at 1 - friction)
-)glsl"
-R"glsl(// Last modified: 23 December 2026
+// Last modified: 23 December 2026
 // shaders/collision/obstacles.glsl: what the GPU methods collide with (#75),
 // included by their passes:
 //   - the ground, at y = ground_y
@@ -28850,7 +31992,8 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 	surface = vec3(0.0);
 	mu = 0.0;
 	bool touch = false;
-	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
+)glsl"
+R"glsl(	if (ground_on != 0 && x.y <= ground_y + offset + slack) { n += vec3(0.0, 1.0, 0.0); mu = ground_friction; touch = true; }
 	if (ellipsoid_on != 0) {
 		vec3 local = (ellipsoid_inverse * vec4(x, 1.0)).xyz;
 		float dist = length(local);
@@ -29384,7 +32527,7 @@ R"glsl(// Euler, Corotated FEM and Meshless Cloth: implicit_euler/b.frag and
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -30218,7 +33361,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+)glsl"
+R"glsl(	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -30238,8 +33468,7 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
 	} else if (q < 3 * n) {
 		ivec3 t;
-)glsl"
-R"glsl(		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
+		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
 	} else {
 		ivec2 eb;
 		if (!edge_of(q - 3 * n, eb)) return;
@@ -30357,7 +33586,8 @@ void gathered_contacts(int p) {
 #ifdef CONTACT_ENERGY
 	count = min(count, kListCodes + kMoreCodes);
 #else
-	if (count > kListCodes + kMoreCodes) { contacts(p); return; }
+)glsl"
+R"glsl(	if (count > kListCodes + kMoreCodes) { contacts(p); return; }
 #endif
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
@@ -30427,8 +33657,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	mat3 nn = outerProduct(n, n), m = g2 * nn;
 	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
 		vec3 rel = w.x * particle(v_tex, i.x) + w.y * particle(v_tex, i.y) + w.z * particle(v_tex, i.z) + w.w * particle(v_tex, i.w);
-)glsl"
-R"glsl(		vec3 u = h * (rel - dot(rel, n) * n);
+		vec3 u = h * (rel - dot(rel, n) * n);
 		float ul = length(u), eps = ogc_eps;
 		float f1_over = ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps);
 		m += (ogc_friction * (-g1) * f1_over) * (mat3(1.0) - nn);
@@ -31100,7 +34329,7 @@ uniform sampler2D v_tex;
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -31934,7 +35163,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+)glsl"
+R"glsl(			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -31947,8 +35263,7 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
 const int kBvhStack = 64;
-)glsl"
-R"glsl(void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
+void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 	int n = bvh_count / 6;
 	if (q < n) {
 		for (int m = 0; m < own_triangles; m++)
@@ -32064,7 +35379,8 @@ void contacts(int p) {
 // the contacts self_gather.frag kept for particle p (its texel in the
 // layers of 'lists': the number, then the codes; past kListCodes the second
 // search's, from layer LIST_LAYERS), each tested again as the search did;
-// more than both hold: the search again
+)glsl"
+R"glsl(// more than both hold: the search again
 void gathered_contacts(int p) {
 	int w = list_width();
 	ivec2 c = ivec2(p % w, p / w);
@@ -32141,8 +35457,7 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_sum += f;
 #elif defined(OGC_PRODUCT) || defined(OGC_LOCAL)
 	mat3 nn = outerProduct(n, n), m = g2 * nn;
-)glsl"
-R"glsl(	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
+	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
 		vec3 rel = w.x * particle(v_tex, i.x) + w.y * particle(v_tex, i.y) + w.z * particle(v_tex, i.z) + w.w * particle(v_tex, i.w);
 		vec3 u = h * (rel - dot(rel, n) * n);
 		float ul = length(u), eps = ogc_eps;
@@ -32896,7 +36211,7 @@ vec3 spring_force(ivec2 c, ivec2 rows, vec3 x, vec3 v, float m) {
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 )glsl"
 R"glsl(// shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
@@ -33731,7 +37046,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -33751,7 +37152,8 @@ void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
 			if (!in3(own_tri[m], q) && overlaps(bt[m], b)) triangle_role(p, q, m);
 	} else if (q < 3 * n) {
 		ivec3 t;
-		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
+)glsl"
+R"glsl(		if (overlaps(bp, b) && triangle_of(q - n, t) && !in3(t, p)) vertex_role(p, q - n, t);
 	} else {
 		ivec2 eb;
 		if (!edge_of(q - 3 * n, eb)) return;
@@ -33827,8 +37229,7 @@ void contacts(int p) {
 						if (!box_entry(b, v % 8, cell) || !box_pair(bp, b, cell)) continue;
 						vertex_role(p, id, t);
 					}
-)glsl"
-R"glsl(				}
+				}
 				// 2. its triangles against the vertices
 				ivec2 run = box_run(cell, 0);
 				for (int s = run.x; s < run.y; s++) {
@@ -33940,7 +37341,8 @@ void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	mat3 nn = outerProduct(n, n), m = g2 * nn;
 	if (ogc_friction > 0.0 && g1 < 0.0) {		// the lagged friction, on the sliding the velocities predict
 		vec3 rel = w.x * particle(v_tex, i.x) + w.y * particle(v_tex, i.y) + w.z * particle(v_tex, i.z) + w.w * particle(v_tex, i.w);
-		vec3 u = h * (rel - dot(rel, n) * n);
+)glsl"
+R"glsl(		vec3 u = h * (rel - dot(rel, n) * n);
 		float ul = length(u), eps = ogc_eps;
 		float f1_over = ul >= eps ? 1.0 / ul : 2.0 / eps - ul / (eps * eps);
 		m += (ogc_friction * (-g1) * f1_over) * (mat3(1.0) - nn);
@@ -34032,8 +37434,7 @@ void main() {
 	vec3 next = x;
 	if (pin.r < 0.5) {
 		float m = pin.g;
-)glsl"
-R"glsl(		vec3 f = spring_force(c, rows, x, (x - x_prev) / h, m);
+		vec3 f = spring_force(c, rows, x, (x - x_prev) / h, m);
 #ifdef SELF_CONTACTS
 		int count;
 		f += ogc_force(c.y * grid.x + c.x, m, count);
@@ -34817,7 +38218,7 @@ R"glsl(	if (field_on != 0 && field(x) <= offset + slack) { n += field_gradient(x
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -35651,7 +39052,94 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+)glsl"
+R"glsl(const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -35690,8 +39178,7 @@ void contacts(int p) {
 	if (bvh_count == 1) {
 		Box b = bvh_leaf(0);
 		if (overlaps(ring, b)) bvh_leaf_pairs(p, bvh_primitive(0), b, bp, bt, be);
-)glsl"
-R"glsl(	} else if (overlaps(ring, bvh_node_box(0))) {
+	} else if (overlaps(ring, bvh_node_box(0))) {
 		stack[top++] = 0;
 	}
 	// at most every internal node once (a tree read before it was built, as
@@ -35807,7 +39294,8 @@ void gathered_contacts(int p) {
 void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
 	float tau = 0.5 * r;
 	d = max(d, 0.001 * r);
-	if (d >= tau) {
+)glsl"
+R"glsl(	if (d >= tau) {
 		g1 = -k * (r - d);
 		g2 = k;
 	} else {
@@ -35882,8 +39370,7 @@ vec3 ogc_correction(int p, float own, out int count) {
 layout(location = 0) out vec4 frag;
 // neighbours on the grid: (di, dj, kind); kind 0 structural, 1 shear, 2 bending
 void main() {
-)glsl"
-R"glsl(	ivec2 c = ivec2(gl_FragCoord.xy);
+	ivec2 c = ivec2(gl_FragCoord.xy);
 	ivec2 rows = layer_rows(c);		// c's layer
 	vec4 here = texelFetch(x_tex, c, 0);
 	vec3 x = here.xyz;
@@ -36477,7 +39964,7 @@ R"glsl(// (collision/ogc_implicit.glsl). The pairs are the lists the search fill
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -37311,13 +40798,100 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
 // tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
-// overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
+)glsl"
+R"glsl(// overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
@@ -37388,8 +40962,7 @@ void contacts(int p) {
 	ivec3 lo = hash_cell_of(ring.lo), hi = hash_cell_of(ring.hi), plo = hash_cell_of(bp.lo), phi = hash_cell_of(bp.hi);
 	// at most kMaxCells a side: the cell is as wide as the widest box, so the
 	// ring of a particle's triangles spans 3 at most; a particle far faster
-)glsl"
-R"glsl(	// than the cell allows (an unstable step) loses its contacts beyond, and
+	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
 	hi = min(hi, lo + (kMaxCells - 1));
 	for (int z = lo.z; z <= hi.z; z++)
@@ -37502,7 +41075,8 @@ uniform int bounded;
 vec3 ogc_bounded(ivec2 c, vec3 x) {
 	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
 	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
-	return l > most ? from + (most / l) * d : x;
+)glsl"
+R"glsl(	return l > most ? from + (most / l) * d : x;
 }
 mat3 ogc_A;
 vec3 ogc_b, ogc_off;
@@ -37582,8 +41156,7 @@ void main() {
 				cc[2] = dm.zw;
 				vec3 xs[3], ys[3], f[2], fy[2], r[2];
 				for (int m = 0; m < 3; m++) { xs[m] = texelFetch(x_tex, q[m], 0).xyz; ys[m] = texelFetch(y_tex, q[m], 0).xyz; }
-)glsl"
-R"glsl(				for (int j = 0; j < 2; j++) {
+				for (int j = 0; j < 2; j++) {
 					f[j] = vec3(0.0);
 					fy[j] = vec3(0.0);
 					for (int m = 0; m < 3; m++) { f[j] += cc[m][j] * xs[m]; fy[j] += cc[m][j] * ys[m]; }
@@ -37955,7 +41528,7 @@ R"glsl(// with the includer's textures, the search left out). The includer decla
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -38789,7 +42362,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -38799,7 +42458,8 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
-// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
+)glsl"
+R"glsl(// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
 const int kBvhStack = 64;
 void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
@@ -38873,8 +42533,7 @@ void contacts(int p) {
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
-)glsl"
-R"glsl(				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
 					for (int s = run.x; s < run.y; s++) {
@@ -38990,7 +42649,8 @@ float ogc_inverse_mass(int k) {
 vec3 ogc_sum;
 float ogc_own;		// the particle's inverse mass
 int ogc_count;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+)glsl"
+R"glsl(void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float violation = distance - thickness;		// C
 	if (violation >= 0.0) return;
@@ -39395,7 +43055,7 @@ R"glsl(// with the includer's textures, the search left out). The includer decla
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -40229,7 +43889,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -40239,7 +43985,8 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
-// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
+)glsl"
+R"glsl(// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
 const int kBvhStack = 64;
 void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
@@ -40313,8 +44060,7 @@ void contacts(int p) {
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
-)glsl"
-R"glsl(				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
 					for (int s = run.x; s < run.y; s++) {
@@ -40430,7 +44176,8 @@ float ogc_inverse_mass(int k) {
 vec3 ogc_sum;
 float ogc_own;		// the particle's inverse mass
 int ogc_count;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+)glsl"
+R"glsl(void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float violation = distance - thickness;		// C
 	if (violation >= 0.0) return;
@@ -40792,7 +44539,7 @@ uniform sampler2D start_tex;		// the positions at the substep's start
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -41648,7 +45395,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -41710,7 +45543,8 @@ void contacts(int p) {
 }
 #else
 // the search: every contact particle p is in, through the box hash. One
-// scan of the cells its own triangles' boxes overlap (its own box and its
+)glsl"
+R"glsl(// scan of the cells its own triangles' boxes overlap (its own box and its
 // edges' are inside them): there, (1) p, the vertex, against the
 // triangles whose boxes overlap its own, (2) its triangles against the
 // vertices whose boxes overlap theirs, (3) its edges against the edges
@@ -41790,8 +45624,7 @@ void gathered_contacts(int p) {
 #endif
 	own_primitives(p);
 	for (int k = 1; k <= count; k++) {
-)glsl"
-R"glsl(		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
+		if (k % 4 == 0) layer = list_layer(c, k / 4);		// the second list's go on from layer LIST_LAYERS
 		int m = k % 4;
 		int code = int(m == 0 ? layer.x : m == 1 ? layer.y : m == 2 ? layer.z : layer.w);
 		int role = code % 4, own = (code / 4) % 8, other = code / 32;
@@ -42233,7 +46066,7 @@ R"glsl(// with the includer's textures, the search left out). The includer decla
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -43067,7 +46900,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -43077,7 +46996,8 @@ void contacts(int p) {}		// no search: a particle with more contacts than the li
 // against p's triangles whose boxes overlap its own, a triangle against p,
 // the vertex, if their boxes overlap, an edge against p's edges whose boxes
 // overlap its own. Each leaf is reached once, so each pair once, with no
-// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
+)glsl"
+R"glsl(// test such as the hash's box_pair. A stack fuller than kBvhStack (a tree
 // deeper than any Morton code gives) skips the subtree.
 const int kBvhStack = 64;
 void bvh_leaf_pairs(int p, int q, Box b, Box bp, Box bt[8], Box be[8]) {
@@ -43151,8 +47071,7 @@ void contacts(int p) {
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
-)glsl"
-R"glsl(				// 1. p, the vertex, against the triangles (only in its own box's cells)
+				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
 					for (int s = run.x; s < run.y; s++) {
@@ -43268,7 +47187,8 @@ float ogc_inverse_mass(int k) {
 vec3 ogc_sum;
 float ogc_own;		// the particle's inverse mass
 int ogc_count;
-void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
+)glsl"
+R"glsl(void use(ivec4 i, vec4 w, vec3 n, float distance, float share) {
 	ogc_side(i, w, n, distance);
 	float violation = distance - thickness;		// C
 	if (violation >= 0.0) return;
@@ -44096,7 +48016,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -44931,7 +48851,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -45011,7 +49017,8 @@ void contacts(int p) {
 	// than the cell allows (an unstable step) loses its contacts beyond, and
 	// the pass cannot loop over millions of cells (a hang, a lost device)
 	hi = min(hi, lo + (kMaxCells - 1));
-	for (int z = lo.z; z <= hi.z; z++)
+)glsl"
+R"glsl(	for (int z = lo.z; z <= hi.z; z++)
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
@@ -45099,8 +49106,7 @@ void ogc_derivatives(float d, float k, float r, out float g1, out float g2) {
 // started on, the distance negative (the strongest push back)
 void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
 	float s0 = dot(n, w.x * particle(start_tex, i.x) + w.y * particle(start_tex, i.y) + w.z * particle(start_tex, i.z) + w.w * particle(start_tex, i.w));
-)glsl"
-R"glsl(	if (s0 < 0.0) { n = -n; distance = -distance; }
+	if (s0 < 0.0) { n = -n; distance = -distance; }
 }
 // the pair's sliding since the start (its particles' moves, weighted), its normal part left out
 vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
@@ -45227,7 +49233,8 @@ void main() {
 					H += (triangle_beta / h) * damp;
 				}
 			}
-		if (c == drag_texel) {		// the mouse: a zero-length spring, its force at most max_force
+)glsl"
+R"glsl(		if (c == drag_texel) {		// the mouse: a zero-length spring, its force at most max_force
 			vec3 d = x - drag_target;
 			float len = length(d);
 			if (mouse.x * len <= mouse.y) {
@@ -45676,7 +49683,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -46511,7 +50518,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -46595,7 +50688,8 @@ void contacts(int p) {
 		for (int y = lo.y; y <= hi.y; y++)
 			for (int x = lo.x; x <= hi.x; x++) {
 				ivec3 cell = ivec3(x, y, z);
-				// 1. p, the vertex, against the triangles (only in its own box's cells)
+)glsl"
+R"glsl(				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
 					for (int s = run.x; s < run.y; s++) {
@@ -46683,8 +50777,7 @@ void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
 }
 // the pair's sliding since the start (its particles' moves, weighted), its normal part left out
 vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
-)glsl"
-R"glsl(	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
+	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
 	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
 	return rel - dot(rel, n) * n;
 }
@@ -47042,7 +51135,7 @@ bool touching(vec3 x, float slack, out vec3 n, out vec3 surface, out float mu) {
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -47877,7 +51970,93 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
@@ -47964,7 +52143,8 @@ void contacts(int p) {
 				// 1. p, the vertex, against the triangles (only in its own box's cells)
 				if (all(greaterThanEqual(cell, plo)) && all(lessThanEqual(cell, phi))) {
 					ivec2 run = box_run(cell, 1);
-					for (int s = run.x; s < run.y; s++) {
+)glsl"
+R"glsl(					for (int s = run.x; s < run.y; s++) {
 						int v = hash_particle(s), id = v / 8;
 						ivec3 t;
 						triangle_of(id, t);
@@ -48050,8 +52230,7 @@ void ogc_side(ivec4 i, vec4 w, inout vec3 n, inout float distance) {
 // the pair's sliding since the start (its particles' moves, weighted), its normal part left out
 vec3 ogc_sliding(ivec4 i, vec4 w, vec3 n) {
 	vec3 rel = w.x * (particle(x_tex, i.x) - particle(start_tex, i.x)) + w.y * (particle(x_tex, i.y) - particle(start_tex, i.y)) +
-)glsl"
-R"glsl(	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
+	           w.z * (particle(x_tex, i.z) - particle(start_tex, i.z)) + w.w * (particle(x_tex, i.w) - particle(start_tex, i.w));
 	return rel - dot(rel, n) * n;
 }
 // Last modified: 29 December 2026
@@ -48369,7 +52548,7 @@ R"glsl(		if (dist <= sphere_radius + offset + slack && dist > 0.0) { n += r / di
 #define from_tex start_tex
 uniform float ogc_friction;
 uniform float ogc_k, ogc_eps;		// OGC's energy's stiffness, the friction's eps (the solvers that take them)
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // shaders/collision/self_contacts.glsl: the cloth's own contacts (#76), as
 // opencloth::SelfCollision gathers them on the CPU (core/src/ccd.cpp:
 // Gather), for one particle at a time: a fragment writes only its own
@@ -49224,12 +53403,98 @@ void vertex_role(int p, int id, ivec3 t) { contact_code = (id * 8) * 4 + 1; vt(p
 void triangle_role(int p, int r, int m) { contact_code = (r * 8 + m) * 4 + 2; vt(r, own_tri[m], own_tri_id[m], p); }
 void edge_role(int p, int id, ivec2 eb, int a) { contact_code = (id * 8 + a) * 4 + 3; ee(own_edge[a], eb, p); }
 
-#ifdef CONTACT_ENERGY
+#if defined(UNTANGLE)
+// the untangling's search (#94, collision/untangle.frag): the edge-triangle
+// pairs particle p is in, its edges against the triangles and its triangles
+)glsl"
+R"glsl(// against the edges whose boxes overlap (sharing no particle), each passed
+// to crossing(edge, triangle, p) once
+void crossing(ivec2 e, ivec3 t, int p);
+#ifdef BVH
+const int kBvhStack = 64;
+void untangle_leaf(int p, int q, Box b, Box bt[8], Box be[8]) {
+	int n = bvh_count / 6;
+	if (q >= n && q < 3 * n) {
+		ivec3 t;
+		if (!triangle_of(q - n, t)) return;
+		for (int a = 0; a < own_edges; a++)
+			if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && overlaps(be[a], b)) crossing(own_edge[a], t, p);
+	} else if (q >= 3 * n) {
+		ivec2 eb;
+		if (!edge_of(q - 3 * n, eb)) return;
+		for (int m = 0; m < own_triangles; m++)
+			if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && overlaps(bt[m], b)) crossing(eb, own_tri[m], p);
+	}
+}
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	int stack[kBvhStack];
+	int top = 0;
+	if (bvh_count == 1) {
+		Box b = bvh_leaf(0);
+		if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(0), b, bt, be);
+	} else if (overlaps(ring, bvh_node_box(0))) {
+		stack[top++] = 0;
+	}
+	for (int visits = 0; top > 0 && visits < bvh_count; visits++) {
+		ivec4 node = bvh_node(stack[--top]);
+		for (int k = 0; k < 2; k++) {
+			int child = k == 0 ? node.x : node.y;
+			if (child < 0) {
+				int s = -1 - child;
+				Box b = bvh_leaf(s);
+				if (overlaps(ring, b)) untangle_leaf(p, bvh_primitive(s), b, bt, be);
+			} else if (top < kBvhStack && overlaps(ring, bvh_node_box(child))) {
+				stack[top++] = child;
+			}
+		}
+	}
+}
+#else
+const int kMaxCells = 4;
+void contacts(int p) {
+	own_primitives(p);
+	Box ring = particle_box(p), bt[8], be[8];
+	for (int m = 0; m < own_triangles; m++) { bt[m] = triangle_box(own_tri[m]); ring = join(ring, bt[m]); }
+	for (int a = 0; a < own_edges; a++) be[a] = edge_box(own_edge[a]);
+	ivec3 lo = hash_cell_of(ring.lo), hi = min(hash_cell_of(ring.hi), hash_cell_of(ring.lo) + (kMaxCells - 1));
+	for (int z = lo.z; z <= hi.z; z++)
+		for (int y = lo.y; y <= hi.y; y++)
+			for (int x = lo.x; x <= hi.x; x++) {
+				ivec3 cell = ivec3(x, y, z);
+				// its edges against the triangles
+				ivec2 run = box_run(cell, 1);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec3 t;
+					triangle_of(id, t);
+					Box b = triangle_box(t);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int a = 0; a < own_edges; a++)
+						if (!in3(t, own_edge[a].x) && !in3(t, own_edge[a].y) && box_pair(be[a], b, cell)) crossing(own_edge[a], t, p);
+				}
+				// its triangles against the edges
+				run = box_run(cell, 2);
+				for (int s = run.x; s < run.y; s++) {
+					int v = hash_particle(s), id = v / 8;
+					ivec2 eb;
+					edge_of(id, eb);
+					Box b = edge_box(eb);
+					if (!box_entry(b, v % 8, cell)) continue;
+					for (int m = 0; m < own_triangles; m++)
+						if (!in3(own_tri[m], eb.x) && !in3(own_tri[m], eb.y) && box_pair(bt[m], b, cell)) crossing(eb, own_tri[m], p);
+				}
+			}
+}
+#endif
+#elif defined(CONTACT_ENERGY)
 void contacts(int p) {}		// no search: a particle with more contacts than the lists hold keeps the first
 #elif defined(BVH)
 // the search through the BVH (#40, collision/bvh.glsl): one walk down the
-)glsl"
-R"glsl(// tree with the box round p's own triangles (its own box and its edges' are
+// tree with the box round p's own triangles (its own box and its edges' are
 // inside it), a stack of nodes still to look into; at each leaf whose box
 // overlaps it, the primitive (collision/boxes.glsl's numbering): a vertex
 // against p's triangles whose boxes overlap its own, a triangle against p,
@@ -49335,7 +53600,8 @@ void contacts(int p) {
 				}
 				// 3. its edges against the edges
 				run = box_run(cell, 2);
-				for (int s = run.x; s < run.y; s++) {
+)glsl"
+R"glsl(				for (int s = run.x; s < run.y; s++) {
 					int v = hash_particle(s), id = v / 8;
 					ivec2 eb;
 					edge_of(id, eb);
@@ -49413,8 +53679,7 @@ uniform float max_move;
 uniform int bounded;
 // x kept within texel c's bound from the substep's start
 vec3 ogc_bounded(ivec2 c, vec3 x) {
-)glsl"
-R"glsl(	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
+	vec3 from = texelFetch(start_tex, c, 0).xyz, d = x - from;
 	float l = length(d), most = bounded != 0 ? min(max_move, texelFetch(bound_tex, c, 0).r) : max_move;
 	return l > most ? from + (most / l) * d : x;
 }
@@ -49499,6 +53764,7 @@ const char* const kPassFragments[] = {
 	kCollisionSelfLimit,
 	kCollisionSelfPush,
 	kCollisionSelfVelocity,
+	kCollisionUntangle,
 	kCollisionZoneFailsafe,
 	kCollisionZoneLabel,
 	kCollisionZoneMove,
@@ -49564,6 +53830,6 @@ const char* const kPassFragments[] = {
 	kXpbdGroup,
 	kXpbdJacobi,
 };
-const int kPassFragmentCount = 81;
+const int kPassFragmentCount = 82;
 
 }	// namespace gpu_shaders

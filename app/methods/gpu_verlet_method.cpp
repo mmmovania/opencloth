@@ -223,6 +223,14 @@ protected:
 		vself_.ccd_passes = collision.passes;
 		vself_.impact_zones = collision.impact_zones;	// (#93, after the CCD passes)
 		const float h = float(dt / substeps), frame = float(dt);
+		vself_.untangle = collision.untangle;
+		const bool tangled = vself_.Tangled(gpu_, h);		// (#94: untangled instead)
+		vself_.untangle_checked = false;
+		if (tangled) {
+			hooks_.begin = [](int) {};
+			hooks_.end = [this, vel, vel_spare, h](int) { vself_.Untangle(gpu_, h, vel, vel_spare); };
+			return &hooks_;
+		}
 		vself_.passes = 0;
 		vself_.BeginVelocityFrame(gpu_, vel ? vel->texture : 0, frame, h);
 		hooks_.begin = [this, vel, h, frame](int) { vself_.SubstepBegin(gpu_, vel ? vel->texture : 0, h, frame); };
@@ -254,6 +262,15 @@ protected:
 			if (collision.gpu_bounds || collision.ogc) ImGui::TextDisabled("(not running: the bounds are on or the contact model is OGC's)");
 		}
 	}
+	// untangling (#94), in both modes' settings: the CPU methods' setting
+	static void UntangleUI(const gpu_cloth::GpuSelfCollision& s) {
+		ImGui::Checkbox("untangle (#94)", &collision.untangle);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("A cloth through itself (its edge-triangle crossings counted every 10 frames, every frame while\n"
+			                  "any) is untangled instead of collided: each crossing moves its edge and triangle apart along the\n"
+			                  "direction that shortens the intersection contour (Volino and Magnenat-Thalmann 2006).");
+		if (collision.untangle && s.tangled) ImGui::TextDisabled("untangling: %d crossings", s.last_crossings);
+	}
 	// the GPU self-collision's broad phase (#40), in both modes' settings
 	static void BroadPhaseUI() {
 		const char* const names[] = { "box hash", "linear BVH (Karras 2012)" };
@@ -279,6 +296,9 @@ protected:
 		vself_.ogc = true;
 		vself_.energy_k = collision.ogc_stiffness;
 		const float h = float(dt / substeps);
+		vself_.untangle = collision.untangle;
+		if (vself_.Tangled(gpu_, h)) return nullptr;		// (#94: SelfHooks untangles it instead)
+		vself_.untangle_checked = false;
 		vself_.BeginFrame(gpu_, h, vself_.hash_x.texture);		// each particle's radius from its last move
 		implicit_in_.begin = [this, h, verlet](GLuint v) { vself_.ImplicitBegin(gpu_, v, h, verlet); };
 		implicit_in_.bind = [this, h](GLuint program, int unit) { vself_.EnergyBind(gpu_, program, unit, h); };
@@ -298,6 +318,7 @@ protected:
 			ContactModelUI(in_solver);
 			BroadPhaseUI();
 			BoundsUI();
+			UntangleUI(vself_);
 			ImGui::TextDisabled("On the velocities, as the CPU's force-based methods:");
 			ImGui::TextDisabled("the pairs gathered ahead, 4 sweeps a substep, the last");
 			ImGui::TextDisabled("keeping speeds to %.0f m/s (then CCD, #92): %d passes", double(vself_.max_speed), vself_.passes);
@@ -499,6 +520,10 @@ protected:
 		self_.ccd_passes = collision.passes;
 		self_.impact_zones = collision.impact_zones;	// (#93, after the CCD passes)
 		const float hf = float(h);
+		self_.untangle = collision.untangle;
+		const bool tangled = self_.Tangled(gpu_, hf);		// (#94: untangled instead)
+		self_.untangle_checked = false;
+		if (tangled) return [this, hf] { self_.Untangle(gpu_, hf, nullptr, nullptr); };
 		self_.BeginFrame(gpu_, hf);
 		return [this, o, hf] { self_.Substep(gpu_, o, hf); };
 	}
@@ -517,6 +542,9 @@ protected:
 		self_.ogc = true;
 		self_.energy_k = collision.ogc_stiffness;
 		const float hf = float(h);
+		self_.untangle = collision.untangle;
+		if (self_.Tangled(gpu_, hf)) return nullptr;		// (#94: PositionSelf untangles it instead)
+		self_.untangle_checked = false;
 		self_.BeginFrame(gpu_, hf);
 		energy_.begin = [this, hf](GLuint y) { self_.EnergyBegin(gpu_, y, hf); };
 		if (in_solver == kAsEnergy)
@@ -538,6 +566,7 @@ protected:
 			ContactModelUI(in_solver);
 			BroadPhaseUI();
 			BoundsUI();
+			UntangleUI(self_);
 			ImGui::TextDisabled("As the CPU methods' self-collision, after the");
 			ImGui::TextDisabled("solver in each substep, speeds kept to %.0f m/s (then", double(self_.max_speed));
 			ImGui::TextDisabled("CCD, #92); the hash of the substep's paths");

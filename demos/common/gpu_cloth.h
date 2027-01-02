@@ -1,4 +1,4 @@
-// Last modified: 31 December 2026
+// Last modified: 2 January 2027
 // demos/common/gpu_cloth.h: cloth in GLSL fragment shaders, two solvers on the
 // same textures. OpenGL 3.3 core, GLEW.
 //  - GPU PBD: position-based cloth after Simon Green, "Stupid OpenGL Shader
@@ -221,6 +221,15 @@ inline GLuint Program(const char* vertex, const char* fragment, bool retrievable
 	glAttachShader(p, fs);
 	if (retrievable && CanKeepBinaries()) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 	glLinkProgram(p);
+	if (wait) {		// (a link error, such as a function declared and never defined, said nothing before)
+		GLint linked = 0;
+		glGetProgramiv(p, GL_LINK_STATUS, &linked);
+		if (!linked) {
+			char log[2048];
+			glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+			std::fprintf(stderr, "link error (%s):\n%s\n", ShaderName(fragment).c_str(), log);
+		}
+	}
 	glDetachShader(p, vs);
 	glDetachShader(p, fs);
 	glDeleteShader(vs);		// deleted once the program no longer needs them

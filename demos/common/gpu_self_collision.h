@@ -1,4 +1,4 @@
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // demos/common/gpu_self_collision.h: the GPU cloth kept off itself (#76), as
 // the CPU methods' collision pass does it (opencloth::CollisionPass::Apply,
 // step 2; core/src/ccd.cpp), in fragment shaders:
@@ -26,6 +26,10 @@
 //     and, with the impact zones on (#93), the rigid impact zones and the
 //     last fail-safe (Zones(): zone_label.frag, zone_sum.vert, zone_move.frag,
 //     zone_failsafe.frag; Resolve's steps 2 and 3)
+//   - untangling (#94): while the cloth is through itself (Tangled(): its
+//     edge-triangle crossings counted every few frames, read back), each
+//     substep's self-collision is replaced by passes of intersection contour
+//     minimization (Untangle(): collision/untangle.frag, collision/icm.glsl)
 // A contact is a vertex closer than the thickness to a triangle not its own,
 // or an edge to an edge (shaders/collision/proximity.glsl, proximity.cpp's
 // tests), the side from the substep's start (the previous positions). A
@@ -147,6 +151,20 @@ struct GpuSelfCollision {
 	// putting back to its start every free particle still crossing
 	// (zone_failsafe.frag). Fixed numbers of rounds (the CPU's go on until
 	// nothing crosses: a read back would stall the GPU). Made when first used.
+	// untangling (#94; ClothMethod::collision.untangle): every 'untangle_every'
+	// frames (every frame while tangled) Tangled() counts the edge-triangle
+	// crossings where the particles are (untangle.frag with COUNT, read
+	// back); while any, each substep's self-collision is replaced by
+	// 'untangle_rounds' passes of intersection contour minimization
+	// (Untangle(): the broad phase where the particles are, untangle.frag),
+	// each crossing moving its edge and triangle apart by 'untangle_step'
+	// times the spacing a pass, as the CPU's collision pass untangles a
+	// tangled step instead of colliding it. untangle_checked: Tangled()
+	// already ran this frame (the callers clear it when done with it).
+	bool untangle = true, tangled = false, untangle_checked = false;
+	int untangle_rounds = 4, untangle_every = 10, untangle_frames = 0, last_crossings = 0;
+	float untangle_step = 0.1f;
+	GLuint untangle_program[2][2][2] = {};		// [count][velocity][broad phase]
 	bool impact_zones = true;
 	int zone_rounds = 2, label_passes = 8, failsafe_rounds = 2;		// (each round a broad phase, a search and its passes: every substep, so kept few)
 	Target labels[2], sums[5];
@@ -193,6 +211,10 @@ struct GpuSelfCollision {
 		for (auto& c : ccd_program)
 			for (GLuint p : c)
 				if (p) glDeleteProgram(p);
+		for (auto& a : untangle_program)
+			for (auto& b : a)
+				for (GLuint p : b)
+					if (p) glDeleteProgram(p);
 		for (GLuint p : { zone_sum, zone_label[0], zone_label[1], zone_move[0], zone_move[1], zone_gather[0][0], zone_gather[0][1], zone_gather[1][0],
 		                  zone_gather[1][1], zone_failsafe[0][0], zone_failsafe[0][1], zone_failsafe[1][0], zone_failsafe[1][1] })
 			if (p) glDeleteProgram(p);
@@ -709,6 +731,87 @@ struct GpuSelfCollision {
 			passes++;
 		}
 		Zones(gpu, start, h, vel, vel_spare);
+	}
+
+	// untangle.frag's program: 'count' (COUNT: the crossings alone), velocity
+	// (VELOCITY), for the broad phase in use, made when first used
+	GLuint UntangleProgram(GpuCloth& gpu, int count, int velocity) {
+		const int b = broad_phase != 0 ? 1 : 0;
+		GLuint& program = untangle_program[count][velocity][b];
+		if (!program) {
+			std::string text = gpu_cloth::WithDefine(gpu_shaders::kCollisionUntangle, "UNTANGLE");
+			if (count) text = gpu_cloth::WithDefine(text.c_str(), "COUNT");
+			if (velocity) text = gpu_cloth::WithDefine(text.c_str(), "VELOCITY");
+			if (b) { BvhPrograms(gpu); text = gpu_cloth::WithDefine(text.c_str(), "BVH"); }
+			program = Program(kPassVertex, text.c_str());
+		}
+		return program;
+	}
+	// the broad phase of the boxes where the particles are (gpu.cur), grown by
+	// the thickness, and 'program' ready for a pass of untangle.frag
+	void UntangleSearch(GpuCloth& gpu, GLuint program, float h) {
+		auto loc = [&gpu](GLuint p, const char* name) { return gpu.Uniform(p, name); };
+		margin = Thickness();
+		cell = float(1.5 * std::sqrt(2.0)) * spacing + 2 * margin;
+		gpu.Forget();
+		passes += BuildBroadPhase(gpu.cur.texture, gpu.cur.texture);
+		gpu.Forget();
+		gpu.Use(program);
+		UseBroadPhase(program, 4, 1, 0);		// gather_tex on unit 0, start_tex on 1
+		BindLists(gpu, program);				// (unused: a sampler array on no unit of its own)
+		glUniform2i(loc(program, "grid"), columns, rows);
+		glUniform1f(loc(program, "thickness"), Thickness());
+		glUniform1f(loc(program, "reach"), Thickness());
+		glUniform1f(loc(program, "step"), untangle_step * spacing);
+		glUniform1i(loc(program, "evaluate_now"), 0);
+		glUniform1f(loc(program, "h"), h);
+		glUniform1i(loc(program, "verlet"), 0);
+		gpu.Forget();
+	}
+	// whether the cloth is through itself where it is now (see 'untangle'):
+	// counted every untangle_every frames, every frame while it is; once a
+	// frame (untangle_checked)
+	bool Tangled(GpuCloth& gpu, float h) {
+		if (!untangle) return tangled = false;
+		if (untangle_checked) return tangled;
+		untangle_checked = true;
+		if (!tangled && untangle_frames++ % std::max(1, untangle_every) != 0) return false;
+		SelectBroadPhase(gpu);
+		bvh_built = false;
+		const GLuint program = UntangleProgram(gpu, 1, 0);
+		UntangleSearch(gpu, program, h);
+		gpu.Pass(program, gpu.spare, { { "gather_tex", gpu.cur.texture }, { "start_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture } });
+		std::vector<float> out(4 * std::size_t(gpu.width) * std::size_t(gpu.height));
+		glBindFramebuffer(GL_FRAMEBUFFER, gpu.spare.framebuffer);
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
+		glReadPixels(0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, out.data());
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		gpu.Forget();
+		double sum = 0;
+		for (std::size_t k = 3; k < out.size(); k += 4) sum += out[k];
+		last_crossings = int(sum / 5 + 0.5);		// each crossing counted by its edge's 2 particles and its triangle's 3
+		passes += 2;
+		return tangled = last_crossings > 0;
+	}
+	// a substep of untangling on gpu.cur (vel, vel_spare: the velocities, the
+	// force-based methods'; null: positions alone)
+	void Untangle(GpuCloth& gpu, float h, Target* vel, Target* vel_spare) {
+		const gpu_stages::Scope stage(gpu_stages::kPushes);
+		SelectBroadPhase(gpu);
+		bvh_built = false;
+		const GLuint program = UntangleProgram(gpu, 0, vel ? 1 : 0);
+		for (int round = 0; round < untangle_rounds; round++) {
+			UntangleSearch(gpu, program, h);
+			if (vel) {
+				gpu.PassN(program, { &gpu.spare, vel_spare }, { { "gather_tex", gpu.cur.texture }, { "start_tex", gpu.cur.texture },
+				                                              { "pin_tex", gpu.pins.texture }, { "v_tex", vel->texture } });
+				std::swap(*vel, *vel_spare);
+			} else {
+				gpu.Pass(program, gpu.spare, { { "gather_tex", gpu.cur.texture }, { "start_tex", gpu.cur.texture }, { "pin_tex", gpu.pins.texture } });
+			}
+			std::swap(gpu.cur, gpu.spare);
+			passes++;
+		}
 	}
 
 	// the rigid impact zones and the fail-safe (#93) after the CCD passes, on

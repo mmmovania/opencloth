@@ -1,4 +1,4 @@
-// Last modified: 1 January 2027
+// Last modified: 2 January 2027
 // demos/gpu_checks/main.cpp: checks the GLSL building blocks of 0.6 (#74,
 // demos/common/gpu_blocks.h) against the CPU, in a hidden window:
 //   1. scatter-add: random contributions added into random texels, by
@@ -19,7 +19,9 @@
 //      VertexTriangleCcd and EdgeEdgeCcd on the CPU; 4d. its passes
 //      (self_ccd.frag) in scene 5's layers, the crossings before and after;
 //      4e. the rigid impact zones and the fail-safe (#93) after them, on a
-//      motion through a layer that CCD alone cannot undo, against the CPU
+//      motion through a layer that CCD alone cannot undo, against the CPU;
+//      4f. untangling (#94): a cloth started through itself, the crossings
+//      counted on the CPU after each pass of contour minimization
 //   4b. the force-based methods' self-collision on the velocities (#76,
 //      self_ahead.frag, self_gather.frag, self_velocity.frag): the layers
 //      moving towards each other, the pairs gathered ahead and 4 sweeps,
@@ -797,6 +799,76 @@ void CheckZones(bool bvh) {
 	              "and the fail-safe (%.1f ms); %zu particles in zones, rigid to %.2g m; the CPU's Resolve: %zu zones of %zu particles, %zu put back, %zu crossings",
 	              bvh ? "the linear BVH" : "the box hash", before, after_ccd, after, ms, zone_particles, worst, stats.zones, stats.zone_particles, stats.frozen, cpu_after);
 	Check(before > 50 && after_ccd == 0 && after == 0 && zone_particles > 0 && worst < 1e-4 && glGetError() == GL_NO_ERROR, line);
+	self.Release();
+	gpu.Release();
+}
+
+// 4f. untangling (#94, gpu_self_collision.h Tangled and Untangle): a bump
+// of scene 5's middle layer 8 cm down, through the bottom layer 6 cm below
+// (a cloth started through itself); GpuSelfCollision's count against
+// opencloth::CountIntersections, then passes of intersection contour
+// minimization, the crossings counted on the CPU after each, until none
+void CheckUntangle(bool bvh) {
+	const ContactScene scene = MakeContactScene(int(ContactSceneKind::Layers));
+	const ParticleData& p = scene.cloth.particles;
+	const int n = int(p.size());
+	const float thickness = 0.01f, spacing = 0.1f, h = 1.0f / 600;
+	gpu_cloth::GpuCloth gpu;
+	gpu.Create(scene.cloth, scene.columns, scene.rows);
+	const std::size_t texels = std::size_t(gpu.width) * std::size_t(gpu.height);
+	std::vector<float> x(4 * texels, 0.0f);
+	for (int k = 0; k < n; k++) {
+		const std::size_t q = 4 * std::size_t(k);
+		// a bump of the middle layer pushed 8 cm down through the bottom layer
+		// (a closed intersection contour round it)
+		const int layer = k / (scene.columns * scene.rows), column = k % scene.columns, row = (k / scene.columns) % scene.rows;
+		const float dc = float(column - scene.columns / 2), dr = float(row - scene.rows / 2), r2 = (dc * dc + dr * dr) / 9.0f;
+		x[q] = float(p.x[std::size_t(k)]);
+		x[q + 1] = float(p.y[std::size_t(k)]) - (layer == 1 ? 0.08f * std::exp(-r2) : 0.0f);
+		x[q + 2] = float(p.z[std::size_t(k)]);
+	}
+	for (gpu_cloth::Target* t : { &gpu.prev, &gpu.cur }) {
+		glBindTexture(GL_TEXTURE_2D, t->texture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, x.data());
+	}
+	gpu.Forget();
+	const CollisionMesh mesh = MakeCollisionMesh(scene.cloth);
+	auto crossings = [&]() {
+		std::vector<float> out(4 * texels);
+		glBindFramebuffer(GL_FRAMEBUFFER, gpu.cur.framebuffer);
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
+		glReadPixels(0, 0, gpu.width, gpu.height, GL_RGBA, GL_FLOAT, out.data());
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		gpu.Forget();
+		std::vector<Real> cx(static_cast<std::size_t>(n)), cy(static_cast<std::size_t>(n)), cz(static_cast<std::size_t>(n));
+		for (int k = 0; k < n; k++) { cx[std::size_t(k)] = out[4 * std::size_t(k)]; cy[std::size_t(k)] = out[4 * std::size_t(k) + 1]; cz[std::size_t(k)] = out[4 * std::size_t(k) + 2]; }
+		return CountIntersections(mesh, Points{ cx.data(), cy.data(), cz.data() });
+	};
+	gpu_cloth::GpuSelfCollision self;
+	self.Create(gpu, scene.columns, scene.rows, spacing);
+	self.thickness = thickness;
+	self.broad_phase = bvh ? 1 : 0;
+	self.untangle_rounds = 1;
+	const std::size_t before = crossings();
+	const bool tangled = self.Tangled(gpu, h);
+	const int counted = self.last_crossings;
+	std::vector<std::size_t> left;
+	const auto t0 = std::chrono::steady_clock::now();
+	int rounds = 0;
+	for (; rounds < 200; rounds++) {
+		self.Untangle(gpu, h, nullptr, nullptr);
+		left.push_back(crossings());
+		if (left.back() == 0) break;
+	}
+	const double ms = Ms(t0);
+	self.untangle_checked = false;
+	self.Tangled(gpu, h);
+	char line[400];
+	std::snprintf(line, sizeof(line), "untangling (#94, %s): %zu crossings (the GPU counts %d); after 1, 5, 20 passes %zu, %zu, %zu; none after %d passes "
+	              "(%.0f ms), the GPU counting %d",
+	              bvh ? "the linear BVH" : "the box hash", before, counted, left[0], left[std::min<std::size_t>(4, left.size() - 1)],
+	              left[std::min<std::size_t>(19, left.size() - 1)], rounds + 1, ms, self.last_crossings);
+	Check(tangled && before > 0 && std::size_t(counted) == before && left.back() == 0 && self.last_crossings == 0 && glGetError() == GL_NO_ERROR, line);
 	self.Release();
 	gpu.Release();
 }
@@ -1762,6 +1834,8 @@ int main(int argc, char** argv) {
 	CheckCcdScene(b, true);
 	CheckZones(false);
 	CheckZones(true);
+	CheckUntangle(false);
+	CheckUntangle(true);
 	// Offset Geometric Contact's sets (#96): the same against the CPU's SelfCollision with 'ogc'
 	const std::vector<std::vector<int>> ogc_hash = CheckSelfCollision(b, false, true), ogc_bvh = CheckSelfCollision(b, true, true);
 	differ = 0;
